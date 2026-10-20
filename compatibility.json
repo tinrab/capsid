@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "images": [
+    {
+      "name": "alpine-musl",
+      "reference": "docker.io/library/alpine@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8",
+      "manifest": "sha256:3e9b4b680bfc9fb5269227cffbd6d42be39fbf7c0b908123913864aa4447e764",
+      "probe": false,
+      "libc": "musl",
+      "uid": 0,
+      "gid": 0,
+      "shell": true
+    },
+    {
+      "name": "debian-glibc",
+      "reference": "docker.io/library/debian@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f",
+      "manifest": "sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483",
+      "probe": true,
+      "libc": "glibc",
+      "uid": 0,
+      "gid": 0,
+      "shell": true
+    },
+    {
+      "name": "distroless-nonroot",
+      "reference": "gcr.io/distroless/base-debian13@sha256:a0d70d6a97cd697d9362bc2aae4a6560dd65817e365d0043b07325a97975dc91",
+      "manifest": "sha256:c9dd21cb03021acc907d8de290705c42c207351ef8be3480565ab18ec5820f53",
+      "probe": true,
+      "libc": "glibc",
+      "uid": 65532,
+      "gid": 65532,
+      "shell": false
+    }
+  ]
+}

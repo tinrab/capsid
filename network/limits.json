@@ -1,0 +1,13 @@
+{
+  "max_connections": 1024,
+  "new_connections_per_second": 128,
+  "new_connection_burst": 1024,
+  "packets_per_second": 20000,
+  "packet_burst": 4096,
+  "bytes_per_second": 8388608,
+  "byte_burst_extra": 1048576,
+  "dns_tcp_workers": 8,
+  "dns_address_space_mib": 64,
+  "dns_descriptors": 128,
+  "kernel_memory_mib": 128
+}

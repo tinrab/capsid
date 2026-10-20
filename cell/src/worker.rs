@@ -1,0 +1,1820 @@
+//! Local admission, owned resources, and recovery of independent VM supervisors.
+
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{self, Write},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    admission::{Reservations, UploadAllocation, UploadBudget},
+    domain::{
+        AttemptId, CleanupState, DesiredState, Instance, InstanceSpec, ObservedState, StartupStage,
+        WorkerRecord,
+    },
+    fault, host, image,
+    store::{ControllerStore, WorkerJournal},
+    supervisor::{self, RuntimeMode, Snapshot, StopIntent, SupervisorConfig, VmmState},
+};
+
+mod intent;
+mod retention;
+mod runtime;
+pub use intent::IntentStore;
+pub(crate) use runtime::ManagementHandle;
+pub(crate) use runtime::Runtime;
+
+/// Host-selected binaries. Requests never select a privileged executable.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DriverPaths {
+    /// Installed Cell executable, also used for independent supervisors.
+    pub cell: PathBuf,
+    /// Matching static VMM binary.
+    pub firecracker: PathBuf,
+    /// Matching jailer binary.
+    pub jailer: PathBuf,
+}
+
+/// One local worker with an independent durable execution journal.
+pub struct Worker {
+    remote_secret_source: Option<crate::cluster::secret_environment::Source>,
+    secret_key: Option<std::sync::Arc<crate::secrets::HostKey>>,
+    root: PathBuf,
+    mode: RuntimeMode,
+    paths: DriverPaths,
+    journal: WorkerJournal,
+    boot: String,
+    children: Vec<Child>,
+    bootstrap_retries: HashMap<AttemptId, Instant>,
+    history_cursor: Option<crate::domain::InstanceId>,
+    reserved_auxiliary: Option<Reservations>,
+    reserved_volumes: Option<Reservations>,
+    reserved_publication_memory_mib: u64,
+    network: crate::egress::NetworkOptions,
+    uploads: UploadBudget,
+    reserved_acquisitions: Reservations,
+}
+
+impl Worker {
+    /// Inspect this worker without launching or changing any workload.
+    pub(crate) fn inspect_node(&self) -> io::Result<crate::node::Inspection> {
+        let (memory_total_mib, memory_available_mib) = crate::admission::host_memory()?;
+        let filesystem = rustix::fs::statvfs(&self.root)?;
+        Ok(crate::node::Inspection {
+            secret_environment_version: (self.mode == RuntimeMode::DiagnosticUnjailed)
+                .then_some(crate::secrets::ENVIRONMENT_VERSION),
+            ingress: None,
+            remote_volume_version: None,
+            management_version: Some(crate::remote_management::VERSION),
+            remote_copy_version: Some(cell_protocol::copy::VERSION),
+            attachment_version: Some(crate::cluster::attachments::VERSION),
+            scheduling: Some(crate::node::Scheduling {
+                history_version: Some(crate::retention::REMOTE_VERSION),
+                jobs_version: Some(crate::job::REMOTE_VERSION),
+                version: 1,
+                labels: Default::default(),
+                public_egress: crate::egress::preflight().is_ok(),
+                overhead_mib: 128,
+                public_egress_mib: crate::egress::Budget::load()?.memory_mib(),
+            }),
+            execution_version: Some(crate::execution::VERSION),
+            execution_error: self
+                .remote_secret_source
+                .as_ref()
+                .and_then(|source| source.error()),
+            id: self.journal.node_id().map_err(io::Error::other)?,
+            boot_id: self.boot.clone(),
+            architecture: std::env::consts::ARCH.to_owned(),
+            operating_system: std::env::consts::OS.to_owned(),
+            runtime: "firecracker".to_owned(),
+            diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
+            capacity: crate::node::Capacity {
+                logical_cpus: std::thread::available_parallelism()?.get(),
+                memory_total_mib,
+                memory_available_mib,
+                storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
+                storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
+            },
+        })
+    }
+    /// Retain controller ownership independently before accepting node work.
+    pub(crate) fn bind_controller(&mut self, store: &ControllerStore) -> io::Result<()> {
+        self.journal
+            .bind_authority(&store.authority_epoch().map_err(io::Error::other)?)
+            .map_err(io::Error::other)
+    }
+    /// Initialize owned directories. Requires an explicitly selected diagnostic mode without root.
+    pub fn open(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<Self> {
+        if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
+            return Err(io::Error::other(
+                "jailed worker requires privileged host setup; no automatic fallback to unjailed execution",
+            ));
+        }
+        supervisor::private_directory(&root)?;
+        let root = fs::canonicalize(root)?;
+        for name in [
+            "artifacts",
+            "imports",
+            "images",
+            "attempts",
+            "instances",
+            "jails",
+        ] {
+            supervisor::private_directory(&root.join(name))?;
+        }
+        crate::disk::check_application_upgrade(&root)?;
+        let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+        Ok(Self {
+            remote_secret_source: None,
+            secret_key: None,
+            root,
+            mode,
+            paths,
+            journal,
+            boot: host::boot_id()?,
+            children: Vec::new(),
+            bootstrap_retries: HashMap::new(),
+            history_cursor: None,
+            reserved_auxiliary: Some(Reservations::default()),
+            reserved_volumes: Some(Reservations::default()),
+            reserved_publication_memory_mib: 0,
+            network: Default::default(),
+            uploads: UploadBudget::default(),
+            reserved_acquisitions: Reservations::default(),
+        })
+    }
+
+    /// Configure a host-selected key without placing it in any retained configuration.
+    pub(crate) fn configure_secret_key(
+        &mut self,
+        key: Option<std::sync::Arc<crate::secrets::HostKey>>,
+    ) {
+        self.secret_key = key;
+    }
+
+    pub(crate) fn configure_remote_secret_source(
+        &mut self,
+        source: crate::cluster::secret_environment::Source,
+    ) {
+        self.remote_secret_source = Some(source);
+    }
+
+    fn launch_environment(
+        &self,
+        instance: &Instance,
+        store: &impl IntentStore,
+    ) -> io::Result<Option<crate::secrets::LaunchEnvironment>> {
+        match &self.remote_secret_source {
+            Some(source) => source.fetch(instance),
+            None => store.launch_environment(instance, self.secret_key.as_deref()),
+        }
+    }
+
+    /// Set node-selected resolver and protected destinations before serving requests.
+    pub fn configure_network(&mut self, options: crate::egress::NetworkOptions) -> io::Result<()> {
+        options.validate()?;
+        self.network = options;
+        Ok(())
+    }
+
+    /// Account for builder and management VMs before application admission.
+    pub(crate) fn reserve_auxiliary(&mut self, resources: Option<Reservations>) {
+        self.reserved_auxiliary = resources;
+    }
+
+    fn auxiliary(&self) -> Option<Reservations> {
+        Some(self.reserved_auxiliary? + self.reserved_volumes?)
+    }
+
+    pub(crate) fn reserve_acquisitions(&mut self, resources: Reservations) {
+        self.reserved_acquisitions = resources;
+    }
+
+    pub(crate) fn acquisition_fits(&self, all: &[Instance]) -> io::Result<bool> {
+        let Some(auxiliary) = self.auxiliary() else {
+            return Ok(false);
+        };
+        let shared = self.reservations(all, None)?
+            + auxiliary
+            + Reservations {
+                memory_mib: self.reserved_publication_memory_mib,
+                disk_bytes: 0,
+            };
+        let needed = crate::pull::ACQUISITION_RESERVATION;
+        let (total, available) = crate::admission::host_memory()?;
+        let disk = rustix::fs::statvfs(&self.root)?;
+        Ok(shared.fits_memory(total, needed.memory_mib)
+            && Reservations::default().fits_memory(available, needed.memory_mib)
+            && shared.fits_disk(
+                disk.f_bavail.saturating_mul(disk.f_frsize),
+                needed.disk_bytes,
+            ))
+    }
+
+    pub(crate) fn reserve_publications(&mut self, memory_mib: u64) {
+        self.reserved_publication_memory_mib = memory_mib;
+    }
+
+    pub(crate) fn admit_replacement(
+        &self,
+        resources: &crate::domain::ResourceLimits,
+        egress: crate::egress::EgressPolicy,
+        all: &[Instance],
+    ) -> io::Result<()> {
+        crate::retention::admit_metadata(&self.root)?;
+        let needed = u64::from(resources.memory_mib)
+            + 128
+            + if egress == crate::egress::EgressPolicy::Public {
+                crate::egress::Budget::load()?.memory_mib()
+            } else {
+                0
+            };
+        self.admit_capacity(
+            needed,
+            self.reservations(all, None)?,
+            u64::from(resources.writable_mib),
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))
+    }
+
+    pub(crate) fn admit_publication(&self, all: &[Instance]) -> io::Result<()> {
+        self.admit_capacity(
+            crate::publication::RESERVATION_MIB,
+            self.reservations(all, None)?,
+            0,
+        )
+    }
+
+    /// Application promises used by every admission path. Existing backing
+    /// files already consume free disk; pending allocations still need space.
+    pub(crate) fn reservations(
+        &self,
+        instances: &[Instance],
+        exclude: Option<crate::domain::InstanceId>,
+    ) -> io::Result<Reservations> {
+        let mut resources = self.uploads.reservations() + self.reserved_acquisitions;
+        let local = self.journal.node_id().map_err(io::Error::other)?;
+        for instance in instances {
+            if instance.worker.is_some_and(|node| node != local)
+                || Some(instance.id) == exclude
+                || matches!(instance.observed, ObservedState::Removed)
+            {
+                continue;
+            }
+            let record = self
+                .journal
+                .get(instance.attempt)
+                .map_err(io::Error::other)?;
+            if record
+                .as_ref()
+                .is_some_and(|record| record.cleanup != CleanupState::Pending)
+            {
+                continue;
+            }
+            if record.is_some()
+                || matches!(
+                    instance.observed,
+                    ObservedState::Pending { .. }
+                        | ObservedState::Running { .. }
+                        | ObservedState::Unknown { .. }
+                )
+            {
+                let path = self
+                    .root
+                    .join("instances")
+                    .join(instance.id.to_string())
+                    .join("private.ext4");
+                let allocated = match fs::symlink_metadata(path) {
+                    Ok(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
+                    Ok(_) => {
+                        return Err(io::Error::other(
+                            "instance writable backing is not a regular file",
+                        ));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+                    Err(error) => return Err(error),
+                };
+                resources += Reservations {
+                    memory_mib: instance.spec.reserved_memory_mib()?,
+                    disk_bytes: (u64::from(instance.spec.resources.writable_mib) * 1024 * 1024)
+                        .saturating_sub(allocated),
+                };
+            }
+        }
+        Ok(resources)
+    }
+
+    /// Serialized with application and helper admission by the control actor.
+    pub(crate) fn reserve_upload(
+        &mut self,
+        bytes: u64,
+        all: &[Instance],
+    ) -> io::Result<UploadAllocation> {
+        let auxiliary = self.auxiliary().ok_or_else(|| io::Error::new(
+            io::ErrorKind::WouldBlock, "shared resource reservations are unavailable; retry after node state can be inspected"))?;
+        let shared = self.reservations(all, None)? + auxiliary;
+        let disk = rustix::fs::statvfs(&self.root)?;
+        let block = std::num::NonZeroU64::new(disk.f_frsize)
+            .ok_or_else(|| io::Error::other("filesystem reported a zero allocation block size"))?
+            .get();
+        let reserved = bytes
+            .div_ceil(block)
+            .checked_mul(block)
+            .ok_or_else(|| io::Error::other("artifact reservation overflow"))?;
+        if !shared.fits_disk(disk.f_bavail.saturating_mul(block), reserved) {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
+            ));
+        }
+        self.uploads.claim(bytes, reserved)
+    }
+
+    /// Validate a resolved specification at the API boundary before durable creation.
+    pub(crate) fn validate_egress(&self, policy: crate::egress::EgressPolicy) -> io::Result<()> {
+        if policy == crate::egress::EgressPolicy::Public {
+            crate::egress::preflight()?;
+        }
+        Ok(())
+    }
+
+    /// Validate a resolved specification at the API boundary before durable creation.
+    pub fn validate(&self, spec: &InstanceSpec) -> io::Result<()> {
+        self.validate_image(spec)?;
+        for mount in &spec.mounts {
+            let backing = crate::volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
+            crate::volume_jobs::check_backend(&backing)?;
+            if !std::fs::symlink_metadata(backing)?.is_file() {
+                return Err(io::Error::other(
+                    "volume backing is missing or not a regular file",
+                ));
+            }
+        }
+        self.validate_egress(spec.egress)
+    }
+
+    /// Validate image and process input without assuming execution is on this host.
+    pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> io::Result<()> {
+        crate::secrets::validate_bindings(&spec.secret_environment, &spec.env)?;
+        if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "managed secret environments currently require the diagnostic direct supervisor",
+            ));
+        }
+        crate::restart::validate(spec.restart, spec.auto_remove)?;
+        crate::volume::validate_targets(spec.mounts.iter().map(|mount| mount.target.as_str()))?;
+        crate::domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
+        crate::ports::validate(&spec.published_ports)?;
+        if !image::valid_content_id(&spec.image) {
+            return Err(io::Error::other("invalid imported image identity"));
+        }
+        spec.process.validate()?;
+        let capabilities = image::runtime_capabilities(
+            &self
+                .root
+                .join("images")
+                .join(&spec.image)
+                .join("prepared.json"),
+        )
+        .map_err(io::Error::other)?;
+        if spec.process.readiness.as_ref().is_some_and(|probe| {
+            matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
+                || !spec.published_ports.is_empty()
+        }) && !capabilities.readiness
+        {
+            return Err(io::Error::other(
+                "image runtime does not support monitored readiness and publication gating; rebuild guest assets and prepare a new image",
+            ));
+        }
+        if !spec.mounts.is_empty() && !capabilities.volumes {
+            return Err(io::Error::other(
+                "image runtime does not support local volumes; rebuild guest assets and prepare the image again",
+            ));
+        }
+        let request = cell_protocol::GuestRequest {
+            version: cell_protocol::VERSION,
+            attempt_id: "00000000-0000-0000-0000-000000000000".to_owned(),
+            request_id: "main-launch".to_owned(),
+            action: cell_protocol::GuestAction::Launch {
+                argv: spec.argv.clone(),
+                env: spec.env.clone(),
+                settings: spec.process.clone(),
+            },
+        };
+        let mut frame = Vec::new();
+        cell_protocol::write_frame(&mut frame, &request)?;
+        if spec.argv.is_empty() || spec.argv[0].is_empty() {
+            return Err(io::Error::other(
+                "invalid application arguments or environment",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reconcile each retained instance. Existing attempts are adopted or stopped, never silently rerun.
+    pub fn reconcile(&mut self, store: &mut impl IntentStore) -> io::Result<()> {
+        self.children.retain_mut(|child| match child.try_wait() {
+            Ok(Some(_)) => false,
+            Ok(None) => true,
+            Err(error) => {
+                eprintln!("supervisor child {}: {error}", child.id());
+                true
+            }
+        });
+        let instances = store.instances()?;
+        self.bootstrap_retries.retain(|attempt, _| {
+            instances
+                .iter()
+                .any(|instance| instance.attempt == *attempt)
+        });
+        for instance in &instances {
+            if store.management_busy(instance.id)? {
+                continue;
+            }
+            if let Err(error) = self.reconcile_one(instance, &instances, store) {
+                eprintln!("worker instance {}: {error}", instance.id);
+            }
+        }
+        Ok(())
+    }
+
+    fn reconcile_one(
+        &mut self,
+        instance: &Instance,
+        all: &[Instance],
+        store: &mut impl IntentStore,
+    ) -> io::Result<()> {
+        let directory = self
+            .root
+            .join("attempts")
+            .join(instance.attempt.to_string());
+        let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
+            Ok(value)
+                if value.attempt == instance.attempt
+                    && matches!(value.schema_version, 1 | 2 | supervisor::SNAPSHOT_VERSION) =>
+            {
+                Some(value)
+            }
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "supervisor snapshot identity does not match",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let snapshot = if let Some(observed) = &snapshot
+            && observed.host_boot_id == self.boot
+            && !host::process_is_live(&observed.supervisor)?
+        {
+            let final_snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+            if final_snapshot.attempt != observed.attempt
+                || final_snapshot.supervisor != observed.supervisor
+                || final_snapshot.host_boot_id != observed.host_boot_id
+                || !matches!(
+                    final_snapshot.schema_version,
+                    1 | 2 | supervisor::SNAPSHOT_VERSION
+                )
+            {
+                return Err(io::Error::other(
+                    "supervisor snapshot changed owners during recovery",
+                ));
+            }
+            crate::disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
+            Some(final_snapshot)
+        } else {
+            snapshot
+        };
+        let mut journal = self
+            .journal
+            .get(instance.attempt)
+            .map_err(io::Error::other)?;
+        if let Some(record) = &mut journal
+            && record.host_boot_id != self.boot
+        {
+            // Processes from a previous host boot cannot still execute. Keep
+            // this proof even if their supervisor metadata was never published.
+            record.cleanup = CleanupState::TerminationConfirmed;
+            self.journal.save(record).map_err(io::Error::other)?;
+            let observation = ObservedState::Stopped { outcome: None };
+            if instance.desired == DesiredState::Running {
+                store.observe(
+                    instance.id,
+                    instance.attempt,
+                    ObservedState::Unknown {
+                        reason: "host reboot interrupted execution; application outcome is unknown"
+                            .to_owned(),
+                    },
+                )?;
+                return Ok(());
+            }
+            store.observe(instance.id, instance.attempt, observation)?;
+        }
+        if instance.desired == DesiredState::Absent {
+            if self.live(&snapshot)? {
+                return self.stop(instance, &directory);
+            }
+            let mut record = journal.unwrap_or_else(|| WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: self.boot.clone(),
+                supervisor: snapshot.as_ref().map(|s| s.supervisor.clone()),
+                observed: instance.observed.clone(),
+                cleanup: CleanupState::Pending,
+            });
+            if record.cleanup == CleanupState::Pending {
+                self.confirm_stopped(instance, &snapshot)?;
+            }
+            let _disk = crate::disk::DiskLease::begin_removal(
+                &self.root,
+                crate::disk::Disk::Instance(instance.id),
+            )?;
+            fault::checkpoint(&self.root, "worker_deleting", instance.attempt)?;
+            for attempt in store.attempts(instance.id)? {
+                if attempt.id != instance.attempt {
+                    let previous = self.journal.get(attempt.id).map_err(io::Error::other)?;
+                    if previous.is_none_or(|record| {
+                        record.instance != instance.id || record.cleanup == CleanupState::Pending
+                    }) {
+                        return Err(io::Error::other(
+                            "prior attempt cleanup has no termination proof",
+                        ));
+                    }
+                }
+                crate::disk::collect_attempt(&self.root, attempt.id)?;
+                let owned = self.root.join("attempts").join(attempt.id.to_string());
+                if owned.try_exists()? {
+                    fs::remove_dir_all(owned)?;
+                }
+                let jail = self
+                    .root
+                    .join("jails/firecracker")
+                    .join(attempt.id.to_string());
+                if jail.try_exists()? {
+                    fs::remove_dir_all(jail)?;
+                }
+                if attempt.id != instance.attempt {
+                    for parent in [
+                        self.root.join("attempts"),
+                        self.root.join("jails/firecracker"),
+                    ] {
+                        if parent.exists() {
+                            File::open(parent)?.sync_all()?;
+                        }
+                    }
+                    if let Some(mut previous) =
+                        self.journal.get(attempt.id).map_err(io::Error::other)?
+                    {
+                        previous.cleanup = CleanupState::ResourcesRemoved;
+                        self.journal.save(&previous).map_err(io::Error::other)?;
+                    }
+                }
+            }
+            fault::checkpoint(&self.root, "worker_deleted_attempt", instance.attempt)?;
+            let private = self.root.join("instances").join(instance.id.to_string());
+            if private.exists() {
+                fs::remove_dir_all(private)?;
+            }
+            for parent in [
+                self.root.join("attempts"),
+                self.root.join("instances"),
+                self.root.join("jails/firecracker"),
+            ] {
+                if parent.exists() {
+                    File::open(parent)?.sync_all()?;
+                }
+            }
+            record.observed = ObservedState::Removed;
+            record.cleanup = CleanupState::ResourcesRemoved;
+            self.journal.save(&record).map_err(io::Error::other)?;
+            store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
+            return Ok(());
+        }
+        if let Some(snapshot) = &snapshot {
+            let valid_boot = snapshot.host_boot_id == self.boot;
+            if valid_boot {
+                let owned_service = self.service_owns(instance, snapshot)?;
+                if owned_service && self.live(&Some(snapshot.clone()))? {
+                    fault::checkpoint(&self.root, "worker_adopting", instance.attempt)?;
+                }
+                let mut observed = snapshot.observed.clone();
+                if !matches!(snapshot.vmm, VmmState::Exited { .. })
+                    && !matches!(
+                        snapshot.observed,
+                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                    )
+                    && (!host::process_is_live(&snapshot.supervisor)? || !owned_service)
+                {
+                    observed = ObservedState::Unknown {
+                        reason: "supervisor or service ownership could not be established before confirming VMM termination"
+                            .to_owned(),
+                    };
+                }
+                self.journal
+                    .save(&WorkerRecord {
+                        instance: instance.id,
+                        attempt: instance.attempt,
+                        host_boot_id: self.boot.clone(),
+                        supervisor: Some(snapshot.supervisor.clone()),
+                        observed: observed.clone(),
+                        cleanup: journal
+                            .as_ref()
+                            .map_or(CleanupState::Pending, |record| record.cleanup),
+                    })
+                    .map_err(io::Error::other)?;
+                store.observe(instance.id, instance.attempt, observed)?;
+            }
+        }
+        if !journal
+            .as_ref()
+            .is_some_and(|record| record.cleanup != CleanupState::Pending)
+            && (matches!(
+                instance.observed,
+                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+            ) || snapshot.as_ref().is_some_and(|snapshot| {
+                matches!(
+                    snapshot.observed,
+                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                )
+            }))
+            && !self.live(&snapshot)?
+        {
+            self.confirm_stopped(instance, &snapshot)?;
+            journal = self
+                .journal
+                .get(instance.attempt)
+                .map_err(io::Error::other)?;
+        }
+        if (instance.spec.auto_remove || instance.worker.is_some())
+            && journal
+                .as_ref()
+                .is_some_and(|record| record.cleanup != CleanupState::Pending)
+        {
+            let current = store.instance(instance.id)?;
+            if matches!(
+                current.observed,
+                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+            ) {
+                let read = |name: &str| -> io::Result<crate::logs::RetainedLog> {
+                    let log: crate::logs::RetainedLog = match host::read_json(&directory.join(name))
+                    {
+                        Ok(log) => log,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+                        Err(error) => return Err(error),
+                    };
+                    log.validate()?;
+                    Ok(log)
+                };
+                let application = read("application-log.json")?;
+                let serial = read("serial-log.json")?;
+                fault::checkpoint(&self.root, "worker_auto_remove", instance.attempt)?;
+                if store.complete(instance.id, instance.attempt, &application, &serial)? {
+                    fault::checkpoint(
+                        &self.root,
+                        "worker_auto_remove_committed",
+                        instance.attempt,
+                    )?;
+                }
+                return Ok(());
+            }
+        }
+        if instance.desired == DesiredState::Stopped {
+            let termination_confirmed = journal
+                .as_ref()
+                .is_some_and(|record| record.cleanup != CleanupState::Pending);
+            if !termination_confirmed && directory.join("supervisor.json").exists() {
+                self.stop(instance, &directory)?;
+            }
+            if self.live(&snapshot)? {
+                return self.stop(instance, &directory);
+            }
+            if !termination_confirmed
+                && snapshot.is_none()
+                && directory.join("launch.intent").exists()
+            {
+                self.retry_bootstrap(instance, store)?;
+                return Ok(());
+            }
+            if !termination_confirmed {
+                self.confirm_stopped(instance, &snapshot)?;
+            }
+            if !matches!(
+                instance.observed,
+                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+            ) {
+                store.observe(
+                    instance.id,
+                    instance.attempt,
+                    ObservedState::Stopped { outcome: None },
+                )?;
+            }
+            return Ok(());
+        }
+        if !matches!(instance.observed, ObservedState::Pending { .. }) {
+            return Ok(());
+        }
+        if instance.worker.is_some() {
+            match fs::symlink_metadata(
+                self.root
+                    .join("images")
+                    .join(&instance.spec.image)
+                    .join("prepared.json"),
+            ) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error),
+                Ok(_) => {}
+            }
+        }
+        if directory.join("launch.intent").exists() {
+            if snapshot.is_none() {
+                self.retry_bootstrap(instance, store)?;
+            }
+            return Ok(());
+        }
+        if let Err(error) = fault::admit(&self.root, instance.attempt)
+            .and_then(|()| self.validate(&instance.spec))
+            .and_then(|()| self.admit(instance, all))
+        {
+            store.observe(
+                instance.id,
+                instance.attempt,
+                ObservedState::Failed {
+                    stage: StartupStage::Admission,
+                    reason: error.to_string(),
+                },
+            )?;
+            return Ok(());
+        }
+        self.journal
+            .save(&WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: self.boot.clone(),
+                supervisor: None,
+                observed: ObservedState::Pending {
+                    stage: StartupStage::Preparation,
+                },
+                cleanup: CleanupState::Pending,
+            })
+            .map_err(io::Error::other)?;
+        fault::checkpoint(&self.root, "worker_reserved", instance.attempt)?;
+        if let Err(error) = self.prepare_and_launch(instance, store) {
+            if error.kind() == io::ErrorKind::WouldBlock
+                && !directory.join("launch.intent").exists()
+            {
+                if !matches!(
+                    instance.observed,
+                    ObservedState::Pending {
+                        stage: StartupStage::Preparation
+                    }
+                ) {
+                    store.observe(
+                        instance.id,
+                        instance.attempt,
+                        ObservedState::Pending {
+                            stage: StartupStage::Preparation,
+                        },
+                    )?;
+                }
+                return Ok(());
+            }
+            // No launch is replayed after an uncertain external process-creation response.
+            let observed = if directory.join("launch.intent").exists() {
+                ObservedState::Unknown {
+                    reason: format!("launch did not complete: {error}"),
+                }
+            } else {
+                ObservedState::Failed {
+                    stage: StartupStage::Preparation,
+                    reason: error.to_string(),
+                }
+            };
+            store.observe(instance.id, instance.attempt, observed)?;
+        }
+        Ok(())
+    }
+
+    fn live(&self, snapshot: &Option<Snapshot>) -> io::Result<bool> {
+        let Some(snapshot) = snapshot else {
+            return Ok(false);
+        };
+        if snapshot.host_boot_id != self.boot {
+            return Ok(false);
+        }
+        if host::process_is_live(&snapshot.supervisor)? {
+            return Ok(true);
+        }
+        match &snapshot.vmm {
+            VmmState::Running { process } => host::process_is_live(process),
+            _ => Ok(false),
+        }
+    }
+
+    fn service_owns(&self, instance: &Instance, snapshot: &Snapshot) -> io::Result<bool> {
+        if self.mode != RuntimeMode::Jailed || matches!(snapshot.vmm, VmmState::Exited { .. }) {
+            return Ok(true);
+        }
+        let output = Command::new("systemctl")
+            .args([
+                "show",
+                "--property=MainPID",
+                "--property=ControlGroup",
+                "--property=ActiveState",
+            ])
+            .arg(instance.attempt.unit_name())
+            .output()?;
+        if !output.status.success() {
+            return Ok(false);
+        }
+        let properties = String::from_utf8_lossy(&output.stdout);
+        let property = |name: &str| properties.lines().find_map(|line| line.strip_prefix(name));
+        let cgroup = format!("/system.slice/{}", instance.attempt.unit_name());
+        if property("MainPID=").and_then(|pid| pid.parse::<u32>().ok())
+            != Some(snapshot.supervisor.pid)
+            || property("ControlGroup=") != Some(cgroup.as_str())
+            || !matches!(property("ActiveState="), Some("active" | "activating"))
+        {
+            return Ok(false);
+        }
+        if let VmmState::Running { process } = &snapshot.vmm {
+            let membership = match fs::read_to_string(format!("/proc/{}/cgroup", process.pid)) {
+                Ok(value) => value,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            if !host::process_is_live(process)?
+                || !membership.lines().any(|line| {
+                    line.strip_prefix("0::").is_some_and(|path| {
+                        path == cgroup
+                            || path
+                                .strip_prefix(&cgroup)
+                                .is_some_and(|suffix| suffix.starts_with('/'))
+                    })
+                })
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn confirm_stopped(
+        &mut self,
+        instance: &Instance,
+        snapshot: &Option<Snapshot>,
+    ) -> io::Result<()> {
+        if self.live(snapshot)? {
+            return Err(io::Error::other("execution is still live"));
+        }
+        if let Some(snapshot) = snapshot
+            && !crate::disk::preparation_terminated(&self.root, instance.id, snapshot)?
+        {
+            return Err(io::Error::other(
+                "application disk writer termination remains unconfirmed",
+            ));
+        }
+        if self.mode == RuntimeMode::DiagnosticUnjailed
+            && (snapshot.is_none()
+                || snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.host_boot_id == self.boot && s.creation_uncertain()))
+            && self
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string())
+                .join("launch.intent")
+                .exists()
+        {
+            return Err(io::Error::other(
+                "VMM creation has no authoritative result; termination remains uncertain",
+            ));
+        }
+        if self.mode == RuntimeMode::Jailed {
+            let output = Command::new("systemctl")
+                .args(["show", "--property=ActiveState", "--value"])
+                .arg(instance.attempt.unit_name())
+                .output()?;
+            let state = String::from_utf8_lossy(&output.stdout);
+            if !output.status.success() || !matches!(state.trim(), "inactive" | "failed") {
+                return Err(io::Error::other(
+                    "systemd has not confirmed the VM service stopped",
+                ));
+            }
+            if Path::new("/sys/fs/cgroup/system.slice")
+                .join(instance.attempt.unit_name())
+                .exists()
+            {
+                return Err(io::Error::other("VM cgroup cleanup remains pending"));
+            }
+        }
+        crate::egress::cleanup(
+            &self
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string()),
+            instance.attempt,
+        )?;
+        let mut record = self
+            .journal
+            .get(instance.attempt)
+            .map_err(io::Error::other)?
+            .unwrap_or_else(|| WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: self.boot.clone(),
+                supervisor: snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.supervisor.clone()),
+                observed: instance.observed.clone(),
+                cleanup: CleanupState::Pending,
+            });
+        record.cleanup = CleanupState::TerminationConfirmed;
+        self.journal.save(&record).map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    fn stop(&self, instance: &Instance, directory: &Path) -> io::Result<()> {
+        if !directory.join("stop.json").exists() {
+            host::atomic_json(
+                &directory.join("stop.json"),
+                &StopIntent {
+                    requested_ms: host::unix_millis()?,
+                    grace_ms: 1500,
+                },
+            )?;
+        }
+        if self.mode == RuntimeMode::Jailed {
+            // The service supervisor handles the normal deadline. systemd remains
+            // the authority if a supervisor was killed and only its VMM survived.
+            let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
+                Ok(snapshot) => Some(snapshot),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if let Some(snapshot) = snapshot
+                && !host::process_is_live(&snapshot.supervisor)?
+            {
+                let status = Command::new("systemctl")
+                    .arg("stop")
+                    .arg(instance.attempt.unit_name())
+                    .status()?;
+                if !status.success() {
+                    return Err(io::Error::other("systemd could not stop the VM unit"));
+                }
+            }
+        } else if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.join("status.json"))
+            && snapshot.host_boot_id == self.boot
+            && !host::process_is_live(&snapshot.supervisor)?
+            && let VmmState::Running { process } = &snapshot.vmm
+        {
+            host::terminate_process(process)?;
+        }
+        Ok(())
+    }
+
+    fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
+        if instance.worker.is_some() {
+            let local = self.journal.node_id().map_err(io::Error::other)?;
+            let cpus = all
+                .iter()
+                .filter(|i| i.worker == Some(local) && i.observed != ObservedState::Removed)
+                .fold(0u64, |sum, i| {
+                    sum.saturating_add(u64::from(i.spec.resources.vcpus))
+                });
+            if cpus > std::thread::available_parallelism()?.get() as u64 {
+                return Err(io::Error::other(
+                    "worker CPU admission refused: accepted allocations exceed logical CPUs",
+                ));
+            }
+        }
+        let reserved = self.reservations(all, Some(instance.id))?;
+        self.admit_resources(
+            &instance.spec,
+            reserved,
+            if instance.previous_attempt.is_some() {
+                0
+            } else {
+                u64::from(instance.spec.resources.writable_mib)
+            },
+        )
+    }
+
+    pub(crate) fn admit_management(
+        &self,
+        spec: &InstanceSpec,
+        all: &[Instance],
+        temporary_mib: u64,
+    ) -> io::Result<()> {
+        self.admit_resources(spec, self.reservations(all, None)?, temporary_mib)
+    }
+
+    pub(crate) fn instance_terminated(&self, instance: &Instance) -> io::Result<bool> {
+        Ok(self
+            .journal
+            .get(instance.attempt)
+            .map_err(io::Error::other)?
+            .is_some_and(|record| record.cleanup != CleanupState::Pending))
+    }
+
+    /// Shared preconditions for explicit and policy-driven retained-instance starts.
+    pub(crate) fn restart_ready(&self, instance: &Instance) -> io::Result<bool> {
+        if !self.instance_terminated(instance)? {
+            return Ok(false);
+        }
+        let disk = self
+            .root
+            .join("instances")
+            .join(instance.id.to_string())
+            .join("private.ext4");
+        match fs::symlink_metadata(disk) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "retained instance disk is not a regular file",
+                ));
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && crate::restart::unallocated_admission(instance) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "retained instance writable disk is missing; refusing to create an empty replacement",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+        self.validate(&instance.spec)?;
+        Ok(true)
+    }
+
+    /// Keep capacity pressure from creating a stream of failed restart attempts.
+    pub(crate) fn admit_restart(
+        &self,
+        instance: &Instance,
+        reserved: Reservations,
+    ) -> io::Result<()> {
+        crate::retention::admit_metadata(&self.root)?;
+        fault::restart_capacity(&self.root, instance.attempt)?;
+        self.admit_resources(
+            &instance.spec,
+            reserved,
+            if crate::restart::unallocated_admission(instance) {
+                u64::from(instance.spec.resources.writable_mib)
+            } else {
+                0
+            },
+        )
+    }
+
+    fn admit_resources(
+        &self,
+        spec: &InstanceSpec,
+        reserved: Reservations,
+        disk_mib: u64,
+    ) -> io::Result<()> {
+        self.admit_capacity(spec.reserved_memory_mib()?, reserved, disk_mib)
+    }
+
+    pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> io::Result<()> {
+        self.admit_capacity(
+            crate::volume_jobs::RESERVATION_MIB,
+            self.reservations(all, None)?,
+            disk_mib,
+        )
+    }
+
+    fn admit_capacity(&self, needed: u64, reserved: Reservations, disk_mib: u64) -> io::Result<()> {
+        let auxiliary = self.auxiliary().ok_or_else(|| io::Error::other("shared resource reservations are unavailable; retry after node state can be inspected"))?;
+        let (total_memory, available_memory) = crate::admission::host_memory()?;
+        let shared = reserved + auxiliary;
+        let publications = Reservations {
+            memory_mib: self.reserved_publication_memory_mib,
+            disk_bytes: 0,
+        };
+        if !(shared + publications).fits_memory(total_memory, needed)
+            || !Reservations::default().fits_memory(available_memory, needed)
+        {
+            return Err(io::Error::other(
+                "insufficient unreserved host memory, including supervisor overhead and host headroom",
+            ));
+        }
+        let disk = rustix::fs::statvfs(&self.root)?;
+        let available = disk.f_bavail.saturating_mul(disk.f_frsize);
+        if !shared.fits_disk(available, disk_mib.saturating_mul(1024 * 1024)) {
+            return Err(io::Error::other(
+                "insufficient writable disk capacity, including cleanup headroom",
+            ));
+        }
+        Ok(())
+    }
+
+    fn prepare_and_launch(
+        &mut self,
+        instance: &Instance,
+        store: &impl IntentStore,
+    ) -> io::Result<()> {
+        // Resolve before the durable external-spawn authorization. A missing
+        // key or value cannot make a never-launched attempt look uncertain.
+        let environment = self.launch_environment(instance, store)?;
+        let directory = self
+            .root
+            .join("attempts")
+            .join(instance.attempt.to_string());
+        supervisor::private_directory(&directory)?;
+        let config = SupervisorConfig {
+            publisher: instance.publisher,
+            require_existing_disk: instance.previous_attempt.is_some(),
+            purpose: supervisor::Purpose::Application,
+            network: self.network.clone(),
+            instance: instance.id,
+            attempt: instance.attempt,
+            spec: instance.spec.clone(),
+            mode: self.mode,
+            firecracker: self.paths.firecracker.clone(),
+            jailer: self.paths.jailer.clone(),
+        };
+        let root = supervisor::vm_root(&self.root, &config);
+        if root.join("vsock.sock").as_os_str().len() >= 104 {
+            return Err(io::Error::other(
+                "state directory makes guest socket paths too long",
+            ));
+        }
+        host::atomic_json(&directory.join("supervisor.json"), &config)?;
+        let mut intent = File::options()
+            .write(true)
+            .create_new(true)
+            .open(directory.join("launch.intent"))?;
+        intent
+            .write_all(b"Supervisor must durably claim this attempt before creating its VMM.\n")?;
+        intent.sync_all()?;
+        File::open(&directory)?.sync_all()?;
+        fault::checkpoint(&self.root, "worker_launch_intent", instance.attempt)?;
+        self.spawn_supervisor(instance, environment.as_ref())
+    }
+
+    fn retry_bootstrap(&mut self, instance: &Instance, store: &impl IntentStore) -> io::Result<()> {
+        // The supervisor's lock and durable status claim permit retrying only
+        // bootstrap. A claimed attempt is never launched a second time.
+        let now = Instant::now();
+        if self
+            .bootstrap_retries
+            .get(&instance.attempt)
+            .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(1))
+        {
+            self.bootstrap_retries.insert(instance.attempt, now);
+            let environment = match if instance.desired == DesiredState::Stopped {
+                // stop.json is checked before the supervisor reads launch input.
+                // Cleanup must work after the controller has stopped authorizing values.
+                Ok(None)
+            } else {
+                self.launch_environment(instance, store)
+            } {
+                Ok(environment) => environment,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error),
+            };
+            self.spawn_supervisor(instance, environment.as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn spawn_supervisor(
+        &mut self,
+        instance: &Instance,
+        environment: Option<&crate::secrets::LaunchEnvironment>,
+    ) -> io::Result<()> {
+        self.bootstrap_retries
+            .insert(instance.attempt, Instant::now());
+        self.launch_supervisor_input(
+            instance.attempt,
+            &instance.spec,
+            environment.map(|env| (instance.id, env)),
+        )
+    }
+
+    pub(crate) fn launch_supervisor(
+        &mut self,
+        attempt: AttemptId,
+        spec: &InstanceSpec,
+    ) -> io::Result<()> {
+        self.launch_supervisor_input(attempt, spec, None)
+    }
+
+    fn launch_supervisor_input(
+        &mut self,
+        attempt: AttemptId,
+        spec: &InstanceSpec,
+        environment: Option<(
+            crate::domain::InstanceId,
+            &crate::secrets::LaunchEnvironment,
+        )>,
+    ) -> io::Result<()> {
+        let mut handoff = None;
+        let mut command;
+        if self.mode == RuntimeMode::Jailed {
+            command = Command::new("systemd-run");
+            command
+                .args([
+                    "--quiet",
+                    "--collect",
+                    "--service-type=exec",
+                    "--property=Restart=no",
+                    "--property=KillMode=control-group",
+                    "--property=TasksMax=64",
+                ])
+                .arg(format!("--unit={}", attempt.unit_name()))
+                .arg(format!(
+                    "--property=MemoryMax={}M",
+                    spec.reserved_memory_mib()?
+                ))
+                .arg(format!(
+                    "--property=CPUQuota={}%",
+                    u32::from(spec.resources.vcpus) * 100
+                ))
+                .arg(&self.paths.cell);
+        } else {
+            command = Command::new(&self.paths.cell);
+        }
+        command
+            .arg("supervise")
+            .arg("--state-dir")
+            .arg(&self.root)
+            .arg("--attempt")
+            .arg(attempt.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if environment.is_some() {
+            if self.mode != RuntimeMode::DiagnosticUnjailed {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "managed secret handoff requires a direct supervisor",
+                ));
+            }
+            let (sender, receiver) = std::os::unix::net::UnixStream::pair()?;
+            sender.set_write_timeout(Some(Duration::from_secs(2)))?;
+            command.stdin(Stdio::from(std::os::fd::OwnedFd::from(receiver)));
+            handoff = Some(sender);
+        }
+        if self.mode == RuntimeMode::Jailed {
+            if !command.status()?.success() {
+                return Err(io::Error::other("systemd supervisor launch failed"));
+            }
+        } else {
+            self.children.push(command.spawn()?);
+        }
+        if let (Some(mut handoff), Some((instance, environment))) = (handoff, environment) {
+            crate::secrets::send_launch_environment(&mut handoff, instance, attempt, environment)?;
+            handoff.shutdown(std::net::Shutdown::Write)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawning()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mut worker, mut spec, _path) = admission_fixture()?;
+        spec.secret_environment.insert(
+            "TOKEN".into(),
+            crate::domain::SecretReference {
+                id: uuid::Uuid::new_v4(),
+                revision: std::num::NonZeroU64::MIN,
+            },
+        );
+        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let instance = store.create(RequestId::new(), spec)?.instance;
+        worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
+        let pending = store.get(&instance.id.to_string())?;
+        assert!(matches!(
+            pending.observed,
+            ObservedState::Pending {
+                stage: StartupStage::Preparation
+            }
+        ));
+        assert_eq!(pending.attempt, instance.attempt);
+        assert!(
+            !worker
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string())
+                .join("launch.intent")
+                .exists()
+        );
+        assert!(worker.children.is_empty());
+        store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+        let stopped = store.get(&instance.id.to_string())?;
+        worker.reconcile_one(&stopped, std::slice::from_ref(&stopped), &mut store)?;
+        assert!(matches!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Stopped { .. }
+        ));
+        assert!(worker.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mut worker, mut spec, _path) = admission_fixture()?;
+        spec.secret_environment.insert(
+            "TOKEN".into(),
+            crate::domain::SecretReference {
+                id: uuid::Uuid::new_v4(),
+                revision: std::num::NonZeroU64::MIN,
+            },
+        );
+        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let instance = store
+            .create(crate::domain::RequestId::new(), spec)?
+            .instance;
+        store.request(
+            instance.id,
+            crate::domain::RequestId::new(),
+            crate::domain::OperationKind::Stop,
+        )?;
+        let instance = store.get(&instance.id.to_string())?;
+        // The stub records that cleanup process creation was reached. Resolving
+        // this unconfigured secret first would fail before any child was spawned.
+        use std::os::unix::fs::PermissionsExt;
+        worker.paths.cell = root.path().join("cleanup-probe");
+        fs::write(&worker.paths.cell, "#!/bin/sh\nexit 0\n")?;
+        fs::set_permissions(&worker.paths.cell, fs::Permissions::from_mode(0o700))?;
+        worker.retry_bootstrap(&instance, &store)?;
+        assert_eq!(worker.children.len(), 1);
+        assert!(worker.children[0].wait()?.success());
+        Ok(())
+    }
+    use crate::domain::{OperationKind, ProcessIdentity, RequestId, ResourceLimits};
+
+    fn admission_fixture()
+    -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf), Box<dyn std::error::Error>> {
+        let (root, worker, instance, _) = uncreated_attempt(crate::egress::EgressPolicy::None)?;
+        let mut spec = instance.spec;
+        spec.image = "a".repeat(64);
+        spec.process.readiness = Some(serde_json::from_value(serde_json::json!({
+            "kind":"http", "port":8080, "path":"/ready", "interval_ms":100,
+            "timeout_ms":100, "success_threshold":1, "failure_threshold":1
+        }))?);
+        let path = worker
+            .root
+            .join("images")
+            .join(&spec.image)
+            .join("prepared.json");
+        fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
+        let artifact =
+            serde_json::json!({"path":"unopened.ext4", "sha256":"0".repeat(64), "size_bytes":1});
+        let manifest = serde_json::json!({
+            "schema_version":2, "architecture":"x86_64", "firecracker_version":"1.17.0",
+            "guest_protocol_version":cell_protocol::VERSION,
+            "readiness_version":cell_protocol::readiness::VERSION,
+            "volume_mount_version":cell_protocol::volume::VERSION,
+            "kernel":artifact,"runtime":artifact,"application":artifact,
+            "argv":["/app"],"env":{},"process":cell_protocol::ProcessSettings::default()
+        });
+        fs::write(&path, serde_json::to_vec(&manifest)?)?;
+        Ok((root, worker, spec, path))
+    }
+
+    #[test]
+    fn readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_missing_artifacts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, worker, spec, path) = admission_fixture()?;
+        worker.validate(&spec)?;
+        assert!(matches!(
+            image::PreparedImage::load(&path),
+            Err(image::ImageError::Io { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_readiness_capability_still_fails_admission_without_artifact_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, worker, spec, path) = admission_fixture()?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        manifest
+            .as_object_mut()
+            .ok_or("manifest is not an object")?
+            .remove("readiness_version");
+        fs::write(&path, serde_json::to_vec(&manifest)?)?;
+        assert!(
+            worker
+                .validate(&spec)
+                .err()
+                .ok_or("accepted unsupported readiness")?
+                .to_string()
+                .contains("does not support monitored readiness")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_volume_capability_still_fails_admission_without_artifact_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, worker, mut spec, path) = admission_fixture()?;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        manifest
+            .as_object_mut()
+            .ok_or("manifest is not an object")?
+            .remove("volume_mount_version");
+        fs::write(&path, serde_json::to_vec(&manifest)?)?;
+        spec.mounts.push(crate::volume::Mount {
+            volume: crate::domain::VolumeId::new(),
+            target: "/data".into(),
+            read_only: false,
+        });
+        assert!(
+            worker
+                .validate(&spec)
+                .err()
+                .ok_or("accepted unsupported volume")?
+                .to_string()
+                .contains("does not support local volumes")
+        );
+        Ok(())
+    }
+
+    fn uncreated_attempt(
+        egress: crate::egress::EgressPolicy,
+    ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("owned");
+        let worker = Worker::open(
+            root.clone(),
+            RuntimeMode::DiagnosticUnjailed,
+            DriverPaths {
+                cell: "/unused/cell".into(),
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            },
+        )?;
+        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let instance = store
+            .create(
+                RequestId::new(),
+                InstanceSpec {
+                    secret_environment: Default::default(),
+                    restart: Default::default(),
+                    auto_remove: false,
+                    mounts: Vec::new(),
+                    egress,
+                    published_ports: Vec::new(),
+                    name: "pre-spawn".into(),
+                    image: "unused".into(),
+                    argv: vec!["/app".into()],
+                    env: Default::default(),
+                    process: Default::default(),
+                    resources: Default::default(),
+                },
+            )?
+            .instance;
+        let directory = root.join("attempts").join(instance.attempt.to_string());
+        supervisor::private_directory(&directory)?;
+        fs::write(directory.join("launch.intent"), "supervisor was requested")?;
+        let snapshot = Snapshot {
+            schema_version: supervisor::SNAPSHOT_VERSION,
+            attempt: instance.attempt,
+            host_boot_id: worker.boot.clone(),
+            supervisor: ProcessIdentity {
+                pid: std::process::id(),
+                start_ticks: 0,
+            },
+            vmm: VmmState::NotStarted,
+            disk_claims: supervisor::DiskClaimState::Unclaimed,
+            observed: ObservedState::Pending {
+                stage: StartupStage::Boot,
+            },
+        };
+        Ok((temporary, worker, instance, snapshot))
+    }
+
+    #[test]
+    fn network_memory_is_reserved_until_termination_proof_and_stays_released()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_files, mut worker, instance, mut snapshot) =
+            uncreated_attempt(crate::egress::EgressPolicy::Public)?;
+        let mut isolated_spec = instance.spec.clone();
+        isolated_spec.egress = crate::egress::EgressPolicy::None;
+        let isolated = isolated_spec.reserved_memory_mib()?;
+        let public = instance.spec.reserved_memory_mib()?;
+        assert_eq!(public - isolated, 768);
+        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        snapshot.vmm = VmmState::Running {
+            process: host::process_identity(std::process::id())?,
+        };
+        snapshot.observed = ObservedState::Stopped {
+            outcome: Some(cell_protocol::ExitOutcome::Code(0)),
+        };
+        let path = worker
+            .root
+            .join("attempts")
+            .join(instance.attempt.to_string())
+            .join("status.json");
+        host::atomic_json(&path, &snapshot)?;
+        worker.reconcile(&mut store)?;
+        // An application exit does not prove its VMM or DNS workers have ended.
+        assert_eq!(
+            worker
+                .reservations(std::slice::from_ref(&instance), None)?
+                .memory_mib,
+            public
+        );
+        snapshot.vmm = VmmState::Exited { code: Some(0) };
+        host::atomic_json(&path, &snapshot)?;
+        worker.reconcile(&mut store)?;
+        assert_eq!(
+            worker
+                .reservations(std::slice::from_ref(&instance), None)?
+                .memory_mib,
+            0
+        );
+        worker.reconcile(&mut store)?;
+        assert_eq!(
+            worker
+                .reservations(std::slice::from_ref(&instance), None)?
+                .memory_mib,
+            0
+        );
+        assert_eq!(
+            worker
+                .journal
+                .get(instance.attempt)?
+                .map(|record| record.cleanup),
+            Some(CleanupState::TerminationConfirmed)
+        );
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            snapshot.observed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_two_proves_no_vmm_was_created_before_starting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_files, mut worker, instance, snapshot) = uncreated_attempt(Default::default())?;
+        worker.confirm_stopped(&instance, &Some(snapshot))?;
+        Ok(())
+    }
+
+    #[test]
+    fn starting_without_a_child_identity_retains_uncertain_execution()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
+        snapshot.vmm = VmmState::Starting;
+        assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
+        snapshot.vmm = VmmState::Running {
+            process: snapshot.supervisor.clone(),
+        };
+        snapshot.observed = ObservedState::Stopped {
+            outcome: Some(cell_protocol::ExitOutcome::Code(7)),
+        };
+        host::atomic_json(
+            &worker
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string())
+                .join("status.json"),
+            &snapshot,
+        )?;
+        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
+        worker.reconcile(&mut store)?;
+        assert_eq!(
+            worker
+                .journal
+                .get(instance.attempt)?
+                .ok_or("missing worker record")?
+                .observed,
+            snapshot.observed
+        );
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            snapshot.observed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("owned");
+        let paths = || DriverPaths {
+            cell: PathBuf::from("/unused/cell"),
+            firecracker: PathBuf::from("/unused/firecracker"),
+            jailer: PathBuf::from("/unused/jailer"),
+        };
+        let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
+        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let instance = store
+            .create(
+                RequestId::new(),
+                InstanceSpec {
+                    secret_environment: Default::default(),
+                    restart: Default::default(),
+                    auto_remove: false,
+                    mounts: Vec::new(),
+                    egress: Default::default(),
+                    published_ports: Vec::new(),
+                    name: "cleanup".to_owned(),
+                    image: "unused".to_owned(),
+                    argv: vec!["/app/hello".to_owned()],
+                    env: Default::default(),
+                    process: Default::default(),
+                    resources: ResourceLimits::default(),
+                },
+            )?
+            .instance;
+        store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+        store.observe(
+            instance.id,
+            instance.attempt,
+            ObservedState::Stopped { outcome: None },
+        )?;
+        store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
+        let directory = root.join("attempts").join(instance.attempt.to_string());
+        supervisor::private_directory(&directory)?;
+        fs::write(
+            directory.join("launch.intent"),
+            "supervisor metadata was removed first",
+        )?;
+        let private = root.join("instances").join(instance.id.to_string());
+        supervisor::private_directory(&private)?;
+        fs::write(private.join("private.ext4"), "retained data")?;
+        let unrelated = root.join("instances/unrelated");
+        fs::write(&unrelated, "preserve")?;
+        // No proof means an uncertain launch must retain its storage.
+        worker.reconcile(&mut store)?;
+        assert!(private.exists());
+        assert_eq!(store.list()?.len(), 1);
+        worker.journal.save(&WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: worker.boot.clone(),
+            supervisor: None,
+            observed: ObservedState::Stopped { outcome: None },
+            cleanup: CleanupState::TerminationConfirmed,
+        })?;
+        drop(worker);
+        let mut reopened = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
+        reopened.reconcile(&mut store)?;
+        assert!(store.list()?.is_empty());
+        assert!(!directory.exists());
+        assert!(!private.exists());
+        assert_eq!(fs::read_to_string(unrelated)?, "preserve");
+        assert_eq!(
+            reopened.journal.get(instance.attempt)?.map(|r| r.cleanup),
+            Some(CleanupState::ResourcesRemoved)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("owned");
+        let paths = DriverPaths {
+            cell: "/unused/cell".into(),
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        };
+        let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?;
+        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let spec: InstanceSpec = serde_json::from_value(
+            serde_json::json!({"name":"completed","image":"a".repeat(64),"argv":["/app"],"env":{},"resources":ResourceLimits::default()}),
+        )?;
+        let first = store.create(RequestId::new(), spec)?.instance;
+        store.observe(
+            first.id,
+            first.attempt,
+            ObservedState::Stopped {
+                outcome: Some(cell_protocol::ExitOutcome::Code(0)),
+            },
+        )?;
+        store.request(first.id, RequestId::new(), OperationKind::Start)?;
+        let last = store.get("completed")?;
+        store.observe(
+            last.id,
+            last.attempt,
+            ObservedState::Stopped {
+                outcome: Some(cell_protocol::ExitOutcome::Code(0)),
+            },
+        )?;
+        for attempt in [first.attempt, last.attempt] {
+            let directory = root.join("attempts").join(attempt.to_string());
+            supervisor::private_directory(&directory)?;
+            fs::write(directory.join("retained"), "owned attempt")?;
+            worker.journal.save(&WorkerRecord {
+                instance: first.id,
+                attempt,
+                host_boot_id: worker.boot.clone(),
+                supervisor: None,
+                observed: ObservedState::Stopped { outcome: None },
+                cleanup: CleanupState::TerminationConfirmed,
+            })?;
+        }
+        store.capture_service_completion(
+            last.id,
+            last.attempt,
+            &Default::default(),
+            &Default::default(),
+        )?;
+        assert_eq!(store.attempts("completed")?.len(), 1);
+        assert_eq!(store.execution_attempts(first.id)?.len(), 2);
+        store.request(last.id, RequestId::new(), OperationKind::Remove)?;
+        worker.reconcile(&mut store)?;
+        assert_eq!(
+            store.get(&first.id.to_string())?.observed,
+            ObservedState::Removed
+        );
+        for attempt in [first.attempt, last.attempt] {
+            assert!(!root.join("attempts").join(attempt.to_string()).exists());
+            assert_eq!(
+                worker
+                    .journal
+                    .get(attempt)?
+                    .ok_or("missing cleanup proof")?
+                    .cleanup,
+                CleanupState::ResourcesRemoved
+            );
+        }
+        crate::recovery::check_worker_history(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn missing_spawn_result_cannot_confirm_diagnostic_termination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("owned");
+        let mut worker = Worker::open(
+            root.clone(),
+            RuntimeMode::DiagnosticUnjailed,
+            DriverPaths {
+                cell: PathBuf::from("/unused/cell"),
+                firecracker: PathBuf::from("/unused/firecracker"),
+                jailer: PathBuf::from("/unused/jailer"),
+            },
+        )?;
+        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let instance = store
+            .create(
+                RequestId::new(),
+                InstanceSpec {
+                    secret_environment: Default::default(),
+                    restart: Default::default(),
+                    auto_remove: false,
+                    mounts: Vec::new(),
+                    egress: Default::default(),
+                    published_ports: Vec::new(),
+                    name: "uncertain".to_owned(),
+                    image: "unused".to_owned(),
+                    argv: vec!["/app/hello".to_owned()],
+                    env: Default::default(),
+                    process: Default::default(),
+                    resources: ResourceLimits::default(),
+                },
+            )?
+            .instance;
+        let directory = root.join("attempts").join(instance.attempt.to_string());
+        supervisor::private_directory(&directory)?;
+        fs::write(directory.join("launch.intent"), "launch")?;
+        let snapshot = Snapshot {
+            schema_version: 1,
+            attempt: instance.attempt,
+            host_boot_id: worker.boot.clone(),
+            supervisor: crate::domain::ProcessIdentity {
+                pid: std::process::id(),
+                start_ticks: 0,
+            },
+            vmm: VmmState::NotStarted,
+            disk_claims: supervisor::DiskClaimState::Legacy,
+            observed: ObservedState::Pending {
+                stage: StartupStage::Boot,
+            },
+        };
+        assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());
+        Ok(())
+    }
+}

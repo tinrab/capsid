@@ -15,8 +15,97 @@
         lib = pkgs.lib;
         gcc = pkgs.gcc15;
         llvmPkgs = pkgs.llvmPackages_20;
+        guestKernel = pkgs.fetchurl {
+          url = "https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261016-5732b8331e1e-0/x86_64/vmlinux-6.1.188";
+          hash = "sha256-wWKIhUx5je1GxFs8yrS8hbgEFVKrUPiZ/sutVQpkHpI=";
+        };
+        guestBusybox = pkgs.pkgsStatic.busybox;
+        guestUmoci = pkgs.pkgsStatic.umoci;
+        # Keep mke2fs -d timestamps in the extended inode, including nanoseconds.
+        guestE2fsprogs = pkgs.pkgsStatic.e2fsprogs.overrideAttrs (old: {
+          patches = (old.patches or [ ]) ++ [
+            (pkgs.writeText "cell-e2fsprogs-preserve-times.patch" ''
+              --- a/misc/create_inode.c
+              +++ b/misc/create_inode.c
+              @@ -127,3 +127,5 @@
+              -	struct ext2_inode	inode;
+              -
+              -	retval = ext2fs_read_inode(fs, ino, &inode);
+              +	struct ext2_inode_large inode;
+              +
+              +	memset(&inode, 0, sizeof(inode));
+              +	retval = ext2fs_read_inode_full(fs, ino, (struct ext2_inode *)&inode,
+              +				       sizeof(inode));
+              @@ -140,5 +142,21 @@
+              -	ext2fs_inode_xtime_set(&inode, i_atime, clamped_time(fs, st->st_atime));
+              -	ext2fs_inode_xtime_set(&inode, i_ctime, clamped_time(fs, st->st_ctime));
+              -	ext2fs_inode_xtime_set(&inode, i_mtime, clamped_time(fs, st->st_mtime));
+              -
+              -	retval = ext2fs_write_inode(fs, ino, &inode);
+              +#define COPY_XTIME(field, source) do { \
+              +        time_t seconds = clamped_time(fs, st->source.tv_sec); \
+              +        long nanoseconds = st->source.tv_nsec; \
+              +        if ((fs->flags2 & EXT2_FLAG2_USE_FAKE_TIME) && \
+              +            st->source.tv_sec >= fs->now) \
+              +                nanoseconds = 0; \
+              +        if (ext2fs_inode_includes(ext2fs_inode_actual_size(&inode), \
+              +                                 field ## _extra)) { \
+              +                inode.field = (__u32)seconds; \
+              +                inode.field ## _extra = __encode_extra_time(seconds, nanoseconds); \
+              +        } else { \
+              +                inode.field = (__u32)clamp(seconds, INT32_MIN, INT32_MAX); \
+              +        } \
+              +} while (0)
+              +        COPY_XTIME(i_atime, st_atim);
+              +        COPY_XTIME(i_ctime, st_ctim);
+              +        COPY_XTIME(i_mtime, st_mtim);
+              +#undef COPY_XTIME
+              +
+              +	retval = ext2fs_write_inode_full(fs, ino, (struct ext2_inode *)&inode,
+              +				        sizeof(inode));
+            '')
+          ];
+        });
+        releaseCompiler = pkgs.pkgsCross.musl64.stdenv.cc;
+        # The jailer needs a static VMM inside its chroot; nixpkgs builds a dynamic one.
+        firecracker = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+          pname = "firecracker";
+          version = "1.17.0";
+
+          src = pkgs.fetchzip {
+            url = "https://github.com/firecracker-microvm/firecracker/releases/download/v${finalAttrs.version}/firecracker-v${finalAttrs.version}-x86_64.tgz";
+            hash = "sha256-KPENN5Zy+b4CI6NnAiFh87eYIwcr4ATi45fv3a2QCTU=";
+          };
+
+          dontBuild = true;
+          dontFixup = true;
+          installPhase = ''
+            runHook preInstall
+            for binary in firecracker jailer cpu-template-helper rebase-snap seccompiler-bin snapshot-editor; do
+              install -Dm755 "$binary-v${finalAttrs.version}-x86_64" "$out/bin/$binary"
+            done
+            install -Dm644 LICENSE "$out/share/doc/firecracker/LICENSE"
+            install -Dm644 NOTICE "$out/share/doc/firecracker/NOTICE"
+            install -Dm644 THIRD-PARTY "$out/share/doc/firecracker/THIRD-PARTY"
+            runHook postInstall
+          '';
+
+          meta = {
+            description = "Official static Firecracker release and matching jailer";
+            homepage = "https://firecracker-microvm.github.io/";
+            license = lib.licenses.asl20;
+            platforms = [ "x86_64-linux" ];
+            mainProgram = "firecracker";
+          };
+        });
       in
       {
+        packages.firecracker = firecracker;
+        packages.guest-kernel = guestKernel;
+        packages.guest-busybox = guestBusybox;
+        packages.guest-umoci = guestUmoci;
+        packages.guest-e2fsprogs = guestE2fsprogs;
+
         devShells.default = (pkgs.mkShell.override { stdenv = pkgs.gcc15Stdenv; }) {
           name = "dev";
 
@@ -32,6 +121,7 @@
             ninja
             gnumake
             pkg-config
+            patchelf # Portable dynamically linked compatibility fixtures.
             ccache
             bear
 
@@ -52,6 +142,9 @@
             iproute2
             iptables
             nftables
+            conntrack-tools
+            dnsmasq
+            slirp4netns # Internet uplink for disposable rootless acceptance nodes.
             tcpdump
 
             # Guest filesystem/image utilities.
@@ -75,6 +168,13 @@
 
           LIBCLANG_PATH = "${lib.getLib llvmPkgs.libclang}/lib";
           CMAKE_EXPORT_COMPILE_COMMANDS = "ON";
+          CELL_GUEST_KERNEL = "${guestKernel}";
+          CELL_GUEST_BUSYBOX = "${guestBusybox}/bin/busybox";
+          CELL_GUEST_UMOCI = "${guestUmoci}/bin/umoci";
+          CELL_GUEST_MKE2FS = "${guestE2fsprogs}/bin/mke2fs";
+          # C dependencies for the portable CLI; Rust still comes from the host.
+          CELL_RELEASE_CC = "${releaseCompiler}/bin/${releaseCompiler.targetPrefix}cc";
+          CELL_RELEASE_CA_BUNDLE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
 
           shellHook = ''
             # Keep GCC as the default despite also including Clang.

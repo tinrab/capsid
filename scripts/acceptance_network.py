@@ -1,0 +1,156 @@
+"""Disposable namespace and local network fixture support."""
+
+import http.server
+import json
+import select
+import socket
+import struct
+import subprocess
+import sys
+
+
+def command(*args, input=None):
+    result = subprocess.run(
+        list(map(str, args)), input=input, capture_output=True, text=True, timeout=15
+    )
+    if result.returncode:
+        raise RuntimeError(f"{args}: {result.stderr}")
+    return result.stdout
+
+
+class Namespace:
+    """A child process pins one namespace; no persistent /run/netns mounts."""
+
+    def __init__(self):
+        self.process = subprocess.Popen(
+            [
+                "unshare",
+                "--net",
+                sys.executable,
+                "-u",
+                "-c",
+                "import sys; print('READY',flush=True); sys.stdin.buffer.read()",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if not select.select([self.process.stdout], [], [], 5)[0]:
+            self.close()
+            raise TimeoutError("network namespace owner did not start")
+        if self.process.stdout.readline() != b"READY\n":
+            self.close()
+            raise RuntimeError("network namespace owner failed")
+        self.path = f"/proc/{self.process.pid}/ns/net"
+
+    def prefix(self):
+        if self.process.poll() is not None:
+            raise RuntimeError("network namespace owner exited")
+        return ["nsenter", f"--net={self.path}", "--"]
+
+    def run(self, *args, input=None):
+        return command(*self.prefix(), *args, input=input)
+
+    def start(self, *args, **kwargs):
+        return subprocess.Popen([*self.prefix(), *map(str, args)], **kwargs)
+
+    def close(self):
+        if self.process.stdin and not self.process.stdin.closed:
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=5)
+        for pipe in (self.process.stdout, self.process.stderr):
+            if pipe:
+                pipe.close()
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+def serve_http(log, ipv6=False):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            with open(log, "a") as output:
+                output.write(
+                    json.dumps(
+                        {
+                            "peer": self.client_address[0],
+                            "destination": self.connection.getsockname()[0],
+                            "path": self.path,
+                        }
+                    )
+                    + "\n"
+                )
+            body = b"CELL_PUBLIC\n"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    class IPv6Server(http.server.HTTPServer):
+        address_family = socket.AF_INET6
+
+    server_type = IPv6Server if ipv6 else http.server.HTTPServer
+    address = "2001:4860:4860::8888" if ipv6 else "0.0.0.0"
+    with server_type((address, 18080), Handler) as server:
+        print("READY", flush=True)
+        server.serve_forever()
+
+
+def serve_dns(address="172.30.0.1"):
+    # A bounded deterministic DNS fixture. Deliberately returns a private A
+    # record, proving that packet filtering still applies after resolution.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server:
+        server.bind((address, 53))
+        print("READY", flush=True)
+        while True:
+            request, peer = server.recvfrom(512)
+            if len(request) < 17 or request[4:6] != b"\x00\x01":
+                continue
+            cursor, labels = 12, []
+            while cursor < len(request) and request[cursor]:
+                size = request[cursor]
+                if size > 63 or cursor + size + 1 >= len(request):
+                    break
+                labels.append(request[cursor + 1 : cursor + 1 + size])
+                cursor += size + 1
+            else:
+                if cursor + 5 > len(request):
+                    continue
+                name = b".".join(labels).lower()
+                address = {
+                    b"public.cell.test": "93.184.216.34",
+                    b"private.cell.test": "10.0.0.1",
+                }.get(name)
+                ipv4 = request[cursor + 1 : cursor + 5] == b"\x00\x01\x00\x01"
+                count = 1 if address and ipv4 else 0
+                header = request[:2] + struct.pack("!5H", 0x8180, 1, count, 0, 0)
+                answer = b""
+                if count:
+                    answer = (
+                        b"\xc0\x0c"
+                        + struct.pack("!HHIH", 1, 1, 5, 4)
+                        + socket.inet_aton(address)
+                    )
+                server.sendto(header + request[12 : cursor + 5] + answer, peer)
+
+
+def ready(process):
+    if (
+        not select.select([process.stdout], [], [], 5)[0]
+        or process.stdout.readline() != b"READY\n"
+    ):
+        raise RuntimeError("fixture service did not start")

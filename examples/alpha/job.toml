@@ -1,0 +1,16 @@
+name = "hello-job"
+kind = "job"
+image = "docker.io/library/alpine@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8"
+entrypoint = "/bin/sh"
+command = ["-c", "printf 'hello from Cell\\n' > /tmp/result.txt; cat /tmp/result.txt"]
+egress = "none"
+
+[resources]
+cpu = 1
+memory = "128MiB"
+writable = "32MiB"
+
+[job]
+retry = "never"
+max_attempts = 1
+timeout_ms = 60000

@@ -1,0 +1,300 @@
+//! Local terminal ownership and bounded streaming exec transport.
+
+use std::{
+    collections::BTreeSet,
+    fs::File,
+    io::{self, Read, Write},
+    os::{
+        fd::{AsFd, AsRawFd},
+        unix::fs::{FileTypeExt, MetadataExt},
+    },
+};
+
+use cell_protocol::{
+    ExitOutcome, MAX_FRAME_BYTES,
+    session::{CHUNK, Event, Input, Size},
+};
+use rustix::{
+    fs::OFlags,
+    termios::{self, OptionalActions, Termios},
+};
+use serde::Serialize;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, unix::AsyncFd},
+    signal::unix::{SignalKind, signal},
+};
+
+enum Source {
+    Regular(File),
+    Pollable(AsyncFd<File>),
+}
+impl Source {
+    async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Regular(input) => input.read(bytes),
+            Self::Pollable(input) => loop {
+                let mut ready = input.readable().await?;
+                match ready.try_io(|input| input.get_ref().read(bytes)) {
+                    Ok(result) => return result,
+                    Err(_) => continue,
+                }
+            },
+        }
+    }
+}
+
+struct Console {
+    file: File,
+    original: Termios,
+    raw: bool,
+}
+impl Console {
+    fn size(&self) -> io::Result<Size> {
+        let dimensions = termios::tcgetwinsize(&self.file)?;
+        let size = Size {
+            rows: dimensions.ws_row,
+            columns: dimensions.ws_col,
+        };
+        size.validate()?;
+        Ok(size)
+    }
+    fn raw(&mut self) -> io::Result<()> {
+        let mut settings = self.original.clone();
+        settings.make_raw();
+        termios::tcsetattr(&self.file, OptionalActions::Now, &settings)?;
+        self.raw = true;
+        Ok(())
+    }
+}
+impl Drop for Console {
+    fn drop(&mut self) {
+        if self.raw {
+            let _ = termios::tcsetattr(&self.file, OptionalActions::Now, &self.original);
+        }
+    }
+}
+
+struct ReaderTask(tokio::task::JoinHandle<()>);
+impl Drop for ReaderTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) struct Terminal {
+    input: Option<Source>,
+    console: Option<Console>,
+}
+impl Terminal {
+    pub fn size(&self) -> io::Result<Option<Size>> {
+        self.console.as_ref().map(Console::size).transpose()
+    }
+    /// Validate local terminal and polling support before creating a guest process.
+    #[expect(
+        unsafe_code,
+        reason = "AsyncFd owns a stable descriptor until deregistration, with no raw descriptor replacement"
+    )]
+    pub fn prepare(interactive: bool, tty: bool) -> io::Result<Self> {
+        let stdin = io::stdin();
+        let console = if tty {
+            if !termios::isatty(&stdin) || !termios::isatty(io::stdout()) {
+                return Err(io::Error::other(
+                    "-t requires a terminal on stdin and stdout; use -i for pipes",
+                ));
+            }
+            let file = File::from(stdin.as_fd().try_clone_to_owned()?);
+            let console = Console {
+                original: termios::tcgetattr(&file)?,
+                file,
+                raw: false,
+            };
+            console.size()?;
+            Some(console)
+        } else {
+            None
+        };
+        let input = if interactive {
+            let file = File::from(stdin.as_fd().try_clone_to_owned()?);
+            let metadata = file.metadata()?;
+            let null = metadata.file_type().is_char_device()
+                && metadata.rdev() == rustix::fs::makedev(1, 3);
+            if metadata.is_file() || null {
+                Some(Source::Regular(file))
+            } else {
+                // dup() shares status flags with the caller and often stdout.
+                // Reopening our owned fd gives polling its own NONBLOCK flag.
+                let isolated = File::from(
+                    rustix::fs::open(
+                        format!("/proc/self/fd/{}", file.as_raw_fd()),
+                        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+                        rustix::fs::Mode::empty(),
+                    )
+                    .map_err(|error| {
+                        io::Error::new(
+                            io::Error::from(error).kind(),
+                            "cannot open an independent stdin descriptor for streaming exec",
+                        )
+                    })?,
+                );
+                let reopened = isolated.metadata()?;
+                if (
+                    metadata.dev(),
+                    metadata.ino(),
+                    metadata.rdev(),
+                    metadata.file_type(),
+                ) != (
+                    reopened.dev(),
+                    reopened.ino(),
+                    reopened.rdev(),
+                    reopened.file_type(),
+                ) {
+                    return Err(io::Error::other(
+                        "streaming stdin identity changed while opening it",
+                    ));
+                }
+                // SAFETY: File owns its fd until AsyncFd deregisters it.
+                Some(Source::Pollable(
+                    unsafe { AsyncFd::register(isolated) }.map_err(io::Error::other)?,
+                ))
+            }
+        } else {
+            None
+        };
+        Ok(Self { input, console })
+    }
+
+    pub async fn run(
+        mut self,
+        stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        mut offset: u64,
+    ) -> io::Result<ExitOutcome> {
+        let mut resize = signal(SignalKind::window_change())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut quit = signal(SignalKind::quit())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        if let Some(console) = &mut self.console {
+            send(
+                &mut writer,
+                &Input::Resize {
+                    size: console.size()?,
+                },
+            )
+            .await?;
+            if self.input.is_some() {
+                console.raw()?;
+            }
+        }
+        let (events, mut incoming) = tokio::sync::mpsc::channel(2);
+        let _reader = ReaderTask(tokio::spawn(async move {
+            loop {
+                let event = receive(&mut reader).await;
+                let last = !matches!(&event, Ok(Event::Data { .. } | Event::Gap { .. }));
+                if events.send(event).await.is_err() || last {
+                    break;
+                }
+            }
+        }));
+        let (outgoing, mut inputs) = tokio::sync::mpsc::channel::<Input>(1);
+        let (write_errors, mut failures) = tokio::sync::mpsc::channel(1);
+        let _writer = ReaderTask(tokio::spawn(async move {
+            while let Some(input) = inputs.recv().await {
+                if let Err(error) = send(&mut writer, &input).await {
+                    let _ = write_errors.send(error).await;
+                    return;
+                }
+            }
+        }));
+        let mut pending = None;
+        let mut next_size = None;
+        let mut signals = BTreeSet::new();
+        let mut writable = true;
+        let mut buffer = [0; CHUNK];
+        loop {
+            if pending.is_none() {
+                pending = signals
+                    .pop_first()
+                    .map(|signal| Input::Signal { signal })
+                    .or_else(|| next_size.take().map(|size| Input::Resize { size }));
+            }
+            tokio::select! {
+                event = incoming.recv() => {
+                    let event = event.ok_or_else(|| io::Error::other("output reader stopped"))?;
+                    let event = event.map_err(|error| io::Error::new(error.kind(), format!("exec connection lost at output offset {offset}: {error}; retry the original request ID to reattach, command was not rerun")))?;
+                    match event {
+                        Event::Data { offset: start, stderr, bytes } if start == offset && bytes.len() <= CHUNK => {
+                            offset = offset.checked_add(bytes.len() as u64).ok_or_else(|| io::Error::other("output offset overflow"))?;
+                            if stderr { io::stderr().write_all(&bytes)?; io::stderr().flush()?; }
+                            else { crate::output::stdout().write_all(&bytes)?; crate::output::stdout().flush()?; }
+                        }
+                        Event::Gap { offset: first } if first >= offset => {
+                            eprintln!("exec output bytes {offset}..{first} exceeded retained history");
+                            offset = first;
+                        }
+                        Event::Exit { outcome } => return Ok(outcome),
+                        Event::Error { message } => return Err(io::Error::other(message)),
+                        _ => return Err(io::Error::other("invalid streaming output or byte offset")),
+                    }
+                }
+                failure = failures.recv(), if writable => {
+                    // Output may still contain a confirmed exit after its input
+                    // closes. Keep draining instead of discarding that result.
+                    let _ = failure;
+                    writable = false; self.input = None; pending = None;
+                    signals.clear(); next_size = None;
+                }
+                permit = outgoing.reserve(), if writable && pending.is_some() => {
+                    match permit {
+                        Ok(permit) => if let Some(input) = pending.take() { permit.send(input); },
+                        Err(_) => { writable = false; self.input = None; pending = None; },
+                    }
+                }
+                count = read_input(&mut self.input, &mut buffer), if writable && pending.is_none() => {
+                    let count = count?;
+                    if count == 0 {
+                        self.input = None;
+                        if self.console.is_none() { pending = Some(Input::Eof); }
+                        else { return Err(io::Error::other("local terminal closed; guest command remains running")); }
+                    } else { pending = Some(Input::Data { bytes: buffer[..count].to_vec() }); }
+                }
+                _ = resize.recv(), if writable && self.console.is_some() => {
+                    if let Some(console) = &self.console { next_size = Some(console.size()?); }
+                }
+                _ = interrupt.recv() => { if writable { signals.insert(2); } },
+                _ = terminate.recv() => { if writable { signals.insert(15); } },
+                _ = quit.recv() => { if writable { signals.insert(3); } },
+                _ = hangup.recv() => return Err(io::Error::other("local terminal hung up; guest command remains running")),
+            }
+        }
+    }
+}
+
+async fn read_input(input: &mut Option<Source>, bytes: &mut [u8]) -> io::Result<usize> {
+    match input {
+        Some(input) => input.read(bytes).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::other("input frame too large"));
+    }
+    writer
+        .write_all(&(bytes.len() as u32).to_be_bytes())
+        .await?;
+    writer.write_all(&bytes).await?;
+    writer.flush().await
+}
+
+async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Event> {
+    let size = reader.read_u32().await? as usize;
+    if size == 0 || size > MAX_FRAME_BYTES {
+        return Err(io::Error::other("invalid output frame size"));
+    }
+    let mut bytes = vec![0; size];
+    reader.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}

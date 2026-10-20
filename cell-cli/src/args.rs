@@ -1,0 +1,577 @@
+//! Command-line syntax shared by the command handlers.
+
+use super::*;
+
+#[derive(Parser)]
+#[command(name = "cell", version, about = "Run applications in microVMs")]
+pub(super) struct Cli {
+    /// Explicit daemon endpoint. Connection failure never changes this target.
+    #[arg(long, global = true, conflicts_with = "context")]
+    pub(super) socket: Option<PathBuf>,
+    /// Saved daemon target. Overrides the active context without changing it.
+    #[arg(long, global = true)]
+    pub(super) context: Option<String>,
+    #[command(subcommand)]
+    pub(super) command: Commands,
+}
+
+#[derive(Subcommand)]
+pub(super) enum Commands {
+    /// Manage encrypted application values without returning plaintext.
+    Secret {
+        #[command(subcommand)]
+        command: secret::Commands,
+    },
+    /// Enroll and run a traffic proxy on the invoking machine.
+    Proxy {
+        #[command(subcommand)]
+        command: proxy::Commands,
+    },
+    /// Run the enrolled worker agent on this machine.
+    Worker {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        diagnostic_unjailed: bool,
+        /// Advertise an operator label for cluster workload placement.
+        #[arg(long = "label", value_parser = key_value)]
+        labels: Vec<(String, String)>,
+        /// Accept direct service traffic on an explicit private address.
+        #[arg(long)]
+        ingress_endpoint: Option<cell::cluster::Endpoint>,
+    },
+    /// Bootstrap a controller and issue or revoke worker enrollment credentials.
+    Cluster {
+        #[command(subcommand)]
+        command: cluster::Commands,
+    },
+    /// Inspect the worker behind the selected local or SSH endpoint.
+    Node {
+        #[command(subcommand)]
+        command: NodeCommands,
+    },
+    /// Show this executable's version and supported node state formats.
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forward laptop loopback TCP to a declared port in one instance.
+    Forward {
+        target: String,
+        ports: forward::Ports,
+    },
+    /// Save and select local or SSH daemon targets.
+    Context {
+        #[command(subcommand)]
+        command: context::Commands,
+    },
+    /// Open a host SSH session, distinct from exec inside an application VM.
+    Ssh {
+        destination: Option<String>,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// Bridge stdin/stdout to the explicitly selected local daemon socket for SSH.
+    #[command(hide = true)]
+    Transport {
+        #[arg(long)]
+        protocol: u32,
+    },
+    /// Deploy a service or finite job from a local TOML definition.
+    Deploy {
+        file: PathBuf,
+        /// Return after accepting the declaration, before acquisition and launch finish.
+        #[arg(short = 'd', long)]
+        detach: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set a declared service's desired replica count.
+    Scale {
+        target: String,
+        #[arg(long)]
+        replicas: u16,
+        #[arg(short = 'd', long)]
+        detach: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect and remove declarative workloads.
+    Workload {
+        #[command(subcommand)]
+        command: workload::Commands,
+    },
+    /// Check this host and current execution identity without changing configuration.
+    Doctor {
+        #[arg(long, default_value = ".")]
+        storage_path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start the installed local service using its saved socket and service settings.
+    Up {
+        /// Use the invoking user's service manager.
+        #[arg(long, conflicts_with = "system")]
+        user: bool,
+        /// Explicitly use the system service manager.
+        #[arg(long, conflicts_with = "user")]
+        system: bool,
+        /// Service name selected during installation.
+        #[arg(long)]
+        unit: Option<String>,
+    },
+    /// Inspect local offline recovery ownership without starting a daemon.
+    Recovery {
+        #[command(subcommand)]
+        command: RecoveryCommands,
+    },
+    /// Serve the local API and reconcile workloads.
+    Daemon {
+        #[arg(long, default_value = "/var/lib/cell")]
+        state_dir: PathBuf,
+        /// Protected external key for managed secrets; never generated implicitly.
+        #[arg(long)]
+        secret_key_file: Option<PathBuf>,
+        #[arg(long)]
+        diagnostic_unjailed: bool,
+        /// Trusted builder and application-runtime bundle selected by the host.
+        #[arg(long)]
+        guest_assets: Option<PathBuf>,
+        /// Limit stored cache data and reserved publication bytes. Persisted on the node.
+        #[arg(long)]
+        cache_limit_mib: Option<u64>,
+        /// Maximum active image builders, including uncertain preparations (1..=4).
+        #[arg(long, default_value = "2")]
+        builder_concurrency: preparation::BuilderConcurrency,
+        /// Permit HTTP to an exact literal loopback registry authority for development.
+        #[arg(long)]
+        registry_http_loopback: Vec<String>,
+        /// Additional host-selected PEM root certificate for verified registry TLS.
+        #[arg(long)]
+        registry_ca: Vec<PathBuf>,
+        /// Public IPv4 recursive DNS server used by guest egress.
+        #[arg(long, default_value = "1.1.1.1")]
+        dns_upstream: std::net::Ipv4Addr,
+        /// Additional public management addresses that guests must not reach.
+        #[arg(long)]
+        egress_deny: Vec<std::net::Ipv4Addr>,
+    },
+    /// Fetch a public registry image and prepare it on the selected node.
+    Pull {
+        image: cell_registry::RegistryReference,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import and inspect application images.
+    Image {
+        #[command(subcommand)]
+        command: ImageCommands,
+    },
+    /// Manage named local disks independently of application instances.
+    Volume {
+        #[command(subcommand)]
+        command: VolumeCommands,
+    },
+    #[command(hide = true)]
+    PrepareImage {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: PreparationId,
+    },
+    #[command(hide = true)]
+    PrepareImageWorker {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: PreparationId,
+        #[arg(long)]
+        owner_pid: u32,
+        #[arg(long)]
+        owner_start_ticks: u64,
+    },
+    #[command(hide = true)]
+    FormatPrivateDisk {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        instance: cell::domain::InstanceId,
+        #[arg(long)]
+        attempt: cell::domain::AttemptId,
+        #[arg(long)]
+        staging: cell::domain::DiskStagingId,
+        #[arg(long)]
+        owner_pid: u32,
+        #[arg(long)]
+        owner_start_ticks: u64,
+    },
+    #[command(hide = true)]
+    PrepareVolume {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: cell::domain::VolumeId,
+    },
+    #[command(hide = true)]
+    PublishService {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        workload: cell::domain::WorkloadId,
+    },
+    #[command(hide = true)]
+    Supervise {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    #[command(hide = true)]
+    KillVmm {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    #[command(hide = true)]
+    NetworkDns {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    /// Run a local image or an explicit prepared development fixture.
+    Run {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, required_unless_present = "image", conflicts_with = "image")]
+        prepared: Option<PathBuf>,
+        /// Execute on an enrolled worker. Initially requires detached mode.
+        #[arg(long = "node", requires = "detach")]
+        worker: Option<cell::domain::NodeId>,
+        #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
+        image: Option<String>,
+        /// Acquire missing registry content, or require the local cache with never.
+        #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
+        pull_policy: PullPolicy,
+        #[arg(long)]
+        entrypoint: Option<String>,
+        #[arg(short = 'e', long = "env")]
+        environment: Vec<String>,
+        /// Inject an immutable managed value as ENV=UUID:REVISION after guest boot.
+        #[arg(long = "secret-env")]
+        secret_environment: Vec<String>,
+        #[arg(short = 'w', long = "workdir")]
+        working_directory: Option<String>,
+        #[arg(short = 'u', long)]
+        user: Option<String>,
+        #[arg(long)]
+        stop_signal: Option<cell_protocol::StopSignal>,
+        /// Gate published traffic on an HTTP GET to guest loopback PORT:/path.
+        #[arg(long, conflicts_with = "readiness_file")]
+        readiness_http: Option<String>,
+        /// Gate published traffic on a regular file inside the guest.
+        #[arg(long, conflicts_with = "readiness_http")]
+        readiness_file: Option<String>,
+        /// Publish TCP as [IPv4:]HOST_PORT:GUEST_PORT, defaulting to loopback.
+        #[arg(short = 'p', long = "publish")]
+        published_ports: Vec<cell::ports::PublishedPort>,
+        /// Attach a named disk: volume=NAME,target=/directory,mode=rw or ro.
+        #[arg(long = "mount")]
+        mounts: Vec<cell::volume::MountRequest>,
+        /// Guest IPv4 internet access, or no virtual network device.
+        #[arg(long, env = "CELL_EGRESS", default_value = "public")]
+        egress: cell::egress::EgressPolicy,
+        #[arg(short = 'd', long)]
+        detach: bool,
+        /// Remove instance-owned files after execution; keep named volumes.
+        #[arg(long = "rm")]
+        auto_remove: bool,
+        /// Retry confirmed failures, or recover unless explicitly stopped.
+        #[arg(long, default_value = "never")]
+        restart: cell::restart::Policy,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long, default_value_t = 512)]
+        memory_mib: u32,
+        #[arg(long, default_value_t = 2048)]
+        writable_mib: u32,
+        #[arg(long, default_value_t = 1)]
+        cpus: u8,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// List retained instances.
+    Ps {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect configuration, operation, and execution identity.
+    Inspect {
+        target: String,
+        /// Inspect one retained application attempt.
+        #[arg(long, conflicts_with = "request")]
+        attempt: Option<AttemptId>,
+        /// Inspect a run request before creation or after its instance was removed.
+        #[arg(long)]
+        request: bool,
+    },
+    /// List this instance's prior outcomes and current application attempt.
+    Attempts {
+        target: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Launch another attempt using an instance's retained configuration and disk.
+    Start {
+        target: String,
+        #[arg(short = 'a', long, conflicts_with = "json")]
+        attach: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read retained output; follow by byte offset without blocking guest execution.
+    Logs {
+        target: String,
+        /// Read a specific application attempt instead of the current one.
+        #[arg(long)]
+        attempt: Option<AttemptId>,
+        #[arg(short = 'f', long)]
+        follow: bool,
+        #[arg(long, default_value_t = 0)]
+        offset: u64,
+        #[arg(long)]
+        serial: bool,
+    },
+    /// Execute a command, optionally streaming stdin or allocating a terminal.
+    Exec {
+        target: String,
+        /// Pin a VM boot when retrying a command after a lost response.
+        #[arg(long)]
+        attempt: Option<AttemptId>,
+        /// Stream standard input and output instead of retaining a small result.
+        #[arg(short = 'i', long)]
+        interactive: bool,
+        /// Allocate a guest terminal. Local stdin and stdout must be terminals.
+        #[arg(short = 't', long)]
+        tty: bool,
+        /// Resume output at this byte position when retrying a streaming command.
+        #[arg(long, default_value_t = 0)]
+        output_offset: u64,
+        #[arg(short = 'w', long = "workdir")]
+        working_directory: Option<String>,
+        #[arg(short = 'u', long)]
+        user: Option<String>,
+        #[arg(short = 'e', long = "env")]
+        environment: Vec<String>,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Copy files between the invoking machine and one guest.
+    Cp {
+        source: std::ffi::OsString,
+        destination: std::ffi::OsString,
+        /// Preserve a selected application boot while retrying a running copy.
+        #[arg(long)]
+        attempt: Option<AttemptId>,
+        /// Reuse the original upload identity after an uncertain response.
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        /// Emit the verified transfer receipt as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop execution while retaining files.
+    Stop {
+        target: String,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+    /// Prevent a waiting run request from creating an application instance.
+    Cancel { request: RequestId },
+    /// Remove a stopped instance's owned resources.
+    Rm {
+        target: String,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum VolumeCommands {
+    /// Allocate and format an initially empty disk.
+    Create {
+        name: String,
+        /// Allocate the disk on this enrolled worker.
+        #[arg(long)]
+        node: Option<cell::domain::NodeId>,
+        #[arg(long, value_parser = cell::volume::parse_size)]
+        size: u64,
+        #[arg(long, default_value_t = 0)]
+        uid: u32,
+        #[arg(long, default_value_t = 0)]
+        gid: u32,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List retained named disks.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect allocation, lifecycle, and retained references.
+    Inspect { target: String },
+    /// Delete an unreferenced disk after confirming exclusive ownership.
+    Rm {
+        target: String,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum ImageCommands {
+    /// Convert a local OCI layout directory or archive on the selected host.
+    Import {
+        archive: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        reference: Option<String>,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+    /// List local image names and their preparation state.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect an image name or preparation ID, including retained evicted history.
+    Inspect { name: String },
+    /// Report cache usage and publication reservations.
+    Usage {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove unused cache content. Named images remain unless --all is set.
+    Prune {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum RecoveryCommands {
+    /// Read process, disk, builder, and worker/controller inventory as JSON.
+    Inspect {
+        /// Existing local node state directory.
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum NodeCommands {
+    /// Retain a new local key and export its public request for operator recovery.
+    RecoveryRequest {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        /// Abandon a pending key when its certificate has expired or been superseded.
+        #[arg(long)]
+        replace_pending: bool,
+    },
+    /// Verify and install an operator-issued certificate without changing worker identity.
+    Recover {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        certificate: PathBuf,
+    },
+    /// Inspect the local agent's saved state and actual process identity.
+    Status {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+    /// Show persistent identity, runtime, and observed host capacity as JSON.
+    Inspect,
+    /// Enroll empty local worker state using a private controller-issued file.
+    Join {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        enrollment_file: PathBuf,
+    },
+    /// Verify enrolled local worker credentials against their controller over mTLS.
+    Probe {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+    /// Rotate a local worker's key and certificate before its certificate expires.
+    Renew {
+        #[arg(long)]
+        state_dir: PathBuf,
+    },
+}
+
+impl Cli {
+    pub(super) fn validate_target(&self) -> io::Result<()> {
+        let (context, socket) = match &self.command {
+            Commands::Daemon { .. } | Commands::Transport { .. } | Commands::Up { .. } => {
+                (false, true)
+            }
+            Commands::Ssh { .. } => (true, false),
+            Commands::Secret {
+                command: secret::Commands::Keygen { .. },
+            }
+            | Commands::Version { .. }
+            | Commands::Recovery { .. }
+            | Commands::Doctor { .. }
+            | Commands::Proxy { .. }
+            | Commands::Worker { .. }
+            | Commands::Context { .. }
+            | Commands::PrepareImage { .. }
+            | Commands::PrepareImageWorker { .. }
+            | Commands::FormatPrivateDisk { .. }
+            | Commands::PrepareVolume { .. }
+            | Commands::PublishService { .. }
+            | Commands::Supervise { .. }
+            | Commands::NetworkDns { .. }
+            | Commands::KillVmm { .. }
+            | Commands::Node {
+                command:
+                    NodeCommands::Join { .. }
+                    | NodeCommands::Probe { .. }
+                    | NodeCommands::Renew { .. }
+                    | NodeCommands::RecoveryRequest { .. }
+                    | NodeCommands::Recover { .. }
+                    | NodeCommands::Status { .. },
+            } => (false, false),
+            _ => (true, true),
+        };
+        if self.context.is_some() && !context || self.socket.is_some() && !socket {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "this command operates on the invoking host; remove unsupported --context or --socket flags",
+            ));
+        }
+        Ok(())
+    }
+}

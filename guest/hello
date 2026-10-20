@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+mode=${1:-long}
+case "$mode" in
+    exit)
+        exit "${2:-42}"
+        ;;
+    ignore-term)
+        trap '' TERM
+        ;;
+    long)
+        trap 'echo CELL_APP_STOPPED; exit 0' TERM
+        ;;
+    *)
+        echo "unknown fixture mode: $mode" >&2
+        exit 64
+        ;;
+esac
+mkdir -p /state
+echo "${CELL_INSTANCE_MARKER:-default}" > /state/owner
+echo CELL_APP_READY
+echo ready > /ready
+count=0
+while :; do
+    echo "CELL_APP_LOG:$count"
+    count=$((count + 1))
+    sleep 1
+done

@@ -1,7 +1,56 @@
 [workspace]
 resolver = "3"
+exclude = ["thirdparty/tar", "thirdparty/oci-spec"]
 
 members = [
     "cell",
     "cell-cli",
+    "cell-protocol",
+    "cell-agent",
+    "cell-image",
+    "cell-builder",
+    "cell-registry",
+    "cell-files",
 ]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+
+[patch.crates-io]
+tar = { path = "thirdparty/tar" }
+oci-spec = { path = "thirdparty/oci-spec" }
+
+[workspace.dependencies]
+clap = { version = "4.5", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+sha2 = "0.10"
+uuid = "1"
+tempfile = "3"
+tokio = "1"
+rustix = "1"
+nix = "0.31.3"
+socket2 = "0.6"
+vsock = "0.5.4"
+oci-spec = { version = "0.10", default-features = false }
+tar = { version = "0.4", default-features = false }
+url = "2"
+futures-util = "0.3"
+hyper = "1"
+hyper-util = "0.1"
+http-body-util = "0.1"
+tokio-util = "0.7"
+rusqlite = "0.40"
+aws-lc-rs = "1.18.2"
+zeroize = "1.9.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"

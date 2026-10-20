@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Check or regenerate the current protocol table from authoritative Rust constants."""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+CONTRACTS = [
+    ("Managed secret environments", "cell/src/secrets.rs", "ENVIRONMENT_VERSION"),
+    (
+        "Managed secret service configuration",
+        "cell/src/secrets.rs",
+        "MANAGEMENT_VERSION",
+    ),
+    ("Offline recovery inventory", "cell/src/recovery.rs", "INVENTORY_VERSION"),
+    ("Attachment relay metadata", "cell/src/cluster/proxy/relay.rs", "VERSION"),
+    ("Direct attachment grants", "cell/src/cluster/attachments/direct.rs", "VERSION"),
+    ("Enrolled proxy routes", "cell/src/cluster/proxy/routes.rs", "VERSION"),
+    ("Controller database", "cell/src/store.rs", "CONTROLLER_SCHEMA_VERSION"),
+    ("Worker journal", "cell/src/store.rs", "WORKER_SCHEMA_VERSION"),
+    ("Cluster registry", "cell/src/cluster.rs", "REGISTRY_SCHEMA_VERSION"),
+    ("Direct service ingress", "cell/src/cluster/ingress.rs", "VERSION"),
+    ("Remote local volumes", "cell/src/remote_volumes.rs", "VERSION"),
+    ("Supervisor snapshot", "cell/src/supervisor.rs", "SNAPSHOT_VERSION"),
+    ("Disk ownership group", "cell/src/disk.rs", "GROUP_VERSION"),
+    ("Application guest protocol", "cell-protocol/src/lib.rs", "VERSION"),
+    ("Builder bundle", "cell-image/src/builder.rs", "BUNDLE_SCHEMA_VERSION"),
+    (
+        "Builder control protocol",
+        "cell-image/src/builder.rs",
+        "BUILDER_PROTOCOL_VERSION",
+    ),
+    ("TCP forwarding", "cell-protocol/src/forwarding.rs", "VERSION"),
+    ("TCP attachment", "cell/src/client.rs", "TCP_ATTACHMENT_VERSION"),
+    ("SSH transport", "cell/src/client/ssh/framing.rs", "VERSION"),
+    ("Guest egress", "cell-protocol/src/lib.rs", "EGRESS_VERSION"),
+    ("Interactive execution", "cell-protocol/src/session.rs", "VERSION"),
+    ("File copy", "cell-protocol/src/copy.rs", "VERSION"),
+    ("Worker management intent", "cell/src/remote_management.rs", "VERSION"),
+    ("Volume mounting", "cell-protocol/src/volume.rs", "VERSION"),
+    ("Automatic removal", "cell/src/domain.rs", "AUTO_REMOVE_VERSION"),
+    ("Declarative workloads", "cell/src/workload.rs", "VERSION"),
+    ("Service publication", "cell/src/publication.rs", "VERSION"),
+    ("Service route fencing", "cell/src/publication.rs", "FENCING_VERSION"),
+    ("Service route sets", "cell/src/publication.rs", "ROUTE_SET_VERSION"),
+    ("Service publisher snapshot", "cell/src/publication.rs", "SNAPSHOT_VERSION"),
+    ("Service updates", "cell/src/workload.rs", "UPDATE_VERSION"),
+    ("Finite jobs", "cell/src/job.rs", "VERSION"),
+    ("Automatic restart", "cell/src/restart.rs", "VERSION"),
+    ("Attempt retention", "cell/src/retention.rs", "VERSION"),
+    ("Application readiness", "cell-protocol/src/readiness.rs", "VERSION"),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    lines = [
+        "# Current protocol versions",
+        "",
+        "Generated from Rust constants. Run `uv run --no-project scripts/check_versions.py`",
+        "to check this table, or add `--write` to regenerate it. Historical verification",
+        "reports retain the versions and executable hashes they actually exercised.",
+        "",
+        "| Contract | Version | Source |",
+        "| --- | ---: | --- |",
+    ]
+    for label, source, constant in CONTRACTS:
+        matches = re.findall(
+            rf"^pub(?:\(crate\))? const {constant}: u\d+ = (\d+);$",
+            (REPO / source).read_text(),
+            re.MULTILINE,
+        )
+        if len(matches) != 1:
+            raise ValueError(f"expected one authoritative {constant} in {source}")
+        lines.append(f"| {label} | {matches[0]} | [`{constant}`](../{source}) |")
+    lines += [
+        "",
+        "A newer controller schema prevents an older daemon from ignoring durable policy",
+        "or ownership. Guest feature capabilities are independent of that database schema.",
+        "A passing protocol check does not establish compatibility or host qualification.",
+        "",
+    ]
+    expected = "\n".join(lines)
+    output = REPO / "docs/versions.md"
+    if args.write:
+        output.write_text(expected)
+    elif not output.exists() or output.read_text() != expected:
+        print(
+            "Protocol table is stale; run scripts/check_versions.py --write",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"PASS: {len(CONTRACTS)} current protocol versions match their Rust constants"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

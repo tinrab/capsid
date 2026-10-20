@@ -1,6 +1,27 @@
 [package]
 name = "cell-cli"
-version = "0.1.0"
-edition = "2024"
+version = "0.1.0-alpha.3"
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+fault-injection = ["cell/fault-injection"]
+
+[[bin]]
+name = "cell"
+path = "src/main.rs"
 
 [dependencies]
+cell = { path = "../cell" }
+cell-registry = { path = "../cell-registry" }
+clap.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+toml = { version = "1.1.8", default-features = false, features = ["parse", "serde", "std"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "signal", "io-util", "net", "sync", "macros", "process"] }
+cell-protocol = { path = "../cell-protocol" }
+rustix = { workspace = true, features = ["fs", "termios"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,47 @@
+# Current protocol versions
+
+Generated from Rust constants. Run `uv run --no-project scripts/check_versions.py`
+to check this table, or add `--write` to regenerate it. Historical verification
+reports retain the versions and executable hashes they actually exercised.
+
+| Contract | Version | Source |
+| --- | ---: | --- |
+| Managed secret environments | 1 | [`ENVIRONMENT_VERSION`](../cell/src/secrets.rs) |
+| Managed secret service configuration | 1 | [`MANAGEMENT_VERSION`](../cell/src/secrets.rs) |
+| Offline recovery inventory | 3 | [`INVENTORY_VERSION`](../cell/src/recovery.rs) |
+| Attachment relay metadata | 1 | [`VERSION`](../cell/src/cluster/proxy/relay.rs) |
+| Direct attachment grants | 1 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
+| Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
+| Controller database | 36 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Worker journal | 23 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
+| Direct service ingress | 1 | [`VERSION`](../cell/src/cluster/ingress.rs) |
+| Remote local volumes | 1 | [`VERSION`](../cell/src/remote_volumes.rs) |
+| Supervisor snapshot | 3 | [`SNAPSHOT_VERSION`](../cell/src/supervisor.rs) |
+| Disk ownership group | 2 | [`GROUP_VERSION`](../cell/src/disk.rs) |
+| Application guest protocol | 2 | [`VERSION`](../cell-protocol/src/lib.rs) |
+| Builder bundle | 7 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
+| Builder control protocol | 2 | [`BUILDER_PROTOCOL_VERSION`](../cell-image/src/builder.rs) |
+| TCP forwarding | 1 | [`VERSION`](../cell-protocol/src/forwarding.rs) |
+| TCP attachment | 1 | [`TCP_ATTACHMENT_VERSION`](../cell/src/client.rs) |
+| SSH transport | 1 | [`VERSION`](../cell/src/client/ssh/framing.rs) |
+| Guest egress | 1 | [`EGRESS_VERSION`](../cell-protocol/src/lib.rs) |
+| Interactive execution | 1 | [`VERSION`](../cell-protocol/src/session.rs) |
+| File copy | 1 | [`VERSION`](../cell-protocol/src/copy.rs) |
+| Worker management intent | 1 | [`VERSION`](../cell/src/remote_management.rs) |
+| Volume mounting | 1 | [`VERSION`](../cell-protocol/src/volume.rs) |
+| Automatic removal | 1 | [`AUTO_REMOVE_VERSION`](../cell/src/domain.rs) |
+| Declarative workloads | 4 | [`VERSION`](../cell/src/workload.rs) |
+| Service publication | 1 | [`VERSION`](../cell/src/publication.rs) |
+| Service route fencing | 1 | [`FENCING_VERSION`](../cell/src/publication.rs) |
+| Service route sets | 2 | [`ROUTE_SET_VERSION`](../cell/src/publication.rs) |
+| Service publisher snapshot | 2 | [`SNAPSHOT_VERSION`](../cell/src/publication.rs) |
+| Service updates | 4 | [`UPDATE_VERSION`](../cell/src/workload.rs) |
+| Finite jobs | 1 | [`VERSION`](../cell/src/job.rs) |
+| Automatic restart | 1 | [`VERSION`](../cell/src/restart.rs) |
+| Attempt retention | 1 | [`VERSION`](../cell/src/retention.rs) |
+| Application readiness | 1 | [`VERSION`](../cell-protocol/src/readiness.rs) |
+
+A newer controller schema prevents an older daemon from ignoring durable policy
+or ownership. Guest feature capabilities are independent of that database schema.
+A passing protocol check does not establish compatibility or host qualification.

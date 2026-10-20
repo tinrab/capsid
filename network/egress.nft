@@ -1,0 +1,77 @@
+# Per-instance policy prototype. Prepend blocked4.nft and load atomically
+# while guest0 is down.
+# The runtime must populate protected4 before enabling the TAP.
+# Each VM gets its own namespace, so interface names and guest addresses repeat.
+table netdev cell_guest {
+    counter source_ip { }
+    counter source_mac { }
+    counter ipv6 { }
+    counter guest_packets_limited { }
+    counter guest_bytes_limited { }
+    counter guest_admitted { }
+    counter uplink_packets_limited { }
+    counter uplink_bytes_limited { }
+    counter uplink_admitted { }
+    chain ingress {
+        type filter hook ingress device "guest0" priority -500; policy accept;
+        ether saddr != 02:fc:00:00:00:02 counter name source_mac drop
+        ether type ip6 counter name ipv6 drop
+        ether type ip ip saddr != 172.30.0.2 counter name source_ip drop
+        ether type != { arp, ip } drop
+        limit rate over @CELL_PACKETS_PER_SECOND@/second burst @CELL_PACKET_BURST@ packets counter name guest_packets_limited drop
+        limit rate over @CELL_BYTES_PER_SECOND@ bytes/second burst @CELL_BYTE_BURST_EXTRA@ bytes counter name guest_bytes_limited drop
+        counter name guest_admitted
+    }
+    chain replies {
+        type filter hook ingress device "uplink0" priority -500; policy accept;
+        limit rate over @CELL_PACKETS_PER_SECOND@/second burst @CELL_PACKET_BURST@ packets counter name uplink_packets_limited drop
+        limit rate over @CELL_BYTES_PER_SECOND@ bytes/second burst @CELL_BYTE_BURST_EXTRA@ bytes counter name uplink_bytes_limited drop
+        counter name uplink_admitted
+    }
+}
+table inet cell_egress {
+    set blocked4 {
+        type ipv4_addr; flags interval;
+        elements = $CELL_BLOCKED4;
+    }
+    set protected4 { type ipv4_addr; flags interval; }
+    counter denied_destination { }
+    counter forwarded { }
+    counter dns { }
+    counter connection_limit { }
+    counter connection_rate_limit { }
+    counter new_connections { }
+    ct timeout tcp_lifetime {
+        protocol tcp; l3proto ip;
+        policy = { time_wait: 120, close: 10 };
+    }
+    chain new_connections {
+        limit rate over @CELL_NEW_CONNECTIONS_PER_SECOND@/second burst @CELL_NEW_CONNECTION_BURST@ packets counter name connection_rate_limit drop
+        ct count over @CELL_MAX_CONNECTIONS@ counter name connection_limit drop
+        counter name new_connections
+    }
+    chain track {
+        type filter hook prerouting priority -150; policy accept;
+        iifname "guest0" meta l4proto tcp ct timeout set "tcp_lifetime"
+        iifname "guest0" ct state new ct status & confirmed == 0 jump new_connections
+    }
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 udp dport 53 counter name dns accept
+        iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 53 counter name dns accept
+        iifname "uplink0" ct state established,related accept
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        # Destination checks precede established-state acceptance.
+        iifname "guest0" ip daddr @blocked4 counter name denied_destination drop
+        iifname "guest0" ip daddr @protected4 counter name denied_destination drop
+        iifname "guest0" oifname "uplink0" ip saddr 172.30.0.2 meta l4proto { tcp, udp, icmp } ct state new,established,related counter name forwarded accept
+        iifname "uplink0" oifname "guest0" ip daddr 172.30.0.2 ct state established,related accept
+    }
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "uplink0" ip saddr 172.30.0.2 masquerade
+    }
+}

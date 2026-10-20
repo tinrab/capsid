@@ -1,0 +1,47 @@
+# Documentation
+
+Start with [the alpha contract](alpha.md), [installation](installation.md), [images](images.md), or [remote operation](remote.md). Build and acceptance commands are in [development recipes](development.md).
+
+The [plan](../plan.md) tracks product direction and release gates. The [alpha checklist](../todo.md) tracks development toward v0.1. Detailed evidence remains under [verification](../verification/current-plan-audit.md).
+
+## Guides and design notes
+
+- [Automatic instance removal](auto-remove-design.md)
+- [Automatic instance removal](auto-remove.md)
+- [Cold backup and restoration](backup.md)
+- [Enroll workers with a standalone controller](cluster.md)
+- [Copy files to and from an instance](copy.md)
+- [Development and verification recipes](development.md)
+- [Writable-disk ownership](disks.md)
+- [Drain an enrolled worker](drain.md)
+- [Execute commands inside an instance](exec.md)
+- [Worker failure and stateless capacity](failure.md)
+- [Idea](idea.md)
+- [Image support](images.md)
+- [Publish a service across workers](ingress.md)
+- [Install and upgrade a native node](installation.md)
+- [Remove a local installation](uninstall.md)
+- [Check the alpha as an independent operator](alpha-operator-check.md)
+- [Finite jobs](jobs.md)
+- [Local networking](networking.md)
+- [Node inspection](nodes.md)
+- [Build and run a native node package](packaging.md)
+- [Deploy workloads across workers](placement.md)
+- [Run an enrolled traffic proxy](proxy.md)
+- [Application readiness](readiness.md)
+- [Registry image support](registry.md)
+- [Local release status](release-status.md)
+- [SSH contexts and local forwarding](remote.md)
+- [Durable instance restart](restart-design.md)
+- [Automatic instance restart](restart.md)
+- [Attempt and log retention](retention.md)
+- [Local replica ownership](scaling-design.md)
+- [Manage encrypted secret values](secrets.md)
+- [Service-owned TCP publications](service-publications.md)
+- [Restart a retained instance](start.md)
+- [Service updates and rollback](updates.md)
+- [Current protocol versions](versions.md)
+- [Named local volume implementation](volumes-design.md)
+- [Named local volumes](volumes.md)
+- [Run an enrolled worker agent](workers.md)
+- [Declarative services](workloads.md)

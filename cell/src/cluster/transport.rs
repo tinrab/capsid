@@ -1,0 +1,455 @@
+//! A bounded TLS listener exposes enrollment and worker identity operations only.
+
+use axum::{
+    body::Bytes,
+    http::{Method, Request, Response, StatusCode},
+};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{body::Incoming, service::service_fn};
+use hyper_util::rt::TokioIo;
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    convert::Infallible,
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{Mutex, Semaphore, oneshot},
+    task::{JoinHandle, JoinSet},
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use super::{
+    BODY_LIMIT, Endpoint, Enrollment, Grant, Identity, Info, Renewal, Role, digest, initialize,
+    now, pki, present, private_read,
+    registry::Registry,
+    sessions::{Connect, Disconnect, Heartbeat},
+};
+use crate::domain::NodeId;
+
+mod client;
+mod routes;
+pub(super) use client::{attachment_connect, request, request_bytes};
+use routes::handle;
+
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Task(JoinHandle<()>);
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct Listener {
+    epoch: NonZeroU64,
+    stop: Option<oneshot::Sender<()>>,
+    task: Task,
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
+/// Owns this daemon's optional private cluster listener.
+pub struct Service {
+    pub(crate) attachments: Arc<super::attachments::Broker>,
+    listener: Mutex<Option<Listener>>,
+    operations: Operations,
+    execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+}
+
+#[derive(Clone)]
+struct Operations(Arc<Semaphore>);
+
+impl Default for Service {
+    fn default() -> Self {
+        Self {
+            attachments: Arc::default(),
+            listener: Mutex::new(None),
+            operations: Operations(Arc::new(Semaphore::new(32))),
+            execution: Arc::new(OnceLock::new()),
+        }
+    }
+}
+
+impl Operations {
+    async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let permit = self.0.clone().try_acquire_owned().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "cluster control operations are at capacity",
+            )
+        })?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation()
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+    async fn drain(&self) {
+        let _guard = self.0.clone().acquire_many_owned(32).await;
+    }
+}
+
+impl Service {
+    /// Issue replacement credentials for an existing worker through administrator access.
+    pub async fn recover_credentials(
+        &self,
+        root: PathBuf,
+        request: super::RecoveryRequest,
+    ) -> io::Result<super::RecoveryCertificate> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                Registry::open(&root.join("cluster"), &identity)?
+                    .recover_credentials(&request, now()?)
+            })
+            .await
+    }
+    pub(crate) fn attach_execution(&self, owner: crate::api::ExecutionHandle) {
+        self.execution.get_or_init(|| owner);
+    }
+    /// Stop the listener and its bounded connection tasks before daemon exit.
+    pub async fn shutdown(&self) {
+        if let Some(mut listener) = self.listener.lock().await.take() {
+            if let Some(stop) = listener.stop.take() {
+                let _ = stop.send(());
+            }
+            let _ = (&mut listener.task.0).await;
+        }
+        self.attachments.shutdown().await;
+        self.operations.drain().await;
+    }
+    /// Promote this standalone node without replacing its controller or workload state.
+    pub async fn initialize(
+        &self,
+        root: &Path,
+        node: NodeId,
+        endpoint: Endpoint,
+    ) -> io::Result<Info> {
+        let mut guard = self.listener.lock().await;
+        let directory = root.to_owned();
+        let identity = self
+            .operations
+            .run(move || initialize(&directory, node, endpoint))
+            .await?;
+        let info = identity.info.clone();
+        if guard.is_none() {
+            *guard = Some(
+                start(
+                    root.to_owned(),
+                    identity,
+                    self.operations.clone(),
+                    self.execution.clone(),
+                    self.attachments.clone(),
+                )
+                .await?,
+            );
+        }
+        Ok(info)
+    }
+
+    /// Resume a committed or interrupted cluster bootstrap before accepting local API calls.
+    pub async fn resume(&self, root: &Path, node: NodeId) -> io::Result<()> {
+        let directory = root.join("cluster");
+        for name in ["identity.json", "bootstrap.json"] {
+            if present(&directory.join(name))? {
+                let identity: Identity = private_read(&directory.join(name))?;
+                self.initialize(root, node, identity.info.endpoint).await?;
+                return Ok(());
+            }
+        }
+        if present(&directory.join("registry.db"))? {
+            return Err(io::Error::other(
+                "cluster signing identity is missing; restore it before restarting this controller",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn identity(root: &Path) -> io::Result<Identity> {
+    let value: Identity = private_read(&root.join("cluster/identity.json"))?;
+    Registry::open(&root.join("cluster"), &value)?;
+    Ok(value)
+}
+
+impl Service {
+    /// Inspect public cluster identity without exposing signing keys.
+    pub async fn info(&self, root: PathBuf) -> io::Result<Info> {
+        self.operations
+            .run(move || identity(&root).map(|v| v.info))
+            .await
+    }
+    /// Issue a short-lived role-scoped enrollment file through local administrator access.
+    pub async fn token(&self, root: PathBuf, role: Role, ttl: u32) -> io::Result<Grant> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                Registry::open(&root.join("cluster"), &identity)?.token(role, ttl, now()?)
+            })
+            .await
+    }
+    /// Revoke this node's certificates and deny its enrollment receipt on retry.
+    pub async fn revoke(&self, root: PathBuf, node: NodeId) -> io::Result<()> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                Registry::open(&root.join("cluster"), &identity)?.revoke(node)
+            })
+            .await
+    }
+
+    pub(crate) async fn attachment_plan(
+        &self,
+        root: PathBuf,
+        worker: NodeId,
+    ) -> io::Result<Option<super::proxy::relay::Plan>> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                let registry = Registry::open(&root.join("cluster"), &identity)?;
+                super::proxy::relay::select(&registry, worker)
+            })
+            .await
+    }
+
+    pub(crate) async fn delegate_attachment(
+        &self,
+        root: PathBuf,
+        plan: super::proxy::relay::Plan,
+        target: super::attachments::Target,
+        operation: super::attachments::Operation,
+        scope: Box<dyn Send>,
+    ) -> io::Result<super::attachments::direct::Delegation> {
+        let broker = self.attachments.clone();
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                broker.delegate(&identity, plan, target, operation, scope)
+            })
+            .await
+    }
+
+    /// Inspect registered attachment relays through administrator access.
+    pub async fn relays(&self, root: PathBuf) -> io::Result<Vec<super::proxy::relay::Inspection>> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                let registry = Registry::open(&root.join("cluster"), &identity)?;
+                super::proxy::relay::inspect(&registry)
+            })
+            .await
+    }
+
+    /// Inspect retained proxy listener ownership through administrator access.
+    pub async fn proxy_ownership(
+        &self,
+        root: PathBuf,
+        node: NodeId,
+    ) -> io::Result<super::proxy::Ownership> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                let mut registry = Registry::open(&root.join("cluster"), &identity)?;
+                super::proxy::routes::fencing::inspect(&mut registry, node)
+            })
+            .await
+    }
+
+    /// Record an external fence and atomically revoke and release this proxy.
+    pub async fn fence_proxy(
+        &self,
+        root: PathBuf,
+        node: NodeId,
+        request: super::proxy::FenceRequest,
+    ) -> io::Result<super::proxy::FenceReceipt> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                let mut registry = Registry::open(&root.join("cluster"), &identity)?;
+                super::proxy::routes::fencing::fence(&mut registry, node, request)
+            })
+            .await
+    }
+
+    /// List enrolled nodes and freshness of their current worker observations.
+    pub async fn nodes(&self, root: PathBuf) -> io::Result<Vec<super::Node>> {
+        let epoch = self
+            .listener
+            .lock()
+            .await
+            .as_ref()
+            .map(|v| v.epoch)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "cluster listener is not active",
+                )
+            })?;
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                Registry::open(&root.join("cluster"), &identity)?
+                    .nodes(epoch, crate::host::boot_time()?.millis)
+            })
+            .await
+    }
+}
+
+#[derive(Clone)]
+struct Context {
+    root: Arc<PathBuf>,
+    identity: Arc<Identity>,
+    operations: Operations,
+    epoch: NonZeroU64,
+    execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+    attachments: Arc<super::attachments::Broker>,
+}
+
+async fn start(
+    root: PathBuf,
+    identity: Identity,
+    operations: Operations,
+    execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+    attachments: Arc<super::attachments::Broker>,
+) -> io::Result<Listener> {
+    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity)?));
+    let listener = TcpListener::bind(identity.info.endpoint.0).await?;
+    let identity = Arc::new(identity);
+    let root = Arc::new(root);
+    let epoch_identity = identity.clone();
+    let epoch_root = root.clone();
+    let epoch = operations
+        .run(move || {
+            Registry::open(&epoch_root.join("cluster"), &epoch_identity)?.next_controller_epoch()
+        })
+        .await?;
+    let context = Context {
+        root,
+        identity,
+        operations,
+        epoch,
+        execution,
+        attachments,
+    };
+    let permits = Arc::new(Semaphore::new(32));
+    let (stop, mut stopping) = oneshot::channel();
+    let task = Task(tokio::spawn(async move {
+        let mut clients = JoinSet::new();
+        loop {
+            tokio::select! {
+                _=&mut stopping=>break,
+                result=listener.accept()=>{
+                    let Ok((stream,_))=result else { break };
+                    let Ok(permit)=permits.clone().try_acquire_owned() else { continue };
+                    let (acceptor,context)=(acceptor.clone(),context.clone());
+                    clients.spawn(async move {
+                        let _permit=permit;
+                        let _=tokio::time::timeout(REQUEST_TIMEOUT,async move {
+                            let stream=acceptor.accept(stream).await?;
+                            let peer=stream.get_ref().1.peer_certificates().and_then(|values|values.first()).map(|v|digest(v));
+                            hyper::server::conn::http1::Builder::new().keep_alive(false).serve_connection(
+                                TokioIo::new(stream),service_fn(move|request|handle(request,peer.clone(),context.clone())),
+                            ).with_upgrades().await.map_err(io::Error::other)
+                        }).await;
+                    });
+                }
+                _=clients.join_next(),if !clients.is_empty()=>{}
+            }
+        }
+        clients.abort_all();
+        while clients.join_next().await.is_some() {}
+    }));
+    Ok(Listener {
+        epoch,
+        stop: Some(stop),
+        task,
+    })
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = Endpoint::try_from(socket.local_addr()?)?;
+        drop(socket);
+        let service = Arc::new(Service::default());
+        service
+            .initialize(root.path(), NodeId::new(), endpoint)
+            .await?;
+        let path = root.path().join("cluster/registry.db");
+        let connection = rusqlite::Connection::open(&path).map_err(io::Error::other)?;
+        connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(io::Error::other)?;
+        let directory = root.path().to_owned();
+        let issuing = service.clone();
+        let issuer = tokio::spawn(async move { issuing.token(directory, Role::Worker, 900).await });
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let count = std::fs::read_dir("/proc/self/fd")?
+                .filter_map(Result::ok)
+                .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == path))
+                .count();
+            if count >= 2 {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "token writer did not open its registry connection",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        issuer.abort();
+        let _ = issuer.await;
+        let stopping = service.clone();
+        let shutdown = tokio::spawn(async move {
+            stopping.shutdown().await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let prematurely_released = shutdown.is_finished();
+        connection
+            .execute_batch("ROLLBACK")
+            .map_err(io::Error::other)?;
+        shutdown.await.map_err(io::Error::other)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let count: u32 = connection
+                .query_row("SELECT count(*) FROM tokens", [], |r| r.get(0))
+                .map_err(io::Error::other)?;
+            if count == 1 {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "cancelled writer never completed its accepted token",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(
+            !prematurely_released,
+            "shutdown returned before its cancelled SQLite writer completed"
+        );
+        Ok(())
+    }
+}

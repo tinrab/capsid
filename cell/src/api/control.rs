@@ -1,0 +1,799 @@
+//! Dispatch accepted API requests on the single control-state owner.
+
+use super::*;
+
+fn remote_attachment_guard(instance: &crate::domain::Instance) -> io::Result<()> {
+    if instance.worker.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "remote attachment routing is not available yet",
+        ));
+    }
+    Ok(())
+}
+fn remote_spec_options(spec: &InstanceSpec) -> io::Result<()> {
+    if !spec.published_ports.is_empty() || !spec.restart.is_never() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "remote runs require no publications or automatic restart; use a cluster service declaration to publish ports",
+        ));
+    }
+    Ok(())
+}
+fn remote_run_options(run: &crate::domain::RunSpec) -> io::Result<()> {
+    if !run.published_ports.is_empty() || !run.restart.is_never() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "remote runs require no publications or automatic restart; use a cluster service declaration to publish ports",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn refresh_admission(
+    root: &std::path::Path,
+    worker: &mut Worker,
+    store: &ControllerStore,
+    images: &ImageJobs,
+    management: &crate::management::Jobs,
+) -> io::Result<crate::admission::Reservations> {
+    // An unreadable owner must never leave a previously smaller budget usable.
+    worker.reserve_auxiliary(None);
+    let helpers = management.reservations()? + crate::volume_jobs::reservations(root, store)?;
+    let resources = images.reservations()? + helpers;
+    worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
+    worker.reserve_auxiliary(Some(resources));
+    Ok(helpers)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep control-state owners explicit at this single dispatch boundary."
+)]
+pub(super) fn dispatch(
+    action: Action,
+    root: &std::path::Path,
+    worker: &mut Worker,
+    store: &mut ControllerStore,
+    images: &mut ImageJobs,
+    pruner: &mut Pruner,
+    pulls: &mut PullJobs,
+    management: &mut crate::management::Jobs,
+    secret_key: Option<&crate::secrets::HostKey>,
+) -> Result<Value, ApiError> {
+    worker.reserve_acquisitions(pulls.reservations());
+    let request = match &action {
+        Action::SecretPut(value) => Some(value.request_id),
+        Action::Deploy(value) => Some(value.request_id),
+        Action::WorkloadRemove(_, value) => Some(value.request_id),
+        Action::WorkloadRollback(_, value) => Some(value.request_id),
+        Action::WorkloadScale(_, value) => Some(value.request_id),
+        Action::JobRetry(_, value) => Some(value.request_id),
+        Action::VolumeCreate(value) => Some(value.request_id),
+        Action::VolumeRemove(_, value) | Action::CancelRun(value) => Some(*value),
+        Action::Pull(value) => Some(value.request_id),
+        Action::Run(value) => Some(value.request_id),
+        Action::Prune(value) => Some(value.request_id),
+        Action::ImportImage(value, _) => Some(value.request_id),
+        Action::Create(value, _) => Some(value.request_id),
+        Action::Start(_, value) | Action::Mutation(_, value, _) => Some(value.request_id),
+        Action::Exec(_, value) => Some(value.request_id),
+        Action::ExecSession(_, value) => Some(value.request_id),
+        Action::CopyEndpoint(_, value) => Some(value.request_id),
+        _ => None,
+    };
+    if request.is_some_and(RequestId::is_internal) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "request ID belongs to an automatic restart operation".into(),
+        ));
+    }
+    if matches!(
+        &action,
+        Action::ReserveUpload(_, _)
+            | Action::Deploy(_)
+            | Action::WorkloadRollback(_, _)
+            | Action::WorkloadScale(_, _)
+            | Action::VolumeCreate(_)
+            | Action::Run(_)
+            | Action::Create(_, _)
+            | Action::Start(_, _)
+            | Action::CopyEndpoint(_, _)
+    ) && let Err(error) = refresh_admission(root, worker, store, images, management)
+    {
+        // Existing receipts remain replayable. New admission fails closed
+        // through the unavailable worker budget, while stop remains usable.
+        eprintln!("shared resource reservations: {error}");
+    }
+    match action {
+        Action::SecretPut(request) => {
+            let key = secret_key.ok_or_else(|| {
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "managed secrets require daemon --secret-key-file".into(),
+                )
+            })?;
+            encode(store.put_secret(
+                request.request_id,
+                key,
+                &request.name,
+                request.expected,
+                request.value.expose(),
+            )?)
+        }
+        Action::Secrets => encode(store.secrets()?),
+        Action::Secret(name) => encode(
+            store
+                .secret(&name)?
+                .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "secret not found".into()))?,
+        ),
+        Action::Node => encode(worker.inspect_node()?),
+        Action::NodePolicies => encode(store.node_policies()?),
+        Action::NodeLosses => encode(store.worker_losses()?),
+        Action::NodeDrain(node, Some(request)) => {
+            encode(store.drain_node(node, request, host::unix_millis()?)?)
+        }
+        Action::NodeDrain(node, None) => encode(store.node_drain(node, host::unix_millis()?)?),
+        Action::NodeResume(node, request) => {
+            encode(store.resume_node(node, request.request_id, host::unix_millis()?)?)
+        }
+        Action::ReserveUpload(bytes, reply) => {
+            let reservation = worker.reserve_upload(bytes, &store.list()?)?;
+            // Dropping a disconnected receiver also drops its reservation.
+            let _ = reply.send(reservation);
+            Ok(Value::Null)
+        }
+        Action::TcpAttach(target, port) => {
+            let instance = store.get(&target)?;
+            if !matches!(
+                instance.observed,
+                ObservedState::Running { application_ready, .. }
+                    if application_ready || instance.spec.process.readiness.is_none()
+            ) || instance.desired != crate::domain::DesiredState::Running
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "TCP attachment requires a running, ready instance".into(),
+                ));
+            }
+            if !instance
+                .spec
+                .published_ports
+                .iter()
+                .any(|declared| declared.guest_port == port)
+            {
+                return Err(ApiError(StatusCode::FORBIDDEN, "guest port is not declared for this instance; declare a TCP publication when creating it".into()));
+            }
+            let directory = root.join("attempts").join(instance.attempt.to_string());
+            remote_attachment_guard(&instance)?;
+            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            encode(GuestEndpoint {
+                socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                attempt: instance.attempt.to_string(),
+                request_id: String::new(),
+            })
+        }
+        Action::Deploy(request) => {
+            request.spec.validate()?;
+            worker.validate_egress(request.spec.egress)?;
+            if let Some(workload) = store.workload_deployment(request.request_id, &request.spec)? {
+                let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+                inspection.submission = store.workload_selection(request.request_id)?;
+                inspection.job_submission = store
+                    .job_submission(request.request_id)?
+                    .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                    .transpose()?;
+                return encode(inspection);
+            }
+            if !request.spec.secret_environment.is_empty() {
+                store.check_secret_bindings(
+                    secret_key,
+                    &request.spec.secret_environment,
+                    &request.spec.environment,
+                )?;
+            }
+            if !request.spec.publish.is_empty() {
+                if matches!(
+                    request.spec.placement,
+                    crate::workload::Placement::Cluster { .. }
+                ) {
+                    match store.workload(&request.spec.name) {
+                        Ok(workload) => crate::publication::validate_ingress(root, &workload)?,
+                        Err(StoreError::WorkloadNotFound(_)) => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                match store.workload(&request.spec.name) {
+                    Ok(workload) => crate::publication::validate_scaling(
+                        root,
+                        &workload,
+                        request.spec.replicas,
+                    )?,
+                    Err(StoreError::WorkloadNotFound(_)) => {
+                        worker.reserve_publications(store.publication_memory_mib()?);
+                        worker.admit_publication(&store.list()?)?;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            let workload = store.deploy_workload(request.request_id, request.spec)?;
+            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            inspection.submission = store.workload_selection(request.request_id)?;
+            inspection.job_submission = store
+                .job_submission(request.request_id)?
+                .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                .transpose()?;
+            encode(inspection)
+        }
+        Action::JobRuns(target) => encode(store.job_runs(&target)?),
+        Action::JobRun(target, id) => encode(store.job_run(&target, id)?),
+        Action::JobRetry(target, request) => {
+            let workload = store.retry_job(
+                &target,
+                request.request_id,
+                request.allow_unknown,
+                &host::boot_time()?,
+            )?;
+            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            inspection.job_submission = store
+                .job_submission(request.request_id)?
+                .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                .transpose()?;
+            encode(inspection)
+        }
+        Action::WorkloadRevisions(target) => encode(store.workload_revisions(&target)?),
+        Action::WorkloadRollback(target, request) => {
+            let workload =
+                store.rollback_workload(&target, request.request_id, request.revision)?;
+            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            inspection.submission = store.workload_selection(request.request_id)?;
+            encode(inspection)
+        }
+        Action::WorkloadScale(target, request) => {
+            let workload = if let Some(workload) =
+                store.workload_scaling(&target, request.request_id, request.replicas)?
+            {
+                workload
+            } else {
+                let current = store.workload(&target)?;
+                crate::publication::validate_scaling(root, &current, request.replicas)?;
+                store.scale_workload(&target, request.request_id, request.replicas)?
+            };
+            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            inspection.submission = store.workload_selection(request.request_id)?;
+            encode(inspection)
+        }
+        Action::Workloads => encode(store.workloads()?),
+        Action::Workload(target) => encode(crate::workload::runtime::inspect(
+            root,
+            store,
+            store.workload(&target)?,
+        )?),
+        Action::WorkloadRemove(target, request) => {
+            let workload = store.remove_workload(&target, request.request_id)?;
+            encode(crate::workload::runtime::inspect(root, store, workload)?)
+        }
+        Action::VolumeCreate(request) => {
+            request.spec.validate()?;
+            if let Some(volume) =
+                store.volume_creation(request.request_id, &request.spec, request.worker)?
+            {
+                return encode(volume);
+            }
+            if let Some(node) = request.worker {
+                let candidate = crate::cluster::placement_candidates(root, &Default::default())?
+                    .into_iter()
+                    .find(|candidate| {
+                        candidate.node == node
+                            && candidate.report.remote_volume_version
+                                == Some(crate::remote_volumes::VERSION)
+                    })
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "volume creation requires the owning worker online with volume support",
+                        )
+                    })?;
+                store.admit_remote_volume(node, &candidate.report, request.spec.size_mib)?;
+                return encode(store.create_volume_on(
+                    request.request_id,
+                    request.spec,
+                    Some(node),
+                )?);
+            }
+            crate::volume_jobs::check_backend(root)?;
+            if crate::volume_jobs::reservations(root, store)?.memory_mib
+                / crate::volume_jobs::RESERVATION_MIB
+                >= crate::volume::MAX_PROVISIONING_JOBS as u64
+            {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination").into());
+            }
+            worker.admit_volume(request.spec.size_mib, &store.list()?)?;
+            encode(store.create_volume(request.request_id, request.spec)?)
+        }
+        Action::Volumes => encode(store.volumes()?),
+        Action::Volume(target) => {
+            let volume = store.volume(&target)?;
+            let (instances, runs) = store.volume_references(volume.id)?;
+            encode(crate::volume::Inspection {
+                workloads: store.volume_workloads(volume.id)?,
+                ownership: match volume.worker {
+                    Some(worker) => crate::volume::Ownership::RemoteUnknown { worker },
+                    None => crate::disk::DiskLease::ownership(
+                        root,
+                        crate::disk::Disk::Volume(volume.id),
+                    )?,
+                },
+                volume,
+                instances,
+                runs,
+            })
+        }
+        Action::VolumeRemove(target, request) => {
+            if let Some(volume) = store.volume_removal(&target, request)? {
+                return encode(volume);
+            }
+            if store.volume(&target)?.worker.is_none() {
+                crate::volume_jobs::check_backend(root)?;
+            }
+            encode(store.remove_volume(&target, request)?)
+        }
+        Action::Pull(request) => encode(pulls.start(request, images)?),
+        Action::PullStatus(id) => encode(pulls.get(id)?),
+        Action::Prune(request) => encode(pruner.start(request, store, images)?),
+        Action::PruneStatus(id) => encode(pruner.get(id)?),
+        Action::ImportImage(request, transfer) => {
+            let mut guard = ArtifactCache::open(root).try_lock()?;
+            let job = images.import(request)?;
+            if let Some(transfer) = transfer {
+                guard.consume(transfer)?;
+            }
+            encode(job)
+        }
+        Action::Images => encode(images.list()?),
+        Action::Image(name) => encode(images.inspection(&name)?),
+        Action::Preparation(id) => encode(images.get(id)?),
+        Action::Run(request) => {
+            if store.creation(request.request_id)?.is_none()
+                && store.run_intent(request.request_id)?.is_none()
+            {
+                store.check_secret_bindings(
+                    secret_key,
+                    &request.run.secret_environment,
+                    &request.run.environment,
+                )?;
+            }
+            if let Some(node) = request.worker
+                && store.creation(request.request_id)?.is_none()
+                && store.run_intent(request.request_id)?.is_none()
+            {
+                crate::cluster::require_worker(root, node)?;
+                if !request.run.secret_environment.is_empty() {
+                    crate::cluster::require_secret_worker(root, node)?;
+                }
+                remote_run_options(&request.run)?;
+            }
+            encode(crate::runs::start(
+                root,
+                worker,
+                store,
+                images,
+                request.request_id,
+                request.run,
+                request.worker,
+            )?)
+        }
+        Action::RunStatus(id) => encode(crate::runs::status(store, id)?),
+        Action::CancelRun(id) => encode(crate::runs::cancel(store, id)?),
+        Action::Create(request, transfer) => {
+            if let Some(creation) = store.creation_for_request(request.request_id, &request.spec)? {
+                if creation.instance.worker != request.worker {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "request ID belongs to another worker".into(),
+                    ));
+                }
+                return encode(creation);
+            }
+            if let Some(node) = request.worker {
+                crate::cluster::require_worker(root, node)?;
+                if !request.spec.secret_environment.is_empty() {
+                    crate::cluster::require_secret_worker(root, node)?;
+                }
+                remote_spec_options(&request.spec)?;
+            }
+            store.check_secret_bindings(
+                secret_key,
+                &request.spec.secret_environment,
+                &request.spec.env,
+            )?;
+            let mut guard = ArtifactCache::open(root).try_lock()?;
+            if request.worker.is_some() {
+                worker.validate_image(&request.spec)?;
+            } else {
+                worker.validate(&request.spec)?;
+            }
+            let creation = store.create_on(request.request_id, request.spec, request.worker)?;
+            if let Some(transfer) = transfer {
+                guard.consume(transfer)?;
+            }
+            encode(creation)
+        }
+        Action::List => encode(store.list()?),
+        Action::Get(target) => encode(store.get(&target)?),
+        Action::Operation(id) => encode(store.operation(id)?),
+        Action::Attempts(target, selected) => match selected {
+            Some(id) => encode(store.attempt(&target, id)?),
+            None => encode(store.attempts(&target)?),
+        },
+        Action::Start(target, request) => {
+            let instance = store.get(&target)?;
+            if let Some(operation) = store.operation_for_request(
+                request.request_id,
+                instance.id,
+                OperationKind::Start,
+            )? {
+                return encode(StartReply::Accepted { operation });
+            }
+            if instance.desired != crate::domain::DesiredState::Stopped
+                || !matches!(
+                    instance.observed,
+                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                )
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "start requires a stopped or failed instance; stop and confirm termination first".into()));
+            }
+            if request
+                .expected_attempt
+                .is_some_and(|id| id != instance.attempt)
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "instance attempt changed".into(),
+                ));
+            }
+            if management.busy(instance.id) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "instance is in use by a file-management operation".into(),
+                ));
+            }
+            let ready = if instance.worker.is_some() {
+                store.remote_restart_ready(&instance)?
+            } else {
+                worker.restart_ready(&instance)?
+            };
+            if !ready {
+                return encode(StartReply::Waiting {
+                    instance: instance.id,
+                });
+            }
+            if let Some(node) = instance.worker {
+                crate::cluster::require_worker(root, node)?;
+                if !instance.spec.secret_environment.is_empty() {
+                    crate::cluster::require_secret_worker(root, node)?;
+                }
+            }
+            store.check_secret_bindings(
+                secret_key,
+                &instance.spec.secret_environment,
+                &instance.spec.env,
+            )?;
+            crate::retention::admit_metadata(root)?;
+            encode(StartReply::Accepted {
+                operation: store.request(instance.id, request.request_id, OperationKind::Start)?,
+            })
+        }
+        Action::Mutation(target, request, action) => {
+            let instance = store.get(&target)?;
+            if let Some(operation) =
+                store.operation_for_request(request.request_id, instance.id, action)?
+            {
+                return encode(operation);
+            }
+            if request
+                .expected_attempt
+                .is_some_and(|id| id != instance.attempt)
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "instance attempt changed".into(),
+                ));
+            }
+            if action == OperationKind::Remove && management.busy(instance.id) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "instance is in use by a file-management operation".into(),
+                ));
+            }
+            encode(store.request(instance.id, request.request_id, action)?)
+        }
+        Action::ExecSession(target, request) => {
+            let instance = store.get(&target)?;
+            attachments::check_expected(&instance, request.expected_attempt)?;
+            if !matches!(instance.observed, ObservedState::Running { .. }) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "exec requires a running instance".into(),
+                ));
+            }
+            let directory = root.join("attempts").join(instance.attempt.to_string());
+            remote_attachment_guard(&instance)?;
+            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
+            if !matches!(host::guest_request(&socket, instance.attempt, "exec-capabilities", cell_protocol::GuestAction::Capabilities),
+                Ok(cell_protocol::GuestResult::Capabilities { exec_session_version, .. }) if exec_session_version == cell_protocol::session::VERSION)
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "guest runtime does not support streaming exec; rebuild the image with current guest assets before starting a new instance".into()));
+            }
+            encode(host::guest_request(
+                &socket,
+                instance.attempt,
+                &request.request_id.to_string(),
+                cell_protocol::GuestAction::ExecSession {
+                    argv: request.argv,
+                    overrides: request.overrides,
+                    options: request.options,
+                    initial_size: request.initial_size,
+                },
+            )?)
+        }
+        Action::CopyEndpoint(target, request) => {
+            let instance = store.get(&target)?;
+            attachments::check_expected(&instance, request.expected_attempt)?;
+            if let Some(node) = instance.worker {
+                if request.expected_attempt.is_none() {
+                    return Err(ApiError(StatusCode::CONFLICT, "remote copy requires expected_attempt; use a current CLI and preserve the selected attempt".into()));
+                }
+                if instance.desired != crate::domain::DesiredState::Absent
+                    && instance.observed != ObservedState::Removed
+                    && let Some(receipt) = store.cached_management_upload(
+                        instance.id,
+                        request.request_id,
+                        &request.action,
+                    )?
+                {
+                    return encode(CopyTarget::Complete { receipt });
+                }
+                if !matches!(instance.observed, ObservedState::Running { .. }) {
+                    if instance.desired != crate::domain::DesiredState::Stopped
+                        || !matches!(
+                            instance.observed,
+                            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                        )
+                    {
+                        return Err(ApiError(
+                            StatusCode::CONFLICT,
+                            "copy requires a running or confirmed stopped instance".into(),
+                        ));
+                    }
+                    let report=crate::cluster::placement_candidates(root,&Default::default())?.into_iter()
+                        .find(|candidate|candidate.node==node && candidate.report.management_version==Some(crate::remote_management::VERSION))
+                        .ok_or_else(||ApiError(StatusCode::CONFLICT,"stopped remote copy requires an online worker with management_version=1".into()))?.report;
+                    if !store.remote_restart_ready(&instance)? {
+                        return encode(CopyTarget::Waiting {
+                            instance: instance.id,
+                        });
+                    }
+                    let prepared = crate::management::preparation::prepare(
+                        root,
+                        &instance.spec.image,
+                        images.management_runtime(),
+                    )?;
+                    let lease = store.begin_management(
+                        &crate::remote_management::Request {
+                            instance: instance.id,
+                            expected_attempt: instance.attempt,
+                            request: request.request_id,
+                            action: request.action,
+                            runtime_image: prepared.image.clone(),
+                            temporary_bytes: prepared.temporary_bytes,
+                            now_ms: host::unix_millis()?,
+                        },
+                        &report,
+                    )?;
+                    return encode(CopyTarget::ManagedRemote {
+                        target: crate::cluster::attachments::Target {
+                            node,
+                            instance: instance.id,
+                            attempt: lease.intent.id,
+                        },
+                    });
+                }
+                crate::cluster::attachments::require_copy(root, node)?;
+                let target = crate::cluster::attachments::Target {
+                    node,
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                };
+                crate::cluster::attachments::check(
+                    store,
+                    &target,
+                    crate::cluster::attachments::Access::Application,
+                )?;
+                if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
+                    store.bind_copy(request.request_id, instance.id, &request.action)?;
+                }
+                return encode(CopyTarget::Remote { target });
+            }
+            let id = request.request_id;
+            if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
+                store.bind_copy(id, instance.id, &request.action)?;
+            }
+            if !matches!(instance.observed, ObservedState::Running { .. }) {
+                if instance.desired == crate::domain::DesiredState::Absent
+                    || !matches!(
+                        instance.observed,
+                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                    )
+                {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "copy requires a running or confirmed stopped instance".into(),
+                    ));
+                }
+                if !worker.instance_terminated(&instance)? {
+                    return encode(CopyTarget::Waiting {
+                        instance: instance.id,
+                    });
+                }
+                let attempt = management.start(&instance, id, worker, &store.list()?)?;
+                return encode(CopyTarget::Managed {
+                    attempt,
+                    staging: root.join("management").join(attempt.to_string()),
+                });
+            }
+            let directory = root.join("attempts").join(instance.attempt.to_string());
+            remote_attachment_guard(&instance)?;
+            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
+            if !matches!(host::guest_request(&socket, instance.attempt, "copy-capabilities", cell_protocol::GuestAction::Capabilities),
+                Ok(cell_protocol::GuestResult::Capabilities { file_copy_version: Some(version), .. }) if version == cell_protocol::copy::VERSION)
+            {
+                return Err(ApiError(StatusCode::CONFLICT, "guest runtime does not support file copy; rebuild guest assets and start a new instance".into()));
+            }
+            if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
+                let boot: Value = host::read_json(
+                    &crate::supervisor::vm_root(root, &config).join("config.json"),
+                )?;
+                if !boot
+                    .get("drives")
+                    .and_then(Value::as_array)
+                    .is_some_and(|drives| {
+                        drives.iter().any(|drive| {
+                            drive.get("drive_id").and_then(Value::as_str) == Some("private")
+                                && drive.get("cache_type").and_then(Value::as_str)
+                                    == Some("Writeback")
+                        })
+                    })
+                {
+                    return Err(ApiError(StatusCode::CONFLICT, "this running instance uses a legacy disk cache mode; stop it to copy through a management guest, or create an instance with current host binaries".into()));
+                }
+            }
+            encode(CopyTarget::Running {
+                endpoint: GuestEndpoint {
+                    socket,
+                    attempt: instance.attempt.to_string(),
+                    request_id: id.to_string(),
+                },
+            })
+        }
+        Action::RemoteManagementAccepted(id) => {
+            let lease = store.management_lease(id)?;
+            if lease.intent.desired != crate::remote_management::Desired::Open
+                || lease.state.terminated()
+                || host::unix_millis()? >= lease.intent.expires_ms
+            {
+                return Err(ApiError(StatusCode::CONFLICT,"management request closed before copy; retry the original copy identity to inspect its outcome".into()));
+            }
+            encode(store.management_accepted(id)?)
+        }
+        Action::RemoteManagementClose(id) => {
+            store.close_management(id)?;
+            encode(())
+        }
+        Action::SessionAttach(target, id, expected) => {
+            let instance = store.get(&target)?;
+            attachments::check_expected(&instance, expected)?;
+            if !matches!(instance.observed, ObservedState::Running { .. }) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "attachment requires a running instance".into(),
+                ));
+            }
+            let directory = root.join("attempts").join(instance.attempt.to_string());
+            remote_attachment_guard(&instance)?;
+            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            // This private actor response is consumed by the upgrade handler only.
+            encode(GuestEndpoint {
+                socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                attempt: instance.attempt.to_string(),
+                request_id: id.to_string(),
+            })
+        }
+        Action::Exec(target, request) => {
+            let instance = store.get(&target)?;
+            attachments::check_expected(&instance, request.expected_attempt)?;
+            if !matches!(instance.observed, ObservedState::Running { .. }) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "exec requires a running instance".to_owned(),
+                ));
+            }
+            let directory = root.join("attempts").join(instance.attempt.to_string());
+            remote_attachment_guard(&instance)?;
+            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            let result = host::guest_request(
+                &crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                instance.attempt,
+                &request.request_id.to_string(),
+                cell_protocol::GuestAction::Exec {
+                    argv: request.argv,
+                    overrides: request.overrides,
+                },
+            )?;
+            encode(result)
+        }
+        Action::ExecStatus(target, id, expected) => {
+            let instance = store.get(&target)?;
+            attachments::check_expected(&instance, expected)?;
+            let directory = root.join("attempts").join(instance.attempt.to_string());
+            let result =
+                match host::read_json::<SupervisorConfig>(&directory.join("supervisor.json")) {
+                    Ok(config) => host::guest_request(
+                        &crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                        instance.attempt,
+                        "exec-status",
+                        cell_protocol::GuestAction::ExecStatus {
+                            exec_id: id.to_string(),
+                        },
+                    )
+                    .unwrap_or(cell_protocol::GuestResult::Exec {
+                        state: cell_protocol::ExecState::Unknown,
+                    }),
+                    Err(_) => cell_protocol::GuestResult::Exec {
+                        state: cell_protocol::ExecState::Unknown,
+                    },
+                };
+            encode(result)
+        }
+        Action::Logs(target, offset, serial, selected) => {
+            let instance = store.get(&target)?;
+            let selected = selected.unwrap_or(instance.attempt);
+            if instance.worker.is_some()
+                && let Some(log) = store.remote_completion_log(instance.id, selected, serial)?
+            {
+                return encode(log.chunk(offset));
+            }
+            let attempt = store.attempt(&instance.id.to_string(), selected)?;
+            if instance
+                .completion
+                .as_ref()
+                .is_some_and(|c| c.attempt.id == attempt.id)
+                && let Some(log) = store.completion_log(instance.id, serial)?
+            {
+                return encode(log.chunk(offset));
+            }
+            if instance.worker.is_some() {
+                return Err(ApiError(StatusCode::CONFLICT,"remote attempt completion logs are not available or have left controller retention; live attachment routing is pending".into()));
+            }
+            let name = if serial {
+                "serial-log.json"
+            } else {
+                "application-log.json"
+            };
+            let log = match host::read_json::<RetainedLog>(
+                &root
+                    .join("attempts")
+                    .join(attempt.id.to_string())
+                    .join(name),
+            ) {
+                Ok(log) => log,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => RetainedLog::default(),
+                Err(e) => return Err(e.into()),
+            };
+            log.validate()?;
+            encode(log.chunk(offset))
+        }
+    }
+}

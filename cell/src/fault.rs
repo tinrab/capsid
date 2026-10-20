@@ -1,0 +1,158 @@
+//! Checkpoints present only in the explicit fault-injection test build.
+
+use std::{io, path::Path};
+
+use crate::domain::{AttemptId, RequestId};
+
+pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
+    #[cfg(feature = "fault-injection")]
+    if root.join("faults/restart_fast_backoff").exists() {
+        return 10;
+    }
+    let _ = root;
+    normal_ms
+}
+
+pub(crate) fn admit(root: &Path, attempt: AttemptId) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        let flag = root.join("faults/worker_admission_failed");
+        if flag.exists() {
+            crate::host::atomic_json(
+                &flag.with_extension("reached"),
+                &serde_json::json!({"attempt":attempt}),
+            )?;
+            return Err(io::Error::other(
+                "injected admission failure before any allocation",
+            ));
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, attempt);
+    Ok(())
+}
+
+pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        let flag = root.join("faults/restart_capacity_busy");
+        if flag.exists() {
+            crate::host::atomic_json(
+                &flag.with_extension("reached"),
+                &serde_json::json!({"attempt":attempt}),
+            )?;
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "injected restart capacity pressure",
+            ));
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, attempt);
+    Ok(())
+}
+
+/// Controller checkpoints report readiness without blocking lifecycle requests.
+pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Result<bool> {
+    #[cfg(feature = "fault-injection")]
+    for name in [name.to_owned(), format!("{name}-{request}")] {
+        let flag = root.join("faults").join(name);
+        if flag.exists() {
+            let reached = flag.with_extension("reached");
+            if !reached.exists() {
+                crate::host::atomic_json(
+                    &reached,
+                    &serde_json::json!({"request_id":request,"process":crate::host::process_identity(std::process::id())?,"host_boot_id":crate::host::boot_id()?}),
+                )?;
+            }
+            return Ok(true);
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, name, request);
+    Ok(false)
+}
+
+pub(crate) fn checkpoint(root: &Path, name: &str, attempt: AttemptId) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        wait(root, name, serde_json::json!({"attempt":attempt}))?;
+        wait(
+            root,
+            &format!("{name}-{attempt}"),
+            serde_json::json!({"attempt":attempt}),
+        )?;
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, name, attempt);
+    Ok(())
+}
+
+pub(crate) fn transfer_checkpoint(
+    root: &Path,
+    name: &str,
+    transfer: crate::domain::TransferId,
+) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        wait(root, name, serde_json::json!({"transfer":transfer}))?;
+        wait(
+            root,
+            &format!("{name}-{transfer}"),
+            serde_json::json!({"transfer":transfer}),
+        )?;
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, name, transfer);
+    Ok(())
+}
+
+pub(crate) fn prune_checkpoint(root: &Path, name: &str, request: RequestId) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        wait(root, name, serde_json::json!({"request_id":request}))?;
+        wait(
+            root,
+            &format!("{name}-{request}"),
+            serde_json::json!({"request_id":request}),
+        )?;
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, name, request);
+    Ok(())
+}
+
+pub(crate) fn publisher_checkpoint(
+    root: &Path,
+    name: &str,
+    workload: crate::domain::WorkloadId,
+) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        wait(root, name, serde_json::json!({"workload":workload}))?;
+        wait(
+            root,
+            &format!("{name}-{workload}"),
+            serde_json::json!({"workload":workload}),
+        )?;
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, name, workload);
+    Ok(())
+}
+
+#[cfg(feature = "fault-injection")]
+fn wait(root: &Path, name: &str, mut record: serde_json::Value) -> io::Result<()> {
+    let flag = root.join("faults").join(name);
+    if flag.exists() {
+        record["process"] =
+            serde_json::to_value(crate::host::process_identity(std::process::id())?)
+                .map_err(io::Error::other)?;
+        record["host_boot_id"] = crate::host::boot_id()?.into();
+        crate::host::atomic_json(&flag.with_extension("reached"), &record)?;
+        while flag.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    Ok(())
+}

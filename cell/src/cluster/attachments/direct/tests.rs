@@ -1,0 +1,268 @@
+use super::*;
+use crate::{
+    cluster::{Enrollment, Role, registry::Registry},
+    domain::{AgentId, AgentTag, AttemptId, InstanceId},
+};
+use std::{
+    num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+};
+type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    identity: cluster::Identity,
+    plan: Plan,
+}
+impl Fixture {
+    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let identity = cluster::initialize(root.path(), NodeId::new(), "127.0.0.1:39999".parse()?)?;
+        let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+        let proxy = NodeId::new();
+        let worker = NodeId::new();
+        let token = registry.token(Role::Proxy, 900, cluster::now()?)?;
+        let cert = registry.enroll(
+            &Enrollment {
+                cluster: identity.info.id,
+                node: proxy,
+                role: Role::Proxy,
+                token: token.token,
+                csr: pki::csr(&KeyPair::generate()?)?,
+            },
+            cluster::now()?,
+        )?;
+        let epoch = registry.next_controller_epoch()?;
+        Ok(Self {
+            _root: root,
+            identity,
+            plan: Plan {
+                proxy,
+                worker,
+                agent: tag(1)?,
+                peer: cert.member.certificate_sha256,
+                endpoint: "127.0.0.1:45555".parse()?,
+                epoch,
+            },
+        })
+    }
+    fn delegate(&self, broker: &Arc<Broker>, scope: Box<dyn Send>) -> io::Result<Delegation> {
+        broker.delegate(
+            &self.identity,
+            self.plan.clone(),
+            Target {
+                node: self.plan.worker,
+                instance: InstanceId::new(),
+                attempt: AttemptId::new(),
+            },
+            Operation::Attach {
+                exec_id: Uuid::new_v4().to_string(),
+                offset: 19,
+            },
+            scope,
+        )
+    }
+    fn request(&self, value: &Delegation) -> io::Result<Request> {
+        let leaf = pki::certificates(&value.certificate)?.remove(0);
+        Ok(Request {
+            session: Session {
+                node: self.plan.worker,
+                agent: tag(1)?,
+                controller_epoch: self.plan.epoch,
+            },
+            ticket: value.ticket.id,
+            certificate_sha256: cluster::digest(leaf.as_ref()),
+            action: Action::Claim,
+        })
+    }
+}
+fn tag(generation: u64) -> io::Result<AgentTag> {
+    Ok(AgentTag {
+        id: AgentId::new(),
+        generation: NonZeroU64::new(generation).ok_or_else(|| io::Error::other("zero"))?,
+    })
+}
+struct Scope(Arc<AtomicBool>);
+impl Drop for Scope {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[tokio::test]
+async fn delegation_certificate_binds_cluster_worker_instance_attempt_ticket_action_and_proxy_without_server_authority()
+-> Result {
+    let fixture = Fixture::new()?;
+    let broker = Arc::new(Broker::default());
+    let value = fixture.delegate(&broker, Box::new(()))?;
+    value.validate()?;
+    let bytes = serde_json::to_vec(&value)?;
+    for field in [
+        "cluster", "node", "instance", "attempt", "ticket", "action", "proxy",
+    ] {
+        let mut changed: Delegation = serde_json::from_slice(&bytes)?;
+        match field {
+            "cluster" => changed.cluster.id = ClusterId::new(),
+            "node" => changed.ticket.target.node = NodeId::new(),
+            "instance" => changed.ticket.target.instance = InstanceId::new(),
+            "attempt" => changed.ticket.target.attempt = AttemptId::new(),
+            "ticket" => changed.ticket.id = Uuid::new_v4(),
+            "action" => {
+                changed.ticket.operation = Operation::Attach {
+                    exec_id: Uuid::new_v4().to_string(),
+                    offset: 20,
+                }
+            }
+            "proxy" => changed.proxy = NodeId::new(),
+            _ => unreachable!(),
+        }
+        assert!(changed.validate().is_err(), "changed {field} accepted");
+    }
+    let der = pki::certificates(&value.certificate)?.remove(0);
+    let (_, cert) = x509_parser::parse_x509_certificate(der.as_ref())?;
+    let usage = cert.extended_key_usage()?.ok_or("missing EKU")?;
+    assert!(usage.value.client_auth && !usage.value.server_auth);
+    let ordinary = pki::sign(
+        &fixture.identity,
+        NodeId::new(),
+        Role::Worker,
+        &pki::csr(&KeyPair::generate()?)?,
+        cluster::now()?,
+    )?;
+    assert!(Grant::parse(pki::certificates(&ordinary.certificate)?[0].as_ref()).is_err());
+    broker.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_tickets_claim_once_bind_worker_session_and_release_the_scope_only_after_close()
+-> Result {
+    let fixture = Fixture::new()?;
+    let broker = Arc::new(Broker::default());
+    let released = Arc::new(AtomicBool::new(false));
+    let value = fixture.delegate(&broker, Box::new(Scope(released.clone())))?;
+    let mut request = fixture.request(&value)?;
+    assert!(!broker.direct_apply(&request, false)?.ready);
+    assert!(!released.load(Ordering::Acquire));
+    request.action = Action::Check;
+    assert!(broker.direct_apply(&request, true).is_err());
+    request.action = Action::Claim;
+    request.certificate_sha256.push('0');
+    assert!(broker.direct_apply(&request, true).is_err());
+    request.certificate_sha256.pop();
+    let node = request.session.node;
+    request.session.node = NodeId::new();
+    assert!(broker.direct_apply(&request, true).is_err());
+    request.session.node = node;
+    assert!(broker.direct_apply(&request, true)?.ready);
+    assert!(broker.direct_apply(&request, true).is_err());
+    request.action = Action::Check;
+    let agent = request.session.agent;
+    request.session.agent = tag(2)?;
+    assert!(broker.direct_apply(&request, true).is_err());
+    request.session.agent = agent;
+    assert!(broker.direct_apply(&request, false).is_err());
+    assert!(broker.direct_apply(&request, true)?.ready);
+    assert_eq!(broker.poll(request.session, true, true)?, b"[]");
+    let usage = serde_json::to_value(broker.usage()?)?;
+    assert_eq!(usage["delegated_streams"], 1);
+    assert_eq!(usage["controller_streams"], 0);
+    request.action = Action::Close;
+    broker.direct_apply(&request, true)?;
+    assert!(released.load(Ordering::Acquire));
+    assert!(broker.direct_apply(&request, true).is_err());
+    broker.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unclaimed_expiry_and_controller_shutdown_release_management_scopes_without_a_client()
+-> Result {
+    let fixture = Fixture::new()?;
+    let broker = Arc::new(Broker::default());
+    let expired = Arc::new(AtomicBool::new(false));
+    let value = fixture.delegate(&broker, Box::new(Scope(expired.clone())))?;
+    broker
+        .entries
+        .lock()
+        .map_err(|_| "lock")?
+        .get_mut(&value.ticket.id)
+        .ok_or("missing ticket")?
+        .deadline = Instant::now();
+    assert!(
+        broker
+            .direct_apply(&fixture.request(&value)?, true)
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !expired.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let stopped = Arc::new(AtomicBool::new(false));
+    fixture.delegate(&broker, Box::new(Scope(stopped.clone())))?;
+    broker.shutdown().await;
+    assert!(stopped.load(Ordering::Acquire));
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_and_controller_channels_share_one_global_and_per_worker_capacity_bound() -> Result {
+    let fixture = Fixture::new()?;
+    let broker = Arc::new(Broker::default());
+    for _ in 0..super::super::NODE_LIMIT {
+        fixture.delegate(&broker, Box::new(()))?;
+    }
+    assert_eq!(
+        fixture
+            .delegate(&broker, Box::new(()))
+            .err()
+            .ok_or("missing capacity error")?
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        broker
+            .open(
+                Target {
+                    node: fixture.plan.worker,
+                    instance: InstanceId::new(),
+                    attempt: AttemptId::new()
+                },
+                Operation::Logs {
+                    offset: 0,
+                    serial: false
+                }
+            )
+            .await
+            .err()
+            .ok_or("legacy channel exceeded shared capacity")?
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    broker.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_valid_control_check_can_take_five_seconds_without_expiring_its_active_ticket() -> Result
+{
+    let fixture = Fixture::new()?;
+    let broker = Arc::new(Broker::default());
+    let released = Arc::new(AtomicBool::new(false));
+    let value = fixture.delegate(&broker, Box::new(Scope(released.clone())))?;
+    let mut request = fixture.request(&value)?;
+    broker.direct_apply(&request, true)?;
+    // The transport permits a ten-second authorization request. Simulate a
+    // response delayed within that budget while the independent reaper runs.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    request.action = Action::Check;
+    assert!(broker.direct_apply(&request, true)?.ready);
+    assert!(!released.load(Ordering::Acquire));
+    request.action = Action::Close;
+    broker.direct_apply(&request, true)?;
+    assert!(released.load(Ordering::Acquire));
+    broker.shutdown().await;
+    Ok(())
+}

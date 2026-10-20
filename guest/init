@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+B=/bin/busybox
+$B ip link set lo up
+$B ln -sf /proc/self/fd /dev/fd
+$B ln -sf /proc/self/fd/0 /dev/stdin
+$B ln -sf /proc/self/fd/1 /dev/stdout
+$B ln -sf /proc/self/fd/2 /dev/stderr
+$B mount -t proc proc /proc
+$B mount -t sysfs sysfs /sys
+$B mkdir -p /dev/pts
+$B mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts
+$B ln -sf pts/ptmx /dev/ptmx
+$B mount -t tmpfs -o size=32m tmpfs /run
+$B mkdir -p /run/lower /run/data /run/app
+$B mount -t ext4 -o ro /dev/vdb /run/lower
+$B mount -t ext4 /dev/vdc /run/data
+$B mkdir -p /run/data/upper /run/data/work
+$B mount -t overlay overlay -o lowerdir=/run/lower,upperdir=/run/data/upper,workdir=/run/data/work,index=on /run/app
+$B mkdir -p /run/app/dev /run/app/proc /run/app/sys /run/app/tmp
+$B mount --rbind /dev /run/app/dev
+$B mount -t proc proc /run/app/proc
+$B mount --bind /sys /run/app/sys
+case " $($B cat /proc/cmdline) " in
+    *" cell.egress=public "*)
+        $B ip link set eth0 up
+        $B ip addr add 172.30.0.2/30 dev eth0
+        $B ip route add default via 172.30.0.1 dev eth0
+        $B arp -i eth0 -s 172.30.0.1 02:fc:00:00:00:01
+        ;;
+esac
+exec /sbin/cell-agent
