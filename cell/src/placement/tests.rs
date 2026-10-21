@@ -212,6 +212,7 @@ fn candidate(cpu: usize) -> Candidate {
             remote_copy_version: None,
             attachment_version: None,
             id: node,
+            private_network_version: None,
             secret_environment_version: None,
             execution_version: Some(crate::execution::VERSION),
             execution_error: None,

@@ -4,33 +4,40 @@ use super::*;
 
 pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {
-        Commands::Run {
-            worker,
-            name,
-            prepared,
-            image,
-            pull_policy,
-            entrypoint,
-            environment,
-            secret_environment,
-            working_directory,
-            user,
-            stop_signal,
-            readiness_http,
-            readiness_file,
-            published_ports,
-            mounts,
-            egress,
-            detach,
-            auto_remove,
-            restart,
-            request_id,
-            memory_mib,
-            writable_mib,
-            cpus,
-            argv,
-        } => {
+        Commands::Run(args) => {
+            let crate::args::RunArgs {
+                worker,
+                name,
+                prepared,
+                image,
+                pull_policy,
+                entrypoint,
+                environment,
+                secret_environment,
+                working_directory,
+                user,
+                stop_signal,
+                readiness_http,
+                readiness_file,
+                published_ports,
+                mounts,
+                network,
+                private_services,
+                allowed_services,
+                egress,
+                detach,
+                auto_remove,
+                restart,
+                request_id,
+                memory_mib,
+                writable_mib,
+                cpus,
+                argv,
+            } = *args;
             cell::volume::MountRequest::validate_all(&mounts)?;
+            let private_network =
+                private_network::attachment(&client, network, private_services, allowed_services)
+                    .await?;
             let request_id = request_id.unwrap_or_default();
             let name = name.unwrap_or_else(|| format!("cell-{request_id}"));
             eprintln!("request {request_id}: resolving application image");
@@ -139,6 +146,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     env.retain(|name, _| !secret_environment.contains_key(name));
                     env.extend(environment);
                     let spec = InstanceSpec {
+                        private_network: private_network.clone(),
                         secret_environment,
                         restart,
                         auto_remove,
@@ -165,6 +173,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 }
                 (None, Some(image)) => {
                     let run = RunSpec {
+                        private_network,
                         secret_environment,
                         readiness,
                         restart,

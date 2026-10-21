@@ -32,6 +32,7 @@ mod images;
 mod installation;
 mod instances;
 mod local_service;
+mod private_network;
 mod volumes;
 use images::wait_run;
 use instances::*;
@@ -124,6 +125,9 @@ fn main() -> ExitCode {
             } => cell::publication::run(state_dir, *workload).map(|()| ExitCode::SUCCESS),
             Commands::Supervise { state_dir, attempt } => {
                 supervisor::run(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
+            }
+            Commands::NetworkGateway { state_dir, attempt } => {
+                cell::egress::run_gateway(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
             }
             Commands::NetworkDns { state_dir, attempt } => {
                 cell::egress::run_dns(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
@@ -399,6 +403,7 @@ async fn run_selected(
         command @ (Commands::Image { .. } | Commands::Pull { .. }) => {
             return images::run(command, client).await;
         }
+        command @ Commands::Network { .. } => return private_network::run(command, client).await,
         command @ Commands::Volume { .. } => return volumes::run(command, client).await,
         command @ (Commands::Attempts { .. }
         | Commands::Cancel { .. }
@@ -408,7 +413,7 @@ async fn run_selected(
         | Commands::Logs { .. }
         | Commands::Ps { .. }
         | Commands::Rm { .. }
-        | Commands::Run { .. }
+        | Commands::Run(..)
         | Commands::Start { .. }
         | Commands::Stop { .. }) => return instances::run(command, client).await,
         command @ Commands::Daemon { .. } => {
@@ -470,7 +475,8 @@ async fn run_selected(
         | Commands::PrepareImageWorker { .. }
         | Commands::FormatPrivateDisk { .. }
         | Commands::PrepareVolume { .. }
-        | Commands::NetworkDns { .. } => {
+        | Commands::NetworkDns { .. }
+        | Commands::NetworkGateway { .. } => {
             return Err(io::Error::other("invalid asynchronous entry point"));
         }
     }

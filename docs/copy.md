@@ -178,7 +178,7 @@ ownership of private and named disks, writable-disk flushes, and restart-aware
 disk retention. Older executables reject
 the upgraded state. Upload receipts also survive [application restarts](start.md).
 
-See [the development checklist](../todo.md#1-fix-before-the-next-candidate) for the
+See [the development plan](../plan.md#milestone-2-docker-like-local-release) for the
 remaining local-release work. [Named volumes](volumes.md) are mounted by both
 application and stopped-copy guests.
 

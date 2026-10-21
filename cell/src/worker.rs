@@ -41,6 +41,9 @@ pub struct DriverPaths {
 
 /// One local worker with an independent durable execution journal.
 pub struct Worker {
+    private_api: Option<PathBuf>,
+    private_catalog:
+        std::collections::BTreeMap<crate::domain::NetworkId, crate::private_network::Network>,
     remote_secret_source: Option<crate::cluster::secret_environment::Source>,
     secret_key: Option<std::sync::Arc<crate::secrets::HostKey>>,
     root: PathBuf,
@@ -60,11 +63,24 @@ pub struct Worker {
 }
 
 impl Worker {
+    pub(crate) fn configure_private_networks(
+        &mut self,
+        networks: Vec<crate::private_network::Network>,
+    ) {
+        self.private_catalog = networks.into_iter().map(|n| (n.id, n)).collect();
+    }
+    pub(crate) fn configure_private_api(&mut self, socket: PathBuf) {
+        self.private_api = Some(socket);
+    }
+
     /// Inspect this worker without launching or changing any workload.
     pub(crate) fn inspect_node(&self) -> io::Result<crate::node::Inspection> {
         let (memory_total_mib, memory_available_mib) = crate::admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(crate::node::Inspection {
+            private_network_version: (self.private_api.is_some()
+                && crate::egress::preflight_private().is_ok())
+            .then_some(crate::private_network::VERSION),
             secret_environment_version: (self.mode == RuntimeMode::DiagnosticUnjailed)
                 .then_some(crate::secrets::ENVIRONMENT_VERSION),
             ingress: None,
@@ -129,6 +145,8 @@ impl Worker {
         crate::disk::check_application_upgrade(&root)?;
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
         Ok(Self {
+            private_api: None,
+            private_catalog: Default::default(),
             remote_secret_source: None,
             secret_key: None,
             root,
@@ -223,12 +241,14 @@ impl Worker {
         &self,
         resources: &crate::domain::ResourceLimits,
         egress: crate::egress::EgressPolicy,
+        private_network: bool,
         all: &[Instance],
     ) -> io::Result<()> {
         crate::retention::admit_metadata(&self.root)?;
         let needed = u64::from(resources.memory_mib)
             + 128
-            + if egress == crate::egress::EgressPolicy::Public {
+            + crate::private_network::gateway_memory_mib(private_network)
+            + if egress == crate::egress::EgressPolicy::Public || private_network {
                 crate::egress::Budget::load()?.memory_mib()
             } else {
                 0
@@ -354,6 +374,9 @@ impl Worker {
                 ));
             }
         }
+        if spec.private_network.is_some() {
+            crate::egress::preflight_private()?;
+        }
         self.validate_egress(spec.egress)
     }
 
@@ -370,6 +393,10 @@ impl Worker {
         crate::volume::validate_targets(spec.mounts.iter().map(|mount| mount.target.as_str()))?;
         crate::domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
         crate::ports::validate(&spec.published_ports)?;
+        let tcp_ports = spec.tcp_ports()?;
+        if let Some(attachment) = &spec.private_network {
+            attachment.validate()?;
+        }
         if !image::valid_content_id(&spec.image) {
             return Err(io::Error::other("invalid imported image identity"));
         }
@@ -382,9 +409,23 @@ impl Worker {
                 .join("prepared.json"),
         )
         .map_err(io::Error::other)?;
+        if !tcp_ports.is_empty() && !capabilities.tcp_forwarding {
+            return Err(io::Error::other(
+                "image runtime does not support declared TCP forwarding",
+            ));
+        }
+        if spec.private_network.is_some() && !capabilities.private_network {
+            return Err(io::Error::other(
+                "image runtime does not support private networking; rebuild guest assets and prepare a new image",
+            ));
+        }
         if spec.process.readiness.as_ref().is_some_and(|probe| {
             matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
                 || !spec.published_ports.is_empty()
+                || spec
+                    .private_network
+                    .as_ref()
+                    .is_some_and(|a| !a.provide.is_empty())
         }) && !capabilities.readiness
         {
             return Err(io::Error::other(
@@ -1128,7 +1169,30 @@ impl Worker {
             .join("attempts")
             .join(instance.attempt.to_string());
         supervisor::private_directory(&directory)?;
+        let private_context = instance
+            .spec
+            .private_network
+            .as_ref()
+            .map(|attachment| -> io::Result<_> {
+                let network = self
+                    .private_catalog
+                    .get(&attachment.network)
+                    .cloned()
+                    .ok_or_else(|| io::Error::other("private network catalogue is unavailable"))?;
+                network.validate_attachment(attachment)?;
+                Ok(crate::private_network::Context {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    attachment: attachment.clone(),
+                    network,
+                    api_socket: self.private_api.clone().ok_or_else(|| {
+                        io::Error::other("private gateway control endpoint is unavailable")
+                    })?,
+                })
+            })
+            .transpose()?;
         let config = SupervisorConfig {
+            private_context,
             publisher: instance.publisher,
             require_existing_disk: instance.previous_attempt.is_some(),
             purpose: supervisor::Purpose::Application,
@@ -1465,6 +1529,7 @@ mod tests {
             .create(
                 RequestId::new(),
                 InstanceSpec {
+                    private_network: None,
                     secret_environment: Default::default(),
                     restart: Default::default(),
                     auto_remove: false,
@@ -1510,6 +1575,16 @@ mod tests {
         let isolated = isolated_spec.reserved_memory_mib()?;
         let public = instance.spec.reserved_memory_mib()?;
         assert_eq!(public - isolated, 768);
+        let mut private = isolated_spec.clone();
+        private.private_network = Some(crate::private_network::Attachment {
+            network: crate::domain::NetworkId::new(),
+            provide: vec![],
+            allow: vec![],
+        });
+        assert_eq!(private.reserved_memory_mib()? - isolated, 832);
+        private.egress = crate::egress::EgressPolicy::Public;
+        assert_eq!(private.reserved_memory_mib()? - public, 64);
+
         let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
         snapshot.vmm = VmmState::Running {
             process: host::process_identity(std::process::id())?,
@@ -1630,6 +1705,7 @@ mod tests {
             .create(
                 RequestId::new(),
                 InstanceSpec {
+                    private_network: None,
                     secret_environment: Default::default(),
                     restart: Default::default(),
                     auto_remove: false,
@@ -1782,6 +1858,7 @@ mod tests {
             .create(
                 RequestId::new(),
                 InstanceSpec {
+                    private_network: None,
                     secret_environment: Default::default(),
                     restart: Default::default(),
                     auto_remove: false,

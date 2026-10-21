@@ -301,6 +301,9 @@ impl std::ops::DerefMut for Spec {
 /// Immutable application configuration and placement policy, without replica count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Template {
+    /// Fixed private network identity and declared service permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network: Option<crate::private_network::Attachment>,
     /// Immutable managed values, selected by environment name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: crate::domain::SecretBindings,
@@ -381,6 +384,12 @@ impl Spec {
 impl Template {
     /// Validate the declaration at the CLI and API boundaries before persistence.
     pub fn validate(&self) -> io::Result<()> {
+        if self.private_network.is_some() && !self.placement.is_local() {
+            return Err(io::Error::other(
+                "private networking currently requires local placement",
+            ));
+        }
+
         if let Placement::Cluster { labels } = &self.placement {
             crate::node::validate_labels(labels)?;
             if !self.restart.is_never() {
@@ -435,6 +444,7 @@ impl Template {
 
     fn run_for_name(&self, name: String) -> RunSpec {
         RunSpec {
+            private_network: self.private_network.clone(),
             secret_environment: self.secret_environment.clone(),
             readiness: self.readiness.clone(),
             restart: self.restart,

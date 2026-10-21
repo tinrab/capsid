@@ -63,6 +63,8 @@ pub(super) fn dispatch(
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
+        Action::NetworkCreate(value) => Some(value.request_id),
+        Action::NetworkRemove(_, value) => Some(*value),
         Action::SecretPut(value) => Some(value.request_id),
         Action::Deploy(value) => Some(value.request_id),
         Action::WorkloadRemove(_, value) => Some(value.request_id),
@@ -106,6 +108,39 @@ pub(super) fn dispatch(
         eprintln!("shared resource reservations: {error}");
     }
     match action {
+        Action::PrivateConnect(request) => {
+            let (service, target) = store.private_destination(&request)?;
+            let config: SupervisorConfig = host::read_json(
+                &root
+                    .join("attempts")
+                    .join(target.attempt.to_string())
+                    .join("supervisor.json"),
+            )?;
+            if config.instance != target.id || config.attempt != target.attempt {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "private backend attempt changed".into(),
+                ));
+            }
+            encode(crate::private_network::Route {
+                service,
+                attempt: target.attempt,
+                port: request.port,
+                socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+            })
+        }
+        Action::NetworkCreate(request) => {
+            let network = store.create_private_network(request.request_id, request.spec)?;
+            worker.configure_private_networks(store.private_networks()?);
+            encode(network)
+        }
+        Action::Networks => encode(store.private_networks()?),
+        Action::Network(target) => encode(store.private_network(&target)?),
+        Action::NetworkRemove(target, request) => {
+            let network = store.remove_private_network(&target, request)?;
+            worker.configure_private_networks(store.private_networks()?);
+            encode(network)
+        }
         Action::SecretPut(request) => {
             let key = secret_key.ok_or_else(|| {
                 ApiError(
@@ -184,6 +219,10 @@ pub(super) fn dispatch(
                     .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
                     .transpose()?;
                 return encode(inspection);
+            }
+            store.validate_private_attachment(request.spec.private_network.as_ref(), None)?;
+            if request.spec.private_network.is_some() {
+                crate::egress::preflight_private()?;
             }
             if !request.spec.secret_environment.is_empty() {
                 store.check_secret_bindings(
@@ -395,6 +434,10 @@ pub(super) fn dispatch(
                 }
                 return encode(creation);
             }
+            store.validate_private_attachment(
+                request.spec.private_network.as_ref(),
+                request.worker,
+            )?;
             if let Some(node) = request.worker {
                 crate::cluster::require_worker(root, node)?;
                 if !request.spec.secret_environment.is_empty() {

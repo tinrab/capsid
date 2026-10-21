@@ -87,6 +87,15 @@ macro_rules! identity {
 }
 
 identity!(
+    NetworkId,
+    "Identity of one private network, independent of its name."
+);
+identity!(
+    ServiceId,
+    "Identity of one private TCP service across backend replacements."
+);
+
+identity!(
     InstanceId,
     "Identity of a user-visible instance and its retained storage."
 );
@@ -313,6 +322,9 @@ impl Default for ResourceLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceSpec {
+    /// Fixed private network and explicit service permissions, independent of egress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network: Option<crate::private_network::Attachment>,
     /// Immutable managed selections, supplied to a supervisor through a private stream.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
@@ -347,11 +359,21 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
+    /// Trusted union of private listening ports and host publications.
+    pub(crate) fn tcp_ports(
+        &self,
+    ) -> std::io::Result<std::collections::BTreeSet<std::num::NonZeroU16>> {
+        crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())
+    }
+
     /// Conservative host reservation, including optional resolver and kernel state.
     pub(crate) fn reserved_memory_mib(&self) -> std::io::Result<u64> {
         Ok(u64::from(self.resources.memory_mib)
             + 128
-            + if self.egress == crate::egress::EgressPolicy::Public {
+            + crate::private_network::gateway_memory_mib(self.private_network.is_some())
+            + if self.egress == crate::egress::EgressPolicy::Public
+                || self.private_network.is_some()
+            {
                 crate::egress::Budget::load()?.memory_mib()
             } else {
                 0
@@ -364,6 +386,9 @@ impl InstanceSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
+    /// Resolved private network identity and explicit service permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network: Option<crate::private_network::Attachment>,
     /// Managed environment selections, separate from ordinary environment overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
@@ -519,6 +544,9 @@ pub struct RunIntent {
 impl RunSpec {
     /// Validate overrides before admitting acquisition or reserving a name.
     pub fn validate(&self) -> io::Result<()> {
+        if let Some(attachment) = &self.private_network {
+            attachment.validate()?;
+        }
         #[cfg(target_os = "linux")]
         crate::secrets::validate_bindings(&self.secret_environment, &self.environment)?;
         crate::restart::validate(self.restart, self.auto_remove)?;
@@ -527,6 +555,7 @@ impl RunSpec {
         }
         crate::volume::MountRequest::validate_all(&self.mounts)?;
         crate::ports::validate(&self.published_ports)?;
+        crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())?;
         validate_launch_input(&self.name, &self.resources, &self.argv, &self.environment)?;
         if self
             .entrypoint

@@ -598,6 +598,7 @@ mod tests {
         let created = store.create(
             RequestId::new(),
             InstanceSpec {
+                private_network: None,
                 secret_environment: Default::default(),
                 restart: Default::default(),
                 auto_remove: false,
@@ -672,6 +673,7 @@ mod tests {
         host::atomic_json(
             &directory.join("supervisor.json"),
             &SupervisorConfig {
+                private_context: None,
                 publisher: None,
                 require_existing_disk: false,
                 purpose: crate::supervisor::Purpose::Application,

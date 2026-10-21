@@ -54,6 +54,9 @@ pub(crate) struct Assets {
     pub readiness_version: Option<u32>,
     #[serde(default)]
     pub egress_version: Option<u32>,
+    /// Private NIC and declared TCP services in this pinned runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network_version: Option<u32>,
     #[serde(default)]
     pub tcp_forwarding_version: Option<u32>,
     pub kernel: Asset,
@@ -69,6 +72,8 @@ struct Manifest {
     readiness_version: Option<u32>,
     #[serde(default)]
     egress_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_network_version: Option<u32>,
     #[serde(default)]
     tcp_forwarding_version: Option<u32>,
     schema_version: u32,
@@ -88,6 +93,14 @@ impl Assets {
             .parent()
             .ok_or_else(|| io::Error::other("guest asset manifest has no directory"))?;
         let manifest: Manifest = host::read_json(&path)?;
+        if manifest
+            .private_network_version
+            .is_some_and(|v| v != cell_protocol::PRIVATE_NETWORK_VERSION)
+        {
+            return Err(io::Error::other(
+                "unsupported private network guest capability",
+            ));
+        }
         if manifest
             .volume_mount_version
             .is_some_and(|version| version != cell_protocol::volume::VERSION)
@@ -128,6 +141,7 @@ impl Assets {
             volume_mount_version: manifest.volume_mount_version,
             readiness_version: manifest.readiness_version,
             egress_version: manifest.egress_version,
+            private_network_version: manifest.private_network_version,
             tcp_forwarding_version: manifest.tcp_forwarding_version,
             kernel: asset("vmlinux")?,
             builder: asset("builder.ext4")?,

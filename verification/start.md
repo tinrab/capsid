@@ -145,4 +145,4 @@ use the commands in their own documentation. The final ordinary build restores
 the CLI after all-feature checks.
 
 See [the start contract](../docs/start.md) for commands and retry semantics. Named
-local volumes and subsequent milestones remain in [the checklist](../todo.md#verified-baseline).
+local volumes and subsequent milestones remain in [the checklist](../plan.md#milestone-2-docker-like-local-release).

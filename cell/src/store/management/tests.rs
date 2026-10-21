@@ -67,6 +67,7 @@ impl Fixture {
             management_version: Some(protocol::VERSION),
             remote_copy_version: Some(1),
             attachment_version: Some(1),
+            private_network_version: None,
             secret_environment_version: None,
             execution_version: Some(crate::execution::VERSION),
             execution_error: None,

@@ -71,6 +71,9 @@ pub(crate) struct ManagementRuntime {
 /// Trusted host configuration, written before launching the independent service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupervisorConfig {
+    /// Trusted local private networking context, absent for legacy instances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_context: Option<crate::private_network::Context>,
     /// Independent service publisher; only its process binds host listeners.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<crate::domain::WorkloadId>,
@@ -185,7 +188,9 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     }
     if matches!(config.purpose, Purpose::Files { .. })
         && (!config.spec.published_ports.is_empty()
-            || config.spec.egress != crate::egress::EgressPolicy::None)
+            || config.spec.egress != crate::egress::EgressPolicy::None
+            || config.spec.private_network.is_some()
+            || config.private_context.is_some())
     {
         return Err(io::Error::other(
             "file management boots cannot publish ports or enable egress",
@@ -321,17 +326,26 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     };
     host::atomic_json(&status_path, &snapshot)?;
     let root = vm_root(state, &config);
-    let mut network = if config.spec.egress == crate::egress::EgressPolicy::Public {
-        match crate::egress::NetworkLease::start(
-            &directory,
-            attempt,
-            config.network.clone(),
-            if config.mode == RuntimeMode::Jailed {
-                65534
-            } else {
-                rustix::process::geteuid().as_raw()
-            },
-        ) {
+    let public_egress = config.spec.egress == crate::egress::EgressPolicy::Public;
+    let mut network = if public_egress || config.private_context.is_some() {
+        let tap_uid = if config.mode == RuntimeMode::Jailed {
+            65534
+        } else {
+            rustix::process::geteuid().as_raw()
+        };
+        let setup = if let Some(context) = &config.private_context {
+            crate::egress::NetworkLease::start_private(
+                &directory,
+                attempt,
+                config.network.clone(),
+                tap_uid,
+                context.clone(),
+                public_egress,
+            )
+        } else {
+            crate::egress::NetworkLease::start(&directory, attempt, config.network.clone(), tap_uid)
+        };
+        match setup {
             Ok(network) => Some(network),
             Err(error) => {
                 drop(publications);
@@ -561,7 +575,12 @@ fn prepare(
             "image runtime does not support local volumes; rebuild guest assets and prepare the image again",
         ));
     }
-    if !config.spec.published_ports.is_empty()
+    let private_ports = config
+        .spec
+        .private_network
+        .as_ref()
+        .is_some_and(|a| !a.provide.is_empty());
+    if (!config.spec.published_ports.is_empty() || private_ports)
         && image.tcp_forwarding_version != Some(cell_protocol::forwarding::VERSION)
     {
         return Err(io::Error::other(
@@ -571,6 +590,7 @@ fn prepare(
     if config.spec.process.readiness.as_ref().is_some_and(|probe| {
         matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
             || !config.spec.published_ports.is_empty()
+            || private_ports
     }) && image.readiness_version != Some(cell_protocol::readiness::VERSION)
     {
         return Err(io::Error::other(
@@ -584,6 +604,29 @@ fn prepare(
             "image runtime does not support public egress; rebuild the guest bundle and reimport or pull the image",
         ));
     }
+    if config.spec.private_network.is_some()
+        && image.private_network_version != Some(crate::private_network::VERSION)
+    {
+        return Err(io::Error::other(
+            "image runtime does not support private networking",
+        ));
+    }
+    match (&config.spec.private_network, &config.private_context) {
+        (None, None) => {}
+        (Some(attachment), Some(context))
+            if context.instance == config.instance
+                && context.attempt == config.attempt
+                && &context.attachment == attachment =>
+        {
+            context.network.validate_attachment(attachment)?;
+        }
+        _ => {
+            return Err(io::Error::other(
+                "private attachment does not match trusted launch context",
+            ));
+        }
+    }
+    let tcp_ports = config.spec.tcp_ports()?;
     let assets = match &config.purpose {
         Purpose::Files {
             runtime: Some(runtime),
@@ -705,8 +748,25 @@ fn prepare(
     } else {
         ""
     };
+    let private_boot = if config.private_context.is_some() {
+        " cell.network=private"
+    } else {
+        ""
+    };
+    let tcp_boot = if tcp_ports.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " cell.tcp={}",
+            tcp_ports
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
     let mut json = serde_json::json!({
-        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{}{extra}", config.attempt, if config.spec.published_ports.is_empty() { String::new() } else { format!(" cell.tcp={}", config.spec.published_ports.iter().map(|port| port.guest_port.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(",")) })},
+        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{tcp_boot}{extra}{private_boot}", config.attempt)},
         "machine-config": {"vcpu_count": config.spec.resources.vcpus, "mem_size_mib": config.spec.resources.memory_mib},
         "drives": [
             {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},
@@ -715,7 +775,8 @@ fn prepare(
         ],
         "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")}
     });
-    if config.spec.egress == crate::egress::EgressPolicy::Public {
+    if config.spec.egress == crate::egress::EgressPolicy::Public || config.private_context.is_some()
+    {
         json["network-interfaces"] = serde_json::json!([{"iface_id":"eth0","host_dev_name":"guest0","guest_mac":"02:fc:00:00:00:02"}]);
     }
     for (index, mount) in config.spec.mounts.iter().enumerate() {
@@ -1301,6 +1362,7 @@ mod tests {
         let directory = temporary.path().join("attempts").join(attempt.to_string());
         private_directory(&directory)?;
         let config = SupervisorConfig {
+            private_context: None,
             publisher: None,
             require_existing_disk: false,
             purpose: Purpose::Application,
@@ -1308,6 +1370,7 @@ mod tests {
             instance: InstanceId::new(),
             attempt,
             spec: InstanceSpec {
+                private_network: None,
                 secret_environment: Default::default(),
                 restart: Default::default(),
                 auto_remove: false,

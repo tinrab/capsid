@@ -1,0 +1,111 @@
+//! Trusted acceptance application: HTTP -> ordinary DNS/TCP -> PostgreSQL SQL.
+use std::{
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream, ToSocketAddrs},
+    time::Duration,
+};
+
+fn connect(address: &str) -> io::Result<TcpStream> {
+    let target = address
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| io::Error::other("no address"))?;
+    let stream = TcpStream::connect_timeout(&target, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    Ok(stream)
+}
+
+fn message(stream: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> {
+    let mut header = [0; 5];
+    stream.read_exact(&mut header)?;
+    let length = u32::from_be_bytes(header[1..].try_into().map_err(io::Error::other)?) as usize;
+    if !(4..=65536).contains(&length) {
+        return Err(io::Error::other("invalid PostgreSQL frame"));
+    }
+    let mut payload = vec![0; length - 4];
+    stream.read_exact(&mut payload)?;
+    if header[0] == b'E' {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&payload).into_owned(),
+        ));
+    }
+    Ok((header[0], payload))
+}
+
+fn query(address: &str) -> io::Result<String> {
+    let mut stream = connect(address)?;
+    let mut startup = 196608_u32.to_be_bytes().to_vec();
+    startup.extend_from_slice(b"user\0cell\0database\0cell\0\0");
+    stream.write_all(&((startup.len() + 4) as u32).to_be_bytes())?;
+    stream.write_all(&startup)?;
+    loop {
+        if message(&mut stream)?.0 == b'Z' {
+            break;
+        }
+    }
+    let sql = b"CREATE TABLE IF NOT EXISTS records (id text PRIMARY KEY); INSERT INTO records VALUES ('cell-private') ON CONFLICT DO NOTHING; SELECT id FROM records WHERE id='cell-private'\0";
+    stream.write_all(b"Q")?;
+    stream.write_all(&((sql.len() + 4) as u32).to_be_bytes())?;
+    stream.write_all(sql)?;
+    let mut result = None;
+    loop {
+        let (kind, payload) = message(&mut stream)?;
+        if kind == b'D' && payload.len() >= 6 && payload[..2] == [0, 1] {
+            let size =
+                u32::from_be_bytes(payload[2..6].try_into().map_err(io::Error::other)?) as usize;
+            if payload.len() == 6 + size {
+                result = Some(String::from_utf8_lossy(&payload[6..]).into_owned());
+            }
+        }
+        if kind == b'Z' {
+            break;
+        }
+    }
+    result.ok_or_else(|| io::Error::other("PostgreSQL returned no row"))
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [mode, address] if mode == "resolve" => {
+            for address in address.to_socket_addrs()? {
+                println!("{}", address.ip());
+            }
+        }
+        [mode, address] if mode == "connect" => {
+            connect(address)?;
+            println!("connected");
+        }
+        [mode, address] if mode == "query" => {
+            println!("{}", query(address)?);
+        }
+        [mode, address] if mode == "serve" => {
+            let listener = TcpListener::bind("0.0.0.0:8080")?;
+            println!("api-ready");
+            for incoming in listener.incoming() {
+                let mut stream = incoming?;
+                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+                let mut request = [0; 1024];
+                if stream.read(&mut request).is_err() {
+                    continue;
+                }
+                let (status, body) = match query(address) {
+                    Ok(row) => ("200 OK", format!("{row}\n")),
+                    Err(error) => ("503 Service Unavailable", format!("{error}\n")),
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )?;
+            }
+        }
+        _ => {
+            return Err(io::Error::other(
+                "expected resolve, connect, query, or serve and HOST:PORT",
+            ));
+        }
+    }
+    Ok(())
+}

@@ -14,6 +14,7 @@ use crate::volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState};
 
 mod controller_volumes;
 mod migrations;
+mod private_network;
 mod runs;
 use migrations::migrate_controller;
 mod journal;
@@ -98,7 +99,8 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
     Ok(connection)
 }
 
-/// Controller schema 36 retains encrypted secret revisions and replay receipts.
+/// Controller schema 37 retains private network identities, service addresses, and mutation receipts.
+/// It retains encrypted secret revisions and replay receipts.
 /// It retains worker-loss incidents and uncertain job markers.
 /// It retains node drain policies, receipts, and rollout ownership.
 /// It retains immutable worker ownership for named volumes.
@@ -106,13 +108,14 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 36;
-/// Node journal 23 fences managed environment handoff semantics.
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 37;
+/// Node journal 24 fences supervisor-owned private network helpers and cleanup.
+/// It retains managed environment handoff semantics.
 /// It retains the enrolled worker or proxy role independently of credentials.
 /// It retains accepted volume catalogues and removal tombstones.
 /// It fences executables that could discard helper launch ownership.
 /// It retains formatter, completion, disk, and volume cleanup proof.
-pub const WORKER_SCHEMA_VERSION: u32 = 23;
+pub const WORKER_SCHEMA_VERSION: u32 = 24;
 const WORKER_AUTHORITY_BINDING_VERSION: u32 = 10;
 
 /// Identity of independently retained accepted controller history.

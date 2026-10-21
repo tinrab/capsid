@@ -428,6 +428,7 @@ fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        private_network: None,
         secret_environment: Default::default(),
         restart: Default::default(),
         auto_remove: false,
@@ -446,6 +447,7 @@ fn spec(name: &str) -> InstanceSpec {
 fn named(name: &str) -> Result<NamedCreation, Box<dyn std::error::Error>> {
     Ok(NamedCreation {
         run: RunSpec {
+            private_network: None,
             secret_environment: Default::default(),
             readiness: None,
             restart: Default::default(),

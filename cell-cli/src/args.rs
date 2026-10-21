@@ -174,6 +174,11 @@ pub(super) enum Commands {
         command: ImageCommands,
     },
     /// Manage named local disks independently of application instances.
+    /// Create and inspect private application networks.
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommands,
+    },
     Volume {
         #[command(subcommand)]
         command: VolumeCommands,
@@ -240,6 +245,13 @@ pub(super) enum Commands {
         attempt: AttemptId,
     },
     #[command(hide = true)]
+    NetworkGateway {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    #[command(hide = true)]
     NetworkDns {
         #[arg(long)]
         state_dir: PathBuf,
@@ -247,66 +259,7 @@ pub(super) enum Commands {
         attempt: AttemptId,
     },
     /// Run a local image or an explicit prepared development fixture.
-    Run {
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long, required_unless_present = "image", conflicts_with = "image")]
-        prepared: Option<PathBuf>,
-        /// Execute on an enrolled worker. Initially requires detached mode.
-        #[arg(long = "node", requires = "detach")]
-        worker: Option<cell::domain::NodeId>,
-        #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
-        image: Option<String>,
-        /// Acquire missing registry content, or require the local cache with never.
-        #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
-        pull_policy: PullPolicy,
-        #[arg(long)]
-        entrypoint: Option<String>,
-        #[arg(short = 'e', long = "env")]
-        environment: Vec<String>,
-        /// Inject an immutable managed value as ENV=UUID:REVISION after guest boot.
-        #[arg(long = "secret-env")]
-        secret_environment: Vec<String>,
-        #[arg(short = 'w', long = "workdir")]
-        working_directory: Option<String>,
-        #[arg(short = 'u', long)]
-        user: Option<String>,
-        #[arg(long)]
-        stop_signal: Option<cell_protocol::StopSignal>,
-        /// Gate published traffic on an HTTP GET to guest loopback PORT:/path.
-        #[arg(long, conflicts_with = "readiness_file")]
-        readiness_http: Option<String>,
-        /// Gate published traffic on a regular file inside the guest.
-        #[arg(long, conflicts_with = "readiness_http")]
-        readiness_file: Option<String>,
-        /// Publish TCP as [IPv4:]HOST_PORT:GUEST_PORT, defaulting to loopback.
-        #[arg(short = 'p', long = "publish")]
-        published_ports: Vec<cell::ports::PublishedPort>,
-        /// Attach a named disk: volume=NAME,target=/directory,mode=rw or ro.
-        #[arg(long = "mount")]
-        mounts: Vec<cell::volume::MountRequest>,
-        /// Guest IPv4 internet access, or no virtual network device.
-        #[arg(long, env = "CELL_EGRESS", default_value = "public")]
-        egress: cell::egress::EgressPolicy,
-        #[arg(short = 'd', long)]
-        detach: bool,
-        /// Remove instance-owned files after execution; keep named volumes.
-        #[arg(long = "rm")]
-        auto_remove: bool,
-        /// Retry confirmed failures, or recover unless explicitly stopped.
-        #[arg(long, default_value = "never")]
-        restart: cell::restart::Policy,
-        #[arg(long)]
-        request_id: Option<RequestId>,
-        #[arg(long, default_value_t = 512)]
-        memory_mib: u32,
-        #[arg(long, default_value_t = 2048)]
-        writable_mib: u32,
-        #[arg(long, default_value_t = 1)]
-        cpus: u8,
-        #[arg(last = true)]
-        argv: Vec<String>,
-    },
+    Run(Box<RunArgs>),
     /// List retained instances.
     Ps {
         #[arg(long)]
@@ -574,4 +527,99 @@ impl Cli {
         }
         Ok(())
     }
+}
+
+/// Private network catalogue operations.
+#[derive(Subcommand, Debug)]
+pub enum NetworkCommands {
+    /// Create a network with fixed named TCP services.
+    Create {
+        name: cell::private_network::Name,
+        #[arg(long = "service", required = true)]
+        services: Vec<cell::private_network::ServicePort>,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+    /// List active networks and their private services.
+    Ls,
+    /// Inspect an immutable network and its service addresses.
+    Inspect { target: String },
+    /// Remove an unused network; retained instances keep it in use.
+    Rm {
+        target: String,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+    },
+}
+
+/// Inputs for one application launch, allocated only for the run command.
+#[derive(clap::Args)]
+pub(super) struct RunArgs {
+    #[arg(long)]
+    pub(super) name: Option<String>,
+    #[arg(long, required_unless_present = "image", conflicts_with = "image")]
+    pub(super) prepared: Option<PathBuf>,
+    /// Execute on an enrolled worker. Initially requires detached mode.
+    #[arg(long = "node", requires = "detach")]
+    pub(super) worker: Option<cell::domain::NodeId>,
+    #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
+    pub(super) image: Option<String>,
+    /// Acquire missing registry content, or require the local cache with never.
+    #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]
+    pub(super) pull_policy: PullPolicy,
+    #[arg(long)]
+    pub(super) entrypoint: Option<String>,
+    #[arg(short = 'e', long = "env")]
+    pub(super) environment: Vec<String>,
+    /// Inject an immutable managed value as ENV=UUID:REVISION after guest boot.
+    #[arg(long = "secret-env")]
+    pub(super) secret_environment: Vec<String>,
+    #[arg(short = 'w', long = "workdir")]
+    pub(super) working_directory: Option<String>,
+    #[arg(short = 'u', long)]
+    pub(super) user: Option<String>,
+    #[arg(long)]
+    pub(super) stop_signal: Option<cell_protocol::StopSignal>,
+    /// Gate published traffic on an HTTP GET to guest loopback PORT:/path.
+    #[arg(long, conflicts_with = "readiness_file")]
+    pub(super) readiness_http: Option<String>,
+    /// Gate published traffic on a regular file inside the guest.
+    #[arg(long, conflicts_with = "readiness_http")]
+    pub(super) readiness_file: Option<String>,
+    /// Publish TCP as [IPv4:]HOST_PORT:GUEST_PORT, defaulting to loopback.
+    #[arg(short = 'p', long = "publish")]
+    pub(super) published_ports: Vec<cell::ports::PublishedPort>,
+    /// Attach a named disk: volume=NAME,target=/directory,mode=rw or ro.
+    #[arg(long = "mount")]
+    pub(super) mounts: Vec<cell::volume::MountRequest>,
+    /// Attach to a private network by name or immutable identity.
+    #[arg(long)]
+    pub(super) network: Option<String>,
+    /// Provide a private NAME:PORT without publishing a host port.
+    #[arg(long = "private-service", requires = "network")]
+    pub(super) private_services: Vec<cell::private_network::ServicePort>,
+    /// Permit outgoing connections to private NAME:PORT.
+    #[arg(long = "allow-service", requires = "network")]
+    pub(super) allowed_services: Vec<cell::private_network::ServicePort>,
+    /// Guest IPv4 internet access. Private attachment is independent.
+    #[arg(long, env = "CELL_EGRESS", default_value = "public")]
+    pub(super) egress: cell::egress::EgressPolicy,
+    #[arg(short = 'd', long)]
+    pub(super) detach: bool,
+    /// Remove instance-owned files after execution; keep named volumes.
+    #[arg(long = "rm")]
+    pub(super) auto_remove: bool,
+    /// Retry confirmed failures, or recover unless explicitly stopped.
+    #[arg(long, default_value = "never")]
+    pub(super) restart: cell::restart::Policy,
+    #[arg(long)]
+    pub(super) request_id: Option<RequestId>,
+    #[arg(long, default_value_t = 512)]
+    pub(super) memory_mib: u32,
+    #[arg(long, default_value_t = 2048)]
+    pub(super) writable_mib: u32,
+    #[arg(long, default_value_t = 1)]
+    pub(super) cpus: u8,
+    #[arg(last = true)]
+    pub(super) argv: Vec<String>,
 }

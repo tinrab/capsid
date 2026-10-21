@@ -22,6 +22,8 @@ pub mod volume;
 pub const VERSION: u32 = 2;
 /// Guest boot-time network capability, independent of management RPC.
 pub const EGRESS_VERSION: u32 = 1;
+/// Guest support for private IPv4 TCP service networking independent of internet egress.
+pub const PRIVATE_NETWORK_VERSION: u32 = 1;
 /// Guest management port. The host uses Firecracker's Unix-to-vsock transport.
 pub const GUEST_PORT: u32 = 1024;
 /// Maximum encoded JSON payload, checked before allocating a received frame.

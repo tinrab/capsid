@@ -12,20 +12,21 @@ reports retain the versions and executable hashes they actually exercised.
 | Attachment relay metadata | 1 | [`VERSION`](../cell/src/cluster/proxy/relay.rs) |
 | Direct attachment grants | 1 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
-| Controller database | 36 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
-| Worker journal | 23 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Controller database | 37 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Worker journal | 24 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
 | Direct service ingress | 1 | [`VERSION`](../cell/src/cluster/ingress.rs) |
 | Remote local volumes | 1 | [`VERSION`](../cell/src/remote_volumes.rs) |
 | Supervisor snapshot | 3 | [`SNAPSHOT_VERSION`](../cell/src/supervisor.rs) |
 | Disk ownership group | 2 | [`GROUP_VERSION`](../cell/src/disk.rs) |
 | Application guest protocol | 2 | [`VERSION`](../cell-protocol/src/lib.rs) |
-| Builder bundle | 8 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
+| Builder bundle | 9 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
 | Builder control protocol | 2 | [`BUILDER_PROTOCOL_VERSION`](../cell-image/src/builder.rs) |
 | TCP forwarding | 1 | [`VERSION`](../cell-protocol/src/forwarding.rs) |
 | TCP attachment | 1 | [`TCP_ATTACHMENT_VERSION`](../cell/src/client.rs) |
 | SSH transport | 1 | [`VERSION`](../cell/src/client/ssh/framing.rs) |
 | Guest egress | 1 | [`EGRESS_VERSION`](../cell-protocol/src/lib.rs) |
+| Private networking | 1 | [`PRIVATE_NETWORK_VERSION`](../cell-protocol/src/lib.rs) |
 | Interactive execution | 1 | [`VERSION`](../cell-protocol/src/session.rs) |
 | File copy | 1 | [`VERSION`](../cell-protocol/src/copy.rs) |
 | Worker management intent | 1 | [`VERSION`](../cell/src/remote_management.rs) |

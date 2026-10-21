@@ -7,6 +7,9 @@ use crate::domain::NodeId;
 /// The selected standalone node. Capacity is an observation, not a reservation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inspection {
+    /// Private services supported by this configured local worker, absent when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network_version: Option<u32>,
     /// Ephemeral managed environment delivery supported by this worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_environment_version: Option<u32>,

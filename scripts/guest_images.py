@@ -34,6 +34,16 @@ EGRESS_VERSION = int(
         ).read_text(),
     )[1]
 )
+PRIVATE_NETWORK_VERSION = int(
+    re.search(
+        r"pub const PRIVATE_NETWORK_VERSION: u32 = (\d+);",
+        (
+            Path(__file__).resolve().parent.parent / "cell-protocol/src/lib.rs"
+        ).read_text(),
+    )[1]
+)
+
+
 TCP_FORWARDING_VERSION = int(
     re.search(
         r"pub const VERSION: u32 = (\d+);",

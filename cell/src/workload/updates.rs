@@ -226,6 +226,7 @@ fn advance(
                 worker.admit_replacement(
                     &revision.spec.run(revision.id).resources,
                     revision.spec.egress,
+                    revision.spec.private_network.is_some(),
                     &store.list()?,
                 )?;
             }

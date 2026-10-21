@@ -43,7 +43,16 @@ def main():
     parser.add_argument("--output", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument(
         "--mode",
-        choices=("hello", "long", "nonroot", "identity", "shellless", "dns", "network"),
+        choices=(
+            "hello",
+            "long",
+            "nonroot",
+            "identity",
+            "shellless",
+            "dns",
+            "network",
+            "private-network",
+        ),
         default="hello",
     )
     args = parser.parse_args()
@@ -112,8 +121,12 @@ def main():
         ("state/deleted", "file", b"removed", 0o644, 0, 0),
         ("state/opaque/old", "file", b"hidden", 0o644, 0, 0),
     ]
-    if args.mode in ("dns", "network"):
-        probe = "dnsprobe" if args.mode == "dns" else "netlimits"
+    if args.mode in ("dns", "network", "private-network"):
+        probe = {
+            "dns": "dnsprobe",
+            "network": "netlimits",
+            "private-network": "private-network",
+        }[args.mode]
         with scratch.TemporaryDirectory(prefix=f"cell-{probe}-") as temporary:
             binary = Path(temporary) / probe
             subprocess.run(

@@ -1,0 +1,42 @@
+# Private service addresses terminate at the supervisor's local TCP gateway.
+table netdev cell_guest {
+    counter source_ip { }
+    counter source_mac { }
+    counter ipv6 { }
+    chain ingress {
+        type filter hook ingress device "guest0" priority -500; policy accept;
+        ether saddr != 02:fc:00:00:00:02 counter name source_mac drop
+        ether type ip6 counter name ipv6 drop
+        ether type ip ip saddr != 172.30.0.2 counter name source_ip drop
+        ether type arp arp saddr ip != 172.30.0.2 drop
+        ether type != { arp, ip } drop
+        limit rate over @CELL_PACKETS_PER_SECOND@/second burst @CELL_PACKET_BURST@ packets drop
+        limit rate over @CELL_BYTES_PER_SECOND@ bytes/second burst @CELL_BYTE_BURST_EXTRA@ bytes drop
+    }
+}
+table inet cell_private {
+    ct timeout tcp_lifetime {
+        protocol tcp; l3proto ip;
+        policy = { time_wait: 120, close: 10 };
+    }
+    chain new_connections {
+        limit rate over @CELL_NEW_CONNECTIONS_PER_SECOND@/second burst @CELL_NEW_CONNECTION_BURST@ packets drop
+        ct count over @CELL_MAX_CONNECTIONS@ drop
+    }
+    chain track {
+        type filter hook prerouting priority -150; policy accept;
+        iifname "guest0" meta l4proto tcp ct timeout set "tcp_lifetime"
+        iifname "guest0" ct state new ct status & confirmed == 0 jump new_connections
+    }
+    chain services {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname "guest0" ip saddr 172.30.0.2 ip daddr 198.19.0.0/16 meta l4proto tcp redirect to :1054
+    }
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 udp dport 53 accept
+        iifname "guest0" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport { 53, 1054 } accept
+    }
+    chain forward { type filter hook forward priority filter; policy drop; }
+}

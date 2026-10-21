@@ -36,6 +36,7 @@ CONTRACTS = [
     ("TCP attachment", "cell/src/client.rs", "TCP_ATTACHMENT_VERSION"),
     ("SSH transport", "cell/src/client/ssh/framing.rs", "VERSION"),
     ("Guest egress", "cell-protocol/src/lib.rs", "EGRESS_VERSION"),
+    ("Private networking", "cell-protocol/src/lib.rs", "PRIVATE_NETWORK_VERSION"),
     ("Interactive execution", "cell-protocol/src/session.rs", "VERSION"),
     ("File copy", "cell-protocol/src/copy.rs", "VERSION"),
     ("Worker management intent", "cell/src/remote_management.rs", "VERSION"),

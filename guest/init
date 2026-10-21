@@ -22,10 +22,13 @@ $B mount --rbind /dev /run/app/dev
 $B mount -t proc proc /run/app/proc
 $B mount --bind /sys /run/app/sys
 case " $($B cat /proc/cmdline) " in
-    *" cell.egress=public "*)
+    *" cell.egress=public "*|*" cell.network=private "*)
         $B ip link set eth0 up
         $B ip addr add 172.30.0.2/30 dev eth0
-        $B ip route add default via 172.30.0.1 dev eth0
+        case " $($B cat /proc/cmdline) " in
+            *" cell.egress=public "*) $B ip route add default via 172.30.0.1 dev eth0 ;;
+            *) $B ip route add 198.19.0.0/16 via 172.30.0.1 dev eth0 ;;
+        esac
         $B arp -i eth0 -s 172.30.0.1 02:fc:00:00:00:01
         ;;
 esac

@@ -45,6 +45,12 @@ pub async fn serve(
     }
     let mut worker = Worker::open(root.clone(), mode, paths.clone())?;
     worker.bind_controller(&store)?;
+    worker.configure_private_networks(store.private_networks().map_err(io::Error::other)?);
+    worker.configure_private_api(if socket.is_absolute() {
+        socket.clone()
+    } else {
+        std::env::current_dir()?.join(&socket)
+    });
     worker.configure_secret_key(secret_key.clone());
     let cluster = Arc::new(crate::cluster::Service::default());
     crate::recovery::check_worker_history(&root)?;
@@ -255,6 +261,16 @@ pub async fn serve(
         cache,
     };
     let app = Router::new()
+        .route("/v1/private/connect", post(private_network::connect))
+        .route(
+            "/v1/networks",
+            get(private_network::list).post(private_network::create),
+        )
+        .route("/v1/networks/{target}", get(private_network::inspect))
+        .route(
+            "/v1/networks/{target}/remove",
+            post(private_network::remove),
+        )
         .route("/v1/secrets", get(secrets::list))
         .route(
             "/v1/secrets/{name}",

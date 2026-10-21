@@ -129,7 +129,7 @@ the initial local-volume contract. Receipts remain while any disk can refer to
 them, even after an application instance has been removed.
 
 See [disk-ownership verification](../verification/disks.md) for real-VM results
-and reproduction commands, and [the checklist](../todo.md#verified-baseline)
+and reproduction commands, and [the checklist](../plan.md#milestone-2-docker-like-local-release)
 for remaining work.
 
 Current controller and worker schema versions are listed in [protocol versions](versions.md).

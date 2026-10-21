@@ -70,6 +70,7 @@ impl Fixture {
                 remote_copy_version: Some(cell_protocol::copy::VERSION),
                 attachment_version: Some(cluster::attachments::DIRECT_CAPABILITY),
                 scheduling: None,
+                private_network_version: None,
                 secret_environment_version: None,
                 execution_version: Some(crate::execution::VERSION),
                 execution_error: None,

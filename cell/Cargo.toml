@@ -36,7 +36,7 @@ kvm-ioctls = "0.25.1"
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 goblin = "0.10"
 socket2.workspace = true
-nix = { workspace = true, features = ["sched"] }
+nix = { workspace = true, features = ["sched", "net"] }
 ipnet = "2.12.2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

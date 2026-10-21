@@ -108,6 +108,16 @@ pub async fn deploy(
         crate::secret::require_environment_support(client).await?;
     }
     let health: serde_json::Value = client.get("/v1/health").await?;
+    if spec.private_network.is_some()
+        && health
+            .get("private_network_version")
+            .and_then(serde_json::Value::as_u64)
+            != Some(u64::from(cell::private_network::VERSION))
+    {
+        return Err(io::Error::other(
+            "selected daemon does not support private networking",
+        ));
+    }
     if matches!(spec.placement, cell::workload::Placement::Cluster { .. })
         && spec.kind == cell::workload::Kind::Job
         && health

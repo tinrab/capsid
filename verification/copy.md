@@ -123,5 +123,5 @@ Running-instance copy does not complete milestone 2. The subsequent
 [disk-ownership work](disks.md) adds the common lease API. Stopped-instance
 management guests are covered by [their own verification](stopped-copy.md).
 Restarting retained instances and named local volumes remain in
-[the checklist](../todo.md#verified-baseline). Neither copy nor the
+[the checklist](../plan.md#milestone-2-docker-like-local-release). Neither copy nor the
 existing network and exec checks establish shared-storage or cluster behavior.

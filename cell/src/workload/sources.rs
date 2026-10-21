@@ -256,7 +256,12 @@ pub(crate) fn launch(
         super::Placement::Local => {
             worker.validate(&spec)?;
             if replacement {
-                worker.admit_replacement(&spec.resources, spec.egress, &store.list()?)?;
+                worker.admit_replacement(
+                    &spec.resources,
+                    spec.egress,
+                    spec.private_network.is_some(),
+                    &store.list()?,
+                )?;
             }
             Ok(Some(store.create_run(
                 request,

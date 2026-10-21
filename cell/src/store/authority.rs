@@ -798,6 +798,7 @@ mod tests {
 
     fn spec(name: &str) -> InstanceSpec {
         InstanceSpec {
+            private_network: None,
             secret_environment: Default::default(),
             restart: Default::default(),
             auto_remove: false,

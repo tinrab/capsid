@@ -35,6 +35,7 @@ mod placement;
 pub mod ports;
 #[cfg(target_os = "linux")]
 pub mod preparation;
+pub mod private_network;
 #[cfg(target_os = "linux")]
 pub mod pruning;
 #[cfg(target_os = "linux")]

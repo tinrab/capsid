@@ -277,6 +277,11 @@ impl ControllerStore {
                 "replica launch was cancelled or superseded".into(),
             ));
         }
+        super::private_network::validate_attachment(
+            &transaction,
+            spec.private_network.as_ref(),
+            worker,
+        )?;
         validate_mounts(&transaction, &spec.mounts, worker)?;
         let intent = find_intent(&transaction, request)?;
         if intent

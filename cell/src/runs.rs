@@ -92,9 +92,13 @@ pub(crate) fn start(
     }
     let _guard = ArtifactCache::open(root).try_lock()?;
     run.validate()?;
+    store.validate_private_attachment(run.private_network.as_ref(), target)?;
     let mounts = store.resolve_mounts(&run.mounts)?;
     if target.is_none() {
         worker.validate_egress(run.egress)?;
+        if run.private_network.is_some() {
+            crate::egress::preflight_private()?;
+        }
     }
     let source = match images.lookup(&run.image) {
         Ok(entry) => match entry.preparation.state {

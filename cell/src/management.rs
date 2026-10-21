@@ -291,6 +291,7 @@ impl Jobs {
             ));
         }
         let mut spec = instance.spec.clone();
+        spec.private_network = None;
         spec.egress = crate::egress::EgressPolicy::None;
         spec.published_ports.clear();
         spec.resources.vcpus = 1;
@@ -319,6 +320,7 @@ impl Jobs {
             source_attempt: instance.attempt,
             request: boot.request,
             config: SupervisorConfig {
+                private_context: None,
                 publisher: None,
                 require_existing_disk: true,
                 purpose: Purpose::Files {

@@ -15,6 +15,7 @@ pub use server::serve;
 
 mod attachments;
 mod files;
+mod private_network;
 mod secrets;
 mod tcp;
 
@@ -219,6 +220,11 @@ struct ApiState {
 }
 
 enum Action {
+    PrivateConnect(crate::private_network::ConnectRequest),
+    NetworkCreate(crate::private_network::CreateRequest),
+    Networks,
+    Network(String),
+    NetworkRemove(String, RequestId),
     SecretPut(secrets::Put),
     Secrets,
     Secret(String),
@@ -464,6 +470,7 @@ mod tests {
         let mut pulls = PullJobs::open(&root, Default::default())?;
         let request_id = RequestId::new();
         let spec = InstanceSpec {
+            private_network: None,
             secret_environment: Default::default(),
             restart: Default::default(),
             auto_remove: false,
@@ -542,6 +549,7 @@ mod tests {
 
         let request_id = RequestId::new();
         let run = RunSpec {
+            private_network: None,
             secret_environment: Default::default(),
             readiness: None,
             restart: Default::default(),
@@ -567,6 +575,7 @@ mod tests {
                 manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
             },
             InstanceSpec {
+                private_network: None,
                 secret_environment: Default::default(),
                 restart: Default::default(),
                 auto_remove: false,

@@ -800,7 +800,7 @@ fn run() -> io::Result<()> {
     let root = ApplicationRoot::open(std::path::Path::new("/run/app"))?;
     if cmdline
         .split_whitespace()
-        .any(|arg| arg == "cell.egress=public")
+        .any(|arg| arg == "cell.egress=public" || arg == "cell.network=private")
     {
         root.configure_dns(&attempt)?;
     }

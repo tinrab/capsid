@@ -45,6 +45,8 @@ struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     egress_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    private_network_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     tcp_forwarding_version: Option<u32>,
     schema_version: u32,
     architecture: String,
@@ -90,6 +92,8 @@ pub struct PreparedImage {
     pub readiness_version: Option<u32>,
     /// Guest boot-time network configuration capability.
     pub egress_version: Option<u32>,
+    /// Private NIC and declared TCP services in this pinned runtime.
+    pub private_network_version: Option<u32>,
     /// Separate TCP forwarding capability, absent in older prepared runtimes.
     pub tcp_forwarding_version: Option<u32>,
     /// Cell-compatible guest kernel.
@@ -133,6 +137,7 @@ impl PreparedImage {
             volume_mount_version: self.volume_mount_version,
             readiness_version: self.readiness_version,
             egress_version: self.egress_version,
+            private_network_version: self.private_network_version,
             tcp_forwarding_version: self.tcp_forwarding_version,
             schema_version: 2,
             architecture: "x86_64".to_owned(),
@@ -162,6 +167,7 @@ impl PreparedImage {
             volume_mount_version: manifest.volume_mount_version,
             readiness_version: manifest.readiness_version,
             egress_version: manifest.egress_version,
+            private_network_version: manifest.private_network_version,
             tcp_forwarding_version: manifest.tcp_forwarding_version,
             kernel: verify_artifact(&root, manifest.kernel)?,
             runtime: verify_artifact(&root, manifest.runtime)?,
@@ -196,6 +202,10 @@ pub(crate) fn cache_objects(path: &Path) -> Result<Vec<crate::storage::ObjectSpe
 
 /// Runtime features declared by schema-validated metadata, before artifact verification.
 pub(crate) struct RuntimeCapabilities {
+    /// Private networking is understood by the guest boot contract.
+    pub private_network: bool,
+    /// Declared TCP ports can be forwarded over vsock.
+    pub tcp_forwarding: bool,
     /// Monitored readiness and publication gating are advertised.
     pub readiness: bool,
     /// Boot-time named block-volume attachment is advertised.
@@ -206,6 +216,9 @@ pub(crate) struct RuntimeCapabilities {
 pub(crate) fn runtime_capabilities(path: &Path) -> Result<RuntimeCapabilities, ImageError> {
     let manifest = read_manifest(path)?;
     Ok(RuntimeCapabilities {
+        tcp_forwarding: manifest.tcp_forwarding_version == Some(cell_protocol::forwarding::VERSION),
+        private_network: manifest.private_network_version
+            == Some(cell_protocol::PRIVATE_NETWORK_VERSION),
         readiness: manifest.readiness_version == Some(cell_protocol::readiness::VERSION),
         volumes: manifest.volume_mount_version == Some(cell_protocol::volume::VERSION),
     })
@@ -233,6 +246,14 @@ fn read_manifest(path: &Path) -> Result<Manifest, ImageError> {
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|e| ImageError::Invalid(e.to_string()))?;
+    if manifest
+        .private_network_version
+        .is_some_and(|v| v != cell_protocol::PRIVATE_NETWORK_VERSION)
+    {
+        return Err(ImageError::Invalid(
+            "unsupported private network guest capability".into(),
+        ));
+    }
     if manifest
         .volume_mount_version
         .is_some_and(|version| version != cell_protocol::volume::VERSION)
@@ -325,6 +346,7 @@ pub fn resolve_run(
     environment.retain(|name, _| !input.secret_environment.contains_key(name));
     environment.extend(input.environment.clone());
     Ok(crate::domain::InstanceSpec {
+        private_network: input.private_network.clone(),
         secret_environment: input.secret_environment.clone(),
         restart: input.restart,
         auto_remove: input.auto_remove,
@@ -607,6 +629,7 @@ mod tests {
             volume_mount_version: None,
             readiness_version: None,
             egress_version: None,
+            private_network_version: None,
             tcp_forwarding_version: None,
             schema_version: 2,
             architecture: "x86_64".to_owned(),

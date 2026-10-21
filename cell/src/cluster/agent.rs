@@ -508,6 +508,7 @@ mod tests {
             remote_copy_version: None,
             attachment_version: None,
             scheduling: None,
+            private_network_version: None,
             secret_environment_version: None,
             execution_version: Some(crate::execution::VERSION),
             execution_error: None,

@@ -3,6 +3,7 @@ use crate::domain::{PullPolicy, ResourceLimits};
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
+        private_network: None,
         secret_environment: Default::default(),
         readiness: None,
         restart: Default::default(),
@@ -29,6 +30,7 @@ fn source() -> RunSource {
 }
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
+        private_network: None,
         secret_environment: Default::default(),
         restart: Default::default(),
         auto_remove: false,

@@ -72,6 +72,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
                  WHERE json_extract(record, '$.attempt') IS NULL;
              "
         )?;
+    private_network::initialize(connection)?;
     workloads::migrate_replicas(connection)?;
     workloads::migrate_scaling(connection)?;
     workload_sources::migrate(connection)?;

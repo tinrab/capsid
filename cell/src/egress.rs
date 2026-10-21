@@ -13,7 +13,7 @@ pub const VERSION: u32 = 1;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EgressPolicy {
-    /// No virtual NIC. Management and publications still use vsock.
+    /// No internet egress. An explicit private attachment may still add a NIC.
     #[default]
     None,
     /// IPv4 internet access with protected destinations blocked.
@@ -41,7 +41,9 @@ impl FromStr for EgressPolicy {
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{NetworkLease, NetworkOptions, cleanup, preflight, run_dns};
+pub use linux::{
+    NetworkLease, NetworkOptions, cleanup, preflight, preflight_private, run_dns, run_gateway,
+};
 
 #[cfg(test)]
 mod tests {
