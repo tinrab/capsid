@@ -18,18 +18,18 @@ REPO = Path(__file__).resolve().parent.parent
 
 def fingerprints():
     paths = {REPO / "Cargo.toml", REPO / "Cargo.lock"}
-    for root in [
-        *REPO.glob("cell*"),
-        REPO / "thirdparty/tar",
-        REPO / "thirdparty/oci-spec",
-    ]:
+    for root in REPO.glob("cell*"):
         if root.is_dir():
             paths.update(
                 p
                 for p in root.rglob("*")
                 if p.is_file()
                 and "target" not in p.parts
-                and p.suffix in {".rs", ".toml", ".c", ".h"}
+                and (
+                    p.suffix
+                    in {".rs", ".toml", ".c", ".h", ".json", ".go", ".md", ".py"}
+                    or p.name in {"LICENSE", "NOTICE"}
+                )
             )
     return {
         str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest()

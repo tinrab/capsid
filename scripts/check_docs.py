@@ -25,6 +25,7 @@ def main():
     parser.add_argument("--include-artifacts", action="store_true")
     args = parser.parse_args()
     files = [*REPO.glob("*.md")]
+    files.extend((REPO / "cell-oci-spec").glob("*.md"))
     for name in ("docs", "verification", "experiments", "network"):
         files.extend((REPO / name).rglob("*.md"))
     errors = []

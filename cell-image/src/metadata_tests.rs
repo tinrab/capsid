@@ -44,6 +44,32 @@ fn binary_pax_values_do_not_hide_following_size_or_owner_overrides()
 }
 
 #[test]
+fn diff_id_and_expansion_budget_include_bytes_after_the_end_marker()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut bytes = layer(&[], b'0', 5)?;
+    let old_digest = ContentDigest::read(bytes.as_slice())?.to_string();
+    bytes.extend_from_slice(b"trailing bytes are part of the DiffID");
+    assert!(
+        verify_layer(
+            &bytes[..],
+            &old_digest,
+            &ImageLimits::default(),
+            &mut 0,
+            &mut 0
+        )
+        .is_err()
+    );
+    verify(&bytes)?;
+    let limits = ImageLimits {
+        expanded_bytes: bytes.len() as u64 - 1,
+        ..ImageLimits::default()
+    };
+    let digest = ContentDigest::read(bytes.as_slice())?.to_string();
+    assert!(verify_layer(&bytes[..], &digest, &limits, &mut 0, &mut 0).is_err());
+    Ok(())
+}
+
+#[test]
 fn unsupported_metadata_is_rejected_instead_of_silently_dropped()
 -> Result<(), Box<dyn std::error::Error>> {
     for key in [
@@ -150,7 +176,7 @@ fn unsupported_entry_types_fail_before_materialization() -> Result<(), Box<dyn s
 fn extension_size_is_bounded_before_reading_its_payload() -> Result<(), Box<dyn std::error::Error>>
 {
     for kind in *b"xgLK" {
-        let bytes = layer(&[], kind, crate::metadata::MAX_HEADER_BYTES + 1)?;
+        let bytes = layer(&[], kind, crate::archive::MAX_HEADER_BYTES + 1)?;
         let error = verify(&bytes)
             .err()
             .ok_or("oversized extension was accepted")?;

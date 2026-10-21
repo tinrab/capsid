@@ -459,19 +459,17 @@ fn verify_layer(
     };
     let mut declared = 0u64;
     {
-        let mut archive = tar::Archive::new(&mut source);
-        archive.set_max_metadata_size(crate::metadata::MAX_HEADER_BYTES);
-        for entry in archive.entries().map_err(input_error)? {
-            let mut entry = entry.map_err(input_error)?;
-            crate::metadata::validate(&mut entry)?;
+        crate::archive::visit(&mut source, |entry, _body| {
+            crate::metadata::validate(entry)?;
             *files += 1;
             declared = declared
-                .checked_add(entry.size())
+                .checked_add(entry.size)
                 .ok_or_else(|| invalid("layer entry size overflow"))?;
             if *files > limits.files || declared > available {
                 return Err(invalid("layer file count or expanded size limit exceeded"));
             }
-        }
+            Ok(())
+        })?;
     }
     io::copy(&mut source, &mut io::sink()).map_err(input_error)?;
     if source.bytes > available {

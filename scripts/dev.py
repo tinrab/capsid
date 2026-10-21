@@ -31,7 +31,16 @@ def main():
             ["cargo", "fmt", "--all", "--", "--check"],
             [sys.executable, "scripts/check_versions.py"],
             [sys.executable, "scripts/check_docs.py"],
-            ["uv", "tool", "run", "ruff==0.17.0", "check", "--no-cache", "scripts"],
+            [
+                "uv",
+                "tool",
+                "run",
+                "ruff==0.17.0",
+                "check",
+                "--no-cache",
+                "scripts",
+                "cell-oci-spec/tools",
+            ],
             [
                 "uv",
                 "tool",
@@ -41,11 +50,13 @@ def main():
                 "--no-cache",
                 "--check",
                 "scripts",
+                "cell-oci-spec/tools",
             ],
         ]
         if args.tier == "source":
             commands.extend(
                 [
+                    [sys.executable, "cell-oci-spec/tools/check.py"],
                     [sys.executable, "scripts/test_scratch.py"],
                     [sys.executable, "scripts/test_installer_bootstrap.py"],
                     [

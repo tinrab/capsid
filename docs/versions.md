@@ -20,7 +20,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Supervisor snapshot | 3 | [`SNAPSHOT_VERSION`](../cell/src/supervisor.rs) |
 | Disk ownership group | 2 | [`GROUP_VERSION`](../cell/src/disk.rs) |
 | Application guest protocol | 2 | [`VERSION`](../cell-protocol/src/lib.rs) |
-| Builder bundle | 7 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
+| Builder bundle | 8 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
 | Builder control protocol | 2 | [`BUILDER_PROTOCOL_VERSION`](../cell-image/src/builder.rs) |
 | TCP forwarding | 1 | [`VERSION`](../cell-protocol/src/forwarding.rs) |
 | TCP attachment | 1 | [`TCP_ATTACHMENT_VERSION`](../cell/src/client.rs) |

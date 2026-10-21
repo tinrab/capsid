@@ -1,6 +1,6 @@
 # OCI filesystem metadata policy
 
-Recipe `cell-builder-0.1.0/umoci-0.6.0/ext4-7` validates filesystem metadata
+The metadata policy introduced in recipe `cell-builder-0.1.0/umoci-0.6.0/ext4-7` validates filesystem metadata
 before the builder announces materialization or runs umoci. Unsupported
 metadata fails the preparation with `invalid_input`. The failed operation keeps
 its original attempt and diagnostic when the same request is replayed. It
@@ -44,17 +44,16 @@ selecting different values.
 
 ## Parser correction and timestamp limits
 
-The pinned [upstream tar parser](https://github.com/composefs/tar-rs/blob/fc459c149f83bf4daceaa52e17d351989002e1a9/src/pax.rs)
-splits PAX records at newlines. Cell's copy in `thirdparty/tar` instead uses the
-declared record length. The regression includes NUL, newline, and non-UTF-8
-value bytes, newline in an attribute name, and numeric records following binary
-data. Malformed lengths end parsing with an error. They cannot resume at an
-embedded record inside the malformed value. The copy retains its original
-licenses, source identity, test archives, and a [local change note](../thirdparty/tar/CELL.md).
+Current recipe `ext4-8` uses the published `tar` crate for fixed-header decoding
+and archive writing. A private streaming reader in `cell-image` bounds extension
+headers and parses PAX records by declared byte length. It preserves binary
+values, rejects duplicate keys and malformed lengths, and applies size overrides
+only to the following filesystem entry. The old vendored tar patch is removed.
+See [tar reader replacement](tar-reader.md) for current verification and the
+[retained attribution](../docs/licenses/tar/NOTICE.md).
 
-The parser change does not extract application files. Umoci remains the only
-layer unpacker and runs inside the builder VM. The metadata policy lives in
-`cell-image/src/metadata.rs`, where external layer data enters validation.
+Umoci remains the only layer unpacker and runs inside the builder VM. The
+metadata policy remains in `cell-image/src/metadata.rs`.
 
 Umoci's [Lutimes implementation](https://github.com/opencontainers/umoci/blob/v0.6.0/internal/system/utime_unix.go)
 converts timestamps through `time.Time.UnixNano`. Values beyond its signed
@@ -64,7 +63,8 @@ remain in this recipe.
 
 ## Compatibility
 
-The recipe bump makes older builder bundles incompatible with the new host.
+Recipe `ext4-8` and builder bundle schema 8 require rebuilt builder assets.
+The builder wire protocol remains version 2.
 Rebuild with `scripts/build_builder.py` before importing images. Existing
 prepared images and instances retain their pinned filesystem and runtime.
 Upgrading the controller does not validate or convert them again. Import old
@@ -73,7 +73,7 @@ content under a new name to apply the new validation policy.
 The metadata profile covers filesystem preparation. It grants no host devices
 or host privileges. Diagnostic VM results do not qualify host containment.
 
-## Recorded qualification
+## Recorded qualification for recipe ext4-7
 
 | Artifact                                                  | SHA-256                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -158,5 +158,5 @@ Use fresh output and report directories:
 		--assets /var/tmp/cell-policy-guests/builder.json \
 		--fixture /var/tmp/cell-policy-fixture \
 		--diagnostic-unjailed --report-dir /tmp/cell-policy-preservation
-	cargo test --manifest-path thirdparty/tar/Cargo.toml --locked
+	cargo test -p cell-image --locked
 ```

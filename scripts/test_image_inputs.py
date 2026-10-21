@@ -193,7 +193,7 @@ def cases(sentinel):
 
     files = layout()
     files["oci-layout"] = encode({"imageLayoutVersion": "99.0.0"})
-    yield "layout-version", packed(files), "expected OCI layout version 1.0.0"
+    yield "layout-version", packed(files), "unsupported image layout version"
     files = layout()
     index = json.loads(files["index.json"])
     index["manifests"] *= 2

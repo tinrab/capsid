@@ -38,7 +38,7 @@ The checks exercise permissions as non-root users inside
 application VMs. They also verify nanosecond modification times before 1970 and
 after 2038, and hard-link sharing after an overlay write and retained restart.
 
-Preparation recipe `cell-builder-0.1.0/umoci-0.6.0/ext4-7` requires a rebuilt
+Preparation recipe `cell-builder-0.1.0/umoci-0.6.0/ext4-8` requires a rebuilt
 builder bundle. A bundle declaring the older recipe fails with
 `guest_incompatible`. Existing images and instances keep their pinned runtime
 and prepared disk. To obtain the corrected metadata behavior for old content,
@@ -346,7 +346,7 @@ to the daemon invocation; include it in the service command when overriding
 the default. [Concurrency acceptance](../verification/builder-concurrency.md)
 covers real builder VMs, shared conversion, and recovery with a lower limit.
 
-The conversion key includes the OCI manifest digest, Linux `amd64` platform, kernel and runtime identities, builder identity, preparer version, protocol versions, ext4 block size, and output-size settings. Output disk digests remain separate from that key. The current recipe is `cell-builder-0.1.0/umoci-0.6.0/ext4-7`.
+The conversion key includes the OCI manifest digest, Linux `amd64` platform, kernel and runtime identities, builder identity, preparer version, protocol versions, ext4 block size, and output-size settings. Output disk digests remain separate from that key. The current recipe is `cell-builder-0.1.0/umoci-0.6.0/ext4-8`.
 
 Different encodings of the same image can have separate validation operations and builder attempts while sharing one prepared image. A cache hit skips layer application and output formatting. It still validates every source blob and DiffID, and the host verifies cached prepared metadata and artifact checksums. A conversion lock remains held until the operation's final result is durable.
 

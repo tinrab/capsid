@@ -65,6 +65,13 @@ def positive_layer():
     )
 
 
+def sparse_layer():
+    """A GNU sparse header must be rejected before any sparse data is read."""
+    header = tarfile.TarInfo("sparse")
+    header.type = tarfile.GNUTYPE_SPARSE
+    return header.tobuf(format=tarfile.GNU_FORMAT) + b"\0" * 1024
+
+
 def cases():
     for label, key, value in [
         ("file-flags", "SCHILY.fflags", "uchg"),
@@ -91,8 +98,7 @@ def cases():
         pax_layer({"SCHILY.xattr.security.capability": "\1\0\0\3" + "\0" * 20}),
         "capability encoding",
     )
-    sparse = REPO / "thirdparty/tar/tests/archives/sparse.tar"
-    yield "gnu-sparse", sparse.read_bytes(), "entry type"
+    yield "gnu-sparse", sparse_layer(), "entry type"
     for label, kind in [("global-pax", tarfile.XGLTYPE), ("socket", b"s")]:
         header = tarfile.TarInfo("unsupported")
         header.type = kind
@@ -126,6 +132,26 @@ def cases():
         "malformed pax",
     )
 
+    # Valid checksums isolate framing failures from fixed-header validation.
+    member = regular("policy", b"works")
+    complete = archive([member])
+    for label, end in [
+        ("short-header", 511),
+        ("short-body", 514),
+        ("short-padding", 1023),
+    ]:
+        yield label, complete[:end], "[invalid_input]"
+    orphan = tarfile.TarInfo("orphan")
+    orphan.type = tarfile.XHDTYPE
+    payload = b"14 path=namex\n"
+    orphan.size = len(payload)
+    yield "orphan-pax", archive([(orphan, payload)]), "following member"
+    yield (
+        "repeated-pax",
+        archive([(orphan, payload), (orphan, payload), member]),
+        "duplicate tar extension",
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -154,9 +180,7 @@ def main():
         "driver_sha256": digest(Path(__file__)),
         "observer_sha256": digest(REPO / "scripts/node_observer.py"),
         "input_driver_sha256": digest(REPO / "scripts/test_image_inputs.py"),
-        "sparse_fixture_sha256": digest(
-            REPO / "thirdparty/tar/tests/archives/sparse.tar"
-        ),
+        "sparse_fixture_sha256": hashlib.sha256(sparse_layer()).hexdigest(),
         "assets_sha256": digest(args.assets),
         "guest_assets": json.loads(args.assets.read_bytes()),
         "fixture_sha256": digest(args.fixture / "fixture.json"),

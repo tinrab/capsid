@@ -1,0 +1,20 @@
+name: OCI models
+on:
+  push:
+  pull_request:
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: ["1.98.0", stable]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: dtolnay/rust-toolchain@2c7215f132e9ebf062739d9130488b56d53c060c
+        with:
+          toolchain: ${{ matrix.rust }}
+          components: rustfmt, clippy
+      - run: python3 cell-oci-spec/tools/check.py
+      - run: cargo doc -p cell-oci-spec --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "-D warnings"

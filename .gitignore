@@ -5,4 +5,4 @@
 .direnv
 .codex
 **/dist
-/thirdparty/
+/thirdparty/*
