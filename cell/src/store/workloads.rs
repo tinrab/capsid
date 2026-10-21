@@ -571,7 +571,7 @@ impl ControllerStore {
                 )),
             };
         }
-        super::private_network::validate_attachment(&tx, spec.private_network.as_ref(), None)?;
+        super::private_network::validate_attachment(&tx, spec.private_network.as_ref())?;
         let mut workload = match find(&tx, &spec.name) {
             Ok(mut old) => {
                 if old.state != Lifecycle::Active {

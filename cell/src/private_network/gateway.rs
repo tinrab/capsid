@@ -47,6 +47,22 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         address,
         port,
     };
+    if context.gateway_kind == super::GatewayKind::WorkerRelay {
+        let mut worker = std::os::unix::net::UnixStream::connect(context.api_socket)?;
+        worker.set_read_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
+        worker.set_write_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
+        write_frame(&mut worker, &request)?;
+        let response: forwarding::Response = read_frame(&mut worker)?;
+        if response.version != forwarding::VERSION
+            || response.attempt != request.attempt.to_string()
+            || !response.accepted
+        {
+            return Err(io::Error::other("worker denied private service connection"));
+        }
+        worker.set_read_timeout(None)?;
+        worker.set_write_timeout(None)?;
+        return forwarding::relay(stream.into(), worker.into(), stop);
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

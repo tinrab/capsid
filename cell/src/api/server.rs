@@ -267,6 +267,7 @@ pub async fn serve(
             get(private_network::list).post(private_network::create),
         )
         .route("/v1/networks/{target}", get(private_network::inspect))
+        .route("/v1/networks/{target}/status", get(private_network::status))
         .route(
             "/v1/networks/{target}/remove",
             post(private_network::remove),

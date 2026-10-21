@@ -6,16 +6,17 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
+
+import scratch
 
 REPO = Path(__file__).resolve().parent.parent
 
 
 class InstallerBootstrap(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="ci-")
+        self.temporary = scratch.TemporaryDirectory(prefix="ci-", default_dir="/tmp")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.helper = self.root / "libexec"

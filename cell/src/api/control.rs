@@ -109,7 +109,12 @@ pub(super) fn dispatch(
     }
     match action {
         Action::PrivateConnect(request) => {
-            let (service, target) = store.private_destination(&request)?;
+            let (service, target) = store.private_destination(&request, None)?;
+            crate::private_network::verify_source(
+                root,
+                &store.get(&request.instance.to_string())?,
+                &request,
+            )?;
             let config: SupervisorConfig = host::read_json(
                 &root
                     .join("attempts")
@@ -136,6 +141,7 @@ pub(super) fn dispatch(
         }
         Action::Networks => encode(store.private_networks()?),
         Action::Network(target) => encode(store.private_network(&target)?),
+        Action::NetworkStatus(target) => encode(store.inspect_private_network(&target)?),
         Action::NetworkRemove(target, request) => {
             let network = store.remove_private_network(&target, request)?;
             worker.configure_private_networks(store.private_networks()?);
@@ -220,8 +226,10 @@ pub(super) fn dispatch(
                     .transpose()?;
                 return encode(inspection);
             }
-            store.validate_private_attachment(request.spec.private_network.as_ref(), None)?;
-            if request.spec.private_network.is_some() {
+            store.validate_private_attachment(request.spec.private_network.as_ref())?;
+            if request.spec.private_network.is_some()
+                && matches!(request.spec.placement, crate::workload::Placement::Local)
+            {
                 crate::egress::preflight_private()?;
             }
             if !request.spec.secret_environment.is_empty() {
@@ -434,12 +442,12 @@ pub(super) fn dispatch(
                 }
                 return encode(creation);
             }
-            store.validate_private_attachment(
-                request.spec.private_network.as_ref(),
-                request.worker,
-            )?;
+            store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if let Some(node) = request.worker {
                 crate::cluster::require_worker(root, node)?;
+                if request.spec.private_network.is_some() {
+                    crate::cluster::private_services::require(root, node)?;
+                }
                 if !request.spec.secret_environment.is_empty() {
                     crate::cluster::require_secret_worker(root, node)?;
                 }
@@ -513,6 +521,9 @@ pub(super) fn dispatch(
             }
             if let Some(node) = instance.worker {
                 crate::cluster::require_worker(root, node)?;
+                if instance.spec.private_network.is_some() {
+                    crate::cluster::private_services::require(root, node)?;
+                }
                 if !instance.spec.secret_environment.is_empty() {
                     crate::cluster::require_secret_worker(root, node)?;
                 }

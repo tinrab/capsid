@@ -72,6 +72,8 @@ pub(crate) fn select(
         };
         let capacity = &candidate.report.capacity;
         if capabilities.version != 1
+            || spec.private_network.is_some()
+                && !crate::cluster::private_services::capable(&candidate.report)
             || candidate.report.execution_version != Some(crate::execution::VERSION)
             || !spec.secret_environment.is_empty()
                 && candidate.report.secret_environment_version
@@ -91,11 +93,17 @@ pub(crate) fn select(
         let memory = |instance: &InstanceSpec| {
             u64::from(instance.resources.memory_mib)
                 .saturating_add(capabilities.overhead_mib)
-                .saturating_add(if instance.egress == EgressPolicy::Public {
-                    capabilities.public_egress_mib
-                } else {
-                    0
-                })
+                .saturating_add(crate::private_network::gateway_memory_mib(
+                    instance.private_network.is_some(),
+                ))
+                .saturating_add(
+                    if instance.egress == EgressPolicy::Public || instance.private_network.is_some()
+                    {
+                        capabilities.public_egress_mib
+                    } else {
+                        0
+                    },
+                )
         };
         let management =
             crate::store::management_reservations(connection, candidate.node, &candidate.report)?;

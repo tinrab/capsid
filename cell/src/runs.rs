@@ -92,7 +92,12 @@ pub(crate) fn start(
     }
     let _guard = ArtifactCache::open(root).try_lock()?;
     run.validate()?;
-    store.validate_private_attachment(run.private_network.as_ref(), target)?;
+    store.validate_private_attachment(run.private_network.as_ref())?;
+    if run.private_network.is_some()
+        && let Some(node) = target
+    {
+        crate::cluster::private_services::require(root, node)?;
+    }
     let mounts = store.resolve_mounts(&run.mounts)?;
     if target.is_none() {
         worker.validate_egress(run.egress)?;

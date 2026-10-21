@@ -132,6 +132,8 @@ def lab(args):
                 "db:5432",
                 "--service",
                 "db:5433",
+                "--service",
+                "web:8080",
                 "--request-id",
                 request,
             )
@@ -146,13 +148,18 @@ def lab(args):
                     "db:5432",
                     "--service",
                     "db:5433",
+                    "--service",
+                    "web:8080",
                     "--request-id",
                     request,
                 )
             )
             == network
         )
-        assert json.loads(cli("network", "inspect", "app")) == network
+        assert json.loads(cli("network", "inspect", "app")) == {
+            "network": network,
+            "members": [],
+        }
         assert json.loads(cli("network", "ls")) == [network]
         vip = network["services"][0]["address"]
         checked("network_catalogue_and_create_replay")
@@ -312,6 +319,8 @@ def lab(args):
             "app",
             "--allow-service",
             "db:5432",
+            "--allow-service",
+            "web:8080",
             "-p",
             f"{port}:8080",
             "--entrypoint",
@@ -582,6 +591,125 @@ def lab(args):
         assert probe("api", "resolve", "db:5432").strip() == vip
         checked(
             "backend_attempt_replacement_preserves_service_address_and_restores_sql_connections"
+        )
+        members = json.loads(cli("network", "inspect", "app"))["members"]
+        assert any(m["instance"] == api["id"] and m["active"] for m in members)
+        assert any(m["instance"] == restarted["id"] and m["ready"] for m in members)
+        caller = next(m for m in members if m["instance"] == api["id"])
+        assert caller["connections"][0]["ready_backends"] == [restarted["id"]]
+        assert caller["connections"][0]["denial"] is None
+        assert (
+            next(m for m in members if m["name"] == "outsider")["denial"]
+            == "no_service_permission"
+        )
+        checked("network_inspection_reports_membership_permissions_and_ready_backends")
+
+        session.crash_daemon()
+        assert all(process(identity) for identity in identities[-4:])
+        assert fetch_api(port)[0] == 503
+        session.start()
+        session.wait(lambda: fetch_api(port) == (200, "cell-private\n"), timeout=30)
+        assert session.inspect("api")["attempt"] == api["attempt"]
+        assert session.inspect("db")["attempt"] == restarted["attempt"]
+        assert probe("api", "resolve", "db:5432").strip() == vip
+        checked(
+            "daemon_restart_adopts_live_attachments_without_changing_attempts_or_dns"
+        )
+
+        session.command("stop", "api")
+        session.command("start", "api")
+        new_api = ready("api")
+        assert new_api["attempt"] != api["attempt"]
+        assert new_api["spec"]["private_network"] == api["spec"]["private_network"]
+        connection = session.send(
+            "/v1/private/connect",
+            {
+                "instance": api["id"],
+                "attempt": api["attempt"],
+                "address": vip,
+                "port": 5432,
+            },
+        )
+        try:
+            response = connection.getresponse()
+            assert response.status == 409, response.read()
+        finally:
+            connection.close()
+        session.wait(lambda: fetch_api(port) == (200, "cell-private\n"), timeout=30)
+        checked(
+            "retained_caller_restart_preserves_permissions_and_rejects_the_old_attempt"
+        )
+        assert probe("api", "saturate", "db:5432").strip() == (
+            "saturated-and-recovered: cell-private"
+        )
+        checked("saturated_private_connections_recover_after_clients_close")
+
+        # Both service replacement and finite jobs consume the same attachment contract.
+        manifest = root / "client.toml"
+        definition = (
+            'name = "private-client"\nkind = "service"\nimage = "api"\n'
+            'entrypoint = "/app/private-network"\ncommand = ["serve", "db:5432"]\negress = "none"\n'
+            'readiness = { kind = "http", port = 8080, path = "/query" }\n'
+            '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "64MiB"\n'
+            f'[private_network]\nnetwork = "{network["id"]}"\nprovide = ["web:8080"]\nallow = ["db:5432"]\n'
+        )
+        manifest.write_text(definition)
+        deployment = str(uuid.uuid4())
+        first = json.loads(
+            cli("deploy", manifest, "--json", "--request-id", deployment)
+        )
+        repeated = json.loads(
+            cli("deploy", manifest, "--json", "--request-id", deployment)
+        )
+        assert repeated["workload"]["id"] == first["workload"]["id"]
+
+        def declared():
+            value = json.loads(cli("workload", "inspect", "private-client"))
+            instance = value["instance"]
+            return (
+                instance
+                if instance and instance["observed"]["kind"] == "running"
+                else None
+            )
+
+        client = session.wait(declared, timeout=30)
+        assert probe(client["id"], "query", "db:5432") == "cell-private\n"
+        assert probe("api", "http", "web:8080") == "cell-private\n"
+        # Change the template to replace a replica through normal reconciliation.
+        manifest.write_text(
+            definition.replace('memory = "256MiB"', 'memory = "257MiB"')
+        )
+        cli("deploy", manifest, "--json")
+        replacement_client = session.wait(
+            lambda: (
+                value
+                if (value := declared()) and value["attempt"] != client["attempt"]
+                else None
+            ),
+            timeout=30,
+        )
+        assert probe(replacement_client["id"], "query", "db:5432") == "cell-private\n"
+        assert probe("api", "http", "web:8080") == "cell-private\n"
+        session.command("workload", "rm", "private-client")
+        manifest.write_text(
+            definition.replace('kind = "service"', 'kind = "job"')
+            .replace(
+                'readiness = { kind = "http", port = 8080, path = "/query" }\n', ""
+            )
+            .replace('provide = ["web:8080"]\n', "")
+            .replace(
+                'entrypoint = "/app/private-network"\ncommand = ["serve", "db:5432"]',
+                'entrypoint = "/app/private-network"\ncommand = ["query", "db:5432"]',
+            )
+        )
+        cli("deploy", manifest, "--json")
+        finished = json.loads(
+            session.command("workload", "wait", "private-client", "--json")
+        )
+        assert finished["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
+        session.command("workload", "rm", "private-client")
+        checked(
+            "declarative_replay_replica_replacement_and_jobs_preserve_private_intent"
         )
         command("ip", "link", "add", "wan0", "type", "dummy")
         command("ip", "addr", "add", "192.0.2.1/24", "dev", "wan0")

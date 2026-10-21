@@ -41,6 +41,7 @@ pub struct DriverPaths {
 
 /// One local worker with an independent durable execution journal.
 pub struct Worker {
+    private_gateway_kind: crate::private_network::GatewayKind,
     private_api: Option<PathBuf>,
     private_catalog:
         std::collections::BTreeMap<crate::domain::NetworkId, crate::private_network::Network>,
@@ -71,6 +72,11 @@ impl Worker {
     }
     pub(crate) fn configure_private_api(&mut self, socket: PathBuf) {
         self.private_api = Some(socket);
+    }
+
+    pub(crate) fn configure_private_relay(&mut self, socket: PathBuf) {
+        self.private_api = Some(socket);
+        self.private_gateway_kind = crate::private_network::GatewayKind::WorkerRelay;
     }
 
     /// Inspect this worker without launching or changing any workload.
@@ -146,6 +152,7 @@ impl Worker {
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
         Ok(Self {
             private_api: None,
+            private_gateway_kind: Default::default(),
             private_catalog: Default::default(),
             remote_secret_source: None,
             secret_key: None,
@@ -1174,17 +1181,23 @@ impl Worker {
             .private_network
             .as_ref()
             .map(|attachment| -> io::Result<_> {
-                let network = self
-                    .private_catalog
-                    .get(&attachment.network)
-                    .cloned()
-                    .ok_or_else(|| io::Error::other("private network catalogue is unavailable"))?;
+                let network = if self.private_gateway_kind
+                    == crate::private_network::GatewayKind::WorkerRelay
+                {
+                    let networks: Vec<crate::private_network::Network> =
+                        host::read_json(&self.root.join("private-networks.json"))?;
+                    networks.into_iter().find(|n| n.id == attachment.network)
+                } else {
+                    self.private_catalog.get(&attachment.network).cloned()
+                }
+                .ok_or_else(|| io::Error::other("private network catalogue is unavailable"))?;
                 network.validate_attachment(attachment)?;
                 Ok(crate::private_network::Context {
                     instance: instance.id,
                     attempt: instance.attempt,
                     attachment: attachment.clone(),
                     network,
+                    gateway_kind: self.private_gateway_kind,
                     api_socket: self.private_api.clone().ok_or_else(|| {
                         io::Error::other("private gateway control endpoint is unavailable")
                     })?,

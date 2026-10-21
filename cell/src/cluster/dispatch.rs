@@ -43,6 +43,8 @@ pub(super) struct ObservationAck {
 #[serde(deny_unknown_fields)]
 pub(super) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_networks: Option<Vec<crate::private_network::Network>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<crate::remote_volumes::Snapshot>,
     pub session: Session,
     pub acknowledged: Option<ObservationAck>,
@@ -70,6 +72,11 @@ pub(super) struct Asset {
     pub offset: u64,
 }
 pub(crate) enum Request {
+    PrivateServices {
+        peer: String,
+        epoch: NonZeroU64,
+        body: Vec<u8>,
+    },
     SecretEnvironment {
         peer: String,
         epoch: NonZeroU64,
@@ -239,6 +246,9 @@ pub(crate) fn execute(
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
     match request {
+        Request::PrivateServices { peer, epoch, body } => {
+            super::private_services::execute(root, store, &mut registry, &peer, epoch, &body)
+        }
         Request::SecretEnvironment { peer, epoch, body } => {
             let request: super::secret_environment::Request = serde_json::from_slice(&body)
                 .map_err(|_| {
@@ -442,6 +452,10 @@ pub(crate) fn execute(
                     command,
                 });
                 serde_json::to_vec(&Polled {
+                    private_networks: (report.private_network_version
+                        == Some(crate::private_network::VERSION))
+                    .then(|| store.private_networks().map_err(controller_error))
+                    .transpose()?,
                     volumes,
                     session: request.session,
                     acknowledged,

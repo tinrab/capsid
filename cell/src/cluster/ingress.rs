@@ -437,6 +437,7 @@ impl Task {
         root: PathBuf,
         endpoint: Endpoint,
         direct: Option<super::attachments::direct::worker::Context>,
+        private: Option<tokio::sync::watch::Receiver<Option<super::sessions::Session>>>,
     ) -> io::Result<Self> {
         if !server_capable(&root)? {
             return Err(io::Error::other(
@@ -461,11 +462,12 @@ impl Task {
                         let stop=cancelled.clone();
                         let errors=errors.clone();
                         let direct=direct.clone();
+                        let private=private.clone();
                         connections.spawn(async move {
                             let _permit=permit;
                             tokio::select! {
                                 _=stop.cancelled()=>{},
-                                result=serve(root,socket,direct)=>{
+                                result=serve(root,socket,direct,private)=>{
                                     if let Err(error)=result {
                                         let count=errors.fetch_add(1,Ordering::Relaxed);
                                         if count<16 { eprintln!("worker ingress: {}",error.to_string().chars().take(512).collect::<String>()); }
@@ -500,6 +502,7 @@ async fn serve(
     root: PathBuf,
     socket: tokio::net::TcpStream,
     direct: Option<super::attachments::direct::worker::Context>,
+    private: Option<tokio::sync::watch::Receiver<Option<super::sessions::Session>>>,
 ) -> io::Result<()> {
     let membership = load_membership(&root)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -519,6 +522,11 @@ async fn serve(
         )
         .map_err(io::Error::other)?;
     config.alpn_protocols = vec![ALPN.to_vec()];
+    if private.is_some() {
+        config
+            .alpn_protocols
+            .push(super::private_services::ALPN.to_vec());
+    }
     if direct.is_some() {
         config
             .alpn_protocols
@@ -530,6 +538,14 @@ async fn serve(
     )
     .await
     .map_err(io::Error::other)??;
+    if stream.get_ref().1.alpn_protocol() == Some(super::private_services::ALPN) {
+        return super::private_services::incoming(
+            root,
+            stream,
+            private.ok_or_else(|| io::Error::other("private services unavailable"))?,
+        )
+        .await;
+    }
     if stream.get_ref().1.alpn_protocol() == Some(super::attachments::direct::ALPN) {
         return super::attachments::direct::worker::serve(
             root,
@@ -561,6 +577,15 @@ async fn serve(
         .await
         .map_err(io::Error::other)??;
     let mut guest = tokio::net::UnixStream::from_std(guest)?;
+    let mut stream = stream;
+    relay(&mut stream, &mut guest).await
+}
+
+pub(super) async fn relay<A, B>(stream: &mut A, guest: &mut B) -> io::Result<()>
+where
+    A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let last = Arc::new(Mutex::new(std::time::Instant::now()));
     let mut stream = Traffic {
         inner: stream,
@@ -568,7 +593,7 @@ async fn serve(
     };
     // Certificate expiry bounds new admissions. Established TCP sessions survive refresh.
     tokio::select! {
-        result=tokio::time::timeout(SESSION_LIFETIME,tokio::io::copy_bidirectional(&mut stream,&mut guest))=>{result.map_err(io::Error::other)??;},
+        result=tokio::time::timeout(SESSION_LIFETIME,tokio::io::copy_bidirectional_with_sizes(&mut stream,guest,8192,8192))=>{result.map_err(io::Error::other)??;},
         _=idle(last)=>return Err(io::Error::new(io::ErrorKind::TimedOut,"ingress stream idle deadline reached")),
     }
     Ok(())

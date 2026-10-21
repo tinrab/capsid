@@ -35,6 +35,7 @@ pub(super) async fn handle(
     let artifact = path == "/worker/v1/artifact";
     let execution_request = path == "/worker/v1/execution";
     let secret_environment = path == "/worker/v1/secret-environment";
+    let private_services = path == "/worker/v1/private";
     let proxy_request =
         path == "/proxy/v1/routes" || path == "/proxy/v1/close" || path == "/proxy/v1/relay";
     let limit = if execution_request || proxy_request || secret_environment {
@@ -52,6 +53,7 @@ pub(super) async fn handle(
                         || proxy_request
                         || direct_attachment
                         || secret_environment
+                        || private_services
                     {
                         if method != Method::POST {
                             return Err(io::Error::new(
@@ -78,7 +80,9 @@ pub(super) async fn handle(
                             )
                         })?;
                         let body = body.to_bytes().to_vec();
-                        let request = if direct_attachment {
+                        let request = if private_services {
+                            crate::cluster::dispatch::Request::PrivateServices { peer, epoch, body }
+                        } else if direct_attachment {
                             crate::cluster::dispatch::Request::DirectAttachment {
                                 peer,
                                 epoch,

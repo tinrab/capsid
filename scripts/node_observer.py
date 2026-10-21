@@ -16,6 +16,11 @@ class NodeObserver:
         self.thread.start()
 
     def _remember(self):
+        for path in (self.session.root / "attempts").glob("*/network.json"):
+            lease = json.loads(path.read_bytes())
+            for key in ("supervisor", "dns", "gateway"):
+                if (record := lease.get(key)) is not None:
+                    self.identities[(record["pid"], record["start_ticks"])] = record
         for path in (self.session.root / "disk-leases/owners").glob("*.json"):
             value = json.loads(path.read_bytes())
             owned = [value["owner"]["supervisor"]]

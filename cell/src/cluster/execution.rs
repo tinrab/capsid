@@ -195,6 +195,16 @@ async fn poll(
     if let Some(snapshot) = reply.volumes {
         journal.accept_volumes(session, &snapshot)?;
     }
+    if let Some(networks) = reply.private_networks {
+        let path = root.join("private-networks.json");
+        if crate::host::read_json::<Vec<crate::private_network::Network>>(&path)
+            .ok()
+            .as_ref()
+            != Some(&networks)
+        {
+            crate::host::atomic_json(&path, &networks)?;
+        }
+    }
     if let Some(ack) = reply.acknowledged {
         if !observation.as_ref().is_some_and(|o| {
             o.instance.id == ack.instance

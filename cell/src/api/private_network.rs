@@ -17,6 +17,12 @@ pub(super) async fn inspect(
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::Network(target)).await
 }
+pub(super) async fn status(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    state.call(Action::NetworkStatus(target)).await
+}
 pub(super) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,

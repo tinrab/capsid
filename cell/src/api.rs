@@ -224,6 +224,7 @@ enum Action {
     NetworkCreate(crate::private_network::CreateRequest),
     Networks,
     Network(String),
+    NetworkStatus(String),
     NetworkRemove(String, RequestId),
     SecretPut(secrets::Put),
     Secrets,

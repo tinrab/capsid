@@ -21,6 +21,7 @@ mod dispatch;
 mod execution;
 pub(crate) mod ingress;
 mod pki;
+pub(crate) mod private_services;
 pub mod proxy;
 mod recovery;
 mod registry;

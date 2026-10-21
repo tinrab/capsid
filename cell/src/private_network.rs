@@ -185,6 +185,86 @@ pub struct Network {
     /// Services reserved for this network's lifetime.
     pub services: Vec<Service>,
 }
+
+/// Current network membership without supervisor paths or credentials.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Inspection {
+    /// Durable names, identities, addresses, and listening ports.
+    pub network: Network,
+    /// Retained attachments, including stopped members that prevent removal.
+    pub members: Vec<Member>,
+}
+
+/// One retained attachment and its current connection eligibility.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Member {
+    /// Instance identity.
+    pub instance: crate::domain::InstanceId,
+    /// Operator-selected instance name.
+    pub name: String,
+    /// Current boot identity.
+    pub attempt: crate::domain::AttemptId,
+    /// Execution worker, or the controller's local worker.
+    pub worker: Option<crate::domain::NodeId>,
+    /// Whether this attempt may initiate private connections.
+    pub active: bool,
+    /// Whether this attempt may receive connections to its provided services.
+    pub ready: bool,
+    /// Fixed provided ports and caller permissions.
+    pub attachment: Attachment,
+    /// Why this member cannot currently initiate a private connection.
+    pub denial: Option<Denial>,
+    /// Current ready targets for each explicitly permitted service port.
+    pub connections: Vec<ConnectionStatus>,
+}
+
+/// Credential-free connection diagnosis derived from current durable intent.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Denial {
+    /// The source attempt is stopped, removed, or no longer observed active.
+    CallerInactive,
+    /// Membership has no explicitly allowed service ports.
+    NoServicePermission,
+    /// A permitted service currently has no ready destination.
+    NoReadyBackend,
+}
+
+/// Inspection of one declared caller permission.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectionStatus {
+    /// Network-scoped service and destination port.
+    pub destination: ServicePort,
+    /// Ready instance identities, subject to live worker authentication at admission.
+    pub ready_backends: Vec<crate::domain::InstanceId>,
+    /// Current admission problem, if any.
+    pub denial: Option<Denial>,
+}
+
+pub(crate) fn active(instance: &crate::domain::Instance) -> bool {
+    use crate::domain::{DesiredState, ObservedState, StartupStage};
+    instance.desired == DesiredState::Running
+        && matches!(
+            instance.observed,
+            ObservedState::Running { .. }
+                | ObservedState::Pending {
+                    stage: StartupStage::Application
+                }
+        )
+}
+
+pub(crate) fn ready(instance: &crate::domain::Instance) -> bool {
+    use crate::domain::{DesiredState, ObservedState};
+    instance.desired == DesiredState::Running
+        && (matches!(
+            instance.observed,
+            ObservedState::Running {
+                application_ready: true,
+                ..
+            }
+        ) || (instance.spec.process.readiness.is_none()
+            && matches!(instance.observed, ObservedState::Running { .. })))
+}
 impl Network {
     /// Resolve a declared pair without consulting another network's names.
     pub fn service(&self, port: &ServicePort) -> io::Result<&Service> {
@@ -263,6 +343,66 @@ pub struct Context {
     pub network: Network,
     /// Host-only controller socket used for connection authorization.
     pub api_socket: std::path::PathBuf,
+    /// Host-side socket protocol. Older local supervisors use the HTTP API.
+    #[serde(default)]
+    pub gateway_kind: GatewayKind,
+}
+
+/// Transport from an attachment namespace to its trusted worker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayKind {
+    /// Standalone controller's protected HTTP socket.
+    #[default]
+    ControllerApi,
+    /// Enrolled worker's bounded private stream listener.
+    WorkerRelay,
+}
+
+/// Check actual application ownership before authorizing a source connection.
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_source(
+    root: &std::path::Path,
+    instance: &crate::domain::Instance,
+    request: &ConnectRequest,
+) -> io::Result<()> {
+    use crate::{
+        domain::{DesiredState, ObservedState, StartupStage},
+        host,
+        supervisor::{self, SupervisorConfig, VmmState},
+    };
+    let directory = root.join("attempts").join(request.attempt.to_string());
+    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+    let status: supervisor::Snapshot = host::read_json(&directory.join("status.json"))?;
+    let vmm_live = match &status.vmm {
+        VmmState::Running { process } => host::process_is_live(process)?,
+        _ => false,
+    };
+    if instance.id != request.instance
+        || instance.attempt != request.attempt
+        || instance.desired != DesiredState::Running
+        || config.instance != instance.id
+        || config.attempt != instance.attempt
+        || config.spec != instance.spec
+        || !matches!(config.purpose, supervisor::Purpose::Application)
+        || status.attempt != request.attempt
+        || status.host_boot_id != host::boot_id()?
+        || !host::process_is_live(&status.supervisor)?
+        || !vmm_live
+        || !matches!(
+            status.observed,
+            ObservedState::Running { .. }
+                | ObservedState::Pending {
+                    stage: StartupStage::Application
+                }
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private source requires the current live application attempt",
+        ));
+    }
+    Ok(())
 }
 
 /// Source-scoped request made only by a trusted worker gateway.

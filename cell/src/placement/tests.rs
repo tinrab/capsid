@@ -8,6 +8,75 @@ use crate::{
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
+    let root = tempfile::tempdir()?;
+    let _store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let connection = Connection::open(root.path().join("controller.db"))?;
+    let (_, mut spec) = input("private-capability")?;
+    spec.private_network = Some(crate::private_network::Attachment {
+        network: crate::domain::NetworkId::new(),
+        provide: vec![],
+        allow: vec![],
+    });
+    let mut worker = candidate(2);
+    for version in [None, Some(crate::private_network::VERSION + 1)] {
+        worker.report.private_network_version = version;
+        assert!(matches!(
+            select(
+                &connection,
+                RequestId::new(),
+                &spec,
+                std::slice::from_ref(&worker)
+            ),
+            Err(StoreError::Busy(_))
+        ));
+    }
+    worker.report.private_network_version = Some(crate::private_network::VERSION);
+    worker.report.ingress = None;
+    assert!(matches!(
+        select(
+            &connection,
+            RequestId::new(),
+            &spec,
+            std::slice::from_ref(&worker)
+        ),
+        Err(StoreError::Busy(_))
+    ));
+    worker.report.ingress = Some(crate::node::Ingress {
+        version: crate::cluster::ingress::VERSION,
+        endpoint: "127.0.0.2:9000".parse()?,
+    });
+    assert_eq!(
+        select(
+            &connection,
+            RequestId::new(),
+            &spec,
+            std::slice::from_ref(&worker)
+        )?,
+        worker.node
+    );
+    let scheduling = worker
+        .report
+        .scheduling
+        .as_ref()
+        .ok_or("missing scheduling capability")?;
+    worker.report.capacity.memory_available_mib = u64::from(spec.resources.memory_mib)
+        + scheduling.overhead_mib
+        + scheduling.public_egress_mib
+        + 63;
+    assert!(matches!(
+        select(
+            &connection,
+            RequestId::new(),
+            &spec,
+            std::slice::from_ref(&worker)
+        ),
+        Err(StoreError::Busy(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;

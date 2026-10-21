@@ -35,13 +35,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--cell", type=Path)
+    parser.add_argument(
+        "--assets",
+        type=Path,
+        help="override archived guests with a freshly built bundle",
+    )
     parser.add_argument("--older", type=Path)
+    parser.add_argument(
+        "--same-version",
+        action="store_true",
+        help="exercise ingress with the candidate throughout; archive supplies fixture assets only",
+    )
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     parser.add_argument(
         "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
     )
     args = parser.parse_args()
+    if args.same_version and args.older:
+        parser.error("--same-version cannot be combined with --older")
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
@@ -52,6 +64,8 @@ def main():
     shutil.copyfile(args.cell.resolve() if args.cell else package / "bin/cell", cell)
     cell.chmod(0o700)
     older = package / "bin/cell"
+    if args.same_version:
+        older = cell
     if args.older:
         with tarfile.open(args.older) as archive:
             manifest = json.load(archive.extractfile("release.json"))
@@ -65,12 +79,17 @@ def main():
     )
     state = root / "s"
     state.mkdir(mode=0o700)
+    guest_assets = (
+        args.assets.resolve()
+        if args.assets
+        else package / "share/cell/guests/builder.json"
+    )
     session = CliSession(
         older,
         state,
         report_dir,
         True,
-        package / "share/cell/guests/builder.json",
+        guest_assets,
     )
     workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
     proxy = SimpleNamespace(root=root / "proxy", daemon=None)
@@ -88,8 +107,13 @@ def main():
         "archive_sha256": digest(args.archive),
         "cell_sha256": digest(cell),
         "driver_sha256": digest(Path(__file__)),
+        "guest_assets": json.loads(guest_assets.read_bytes()),
         "cell_override": args.cell is not None,
-        "older_archive_sha256": digest(args.older or args.archive),
+        "older_archive_sha256": None
+        if args.same_version
+        else digest(args.older or args.archive),
+        "baseline_mode": "same_version" if args.same_version else "archive_upgrade",
+        "baseline_cell_sha256": digest(older),
         "state_root": str(root),
         "actual_separate_machine": False,
         "scope": "one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker; diagnostic unjailed",

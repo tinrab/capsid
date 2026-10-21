@@ -80,6 +80,41 @@ fn main() -> io::Result<()> {
         [mode, address] if mode == "query" => {
             println!("{}", query(address)?);
         }
+        [mode, address] if mode == "http" => {
+            let mut stream = connect(address)?;
+            stream.write_all(b"GET /query HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n")?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response)?;
+            if !response.starts_with("HTTP/1.1 200 ") {
+                return Err(io::Error::other(response));
+            }
+            print!(
+                "{}",
+                response
+                    .split_once("\r\n\r\n")
+                    .ok_or_else(|| io::Error::other("invalid HTTP response"))?
+                    .1
+            );
+        }
+        [mode, address] if mode == "saturate" => {
+            let mut held = Vec::new();
+            for _ in 0..16 {
+                held.push(connect(address)?);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if query(address).is_ok() {
+                return Err(io::Error::other("connection limit was not enforced"));
+            }
+            drop(held);
+            for _ in 0..30 {
+                if let Ok(row) = query(address) {
+                    println!("saturated-and-recovered: {row}");
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            return Err(io::Error::other("connection capacity was not released"));
+        }
         [mode, address] if mode == "serve" => {
             let listener = TcpListener::bind("0.0.0.0:8080")?;
             println!("api-ready");
@@ -87,18 +122,18 @@ fn main() -> io::Result<()> {
                 let mut stream = incoming?;
                 stream.set_read_timeout(Some(Duration::from_secs(3)))?;
                 let mut request = [0; 1024];
-                if stream.read(&mut request).is_err() {
+                if !matches!(stream.read(&mut request), Ok(size) if size > 0) {
                     continue;
                 }
                 let (status, body) = match query(address) {
                     Ok(row) => ("200 OK", format!("{row}\n")),
                     Err(error) => ("503 Service Unavailable", format!("{error}\n")),
                 };
-                write!(
+                let _ = write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
-                )?;
+                );
             }
         }
         _ => {

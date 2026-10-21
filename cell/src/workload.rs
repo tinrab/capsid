@@ -384,12 +384,6 @@ impl Spec {
 impl Template {
     /// Validate the declaration at the CLI and API boundaries before persistence.
     pub fn validate(&self) -> io::Result<()> {
-        if self.private_network.is_some() && !self.placement.is_local() {
-            return Err(io::Error::other(
-                "private networking currently requires local placement",
-            ));
-        }
-
         if let Placement::Cluster { labels } = &self.placement {
             crate::node::validate_labels(labels)?;
             if !self.restart.is_never() {

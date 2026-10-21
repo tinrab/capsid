@@ -26,8 +26,8 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             print_json(&networks)?;
         }
         NetworkCommands::Inspect { target } => {
-            let network: cell::private_network::Network =
-                client.get(&format!("/v1/networks/{target}")).await?;
+            let network: cell::private_network::Inspection =
+                client.get(&format!("/v1/networks/{target}/status")).await?;
             print_json(&network)?;
         }
         NetworkCommands::Rm { target, request_id } => {

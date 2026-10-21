@@ -349,6 +349,9 @@ pub async fn serve_with_ingress(
         let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
         drop(kvm.create_vm().map_err(io::Error::other)?);
         let mut worker = Worker::open(root.clone(), mode, paths)?;
+        if endpoint.is_some() {
+            worker.configure_private_relay(super::private_services::socket(&root));
+        }
         worker.configure_remote_secret_source(secret_source.clone());
         crate::worker::Runtime::start(worker)
     })();
@@ -366,12 +369,18 @@ pub async fn serve_with_ingress(
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let execution = super::execution::Task::start(root.clone())?;
     let attachments = super::attachments::worker::Task::start(root.clone(), worker.management());
+    let private = if endpoint.is_some() {
+        Some(super::private_services::Task::start(root.clone()).await?)
+    } else {
+        None
+    };
     let ingress = match endpoint {
         Some(endpoint) => Some(
             super::ingress::Task::start(
                 root.clone(),
                 endpoint,
                 Some(attachments.direct(worker.management())),
+                private.as_ref().map(|task| task.context()),
             )
             .await?,
         ),
@@ -383,6 +392,7 @@ pub async fn serve_with_ingress(
     loop {
         let mut report = worker.inspect()?;
         if let Some(ingress)=&ingress { ingress.check()?; }
+        if let Some(private)=&private { private.check()?; }
         if endpoint.is_some() { report.attachment_version=Some(super::attachments::DIRECT_CAPABILITY); }
         report.ingress=endpoint.map(|endpoint|crate::node::Ingress { version:super::ingress::VERSION,endpoint:endpoint.into() });
         if let Some(scheduling) = &mut report.scheduling {
@@ -397,6 +407,7 @@ pub async fn serve_with_ingress(
         execution.update(result.as_ref().ok().map(|ack|(ack.session,ack.volume_version == Some(crate::remote_volumes::VERSION))));
         attachments.update(result.as_ref().ok().map(|ack|ack.session));
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
+        if let Some(private)=&private { private.update(result.as_ref().ok().map(|ack|ack.session)); }
         match result {
             Ok(ack) => {
                 record.state = State::Connected {
@@ -443,6 +454,9 @@ pub async fn serve_with_ingress(
     attachments.shutdown().await;
     if let Some(ingress) = ingress {
         ingress.shutdown().await;
+    }
+    if let Some(private) = private {
+        private.shutdown().await?;
     }
     result
 }
