@@ -1,0 +1,32 @@
+[package]
+name = "cell-oci-spec"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Cell-owned OCI image, distribution, and runtime data models"
+license = "Apache-2.0"
+publish = false
+
+[features]
+default = ["image", "distribution", "runtime"]
+image = ["dep:fluent-uri"]
+distribution = []
+runtime = []
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+serde_path_to_error = "0.1.20"
+semver = "1"
+time = { version = "0.3", features = ["parsing"] }
+base64 = "0.22"
+fluent-uri = { version = "0.4", optional = true }
+
+[dev-dependencies]
+jsonschema = { version = "0.59", default-features = false }
+quickcheck = { version = "1", default-features = false }
+sha2.workspace = true
+
+[lints]
+workspace = true

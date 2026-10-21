@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-use oci_spec::distribution::Reference;
+use cell_oci_spec::distribution::{Reference, Selector};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -13,21 +13,29 @@ pub struct RegistryReference(Reference);
 impl RegistryReference {
     /// Registry host and optional port, before Docker Hub's API-host mapping.
     pub fn registry(&self) -> &str {
-        self.0.registry()
+        self.0
+            .registry()
+            .map(|registry| registry.as_str())
+            .unwrap_or("docker.io")
     }
     /// Repository path within the registry.
     pub fn repository(&self) -> &str {
-        self.0.repository()
+        self.0.repository().as_str()
     }
     /// Optional immutable digest. A digest takes precedence over a decorative tag.
     pub fn digest(&self) -> Option<&str> {
-        self.0.digest()
+        self.0.digest().map(|digest| digest.as_str())
     }
     pub(crate) fn host(&self) -> &str {
-        self.0.resolve_registry()
+        match self.registry() {
+            "docker.io" => "index.docker.io",
+            registry => registry,
+        }
     }
     pub(crate) fn selector(&self) -> &str {
-        self.0.digest().or_else(|| self.0.tag()).unwrap_or("latest")
+        self.digest()
+            .or_else(|| self.0.tag().map(|tag| tag.as_str()))
+            .unwrap_or("latest")
     }
 }
 
@@ -65,27 +73,46 @@ impl FromStr for RegistryReference {
             .map_err(|_| Error::Invalid("invalid registry reference"))?;
         if let Some(digest) = reference.digest() {
             digest
+                .as_str()
                 .parse::<cell_image::ContentDigest>()
                 .map_err(|_| Error::Invalid("registry references require a SHA-256 digest"))?;
         }
-        let registry = reference.registry().to_ascii_lowercase();
+        let registry = reference
+            .registry()
+            .map(|registry| registry.as_str())
+            .unwrap_or("docker.io")
+            .to_ascii_lowercase();
         let registry = match registry.as_str() {
             "index.docker.io" | "registry-1.docker.io" => "docker.io".to_owned(),
             _ => registry,
         };
-        let repository = if registry == "docker.io" && !reference.repository().contains('/') {
-            format!("library/{}", reference.repository())
-        } else {
-            reference.repository().to_owned()
-        };
-        let normalized = match reference.digest() {
-            Some(digest) => Reference::with_digest(registry, repository, digest.to_owned()),
-            None => Reference::with_tag(
-                registry,
-                repository,
-                reference.tag().unwrap_or("latest").to_owned(),
+        let repository =
+            if registry == "docker.io" && !reference.repository().as_str().contains('/') {
+                format!("library/{}", reference.repository())
+            } else {
+                reference.repository().as_str().to_owned()
+            };
+        let selector = match reference.digest() {
+            Some(digest) => Selector::Digest(digest.clone()),
+            None => Selector::Tag(
+                reference.tag().cloned().unwrap_or(
+                    "latest"
+                        .parse()
+                        .map_err(|_| Error::Invalid("invalid default tag"))?,
+                ),
             ),
         };
+        let normalized = Reference::from_parts(
+            Some(
+                registry
+                    .parse()
+                    .map_err(|_| Error::Invalid("invalid registry domain"))?,
+            ),
+            repository
+                .parse()
+                .map_err(|_| Error::Invalid("invalid registry repository"))?,
+            selector,
+        );
         let normalized = Self(normalized);
         if normalized.to_string().len() > 512 {
             return Err(Error::Invalid(

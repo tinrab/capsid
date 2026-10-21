@@ -244,9 +244,9 @@ fn main() -> ExitCode {
                     cell_image::ImageError::UnsupportedPlatform(_) => {
                         FailureCategory::GuestIncompatible
                     }
-                    cell_image::ImageError::Invalid(_) | cell_image::ImageError::Json(_) => {
-                        FailureCategory::InvalidInput
-                    }
+                    cell_image::ImageError::Invalid(_)
+                    | cell_image::ImageError::Json(_)
+                    | cell_image::ImageError::Spec(_) => FailureCategory::InvalidInput,
                     cell_image::ImageError::Io(error) => match error.kind() {
                         io::ErrorKind::InvalidData
                         | io::ErrorKind::InvalidInput

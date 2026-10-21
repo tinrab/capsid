@@ -587,10 +587,15 @@ fn source_objects(image: &ResolvedImage) -> io::Result<Vec<ObjectSpec>> {
     let mut objects = image
         .metadata()
         .iter()
-        .map(|entry| object(entry.descriptor.digest().as_ref(), entry.descriptor.size()))
+        .map(|entry| {
+            object(
+                entry.descriptor.digest.as_ref(),
+                entry.descriptor.size.get(),
+            )
+        })
         .collect::<io::Result<Vec<_>>>()?;
     for layer in image.layers().map_err(io::Error::other)? {
-        objects.push(object(layer.digest().as_ref(), layer.size())?);
+        objects.push(object(layer.digest.as_ref(), layer.size.get())?);
     }
     objects.sort_by(|a, b| a.digest.hex().cmp(b.digest.hex()));
     objects.dedup_by(|a, b| a.digest == b.digest);
@@ -640,8 +645,8 @@ async fn acquire(
             serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))
                 .map_err(io::Error::other)?;
         if image.reference() != &job.request.reference
-            || image.root().digest().as_ref() != selection.root.to_string()
-            || image.manifest().digest().as_ref() != selection.manifest.to_string()
+            || image.root().digest.as_ref() != selection.root.to_string()
+            || image.manifest().digest.as_ref() != selection.manifest.to_string()
             || serde_json::to_vec(&source_objects(&image)?).map_err(io::Error::other)?
                 != serde_json::to_vec(&selection.objects).map_err(io::Error::other)?
         {
@@ -673,13 +678,13 @@ async fn acquire(
             plan,
             root: image
                 .root()
-                .digest()
+                .digest
                 .to_string()
                 .parse()
                 .map_err(io::Error::other)?,
             manifest: image
                 .manifest()
-                .digest()
+                .digest
                 .to_string()
                 .parse()
                 .map_err(io::Error::other)?,
@@ -694,7 +699,10 @@ async fn acquire(
     };
     crate::fault::prune_checkpoint(root, "pull_resolved", job.request.request_id)?;
     for entry in image.metadata() {
-        let object = object(entry.descriptor.digest().as_ref(), entry.descriptor.size())?;
+        let object = object(
+            entry.descriptor.digest.as_ref(),
+            entry.descriptor.size.get(),
+        )?;
         if !verified(&cas(root, &object), &object)? {
             let path = writer
                 .staging()?
@@ -706,7 +714,7 @@ async fn acquire(
         }
     }
     for layer in image.layers().map_err(io::Error::other)? {
-        let object = object(layer.digest().as_ref(), layer.size())?;
+        let object = object(layer.digest.as_ref(), layer.size.get())?;
         if !verified(&cas(root, &object), &object)? {
             let path = writer
                 .staging()?

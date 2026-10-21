@@ -1,0 +1,1061 @@
+[
+  {
+    "fields": [
+      "architecture",
+      "author",
+      "config",
+      "created",
+      "history",
+      "os",
+      "os.features",
+      "os.version",
+      "rootfs",
+      "variant"
+    ],
+    "model": "image::ImageConfiguration",
+    "pointer": "",
+    "schema": "image-spec/schema/config-schema.json",
+    "test": "image_image_configuration_all_fields"
+  },
+  {
+    "fields": [
+      "ArgsEscaped",
+      "Cmd",
+      "Entrypoint",
+      "Env",
+      "ExposedPorts",
+      "Labels",
+      "StopSignal",
+      "User",
+      "Volumes",
+      "WorkingDir"
+    ],
+    "model": "image::ImageConfig",
+    "pointer": "/properties/config",
+    "schema": "image-spec/schema/config-schema.json",
+    "test": "image_image_config_all_fields"
+  },
+  {
+    "fields": [
+      "diff_ids",
+      "type"
+    ],
+    "model": "image::RootFs",
+    "pointer": "/properties/rootfs",
+    "schema": "image-spec/schema/config-schema.json",
+    "test": "image_root_fs_all_fields"
+  },
+  {
+    "fields": [
+      "author",
+      "comment",
+      "created",
+      "created_by",
+      "empty_layer"
+    ],
+    "model": "image::History",
+    "pointer": "/properties/history/items",
+    "schema": "image-spec/schema/config-schema.json",
+    "test": "image_history_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "artifactType",
+      "data",
+      "digest",
+      "mediaType",
+      "size",
+      "urls"
+    ],
+    "model": "image::Descriptor",
+    "pointer": "",
+    "schema": "image-spec/schema/content-descriptor.json",
+    "test": "image_descriptor_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "artifactType",
+      "manifests",
+      "mediaType",
+      "schemaVersion",
+      "subject"
+    ],
+    "model": "image::ImageIndex",
+    "pointer": "",
+    "schema": "image-spec/schema/image-index-schema.json",
+    "test": "image_image_index_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "digest",
+      "mediaType",
+      "platform",
+      "size",
+      "urls"
+    ],
+    "model": "image::Descriptor",
+    "pointer": "/properties/manifests/items",
+    "schema": "image-spec/schema/image-index-schema.json",
+    "test": "image_descriptor_all_fields"
+  },
+  {
+    "fields": [
+      "architecture",
+      "os",
+      "os.features",
+      "os.version",
+      "variant"
+    ],
+    "model": "image::Platform",
+    "pointer": "/properties/manifests/items/properties/platform",
+    "schema": "image-spec/schema/image-index-schema.json",
+    "test": "image_platform_all_fields"
+  },
+  {
+    "fields": [
+      "imageLayoutVersion"
+    ],
+    "model": "image::OciLayout",
+    "pointer": "",
+    "schema": "image-spec/schema/image-layout-schema.json",
+    "test": "image_oci_layout_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "artifactType",
+      "config",
+      "layers",
+      "mediaType",
+      "schemaVersion",
+      "subject"
+    ],
+    "model": "image::ImageManifest",
+    "pointer": "",
+    "schema": "image-spec/schema/image-manifest-schema.json",
+    "test": "image_image_manifest_all_fields"
+  },
+  {
+    "fields": [
+      "devices",
+      "jail"
+    ],
+    "model": "runtime::FreeBSD",
+    "pointer": "/freebsd",
+    "schema": "runtime-spec/schema/config-freebsd.json",
+    "test": "runtime_free_bsd_all_fields"
+  },
+  {
+    "fields": [
+      "allow",
+      "enforceStatfs",
+      "host",
+      "interface",
+      "ip4",
+      "ip4Addr",
+      "ip6",
+      "ip6Addr",
+      "parent",
+      "sysvmsg",
+      "sysvsem",
+      "sysvshm",
+      "vnet",
+      "vnetInterfaces"
+    ],
+    "model": "runtime::FreeBSDJail",
+    "pointer": "/freebsd/properties/jail",
+    "schema": "runtime-spec/schema/config-freebsd.json",
+    "test": "runtime_free_bsd_jail_all_fields"
+  },
+  {
+    "fields": [
+      "chflags",
+      "mlock",
+      "mount",
+      "quotas",
+      "rawSockets",
+      "reservedPorts",
+      "setHostname",
+      "socketAf",
+      "suser"
+    ],
+    "model": "runtime::FreeBSDJailAllow",
+    "pointer": "/freebsd/properties/jail/properties/allow",
+    "schema": "runtime-spec/schema/config-freebsd.json",
+    "test": "runtime_free_bsd_jail_allow_all_fields"
+  },
+  {
+    "fields": [
+      "cgroupsPath",
+      "devices",
+      "gidMappings",
+      "intelRdt",
+      "maskedPaths",
+      "memoryPolicy",
+      "mountLabel",
+      "namespaces",
+      "netDevices",
+      "personality",
+      "readonlyPaths",
+      "resources",
+      "rootfsPropagation",
+      "seccomp",
+      "sysctl",
+      "timeOffsets",
+      "uidMappings"
+    ],
+    "model": "runtime::Linux",
+    "pointer": "/linux",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_all_fields"
+  },
+  {
+    "fields": [
+      "blockIO",
+      "cpu",
+      "devices",
+      "hugepageLimits",
+      "memory",
+      "network",
+      "pids",
+      "rdma",
+      "unified"
+    ],
+    "model": "runtime::LinuxResources",
+    "pointer": "/linux/properties/resources",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_resources_all_fields"
+  },
+  {
+    "fields": [
+      "limit"
+    ],
+    "model": "runtime::LinuxPids",
+    "pointer": "/linux/properties/resources/properties/pids",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_pids_all_fields"
+  },
+  {
+    "fields": [
+      "leafWeight",
+      "throttleReadBpsDevice",
+      "throttleReadIOPSDevice",
+      "throttleWriteBpsDevice",
+      "throttleWriteIOPSDevice",
+      "weight",
+      "weightDevice"
+    ],
+    "model": "runtime::LinuxBlockIO",
+    "pointer": "/linux/properties/resources/properties/blockIO",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_block_io_all_fields"
+  },
+  {
+    "fields": [
+      "burst",
+      "cpus",
+      "idle",
+      "mems",
+      "period",
+      "quota",
+      "realtimePeriod",
+      "realtimeRuntime",
+      "shares"
+    ],
+    "model": "runtime::LinuxCpu",
+    "pointer": "/linux/properties/resources/properties/cpu",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_cpu_all_fields"
+  },
+  {
+    "fields": [
+      "limit",
+      "pageSize"
+    ],
+    "model": "runtime::LinuxHugepageLimit",
+    "pointer": "/linux/properties/resources/properties/hugepageLimits/items",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_hugepage_limit_all_fields"
+  },
+  {
+    "fields": [
+      "checkBeforeUpdate",
+      "disableOOMKiller",
+      "kernel",
+      "kernelTCP",
+      "limit",
+      "reservation",
+      "swap",
+      "swappiness",
+      "useHierarchy"
+    ],
+    "model": "runtime::LinuxMemory",
+    "pointer": "/linux/properties/resources/properties/memory",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_memory_all_fields"
+  },
+  {
+    "fields": [
+      "classID",
+      "priorities"
+    ],
+    "model": "runtime::LinuxNetwork",
+    "pointer": "/linux/properties/resources/properties/network",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_network_all_fields"
+  },
+  {
+    "fields": [
+      "architectures",
+      "defaultAction",
+      "defaultErrnoRet",
+      "flags",
+      "listenerMetadata",
+      "listenerPath",
+      "syscalls"
+    ],
+    "model": "runtime::LinuxSeccomp",
+    "pointer": "/linux/properties/seccomp",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_seccomp_all_fields"
+  },
+  {
+    "fields": [
+      "closID",
+      "enableMonitoring",
+      "l3CacheSchema",
+      "memBwSchema",
+      "schemata"
+    ],
+    "model": "runtime::LinuxIntelRdt",
+    "pointer": "/linux/properties/intelRdt",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_intel_rdt_all_fields"
+  },
+  {
+    "fields": [
+      "flags",
+      "mode",
+      "nodes"
+    ],
+    "model": "runtime::LinuxMemoryPolicy",
+    "pointer": "/linux/properties/memoryPolicy",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_memory_policy_all_fields"
+  },
+  {
+    "fields": [
+      "boottime",
+      "monotonic"
+    ],
+    "model": "runtime::Linux",
+    "pointer": "/linux/properties/timeOffsets",
+    "schema": "runtime-spec/schema/config-linux.json",
+    "test": "runtime_linux_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "domainname",
+      "freebsd",
+      "hooks",
+      "hostname",
+      "linux",
+      "mounts",
+      "ociVersion",
+      "process",
+      "root",
+      "solaris",
+      "vm",
+      "windows",
+      "zos"
+    ],
+    "model": "runtime::Spec",
+    "pointer": "",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_spec_all_fields"
+  },
+  {
+    "fields": [
+      "createContainer",
+      "createRuntime",
+      "poststart",
+      "poststop",
+      "prestart",
+      "startContainer"
+    ],
+    "model": "runtime::Hooks",
+    "pointer": "/properties/hooks",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_hooks_all_fields"
+  },
+  {
+    "fields": [
+      "path",
+      "readonly"
+    ],
+    "model": "runtime::Root",
+    "pointer": "/properties/root",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_root_all_fields"
+  },
+  {
+    "fields": [
+      "apparmorProfile",
+      "args",
+      "capabilities",
+      "commandLine",
+      "consoleSize",
+      "cwd",
+      "env",
+      "execCPUAffinity",
+      "ioPriority",
+      "noNewPrivileges",
+      "oomScoreAdj",
+      "rlimits",
+      "scheduler",
+      "selinuxLabel",
+      "terminal",
+      "user"
+    ],
+    "model": "runtime::Process",
+    "pointer": "/properties/process",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_process_all_fields"
+  },
+  {
+    "fields": [
+      "height",
+      "width"
+    ],
+    "model": "runtime::Box",
+    "pointer": "/properties/process/properties/consoleSize",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_box_all_fields"
+  },
+  {
+    "fields": [
+      "additionalGids",
+      "gid",
+      "uid",
+      "umask",
+      "username"
+    ],
+    "model": "runtime::User",
+    "pointer": "/properties/process/properties/user",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_user_all_fields"
+  },
+  {
+    "fields": [
+      "ambient",
+      "bounding",
+      "effective",
+      "inheritable",
+      "permitted"
+    ],
+    "model": "runtime::LinuxCapabilities",
+    "pointer": "/properties/process/properties/capabilities",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_linux_capabilities_all_fields"
+  },
+  {
+    "fields": [
+      "class",
+      "priority"
+    ],
+    "model": "runtime::LinuxIoPriority",
+    "pointer": "/properties/process/properties/ioPriority",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_linux_io_priority_all_fields"
+  },
+  {
+    "fields": [
+      "deadline",
+      "flags",
+      "nice",
+      "period",
+      "policy",
+      "priority",
+      "runtime"
+    ],
+    "model": "runtime::Scheduler",
+    "pointer": "/properties/process/properties/scheduler",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_scheduler_all_fields"
+  },
+  {
+    "fields": [
+      "hard",
+      "soft",
+      "type"
+    ],
+    "model": "runtime::PosixRlimit",
+    "pointer": "/properties/process/properties/rlimits/items",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_posix_rlimit_all_fields"
+  },
+  {
+    "fields": [
+      "final",
+      "initial"
+    ],
+    "model": "runtime::ExecCpuAffinity",
+    "pointer": "/properties/process/properties/execCPUAffinity",
+    "schema": "runtime-spec/schema/config-schema.json",
+    "test": "runtime_exec_cpu_affinity_all_fields"
+  },
+  {
+    "fields": [
+      "anet",
+      "cappedCPU",
+      "cappedMemory",
+      "limitpriv",
+      "maxShmMemory",
+      "milestone"
+    ],
+    "model": "runtime::Solaris",
+    "pointer": "/solaris",
+    "schema": "runtime-spec/schema/config-solaris.json",
+    "test": "runtime_solaris_all_fields"
+  },
+  {
+    "fields": [
+      "ncpus"
+    ],
+    "model": "runtime::SolarisCappedCPU",
+    "pointer": "/solaris/properties/cappedCPU",
+    "schema": "runtime-spec/schema/config-solaris.json",
+    "test": "runtime_solaris_capped_cpu_all_fields"
+  },
+  {
+    "fields": [
+      "physical",
+      "swap"
+    ],
+    "model": "runtime::SolarisCappedMemory",
+    "pointer": "/solaris/properties/cappedMemory",
+    "schema": "runtime-spec/schema/config-solaris.json",
+    "test": "runtime_solaris_capped_memory_all_fields"
+  },
+  {
+    "fields": [
+      "allowedAddress",
+      "configureAllowedAddress",
+      "defrouter",
+      "linkProtection",
+      "linkname",
+      "lowerLink",
+      "macAddress"
+    ],
+    "model": "runtime::SolarisAnet",
+    "pointer": "/solaris/properties/anet/items",
+    "schema": "runtime-spec/schema/config-solaris.json",
+    "test": "runtime_solaris_anet_all_fields"
+  },
+  {
+    "fields": [
+      "hwConfig",
+      "hypervisor",
+      "image",
+      "kernel"
+    ],
+    "model": "runtime::Vm",
+    "pointer": "/vm",
+    "schema": "runtime-spec/schema/config-vm.json",
+    "test": "runtime_vm_all_fields"
+  },
+  {
+    "fields": [
+      "parameters",
+      "path"
+    ],
+    "model": "runtime::VmHypervisor",
+    "pointer": "/vm/properties/hypervisor",
+    "schema": "runtime-spec/schema/config-vm.json",
+    "test": "runtime_vm_hypervisor_all_fields"
+  },
+  {
+    "fields": [
+      "initrd",
+      "parameters",
+      "path"
+    ],
+    "model": "runtime::VmKernel",
+    "pointer": "/vm/properties/kernel",
+    "schema": "runtime-spec/schema/config-vm.json",
+    "test": "runtime_vm_kernel_all_fields"
+  },
+  {
+    "fields": [
+      "format",
+      "path"
+    ],
+    "model": "runtime::VmImage",
+    "pointer": "/vm/properties/image",
+    "schema": "runtime-spec/schema/config-vm.json",
+    "test": "runtime_vm_image_all_fields"
+  },
+  {
+    "fields": [
+      "deviceTree",
+      "dtdevs",
+      "iomems",
+      "irqs",
+      "memory",
+      "vcpus"
+    ],
+    "model": "runtime::HardwareConfig",
+    "pointer": "/vm/properties/hwConfig",
+    "schema": "runtime-spec/schema/config-vm.json",
+    "test": "runtime_hardware_config_all_fields"
+  },
+  {
+    "fields": [
+      "credentialSpec",
+      "devices",
+      "hyperv",
+      "ignoreFlushesDuringBoot",
+      "layerFolders",
+      "network",
+      "resources",
+      "servicing"
+    ],
+    "model": "runtime::Windows",
+    "pointer": "/windows",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_all_fields"
+  },
+  {
+    "fields": [
+      "cpu",
+      "memory",
+      "storage"
+    ],
+    "model": "runtime::WindowsResources",
+    "pointer": "/windows/properties/resources",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_resources_all_fields"
+  },
+  {
+    "fields": [
+      "limit"
+    ],
+    "model": "runtime::LinuxPids",
+    "pointer": "/windows/properties/resources/properties/memory",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_linux_pids_all_fields"
+  },
+  {
+    "fields": [
+      "affinity",
+      "count",
+      "maximum",
+      "shares"
+    ],
+    "model": "runtime::WindowsCPUResources",
+    "pointer": "/windows/properties/resources/properties/cpu",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_cpu_resources_all_fields"
+  },
+  {
+    "fields": [
+      "group",
+      "mask"
+    ],
+    "model": "runtime::WindowsCPUGroupAffinity",
+    "pointer": "/windows/properties/resources/properties/cpu/properties/affinity",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_cpu_group_affinity_all_fields"
+  },
+  {
+    "fields": [
+      "bps",
+      "iops",
+      "sandboxSize"
+    ],
+    "model": "runtime::WindowsStorageResources",
+    "pointer": "/windows/properties/resources/properties/storage",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_storage_resources_all_fields"
+  },
+  {
+    "fields": [
+      "DNSSearchList",
+      "allowUnqualifiedDNSQuery",
+      "endpointList",
+      "networkNamespace",
+      "networkSharedContainerName"
+    ],
+    "model": "runtime::WindowsNetwork",
+    "pointer": "/windows/properties/network",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_network_all_fields"
+  },
+  {
+    "fields": [
+      "utilityVMPath"
+    ],
+    "model": "runtime::WindowsHyperV",
+    "pointer": "/windows/properties/hyperv",
+    "schema": "runtime-spec/schema/config-windows.json",
+    "test": "runtime_windows_hyper_v_all_fields"
+  },
+  {
+    "fields": [
+      "namespaces"
+    ],
+    "model": "runtime::ZOS",
+    "pointer": "/zos",
+    "schema": "runtime-spec/schema/config-zos.json",
+    "test": "runtime_zos_all_fields"
+  },
+  {
+    "fields": [
+      "mode",
+      "path"
+    ],
+    "model": "runtime::FreeBSDDevice",
+    "pointer": "/definitions/Device",
+    "schema": "runtime-spec/schema/defs-freebsd.json",
+    "test": "runtime_free_bsd_device_all_fields"
+  },
+  {
+    "fields": [
+      "domain",
+      "flags"
+    ],
+    "model": "runtime::LinuxPersonality",
+    "pointer": "/definitions/Personality",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_personality_all_fields"
+  },
+  {
+    "fields": [
+      "index",
+      "op",
+      "value",
+      "valueTwo"
+    ],
+    "model": "runtime::LinuxSeccompArg",
+    "pointer": "/definitions/SyscallArg",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_seccomp_arg_all_fields"
+  },
+  {
+    "fields": [
+      "action",
+      "args",
+      "errnoRet",
+      "names"
+    ],
+    "model": "runtime::LinuxSyscall",
+    "pointer": "/definitions/Syscall",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_syscall_all_fields"
+  },
+  {
+    "fields": [
+      "fileMode",
+      "gid",
+      "major",
+      "minor",
+      "path",
+      "type",
+      "uid"
+    ],
+    "model": "runtime::LinuxDevice",
+    "pointer": "/definitions/Device",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_device_all_fields"
+  },
+  {
+    "fields": [
+      "name"
+    ],
+    "model": "runtime::LinuxNetDevice",
+    "pointer": "/definitions/NetDevice",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_net_device_all_fields"
+  },
+  {
+    "fields": [
+      "major",
+      "minor"
+    ],
+    "model": "runtime::LinuxBlockIODevice",
+    "pointer": "/definitions/blockIODevice",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_block_io_device_all_fields"
+  },
+  {
+    "fields": [
+      "leafWeight",
+      "weight"
+    ],
+    "model": "runtime::LinuxWeightDevice",
+    "pointer": "/definitions/blockIODeviceWeight/allOf/1",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_weight_device_all_fields"
+  },
+  {
+    "fields": [
+      "rate"
+    ],
+    "model": "runtime::LinuxThrottleDevice",
+    "pointer": "/definitions/blockIODeviceThrottle/allOf/1",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_throttle_device_all_fields"
+  },
+  {
+    "fields": [
+      "access",
+      "allow",
+      "major",
+      "minor",
+      "type"
+    ],
+    "model": "runtime::LinuxDeviceCgroup",
+    "pointer": "/definitions/DeviceCgroup",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_device_cgroup_all_fields"
+  },
+  {
+    "fields": [
+      "name",
+      "priority"
+    ],
+    "model": "runtime::LinuxInterfacePriority",
+    "pointer": "/definitions/NetworkInterfacePriority",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_interface_priority_all_fields"
+  },
+  {
+    "fields": [
+      "hcaHandles",
+      "hcaObjects"
+    ],
+    "model": "runtime::LinuxRdma",
+    "pointer": "/definitions/Rdma",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_rdma_all_fields"
+  },
+  {
+    "fields": [
+      "path",
+      "type"
+    ],
+    "model": "runtime::LinuxNamespace",
+    "pointer": "/definitions/NamespaceReference",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_namespace_all_fields"
+  },
+  {
+    "fields": [
+      "nanosecs",
+      "secs"
+    ],
+    "model": "runtime::LinuxTimeOffset",
+    "pointer": "/definitions/TimeOffsets",
+    "schema": "runtime-spec/schema/defs-linux.json",
+    "test": "runtime_linux_time_offset_all_fields"
+  },
+  {
+    "fields": [
+      "firstGFN",
+      "firstMFN",
+      "nrMFNs"
+    ],
+    "model": "runtime::IoMemoryRange",
+    "pointer": "/definitions/IOMemEntryFormat",
+    "schema": "runtime-spec/schema/defs-vm.json",
+    "test": "runtime_io_memory_range_all_fields"
+  },
+  {
+    "fields": [
+      "id",
+      "idType"
+    ],
+    "model": "runtime::WindowsDevice",
+    "pointer": "/definitions/Device",
+    "schema": "runtime-spec/schema/defs-windows.json",
+    "test": "runtime_windows_device_all_fields"
+  },
+  {
+    "fields": [
+      "path",
+      "type"
+    ],
+    "model": "runtime::LinuxNamespace",
+    "pointer": "/definitions/NamespaceReference",
+    "schema": "runtime-spec/schema/defs-zos.json",
+    "test": "runtime_linux_namespace_all_fields"
+  },
+  {
+    "fields": [
+      "args",
+      "env",
+      "path",
+      "timeout"
+    ],
+    "model": "runtime::Hook",
+    "pointer": "/definitions/Hook",
+    "schema": "runtime-spec/schema/defs.json",
+    "test": "runtime_hook_all_fields"
+  },
+  {
+    "fields": [
+      "containerID",
+      "hostID",
+      "size"
+    ],
+    "model": "runtime::LinuxIdMapping",
+    "pointer": "/definitions/IDMapping",
+    "schema": "runtime-spec/schema/defs.json",
+    "test": "runtime_linux_id_mapping_all_fields"
+  },
+  {
+    "fields": [
+      "destination",
+      "gidMappings",
+      "options",
+      "source",
+      "type",
+      "uidMappings"
+    ],
+    "model": "runtime::Mount",
+    "pointer": "/definitions/Mount",
+    "schema": "runtime-spec/schema/defs.json",
+    "test": "runtime_mount_all_fields"
+  },
+  {
+    "fields": [
+      "apparmor",
+      "capabilities",
+      "cgroup",
+      "intelRdt",
+      "mountExtensions",
+      "namespaces",
+      "netDevices",
+      "seccomp",
+      "selinux"
+    ],
+    "model": "features::Linux",
+    "pointer": "/linux",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_linux_all_fields"
+  },
+  {
+    "fields": [
+      "rdma",
+      "systemd",
+      "systemdUser",
+      "v1",
+      "v2"
+    ],
+    "model": "features::Cgroup",
+    "pointer": "/linux/properties/cgroup",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_cgroup_all_fields"
+  },
+  {
+    "fields": [
+      "actions",
+      "archs",
+      "enabled",
+      "knownFlags",
+      "operators",
+      "supportedFlags"
+    ],
+    "model": "features::Seccomp",
+    "pointer": "/linux/properties/seccomp",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_seccomp_all_fields"
+  },
+  {
+    "fields": [
+      "enabled"
+    ],
+    "model": "features::Apparmor",
+    "pointer": "/linux/properties/apparmor",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_apparmor_all_fields"
+  },
+  {
+    "fields": [
+      "enabled"
+    ],
+    "model": "features::Apparmor",
+    "pointer": "/linux/properties/selinux",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_apparmor_all_fields"
+  },
+  {
+    "fields": [
+      "enabled"
+    ],
+    "model": "features::Apparmor",
+    "pointer": "/linux/properties/intelRdt",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_apparmor_all_fields"
+  },
+  {
+    "fields": [
+      "idmap"
+    ],
+    "model": "features::MountExtensions",
+    "pointer": "/linux/properties/mountExtensions",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_mount_extensions_all_fields"
+  },
+  {
+    "fields": [
+      "enabled"
+    ],
+    "model": "features::Apparmor",
+    "pointer": "/linux/properties/mountExtensions/properties/idmap",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_apparmor_all_fields"
+  },
+  {
+    "fields": [
+      "enabled"
+    ],
+    "model": "features::Apparmor",
+    "pointer": "/linux/properties/netDevices",
+    "schema": "runtime-spec/schema/features-linux.json",
+    "test": "features_apparmor_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "hooks",
+      "linux",
+      "mountOptions",
+      "ociVersionMax",
+      "ociVersionMin",
+      "potentiallyUnsafeConfigAnnotations"
+    ],
+    "model": "features::Features",
+    "pointer": "",
+    "schema": "runtime-spec/schema/features-schema.json",
+    "test": "features_features_all_fields"
+  },
+  {
+    "fields": [
+      "annotations",
+      "bundle",
+      "id",
+      "ociVersion",
+      "pid",
+      "status"
+    ],
+    "model": "runtime::State",
+    "pointer": "",
+    "schema": "runtime-spec/schema/state-schema.json",
+    "test": "runtime_state_all_fields"
+  }
+]

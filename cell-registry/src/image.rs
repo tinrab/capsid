@@ -4,8 +4,8 @@ use std::{
 };
 
 use cell_image::{ContentDigest, platform};
+use cell_oci_spec::image::{Descriptor, ImageConfiguration, ImageIndex, ImageManifest};
 use futures_util::StreamExt;
-use oci_spec::image::{Descriptor, ImageConfiguration, ImageIndex, ImageManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -72,19 +72,19 @@ impl TryFrom<ResolutionWire> for ResolvedImage {
         if value
             .reference
             .digest()
-            .is_some_and(|digest| digest != value.root.digest().as_ref())
+            .is_some_and(|digest| digest != value.root.digest.as_ref())
         {
             return Err(Error::Integrity);
         }
         let manifest = select_with_policy(&value.root, &value.metadata, value.selection_policy)?;
-        if manifest != value.manifest {
+        if !same_persisted_descriptor(&manifest, &value.manifest) {
             return Err(Error::Integrity);
         }
         let image = image_manifest(&manifest, &value.metadata)?;
         let mut unique = value
             .metadata
             .iter()
-            .map(|entry| entry.descriptor.digest().to_string())
+            .map(|entry| entry.descriptor.digest.to_string())
             .collect::<HashSet<_>>();
         let mut total = size as u64;
         let mut sizes = value
@@ -92,21 +92,21 @@ impl TryFrom<ResolutionWire> for ResolvedImage {
             .iter()
             .map(|entry| {
                 (
-                    entry.descriptor.digest().to_string(),
-                    entry.descriptor.size(),
+                    entry.descriptor.digest.to_string(),
+                    entry.descriptor.size.get(),
                 )
             })
             .collect::<HashMap<_, _>>();
-        for layer in image.layers() {
+        for layer in &image.layers {
             if sizes
-                .insert(layer.digest().to_string(), layer.size())
-                .is_some_and(|old| old != layer.size())
+                .insert(layer.digest.to_string(), layer.size.get())
+                .is_some_and(|old| old != layer.size.get())
             {
                 return Err(Error::Integrity);
             }
-            if unique.insert(layer.digest().to_string()) {
+            if unique.insert(layer.digest.to_string()) {
                 total = total
-                    .checked_add(layer.size())
+                    .checked_add(layer.size.get())
                     .ok_or(Error::Limit("source size overflow"))?;
             }
         }
@@ -154,7 +154,7 @@ impl ResolvedImage {
     /// Selected manifest's layer descriptors, validated before blob acquisition.
     pub fn layers(&self) -> Result<Vec<Descriptor>> {
         Ok(image_manifest(&self.manifest, &self.metadata)?
-            .layers()
+            .layers
             .clone())
     }
 }
@@ -218,30 +218,30 @@ impl RegistrySession {
             }
             if metadata
                 .iter()
-                .all(|entry| entry.descriptor.digest() != descriptor.digest())
+                .all(|entry| entry.descriptor.digest != descriptor.digest)
             {
                 metadata.push(self.metadata("manifests", &descriptor).await?);
             }
-            if is_index(descriptor.media_type().as_ref()) {
+            if is_index(descriptor.media_type.as_ref()) {
                 let index: ImageIndex = decode(&descriptor, &metadata)?;
-                if index.schema_version() != 2 || index.manifests().len() > remaining {
+                if index.schema_version != 2 || index.manifests.len() > remaining {
                     return Err(Error::Limit("index descriptor budget"));
                 }
                 pending.extend(
                     index
-                        .manifests()
+                        .manifests
                         .iter()
                         .rev()
                         .cloned()
                         .map(|child| (child, depth + 1)),
                 );
-            } else if is_manifest(descriptor.media_type().as_ref()) {
+            } else if is_manifest(descriptor.media_type.as_ref()) {
                 let manifest = image_manifest(&descriptor, &metadata)?;
                 if metadata
                     .iter()
-                    .all(|entry| entry.descriptor.digest() != manifest.config().digest())
+                    .all(|entry| entry.descriptor.digest != manifest.config.digest)
                 {
-                    metadata.push(self.metadata("blobs", manifest.config()).await?);
+                    metadata.push(self.metadata("blobs", &manifest.config).await?);
                 }
             } else {
                 return Err(Error::Invalid("unsupported nested manifest media type"));
@@ -268,8 +268,8 @@ impl RegistrySession {
 
     async fn metadata(&mut self, kind: &str, descriptor: &Descriptor) -> Result<Metadata> {
         check_descriptor(descriptor, JSON_LIMIT)?;
-        let response = self.get(kind, descriptor.digest().as_ref()).await?;
-        let bytes = self.bytes(response, descriptor.size()).await?;
+        let response = self.get(kind, descriptor.digest.as_ref()).await?;
+        let bytes = self.bytes(response, descriptor.size.get()).await?;
         verify(descriptor, &bytes)?;
         Ok(Metadata {
             descriptor: descriptor.clone(),
@@ -281,8 +281,8 @@ impl RegistrySession {
     /// cancellation removes this partial file. Callers publish it only on success.
     pub async fn download(&mut self, descriptor: &Descriptor, path: &Path) -> Result<()> {
         check_descriptor(descriptor, SOURCE_LIMIT)?;
-        let response = self.get("blobs", descriptor.digest().as_ref()).await?;
-        check_length(&response, descriptor.size())?;
+        let response = self.get("blobs", descriptor.digest.as_ref()).await?;
+        check_length(&response, descriptor.size.get())?;
         let mut file = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -303,7 +303,7 @@ impl RegistrySession {
                 }
             })?;
             count += chunk.len() as u64;
-            if count > descriptor.size() {
+            if count > descriptor.size.get() {
                 return Err(Error::Integrity);
             }
             hash.update(&chunk);
@@ -311,8 +311,8 @@ impl RegistrySession {
                 .await
                 .map_err(|_| Error::Timeout)??;
         }
-        if count != descriptor.size()
-            || format!("sha256:{:x}", hash.finalize()) != descriptor.digest().to_string()
+        if count != descriptor.size.get()
+            || format!("sha256:{:x}", hash.finalize()) != descriptor.digest.to_string()
         {
             return Err(Error::Integrity);
         }
@@ -336,11 +336,11 @@ impl RegistrySession {
         tokio::fs::create_dir_all(&blobs).await?;
         let mut written = HashSet::new();
         for metadata in &image.metadata {
-            if written.insert(metadata.descriptor.digest().to_string()) {
+            if written.insert(metadata.descriptor.digest.to_string()) {
                 let path = blobs.join(
                     metadata
                         .descriptor
-                        .digest()
+                        .digest
                         .to_string()
                         .trim_start_matches("sha256:"),
                 );
@@ -348,10 +348,10 @@ impl RegistrySession {
             }
         }
         for layer in image.layers()? {
-            if written.insert(layer.digest().to_string()) {
+            if written.insert(layer.digest.to_string()) {
                 self.download(
                     &layer,
-                    &blobs.join(layer.digest().to_string().trim_start_matches("sha256:")),
+                    &blobs.join(layer.digest.to_string().trim_start_matches("sha256:")),
                 )
                 .await?;
             }
@@ -381,45 +381,59 @@ impl Drop for Partial {
 
 fn verify(descriptor: &Descriptor, bytes: &[u8]) -> Result<()> {
     check_descriptor(descriptor, JSON_LIMIT)?;
-    if bytes.len() as u64 != descriptor.size()
-        || ContentDigest::read(bytes)?.to_string() != descriptor.digest().to_string()
+    if bytes.len() as u64 != descriptor.size.get()
+        || ContentDigest::read(bytes)?.to_string() != descriptor.digest.to_string()
     {
         return Err(Error::Integrity);
     }
     Ok(())
 }
-fn decode<T: serde::de::DeserializeOwned>(
+fn decode<T: serde::de::DeserializeOwned + cell_oci_spec::Validate>(
     descriptor: &Descriptor,
     metadata: &[Metadata],
 ) -> Result<T> {
     let entry = metadata
         .iter()
-        .find(|entry| entry.descriptor.digest() == descriptor.digest())
+        .find(|entry| entry.descriptor.digest == descriptor.digest)
         .ok_or(Error::Invalid("resolution is missing metadata"))?;
     verify(descriptor, &entry.bytes)?;
-    if is_index(descriptor.media_type().as_ref()) || is_manifest(descriptor.media_type().as_ref()) {
+    if is_index(descriptor.media_type.as_ref()) || is_manifest(descriptor.media_type.as_ref()) {
         let object: serde_json::Value = serde_json::from_slice(&entry.bytes)
             .map_err(|_| Error::Invalid("invalid manifest JSON"))?;
         if object
             .get("mediaType")
-            .is_some_and(|media| media.as_str() != Some(descriptor.media_type().as_ref()))
+            .is_some_and(|media| media.as_str() != Some(descriptor.media_type.as_ref()))
         {
             return Err(Error::Integrity);
         }
     }
-    serde_json::from_slice(&entry.bytes).map_err(|_| Error::Invalid("invalid image JSON"))
+    cell_oci_spec::json::from_slice(&entry.bytes).map_err(|_| Error::Invalid("invalid image JSON"))
+}
+
+// Older receipts did not retain unknown descriptor properties. Compare every
+// previously modeled field, while content verification still uses exact bytes.
+fn same_persisted_descriptor(actual: &Descriptor, saved: &Descriptor) -> bool {
+    let known_fields = |descriptor: &Descriptor| {
+        let mut descriptor = descriptor.clone();
+        descriptor.extensions.clear();
+        if let Some(platform) = &mut descriptor.platform {
+            platform.extensions.clear();
+        }
+        descriptor
+    };
+    known_fields(actual) == known_fields(saved)
 }
 fn check_descriptor(descriptor: &Descriptor, maximum: u64) -> Result<()> {
     descriptor
-        .digest()
+        .digest
         .to_string()
         .parse::<ContentDigest>()
         .map_err(|_| Error::Invalid("only SHA-256 descriptors are supported"))?;
-    if descriptor.size() > maximum {
+    if descriptor.size.get() > maximum {
         return Err(Error::Limit("descriptor byte limit"));
     }
     if descriptor
-        .urls()
+        .urls
         .as_ref()
         .is_some_and(|urls| !urls.is_empty())
     {
@@ -444,25 +458,25 @@ fn is_manifest(media: &str) -> bool {
 
 fn image_manifest(descriptor: &Descriptor, metadata: &[Metadata]) -> Result<ImageManifest> {
     let manifest: ImageManifest = decode(descriptor, metadata)?;
-    if manifest.schema_version() != 2
-        || manifest.layers().len() > 128
-        || manifest.artifact_type().is_some()
+    if manifest.schema_version != 2
+        || manifest.layers.len() > 128
+        || manifest.artifact_type.is_some()
     {
         return Err(Error::Invalid("unsupported application image manifest"));
     }
     if !matches!(
-        manifest.config().media_type().as_ref(),
+        manifest.config.media_type.as_ref(),
         "application/vnd.oci.image.config.v1+json"
             | "application/vnd.docker.container.image.v1+json"
     ) {
         return Err(Error::Invalid("unsupported image configuration media type"));
     }
-    check_descriptor(manifest.config(), JSON_LIMIT)?;
-    let mut bytes = manifest.config().size();
-    for layer in manifest.layers() {
+    check_descriptor(&manifest.config, JSON_LIMIT)?;
+    let mut bytes = manifest.config.size.get();
+    for layer in &manifest.layers {
         check_descriptor(layer, SOURCE_LIMIT)?;
         if !matches!(
-            layer.media_type().as_ref(),
+            layer.media_type.as_ref(),
             "application/vnd.oci.image.layer.v1.tar"
                 | "application/vnd.oci.image.layer.v1.tar+gzip"
                 | "application/vnd.docker.image.rootfs.diff.tar.gzip"
@@ -470,7 +484,7 @@ fn image_manifest(descriptor: &Descriptor, metadata: &[Metadata]) -> Result<Imag
             return Err(Error::Invalid("unsupported image layer media type"));
         }
         bytes = bytes
-            .checked_add(layer.size())
+            .checked_add(layer.size.get())
             .ok_or(Error::Limit("source size overflow"))?;
     }
     if bytes > SOURCE_LIMIT {
@@ -498,7 +512,7 @@ fn select_with_policy(
         if !platform::descriptor_matches(&descriptor) {
             continue;
         }
-        if is_index(descriptor.media_type().as_ref()) {
+        if is_index(descriptor.media_type.as_ref()) {
             let index: ImageIndex = match policy {
                 SelectionPolicy::LinuxAmd64V1 => decode(&descriptor, metadata)?,
                 SelectionPolicy::Legacy => {
@@ -513,27 +527,30 @@ fn select_with_policy(
                             }
                         }
                     }
-                    serde_json::from_value(value)
-                        .map_err(|_| Error::Invalid("invalid image JSON"))?
+                    let index: ImageIndex = serde_json::from_value(value)
+                        .map_err(|_| Error::Invalid("invalid image JSON"))?;
+                    cell_oci_spec::Validate::validate(&index)
+                        .map_err(|_| Error::Invalid("invalid image JSON"))?;
+                    index
                 }
             };
-            if index.schema_version() != 2 || index.manifests().len() > remaining {
+            if index.schema_version != 2 || index.manifests.len() > remaining {
                 return Err(Error::Limit("index descriptor budget"));
             }
             pending.extend(
                 index
-                    .manifests()
+                    .manifests
                     .iter()
                     .cloned()
                     .map(|child| (child, depth + 1)),
             );
-        } else if is_manifest(descriptor.media_type().as_ref()) {
+        } else if is_manifest(descriptor.media_type.as_ref()) {
             let image = image_manifest(&descriptor, metadata)?;
-            let config: ImageConfiguration = decode(image.config(), metadata)?;
+            let config: ImageConfiguration = decode(&image.config, metadata)?;
             if !platform::configuration_matches(&config) {
                 if matches!(policy, SelectionPolicy::Legacy)
-                    && config.os() == &oci_spec::image::Os::Linux
-                    && config.architecture() == &oci_spec::image::Arch::Amd64
+                    && config.os == cell_oci_spec::image::Os::Linux
+                    && config.architecture == cell_oci_spec::image::Arch::Amd64
                 {
                     return Err(Error::UnsupportedPlatform(
                         "requires Linux amd64 without additional OS features",
@@ -541,15 +558,15 @@ fn select_with_policy(
                 }
                 continue;
             }
-            if config.rootfs().typ() != "layers"
-                || config.rootfs().diff_ids().len() != image.layers().len()
+            if config.rootfs.kind != "layers" || config.rootfs.diff_ids.len() != image.layers.len()
             {
                 return Err(Error::Invalid(
                     "unsupported rootfs type or inconsistent layer count",
                 ));
             }
-            for digest in config.rootfs().diff_ids() {
+            for digest in &config.rootfs.diff_ids {
                 digest
+                    .as_str()
                     .parse::<ContentDigest>()
                     .map_err(|_| Error::Invalid("unsupported layer DiffID"))?;
             }
@@ -569,6 +586,24 @@ fn select_with_policy(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn pre_port_resolution_fixtures_remain_readable() -> Result<()> {
+        for bytes in [
+            include_bytes!("../../cell-oci-spec/tests/fixtures/cell-current-resolution.json")
+                .as_slice(),
+            include_bytes!("../../cell-oci-spec/tests/fixtures/cell-legacy-resolution.json")
+                .as_slice(),
+        ] {
+            let restored: ResolvedImage =
+                serde_json::from_slice(bytes).map_err(|_| Error::Integrity)?;
+            let saved = serde_json::to_vec(&restored).map_err(|_| Error::Integrity)?;
+            let restored_again: ResolvedImage =
+                serde_json::from_slice(&saved).map_err(|_| Error::Integrity)?;
+            assert_eq!(restored.manifest(), restored_again.manifest());
+        }
+        Ok(())
+    }
 
     fn metadata(entries: &mut Vec<Metadata>, value: Value, media: &str) -> Result<Descriptor> {
         let bytes = serde_json::to_vec(&value).map_err(|_| Error::Invalid("test JSON"))?;
@@ -656,7 +691,7 @@ mod tests {
             Err(Error::UnsupportedPlatform(_))
         ));
         let selected = select_with_policy(&root, &entries, SelectionPolicy::Legacy)?;
-        assert_eq!(selected.digest(), supported.digest());
+        assert_eq!(selected.digest, supported.digest);
         let wire = ResolutionWire {
             selection_policy: SelectionPolicy::Legacy,
             reference: "localhost/example:latest".parse()?,

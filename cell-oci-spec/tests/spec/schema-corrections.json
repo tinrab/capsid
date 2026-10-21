@@ -1,0 +1,45 @@
+[
+  {
+    "repository": "runtime-spec",
+    "file": "defs.json",
+    "pointer": "/definitions/ArrayOfUint32/items/$ref",
+    "before": "#definitions/uint32",
+    "after": "#/definitions/uint32",
+    "reason": "The pinned schema has a malformed JSON Pointer fragment. The intended uint32 definition exists in the same document."
+  },
+  {
+    "repository": "runtime-spec",
+    "file": "config-windows.json",
+    "pointer": "/windows/properties/resources/properties/cpu/properties/affinity",
+    "before": {
+      "type": "object",
+      "properties": {
+        "mask": {
+          "$ref": "defs.json#/definitions/uint64"
+        },
+        "group": {
+          "$ref": "defs.json#/definitions/uint32"
+        }
+      }
+    },
+    "after": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "mask": {
+            "$ref": "defs.json#/definitions/uint64"
+          },
+          "group": {
+            "$ref": "defs.json#/definitions/uint32"
+          }
+        },
+        "required": [
+          "mask",
+          "group"
+        ]
+      }
+    },
+    "reason": "Runtime 1.3 config-windows.md defines affinity as an array of objects with mandatory mask and group; the supporting schema incorrectly models one object."
+  }
+]

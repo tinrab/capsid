@@ -5,8 +5,8 @@ use std::{
     path::Path,
 };
 
+use cell_oci_spec::image::{Descriptor, ImageConfiguration, ImageIndex, ImageManifest};
 use flate2::read::MultiGzDecoder;
-use oci_spec::image::{Descriptor, ImageConfiguration, ImageIndex, ImageManifest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -21,6 +21,9 @@ pub enum ImageError {
     /// A JSON document did not match the OCI schema.
     #[error("image JSON: {0}")]
     Json(#[from] serde_json::Error),
+    /// OCI decoding or intrinsic document validation failed.
+    #[error("image document: {0}")]
+    Spec(#[from] cell_oci_spec::Error),
     /// An image fails the supported-image contract.
     #[error("invalid OCI image: {0}")]
     Invalid(String),
@@ -134,9 +137,9 @@ impl ImageDefaults {
     }
 
     fn from_configuration(configuration: &ImageConfiguration) -> Result<Self, ImageError> {
-        let config = configuration.config().clone().unwrap_or_default();
+        let config = configuration.config.clone().unwrap_or_default();
         let mut environment = BTreeMap::new();
-        for assignment in config.env().iter().flatten() {
+        for assignment in config.env.iter().flatten() {
             let (key, value) = assignment
                 .split_once('=')
                 .ok_or_else(|| invalid("environment entry has no '='"))?;
@@ -147,23 +150,23 @@ impl ImageDefaults {
             environment.insert(key.to_owned(), value.to_owned());
         }
         let result = Self {
-            entrypoint: config.entrypoint().clone().unwrap_or_default(),
-            command: config.cmd().clone().unwrap_or_default(),
+            entrypoint: config.entrypoint.clone().unwrap_or_default(),
+            command: config.cmd.clone().unwrap_or_default(),
             environment,
             working_directory: config
-                .working_dir()
+                .working_dir
                 .as_deref()
                 .filter(|v| !v.is_empty())
                 .unwrap_or("/")
                 .to_owned(),
             user: config
-                .user()
+                .user
                 .as_deref()
                 .filter(|v| !v.is_empty())
                 .unwrap_or("0")
                 .to_owned(),
             stop_signal: config
-                .stop_signal()
+                .stop_signal
                 .as_deref()
                 .filter(|v| !v.is_empty())
                 .unwrap_or("SIGTERM")
@@ -208,21 +211,18 @@ impl VerifiedImage {
         limits: &ImageLimits,
     ) -> Result<Self, ImageError> {
         let root = fs::canonicalize(root)?;
-        let layout: serde_json::Value = read_json(&root, &root.join("oci-layout"))?;
-        if layout.get("imageLayoutVersion").and_then(|v| v.as_str()) != Some("1.0.0") {
-            return Err(invalid("expected OCI layout version 1.0.0"));
-        }
+        let _: cell_oci_spec::image::OciLayout = read_json(&root, &root.join("oci-layout"))?;
         let index: ImageIndex = read_json(&root, &root.join("index.json"))?;
-        if index.schema_version() != 2 || index.manifests().len() > 128 {
+        if index.schema_version != 2 || index.manifests.len() > 128 {
             return Err(invalid("unsupported image index"));
         }
         let mut candidates = Vec::new();
         let mut remaining = 128;
         let mut selected = false;
-        for descriptor in index.manifests() {
+        for descriptor in &index.manifests {
             if reference.is_some_and(|reference| {
                 descriptor
-                    .annotations()
+                    .annotations
                     .as_ref()
                     .and_then(|a| a.get("org.opencontainers.image.ref.name"))
                     .map(String::as_str)
@@ -248,39 +248,37 @@ impl VerifiedImage {
             }
         };
         let manifest: ImageManifest = read_blob_json(&root, &descriptor)?;
-        if manifest.schema_version() != 2 || manifest.layers().len() > limits.layers {
+        if manifest.schema_version != 2 || manifest.layers.len() > limits.layers {
             return Err(invalid("unsupported manifest version or too many layers"));
         }
         if !matches!(
-            manifest.config().media_type().as_ref(),
+            manifest.config.media_type.as_ref(),
             "application/vnd.oci.image.config.v1+json"
                 | "application/vnd.docker.container.image.v1+json"
         ) {
             return Err(invalid("unsupported image configuration media type"));
         }
-        let config: ImageConfiguration = read_blob_json(&root, manifest.config())?;
+        let config: ImageConfiguration = read_blob_json(&root, &manifest.config)?;
         if !platform::configuration_matches(&config) {
             return Err(ImageError::UnsupportedPlatform(
                 "requires Linux amd64 without additional OS features".to_owned(),
             ));
         }
-        if config.rootfs().typ() != "layers"
-            || config.rootfs().diff_ids().len() != manifest.layers().len()
-        {
+        if config.rootfs.kind != "layers" || config.rootfs.diff_ids.len() != manifest.layers.len() {
             return Err(invalid(
                 "unsupported rootfs type or inconsistent layer count",
             ));
         }
         let (mut source, mut expanded, mut files) = (0u64, 0u64, 0u64);
-        for (layer, diff_id) in manifest.layers().iter().zip(config.rootfs().diff_ids()) {
+        for (layer, diff_id) in manifest.layers.iter().zip(&config.rootfs.diff_ids) {
             source = source
-                .checked_add(layer.size())
+                .checked_add(layer.size.get())
                 .ok_or_else(|| invalid("layer size overflow"))?;
             if source > limits.source_bytes {
                 return Err(invalid("source layer byte limit exceeded"));
             }
             let file = verified_blob(&root, layer, limits.source_bytes)?;
-            let decoder: Box<dyn Read> = match layer.media_type().as_ref() {
+            let decoder: Box<dyn Read> = match layer.media_type.as_ref() {
                 "application/vnd.oci.image.layer.v1.tar" => Box::new(file),
                 "application/vnd.oci.image.layer.v1.tar+gzip"
                 | "application/vnd.docker.image.rootfs.diff.tar.gzip" => {
@@ -292,10 +290,10 @@ impl VerifiedImage {
                     ));
                 }
             };
-            verify_layer(decoder, diff_id, limits, &mut expanded, &mut files)?;
+            verify_layer(decoder, diff_id.as_str(), limits, &mut expanded, &mut files)?;
         }
         Ok(Self {
-            manifest: descriptor.digest().to_string().parse().map_err(invalid)?,
+            manifest: descriptor.digest.to_string().parse().map_err(invalid)?,
             defaults: ImageDefaults::from_configuration(&config)?,
             descriptor,
         })
@@ -304,21 +302,19 @@ impl VerifiedImage {
     /// Give the verified selection a private stable tag understood by umoci.
     pub fn select_for_unpack(&self, root: &Path) -> Result<(), ImageError> {
         let mut descriptor = self.descriptor.clone();
-        if descriptor.media_type().as_ref()
-            == "application/vnd.docker.distribution.manifest.v2+json"
+        if descriptor.media_type.as_ref() == "application/vnd.docker.distribution.manifest.v2+json"
         {
             // umoci consumes OCI manifests. Adapt only verified descriptor media
             // types in the private builder layout; source identity stays intact.
             let mut manifest: ImageManifest = read_blob_json(root, &descriptor)?;
-            manifest.set_media_type(Some("application/vnd.oci.image.manifest.v1+json".into()));
-            let mut config = manifest.config().clone();
-            config.set_media_type("application/vnd.oci.image.config.v1+json".into());
-            manifest.set_config(config);
-            for layer in manifest.layers_mut() {
-                if layer.media_type().as_ref()
-                    == "application/vnd.docker.image.rootfs.diff.tar.gzip"
+            manifest.media_type = Some("application/vnd.oci.image.manifest.v1+json".into());
+            let mut config = manifest.config.clone();
+            config.media_type = "application/vnd.oci.image.config.v1+json".into();
+            manifest.config = config;
+            for layer in &mut manifest.layers {
+                if layer.media_type.as_ref() == "application/vnd.docker.image.rootfs.diff.tar.gzip"
                 {
-                    layer.set_media_type("application/vnd.oci.image.layer.v1.tar+gzip".into());
+                    layer.media_type = "application/vnd.oci.image.layer.v1.tar+gzip".into();
                 }
             }
             let bytes = serde_json::to_vec(&manifest)?;
@@ -329,10 +325,10 @@ impl VerifiedImage {
                 "digest":digest,"size":bytes.len()
             }))?;
         }
-        descriptor.set_annotations(Some(std::collections::HashMap::from([(
+        descriptor.annotations = Some(std::collections::BTreeMap::from([(
             "org.opencontainers.image.ref.name".to_owned(),
             "cell".to_owned(),
-        )])));
+        )]));
         fs::write(
             root.join("index.json"),
             serde_json::to_vec(&serde_json::json!({"schemaVersion":2,"manifests":[descriptor]}))?,
@@ -355,21 +351,21 @@ fn collect(
     if !platform::descriptor_matches(descriptor) {
         return Ok(());
     }
-    match descriptor.media_type().as_ref() {
+    match descriptor.media_type.as_ref() {
         "application/vnd.oci.image.index.v1+json"
         | "application/vnd.docker.distribution.manifest.list.v2+json" => {
             let index: ImageIndex = read_blob_json(root, descriptor)?;
-            if index.schema_version() != 2 || index.manifests().len() > 128 {
+            if index.schema_version != 2 || index.manifests.len() > 128 {
                 return Err(invalid("invalid nested image index"));
             }
-            for child in index.manifests() {
+            for child in &index.manifests {
                 collect(root, child, depth + 1, remaining, candidates)?;
             }
         }
         "application/vnd.oci.image.manifest.v1+json"
         | "application/vnd.docker.distribution.manifest.v2+json" => {
             let manifest: ImageManifest = read_blob_json(root, descriptor)?;
-            let config: ImageConfiguration = read_blob_json(root, manifest.config())?;
+            let config: ImageConfiguration = read_blob_json(root, &manifest.config)?;
             if platform::configuration_matches(&config) {
                 candidates.push(descriptor.clone());
             }
@@ -393,7 +389,10 @@ fn open_regular(root: &Path, path: &Path) -> Result<File, ImageError> {
     Ok(File::open(canonical)?)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(root: &Path, path: &Path) -> Result<T, ImageError> {
+fn read_json<T: serde::de::DeserializeOwned + cell_oci_spec::Validate>(
+    root: &Path,
+    path: &Path,
+) -> Result<T, ImageError> {
     let mut bytes = Vec::new();
     open_regular(root, path)?
         .take(1024 * 1024 + 1)
@@ -401,17 +400,18 @@ fn read_json<T: serde::de::DeserializeOwned>(root: &Path, path: &Path) -> Result
     if bytes.len() > 1024 * 1024 {
         return Err(invalid("OCI JSON document exceeds 1 MiB"));
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(cell_oci_spec::json::from_slice(&bytes)?)
 }
 
 fn verified_blob(root: &Path, descriptor: &Descriptor, limit: u64) -> Result<File, ImageError> {
-    let digest: ContentDigest = descriptor.digest().to_string().parse().map_err(invalid)?;
-    if descriptor.size() > limit {
+    let digest: ContentDigest = descriptor.digest.to_string().parse().map_err(invalid)?;
+    if descriptor.size.get() > limit {
         return Err(invalid("OCI descriptor exceeds byte limit"));
     }
     let path = root.join("blobs/sha256").join(digest.hex());
     let mut file = open_regular(root, &path)?;
-    if file.metadata()?.len() != descriptor.size() || ContentDigest::read(&mut file)? != digest {
+    if file.metadata()?.len() != descriptor.size.get() || ContentDigest::read(&mut file)? != digest
+    {
         return Err(invalid(format!("blob size or digest mismatch: {digest}")));
     }
     use std::io::Seek;
@@ -419,12 +419,14 @@ fn verified_blob(root: &Path, descriptor: &Descriptor, limit: u64) -> Result<Fil
     Ok(file)
 }
 
-fn read_blob_json<T: serde::de::DeserializeOwned>(
+fn read_blob_json<T: serde::de::DeserializeOwned + cell_oci_spec::Validate>(
     root: &Path,
     descriptor: &Descriptor,
 ) -> Result<T, ImageError> {
-    let file = verified_blob(root, descriptor, 1024 * 1024)?;
-    Ok(serde_json::from_reader(file)?)
+    let mut file = verified_blob(root, descriptor, 1024 * 1024)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(cell_oci_spec::json::from_slice(&bytes)?)
 }
 
 struct Hashed<R> {

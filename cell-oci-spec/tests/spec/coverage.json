@@ -1,0 +1,4551 @@
+{
+  "distribution": {
+    "aliases": {},
+    "models": {
+      "ErrorInfo": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "code",
+          "optional": false,
+          "rust_type": "ErrorCode",
+          "source": "distribution-spec/specs-go/v1/error.go",
+          "wire": "code"
+        },
+        {
+          "docs": [],
+          "go": "string",
+          "name": "message",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "distribution-spec/specs-go/v1/error.go",
+          "wire": "message"
+        },
+        {
+          "docs": [],
+          "go": "string",
+          "name": "detail",
+          "optional": true,
+          "rust_type": "Option<serde_json::Value>",
+          "source": "distribution-spec/specs-go/v1/error.go",
+          "wire": "detail"
+        }
+      ],
+      "ErrorResponse": [
+        {
+          "docs": [],
+          "go": "[]ErrorInfo",
+          "name": "errors",
+          "optional": false,
+          "rust_type": "Vec<ErrorInfo>",
+          "source": "distribution-spec/specs-go/v1/error.go",
+          "wire": "errors"
+        }
+      ],
+      "RepositoryList": [
+        {
+          "docs": [],
+          "go": "[]string",
+          "name": "repositories",
+          "optional": false,
+          "rust_type": "Vec<String>",
+          "source": "distribution-spec/specs-go/v1/repository.go",
+          "wire": "repositories"
+        }
+      ],
+      "TagList": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "name",
+          "optional": false,
+          "rust_type": "String",
+          "source": "distribution-spec/specs-go/v1/tags.go",
+          "wire": "name"
+        },
+        {
+          "docs": [],
+          "go": "[]string",
+          "name": "tags",
+          "optional": false,
+          "rust_type": "Vec<String>",
+          "source": "distribution-spec/specs-go/v1/tags.go",
+          "wire": "tags"
+        }
+      ]
+    }
+  },
+  "features": {
+    "aliases": {},
+    "models": {
+      "Apparmor": [
+        {
+          "docs": [
+            "Enabled is true if AppArmor support is compiled in.",
+            "Unrelated to whether the host supports AppArmor or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "enabled",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "enabled"
+        }
+      ],
+      "Cgroup": [
+        {
+          "docs": [
+            "V1 represents whether Cgroup v1 support is compiled in.",
+            "Unrelated to whether the host uses cgroup v1 or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "v1",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "v1"
+        },
+        {
+          "docs": [
+            "V2 represents whether Cgroup v2 support is compiled in.",
+            "Unrelated to whether the host uses cgroup v2 or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "v2",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "v2"
+        },
+        {
+          "docs": [
+            "Systemd represents whether systemd-cgroup support is compiled in.",
+            "Unrelated to whether the host uses systemd or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "systemd",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "systemd"
+        },
+        {
+          "docs": [
+            "SystemdUser represents whether user-scoped systemd-cgroup support is compiled in.",
+            "Unrelated to whether the host uses systemd or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "systemd_user",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "systemdUser"
+        },
+        {
+          "docs": [
+            "Rdma represents whether RDMA cgroup support is compiled in.",
+            "Unrelated to whether the host supports RDMA or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "rdma",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "rdma"
+        }
+      ],
+      "Features": [
+        {
+          "docs": [
+            "OCIVersionMin is the minimum OCI Runtime Spec version recognized by the runtime, e.g., \"1.0.0\"."
+          ],
+          "go": "string",
+          "name": "oci_version_min",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "ociVersionMin"
+        },
+        {
+          "docs": [
+            "OCIVersionMax is the maximum OCI Runtime Spec version recognized by the runtime, e.g., \"1.0.2-dev\"."
+          ],
+          "go": "string",
+          "name": "oci_version_max",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "ociVersionMax"
+        },
+        {
+          "docs": [
+            "Hooks is the list of the recognized hook names, e.g., \"createRuntime\".",
+            "Nil value means \"unknown\", not \"no support for any hook\"."
+          ],
+          "go": "[]string",
+          "name": "hooks",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "hooks"
+        },
+        {
+          "docs": [
+            "MountOptions is the list of the recognized mount options, e.g., \"ro\".",
+            "Nil value means \"unknown\", not \"no support for any mount option\".",
+            "This list does not contain filesystem-specific options passed to mount(2) syscall as (const void *)."
+          ],
+          "go": "[]string",
+          "name": "mount_options",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "mountOptions"
+        },
+        {
+          "docs": [
+            "Linux is specific to Linux."
+          ],
+          "go": "*Linux",
+          "name": "linux",
+          "optional": true,
+          "rust_type": "Option<Linux>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "linux"
+        },
+        {
+          "docs": [
+            "Annotations contains implementation-specific annotation strings,",
+            "such as the implementation version, and third-party extensions."
+          ],
+          "go": "map[string]string",
+          "name": "annotations",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "annotations"
+        },
+        {
+          "docs": [
+            "PotentiallyUnsafeConfigAnnotations the list of the potential unsafe annotations",
+            "that may appear in `config.json`.",
+            "",
+            "A value that ends with \".\" is interpreted as a prefix of annotations."
+          ],
+          "go": "[]string",
+          "name": "potentially_unsafe_config_annotations",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "potentiallyUnsafeConfigAnnotations"
+        }
+      ],
+      "IDMap": [
+        {
+          "docs": [
+            "Enabled represents whether idmap mounts supports is compiled in.",
+            "Unrelated to whether the host supports it or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "enabled",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "enabled"
+        }
+      ],
+      "IntelRdt": [
+        {
+          "docs": [
+            "Enabled is true if Intel RDT support is compiled in.",
+            "Unrelated to whether the host supports Intel RDT or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "enabled",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "enabled"
+        },
+        {
+          "docs": [
+            "Schemata is true if the \"linux.intelRdt.enableMonitoring\" field of the",
+            "spec is implemented."
+          ],
+          "go": "*bool",
+          "name": "schemata",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "schemata"
+        },
+        {
+          "docs": [
+            "Monitoring is true if the \"linux.intelRdt.enableMonitoring\" field of the",
+            "spec is implemented.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "monitoring",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "monitoring"
+        }
+      ],
+      "Linux": [
+        {
+          "docs": [
+            "Namespaces is the list of the recognized namespaces, e.g., \"mount\".",
+            "Nil value means \"unknown\", not \"no support for any namespace\"."
+          ],
+          "go": "[]string",
+          "name": "namespaces",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "namespaces"
+        },
+        {
+          "docs": [
+            "Capabilities is the list of the recognized capabilities , e.g., \"CAP_SYS_ADMIN\".",
+            "Nil value means \"unknown\", not \"no support for any capability\"."
+          ],
+          "go": "[]string",
+          "name": "capabilities",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "capabilities"
+        },
+        {
+          "docs": [],
+          "go": "*Cgroup",
+          "name": "cgroup",
+          "optional": true,
+          "rust_type": "Option<Cgroup>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "cgroup"
+        },
+        {
+          "docs": [],
+          "go": "*Seccomp",
+          "name": "seccomp",
+          "optional": true,
+          "rust_type": "Option<Seccomp>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "seccomp"
+        },
+        {
+          "docs": [],
+          "go": "*Apparmor",
+          "name": "apparmor",
+          "optional": true,
+          "rust_type": "Option<Apparmor>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "apparmor"
+        },
+        {
+          "docs": [],
+          "go": "*Selinux",
+          "name": "selinux",
+          "optional": true,
+          "rust_type": "Option<Selinux>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "selinux"
+        },
+        {
+          "docs": [],
+          "go": "*IntelRdt",
+          "name": "intel_rdt",
+          "optional": true,
+          "rust_type": "Option<IntelRdt>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "intelRdt"
+        },
+        {
+          "docs": [],
+          "go": "*MemoryPolicy",
+          "name": "memory_policy",
+          "optional": true,
+          "rust_type": "Option<MemoryPolicy>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "memoryPolicy"
+        },
+        {
+          "docs": [],
+          "go": "*MountExtensions",
+          "name": "mount_extensions",
+          "optional": true,
+          "rust_type": "Option<MountExtensions>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "mountExtensions"
+        },
+        {
+          "docs": [],
+          "go": "*NetDevices",
+          "name": "net_devices",
+          "optional": true,
+          "rust_type": "Option<NetDevices>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "netDevices"
+        }
+      ],
+      "MemoryPolicy": [
+        {
+          "docs": [
+            "modes is the list of known memory policy modes, e.g., \"MPOL_INTERLEAVE\"."
+          ],
+          "go": "[]string",
+          "name": "modes",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "modes"
+        },
+        {
+          "docs": [
+            "flags is the list of known memory policy mode flags, e.g., \"MPOL_F_STATIC_NODES\"."
+          ],
+          "go": "[]string",
+          "name": "flags",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "flags"
+        }
+      ],
+      "MountExtensions": [
+        {
+          "docs": [
+            "IDMap represents the status of idmap mounts support."
+          ],
+          "go": "*IDMap",
+          "name": "idmap",
+          "optional": true,
+          "rust_type": "Option<IDMap>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "idmap"
+        }
+      ],
+      "NetDevices": [
+        {
+          "docs": [
+            "Enabled is true if network devices support is compiled in.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "enabled",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "enabled"
+        }
+      ],
+      "Seccomp": [
+        {
+          "docs": [
+            "Enabled is true if seccomp support is compiled in.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "enabled",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "enabled"
+        },
+        {
+          "docs": [
+            "Actions is the list of the recognized actions, e.g., \"SCMP_ACT_NOTIFY\".",
+            "Nil value means \"unknown\", not \"no support for any action\"."
+          ],
+          "go": "[]string",
+          "name": "actions",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "actions"
+        },
+        {
+          "docs": [
+            "Operators is the list of the recognized operators, e.g., \"SCMP_CMP_NE\".",
+            "Nil value means \"unknown\", not \"no support for any operator\"."
+          ],
+          "go": "[]string",
+          "name": "operators",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "operators"
+        },
+        {
+          "docs": [
+            "Archs is the list of the recognized archs, e.g., \"SCMP_ARCH_X86_64\".",
+            "Nil value means \"unknown\", not \"no support for any arch\"."
+          ],
+          "go": "[]string",
+          "name": "archs",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "archs"
+        },
+        {
+          "docs": [
+            "KnownFlags is the list of the recognized filter flags, e.g., \"SECCOMP_FILTER_FLAG_LOG\".",
+            "Nil value means \"unknown\", not \"no flags are recognized\"."
+          ],
+          "go": "[]string",
+          "name": "known_flags",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "knownFlags"
+        },
+        {
+          "docs": [
+            "SupportedFlags is the list of the supported filter flags, e.g., \"SECCOMP_FILTER_FLAG_LOG\".",
+            "This list may be a subset of KnownFlags due to some flags",
+            "not supported by the current kernel and/or libseccomp.",
+            "Nil value means \"unknown\", not \"no flags are supported\"."
+          ],
+          "go": "[]string",
+          "name": "supported_flags",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "supportedFlags"
+        }
+      ],
+      "Selinux": [
+        {
+          "docs": [
+            "Enabled is true if SELinux support is compiled in.",
+            "Unrelated to whether the host supports SELinux or not.",
+            "Nil value means \"unknown\", not \"false\"."
+          ],
+          "go": "*bool",
+          "name": "enabled",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/features/features.go",
+          "wire": "enabled"
+        }
+      ]
+    }
+  },
+  "image": {
+    "aliases": {},
+    "models": {
+      "Descriptor": [
+        {
+          "docs": [
+            "MediaType is the media type of the object this schema refers to."
+          ],
+          "go": "string",
+          "name": "media_type",
+          "optional": false,
+          "rust_type": "MediaType",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "mediaType"
+        },
+        {
+          "docs": [
+            "Digest is the digest of the targeted content."
+          ],
+          "go": "digest.Digest",
+          "name": "digest",
+          "optional": false,
+          "rust_type": "crate::Digest",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "digest"
+        },
+        {
+          "docs": [
+            "Size specifies the size in bytes of the blob."
+          ],
+          "go": "int64",
+          "name": "size",
+          "optional": false,
+          "rust_type": "crate::DescriptorSize",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "size"
+        },
+        {
+          "docs": [
+            "URLs specifies a list of URLs from which this object MAY be downloaded"
+          ],
+          "go": "[]string",
+          "name": "urls",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "urls"
+        },
+        {
+          "docs": [
+            "Annotations contains arbitrary metadata relating to the targeted content."
+          ],
+          "go": "map[string]string",
+          "name": "annotations",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "annotations"
+        },
+        {
+          "docs": [
+            "Data is an embedding of the targeted content. This is encoded as a base64",
+            "string when marshalled to JSON (automatically, by encoding/json). If",
+            "present, Data can be used directly to avoid fetching the targeted content."
+          ],
+          "go": "[]byte",
+          "name": "data",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "data"
+        },
+        {
+          "docs": [
+            "Platform describes the platform which the image in the manifest runs on.",
+            "",
+            "This should only be used when referring to a manifest."
+          ],
+          "go": "*Platform",
+          "name": "platform",
+          "optional": true,
+          "rust_type": "Option<Platform>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "platform"
+        },
+        {
+          "docs": [
+            "ArtifactType is the IANA media type of this artifact."
+          ],
+          "go": "string",
+          "name": "artifact_type",
+          "optional": true,
+          "rust_type": "Option<MediaType>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "artifactType"
+        }
+      ],
+      "History": [
+        {
+          "docs": [
+            "Created is the combined date and time at which the layer was created, formatted as defined by RFC 3339, section 5.6."
+          ],
+          "go": "*time.Time",
+          "name": "created",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "created"
+        },
+        {
+          "docs": [
+            "CreatedBy is the command which created the layer."
+          ],
+          "go": "string",
+          "name": "created_by",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "created_by"
+        },
+        {
+          "docs": [
+            "Author is the author of the build point."
+          ],
+          "go": "string",
+          "name": "author",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "author"
+        },
+        {
+          "docs": [
+            "Comment is a custom message set when creating the layer."
+          ],
+          "go": "string",
+          "name": "comment",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "comment"
+        },
+        {
+          "docs": [
+            "EmptyLayer is used to mark if the history item created a filesystem diff."
+          ],
+          "go": "bool",
+          "name": "empty_layer",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "empty_layer"
+        }
+      ],
+      "ImageConfig": [
+        {
+          "docs": [
+            "User defines the username or UID which the process in the container should run as."
+          ],
+          "go": "string",
+          "name": "user",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "User"
+        },
+        {
+          "docs": [
+            "ExposedPorts a set of ports to expose from a container running this image."
+          ],
+          "go": "map[string]struct{}",
+          "name": "exposed_ports",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, crate::EmptyObject>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "ExposedPorts"
+        },
+        {
+          "docs": [
+            "Env is a list of environment variables to be used in a container."
+          ],
+          "go": "[]string",
+          "name": "env",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "Env"
+        },
+        {
+          "docs": [
+            "Entrypoint defines a list of arguments to use as the command to execute when the container starts."
+          ],
+          "go": "[]string",
+          "name": "entrypoint",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "Entrypoint"
+        },
+        {
+          "docs": [
+            "Cmd defines the default arguments to the entrypoint of the container."
+          ],
+          "go": "[]string",
+          "name": "cmd",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "Cmd"
+        },
+        {
+          "docs": [
+            "Volumes is a set of directories describing where the process is likely write data specific to a container instance."
+          ],
+          "go": "map[string]struct{}",
+          "name": "volumes",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, crate::EmptyObject>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "Volumes"
+        },
+        {
+          "docs": [
+            "WorkingDir sets the current working directory of the entrypoint process in the container."
+          ],
+          "go": "string",
+          "name": "working_dir",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "WorkingDir"
+        },
+        {
+          "docs": [
+            "Labels contains arbitrary metadata for the container."
+          ],
+          "go": "map[string]string",
+          "name": "labels",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "Labels"
+        },
+        {
+          "docs": [
+            "StopSignal contains the system call signal that will be sent to the container to exit."
+          ],
+          "go": "string",
+          "name": "stop_signal",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "StopSignal"
+        },
+        {
+          "docs": [
+            "ArgsEscaped",
+            "",
+            "Deprecated: This field is present only for legacy compatibility with",
+            "Docker and should not be used by new image builders.  It is used by Docker",
+            "for Windows images to indicate that the `Entrypoint` or `Cmd` or both,",
+            "contains only a single element array, that is a pre-escaped, and combined",
+            "into a single string `CommandLine`. If `true` the value in `Entrypoint` or",
+            "`Cmd` should be used as-is to avoid double escaping.",
+            "https://github.com/opencontainers/image-spec/pull/892"
+          ],
+          "go": "bool",
+          "name": "args_escaped",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "ArgsEscaped"
+        }
+      ],
+      "ImageConfiguration": [
+        {
+          "docs": [
+            "Created is the combined date and time at which the image was created, formatted as defined by RFC 3339, section 5.6."
+          ],
+          "go": "*time.Time",
+          "name": "created",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "created"
+        },
+        {
+          "docs": [
+            "Author defines the name and/or email address of the person or entity which created and is responsible for maintaining the image."
+          ],
+          "go": "string",
+          "name": "author",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "author"
+        },
+        {
+          "docs": [
+            "Architecture field specifies the CPU architecture, for example",
+            "`amd64` or `ppc64le`."
+          ],
+          "go": "string",
+          "name": "architecture",
+          "optional": false,
+          "rust_type": "Arch",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "architecture"
+        },
+        {
+          "docs": [
+            "OS specifies the operating system, for example `linux` or `windows`."
+          ],
+          "go": "string",
+          "name": "os",
+          "optional": false,
+          "rust_type": "Os",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "os"
+        },
+        {
+          "docs": [
+            "OSVersion is an optional field specifying the operating system",
+            "version, for example on Windows `10.0.14393.1066`."
+          ],
+          "go": "string",
+          "name": "os_version",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "os.version"
+        },
+        {
+          "docs": [
+            "OSFeatures is an optional field specifying an array of strings,",
+            "each listing a required OS feature (for example on Windows `win32k`)."
+          ],
+          "go": "[]string",
+          "name": "os_features",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "os.features"
+        },
+        {
+          "docs": [
+            "Variant is an optional field specifying a variant of the CPU, for",
+            "example `v7` to specify ARMv7 when architecture is `arm`."
+          ],
+          "go": "string",
+          "name": "variant",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "variant"
+        },
+        {
+          "docs": [
+            "Config defines the execution parameters which should be used as a base when running a container using the image."
+          ],
+          "go": "ImageConfig",
+          "name": "config",
+          "optional": true,
+          "rust_type": "Option<ImageConfig>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "config"
+        },
+        {
+          "docs": [
+            "RootFS references the layer content addresses used by the image."
+          ],
+          "go": "RootFS",
+          "name": "rootfs",
+          "optional": false,
+          "rust_type": "RootFs",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "rootfs"
+        },
+        {
+          "docs": [
+            "History describes the history of each layer."
+          ],
+          "go": "[]History",
+          "name": "history",
+          "optional": true,
+          "rust_type": "Option<Vec<History>>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "history"
+        }
+      ],
+      "ImageIndex": [
+        {
+          "docs": [
+            "Document schema version, which must be 2."
+          ],
+          "go": "uint32",
+          "name": "schema_version",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "image-spec/specs-go/versioned.go",
+          "wire": "schemaVersion"
+        },
+        {
+          "docs": [
+            "MediaType specifies the type of this document data structure e.g. `application/vnd.oci.image.index.v1+json`"
+          ],
+          "go": "string",
+          "name": "media_type",
+          "optional": true,
+          "rust_type": "Option<MediaType>",
+          "source": "image-spec/specs-go/v1/index.go",
+          "wire": "mediaType"
+        },
+        {
+          "docs": [
+            "ArtifactType specifies the IANA media type of artifact when the manifest is used for an artifact."
+          ],
+          "go": "string",
+          "name": "artifact_type",
+          "optional": true,
+          "rust_type": "Option<MediaType>",
+          "source": "image-spec/specs-go/v1/index.go",
+          "wire": "artifactType"
+        },
+        {
+          "docs": [
+            "Manifests references platform specific manifests."
+          ],
+          "go": "[]Descriptor",
+          "name": "manifests",
+          "optional": false,
+          "rust_type": "Vec<Descriptor>",
+          "source": "image-spec/specs-go/v1/index.go",
+          "wire": "manifests"
+        },
+        {
+          "docs": [
+            "Subject is an optional link from the image manifest to another manifest forming an association between the image manifest and the other manifest."
+          ],
+          "go": "*Descriptor",
+          "name": "subject",
+          "optional": true,
+          "rust_type": "Option<Descriptor>",
+          "source": "image-spec/specs-go/v1/index.go",
+          "wire": "subject"
+        },
+        {
+          "docs": [
+            "Annotations contains arbitrary metadata for the image index."
+          ],
+          "go": "map[string]string",
+          "name": "annotations",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "image-spec/specs-go/v1/index.go",
+          "wire": "annotations"
+        }
+      ],
+      "ImageManifest": [
+        {
+          "docs": [
+            "Document schema version, which must be 2."
+          ],
+          "go": "uint32",
+          "name": "schema_version",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "image-spec/specs-go/versioned.go",
+          "wire": "schemaVersion"
+        },
+        {
+          "docs": [
+            "MediaType specifies the type of this document data structure e.g. `application/vnd.oci.image.manifest.v1+json`"
+          ],
+          "go": "string",
+          "name": "media_type",
+          "optional": true,
+          "rust_type": "Option<MediaType>",
+          "source": "image-spec/specs-go/v1/manifest.go",
+          "wire": "mediaType"
+        },
+        {
+          "docs": [
+            "ArtifactType specifies the IANA media type of artifact when the manifest is used for an artifact."
+          ],
+          "go": "string",
+          "name": "artifact_type",
+          "optional": true,
+          "rust_type": "Option<MediaType>",
+          "source": "image-spec/specs-go/v1/manifest.go",
+          "wire": "artifactType"
+        },
+        {
+          "docs": [
+            "Config references a configuration object for a container, by digest.",
+            "The referenced configuration object is a JSON blob that the runtime uses to set up the container."
+          ],
+          "go": "Descriptor",
+          "name": "config",
+          "optional": false,
+          "rust_type": "Descriptor",
+          "source": "image-spec/specs-go/v1/manifest.go",
+          "wire": "config"
+        },
+        {
+          "docs": [
+            "Layers is an indexed list of layers referenced by the manifest."
+          ],
+          "go": "[]Descriptor",
+          "name": "layers",
+          "optional": false,
+          "rust_type": "Vec<Descriptor>",
+          "source": "image-spec/specs-go/v1/manifest.go",
+          "wire": "layers"
+        },
+        {
+          "docs": [
+            "Subject is an optional link from the image manifest to another manifest forming an association between the image manifest and the other manifest."
+          ],
+          "go": "*Descriptor",
+          "name": "subject",
+          "optional": true,
+          "rust_type": "Option<Descriptor>",
+          "source": "image-spec/specs-go/v1/manifest.go",
+          "wire": "subject"
+        },
+        {
+          "docs": [
+            "Annotations contains arbitrary metadata for the image manifest."
+          ],
+          "go": "map[string]string",
+          "name": "annotations",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "image-spec/specs-go/v1/manifest.go",
+          "wire": "annotations"
+        }
+      ],
+      "OciLayout": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "version",
+          "optional": false,
+          "rust_type": "String",
+          "source": "image-spec/specs-go/v1/layout.go",
+          "wire": "imageLayoutVersion"
+        }
+      ],
+      "Platform": [
+        {
+          "docs": [
+            "Architecture field specifies the CPU architecture, for example",
+            "`amd64` or `ppc64le`."
+          ],
+          "go": "string",
+          "name": "architecture",
+          "optional": false,
+          "rust_type": "Arch",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "architecture"
+        },
+        {
+          "docs": [
+            "OS specifies the operating system, for example `linux` or `windows`."
+          ],
+          "go": "string",
+          "name": "os",
+          "optional": false,
+          "rust_type": "Os",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "os"
+        },
+        {
+          "docs": [
+            "OSVersion is an optional field specifying the operating system",
+            "version, for example on Windows `10.0.14393.1066`."
+          ],
+          "go": "string",
+          "name": "os_version",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "os.version"
+        },
+        {
+          "docs": [
+            "OSFeatures is an optional field specifying an array of strings,",
+            "each listing a required OS feature (for example on Windows `win32k`)."
+          ],
+          "go": "[]string",
+          "name": "os_features",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "os.features"
+        },
+        {
+          "docs": [
+            "Variant is an optional field specifying a variant of the CPU, for",
+            "example `v7` to specify ARMv7 when architecture is `arm`."
+          ],
+          "go": "string",
+          "name": "variant",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "image-spec/specs-go/v1/descriptor.go",
+          "wire": "variant"
+        }
+      ],
+      "RootFs": [
+        {
+          "docs": [
+            "Type is the type of the rootfs."
+          ],
+          "go": "string",
+          "name": "kind",
+          "optional": false,
+          "rust_type": "String",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "DiffIDs is an array of layer content hashes (DiffIDs), in order from bottom-most to top-most."
+          ],
+          "go": "[]digest.Digest",
+          "name": "diff_ids",
+          "optional": false,
+          "rust_type": "Vec<crate::Digest>",
+          "source": "image-spec/specs-go/v1/config.go",
+          "wire": "diff_ids"
+        }
+      ]
+    }
+  },
+  "runtime": {
+    "aliases": {
+      "Arch": "string",
+      "ContainerState": "string",
+      "FreeBSDSharing": "string",
+      "IOPriorityClass": "string",
+      "LinuxNamespaceType": "string",
+      "LinuxPersonalityDomain": "string",
+      "LinuxPersonalityFlag": "string",
+      "LinuxSchedulerFlag": "string",
+      "LinuxSchedulerPolicy": "string",
+      "LinuxSeccompAction": "string",
+      "LinuxSeccompFlag": "string",
+      "LinuxSeccompOperator": "string",
+      "MemoryPolicyFlagType": "string",
+      "MemoryPolicyModeType": "string",
+      "ZOSNamespaceType": "string"
+    },
+    "models": {
+      "Box": [
+        {
+          "docs": [
+            "Height is the vertical dimension of a box."
+          ],
+          "go": "uint",
+          "name": "height",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "height"
+        },
+        {
+          "docs": [
+            "Width is the horizontal dimension of a box."
+          ],
+          "go": "uint",
+          "name": "width",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "width"
+        }
+      ],
+      "ContainerProcessState": [
+        {
+          "docs": [
+            "Version is the version of the specification that is supported."
+          ],
+          "go": "string",
+          "name": "version",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "ociVersion"
+        },
+        {
+          "docs": [
+            "Fds is a string array containing the names of the file descriptors passed.",
+            "The index of the name in this array corresponds to index of the file",
+            "descriptor in the `SCM_RIGHTS` array."
+          ],
+          "go": "[]string",
+          "name": "fds",
+          "optional": false,
+          "rust_type": "Vec<String>",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "fds"
+        },
+        {
+          "docs": [
+            "Pid is the process ID as seen by the runtime."
+          ],
+          "go": "int",
+          "name": "pid",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "pid"
+        },
+        {
+          "docs": [
+            "Opaque metadata."
+          ],
+          "go": "string",
+          "name": "metadata",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "metadata"
+        },
+        {
+          "docs": [
+            "State of the container."
+          ],
+          "go": "State",
+          "name": "state",
+          "optional": false,
+          "rust_type": "State",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "state"
+        }
+      ],
+      "ExecCpuAffinity": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "initial",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "initial"
+        },
+        {
+          "docs": [],
+          "go": "string",
+          "name": "final_affinity",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "final"
+        }
+      ],
+      "FreeBSD": [
+        {
+          "docs": [
+            "Devices which are accessible in the container"
+          ],
+          "go": "[]FreeBSDDevice",
+          "name": "devices",
+          "optional": true,
+          "rust_type": "Option<Vec<FreeBSDDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "devices"
+        },
+        {
+          "docs": [
+            "Jail definition for this container"
+          ],
+          "go": "*FreeBSDJail",
+          "name": "jail",
+          "optional": true,
+          "rust_type": "Option<FreeBSDJail>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "jail"
+        }
+      ],
+      "FreeBSDDevice": [
+        {
+          "docs": [
+            "Path to the device, relative to /dev."
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [
+            "FileMode permission bits for the device."
+          ],
+          "go": "*os.FileMode",
+          "name": "mode",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mode"
+        }
+      ],
+      "FreeBSDJail": [
+        {
+          "docs": [
+            "Parent jail name - this can be used to share a single vnet",
+            "across several containers"
+          ],
+          "go": "string",
+          "name": "parent",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "parent"
+        },
+        {
+          "docs": [
+            "Whether to use parent UTS names or override in the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "host",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "host"
+        },
+        {
+          "docs": [
+            "IPv4 address sharing for the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "ip4",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ip4"
+        },
+        {
+          "docs": [
+            "IPv4 addresses for the container"
+          ],
+          "go": "[]string",
+          "name": "ip4_addr",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ip4Addr"
+        },
+        {
+          "docs": [
+            "IPv6 address sharing for the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "ip6",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ip6"
+        },
+        {
+          "docs": [
+            "IPv6 addresses for the container"
+          ],
+          "go": "[]string",
+          "name": "ip6_addr",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ip6Addr"
+        },
+        {
+          "docs": [
+            "Which network stack to use for the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "vnet",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "vnet"
+        },
+        {
+          "docs": [
+            "If set, Ip4Addr and Ip6Addr addresses will be added to this interface"
+          ],
+          "go": "string",
+          "name": "interface",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "interface"
+        },
+        {
+          "docs": [
+            "List interfaces to be moved to the container's vnet"
+          ],
+          "go": "[]string",
+          "name": "vnet_interfaces",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "vnetInterfaces"
+        },
+        {
+          "docs": [
+            "SystemV IPC message sharing for the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "sysvmsg",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "sysvmsg"
+        },
+        {
+          "docs": [
+            "SystemV semaphore message sharing for the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "sysvsem",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "sysvsem"
+        },
+        {
+          "docs": [
+            "SystemV memory sharing for the container"
+          ],
+          "go": "FreeBSDSharing",
+          "name": "sysvshm",
+          "optional": true,
+          "rust_type": "Option<FreeBSDSharing>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "sysvshm"
+        },
+        {
+          "docs": [
+            "Mount visibility (see jail(8) for details)"
+          ],
+          "go": "*int",
+          "name": "enforce_statfs",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "enforceStatfs"
+        },
+        {
+          "docs": [
+            "Jail capabilities"
+          ],
+          "go": "*FreeBSDJailAllow",
+          "name": "allow",
+          "optional": true,
+          "rust_type": "Option<FreeBSDJailAllow>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "allow"
+        }
+      ],
+      "FreeBSDJailAllow": [
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "set_hostname",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "setHostname"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "raw_sockets",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "rawSockets"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "chflags",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "chflags"
+        },
+        {
+          "docs": [],
+          "go": "[]string",
+          "name": "mount",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mount"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "quotas",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "quotas"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "socket_af",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "socketAf"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "mlock",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mlock"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "reserved_ports",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "reservedPorts"
+        },
+        {
+          "docs": [],
+          "go": "bool",
+          "name": "suser",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "suser"
+        }
+      ],
+      "HardwareConfig": [
+        {
+          "docs": [
+            "Path to the container device-tree file that should be passed to the VM configuration."
+          ],
+          "go": "string",
+          "name": "device_tree",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "deviceTree"
+        },
+        {
+          "docs": [
+            "Number of virtual cpus for the VM."
+          ],
+          "go": "*uint32",
+          "name": "vcpus",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "vcpus"
+        },
+        {
+          "docs": [
+            "Maximum memory in bytes allocated to the VM."
+          ],
+          "go": "*uint64",
+          "name": "memory",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "memory"
+        },
+        {
+          "docs": [
+            "Host device tree nodes to passthrough to the VM."
+          ],
+          "go": "[]string",
+          "name": "dtdevs",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "dtdevs"
+        },
+        {
+          "docs": [
+            "Allow auto-translated domains to access specific hardware I/O memory pages."
+          ],
+          "go": "[]IOMems",
+          "name": "iomems",
+          "optional": true,
+          "rust_type": "Option<Vec<IoMemoryRange>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "iomems"
+        },
+        {
+          "docs": [
+            "Allows VM to access specific physical IRQs."
+          ],
+          "go": "[]uint32",
+          "name": "irqs",
+          "optional": true,
+          "rust_type": "Option<Vec<u32>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "irqs"
+        }
+      ],
+      "Hook": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [],
+          "go": "[]string",
+          "name": "args",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "args"
+        },
+        {
+          "docs": [],
+          "go": "[]string",
+          "name": "env",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "env"
+        },
+        {
+          "docs": [],
+          "go": "*int",
+          "name": "timeout",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "timeout"
+        }
+      ],
+      "Hooks": [
+        {
+          "docs": [
+            "Prestart is Deprecated. Prestart is a list of hooks to be run before the container process is executed.",
+            "It is called in the Runtime Namespace",
+            "",
+            "Deprecated: use [Hooks.CreateRuntime], [Hooks.CreateContainer], and",
+            "[Hooks.StartContainer] instead, which allow more granular hook control",
+            "during the create and start phase."
+          ],
+          "go": "[]Hook",
+          "name": "prestart",
+          "optional": true,
+          "rust_type": "Option<Vec<Hook>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "prestart"
+        },
+        {
+          "docs": [
+            "CreateRuntime is a list of hooks to be run after the container has been created but before pivot_root or any equivalent operation has been called",
+            "It is called in the Runtime Namespace"
+          ],
+          "go": "[]Hook",
+          "name": "create_runtime",
+          "optional": true,
+          "rust_type": "Option<Vec<Hook>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "createRuntime"
+        },
+        {
+          "docs": [
+            "CreateContainer is a list of hooks to be run after the container has been created but before pivot_root or any equivalent operation has been called",
+            "It is called in the Container Namespace"
+          ],
+          "go": "[]Hook",
+          "name": "create_container",
+          "optional": true,
+          "rust_type": "Option<Vec<Hook>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "createContainer"
+        },
+        {
+          "docs": [
+            "StartContainer is a list of hooks to be run after the start operation is called but before the container process is started",
+            "It is called in the Container Namespace"
+          ],
+          "go": "[]Hook",
+          "name": "start_container",
+          "optional": true,
+          "rust_type": "Option<Vec<Hook>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "startContainer"
+        },
+        {
+          "docs": [
+            "Poststart is a list of hooks to be run after the container process is started.",
+            "It is called in the Runtime Namespace"
+          ],
+          "go": "[]Hook",
+          "name": "poststart",
+          "optional": true,
+          "rust_type": "Option<Vec<Hook>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "poststart"
+        },
+        {
+          "docs": [
+            "Poststop is a list of hooks to be run after the container process exits.",
+            "It is called in the Runtime Namespace"
+          ],
+          "go": "[]Hook",
+          "name": "poststop",
+          "optional": true,
+          "rust_type": "Option<Vec<Hook>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "poststop"
+        }
+      ],
+      "IoMemoryRange": [
+        {
+          "docs": [
+            "Guest Frame Number to map the iomem range. If GFN is not specified, the mapping will be done to the same Frame Number as was provided in FirstMFN."
+          ],
+          "go": "*uint64",
+          "name": "first_gfn",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "firstGFN"
+        },
+        {
+          "docs": [
+            "Physical page number of iomem regions."
+          ],
+          "go": "*uint64",
+          "name": "first_mfn",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "firstMFN"
+        },
+        {
+          "docs": [
+            "Number of pages to be mapped."
+          ],
+          "go": "*uint64",
+          "name": "nr_mfns",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "nrMFNs"
+        }
+      ],
+      "Linux": [
+        {
+          "docs": [
+            "UIDMapping specifies user mappings for supporting user namespaces."
+          ],
+          "go": "[]LinuxIDMapping",
+          "name": "uid_mappings",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxIdMapping>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "uidMappings"
+        },
+        {
+          "docs": [
+            "GIDMapping specifies group mappings for supporting user namespaces."
+          ],
+          "go": "[]LinuxIDMapping",
+          "name": "gid_mappings",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxIdMapping>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "gidMappings"
+        },
+        {
+          "docs": [
+            "Sysctl are a set of key value pairs that are set for the container on start"
+          ],
+          "go": "map[string]string",
+          "name": "sysctl",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "sysctl"
+        },
+        {
+          "docs": [
+            "Resources contain cgroup information for handling resource constraints",
+            "for the container"
+          ],
+          "go": "*LinuxResources",
+          "name": "resources",
+          "optional": true,
+          "rust_type": "Option<LinuxResources>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "resources"
+        },
+        {
+          "docs": [
+            "CgroupsPath specifies the path to cgroups that are created and/or joined by the container.",
+            "The path is expected to be relative to the cgroups mountpoint.",
+            "If resources are specified, the cgroups at CgroupsPath will be updated based on resources."
+          ],
+          "go": "string",
+          "name": "cgroups_path",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cgroupsPath"
+        },
+        {
+          "docs": [
+            "Namespaces contains the namespaces that are created and/or joined by the container"
+          ],
+          "go": "[]LinuxNamespace",
+          "name": "namespaces",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxNamespace>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "namespaces"
+        },
+        {
+          "docs": [
+            "Devices are a list of device nodes that are created for the container"
+          ],
+          "go": "[]LinuxDevice",
+          "name": "devices",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "devices"
+        },
+        {
+          "docs": [
+            "NetDevices are key-value pairs, keyed by network device name on the host, moved to the container's network namespace."
+          ],
+          "go": "map[string]LinuxNetDevice",
+          "name": "net_devices",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, LinuxNetDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "netDevices"
+        },
+        {
+          "docs": [
+            "Seccomp specifies the seccomp security settings for the container."
+          ],
+          "go": "*LinuxSeccomp",
+          "name": "seccomp",
+          "optional": true,
+          "rust_type": "Option<LinuxSeccomp>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "seccomp"
+        },
+        {
+          "docs": [
+            "RootfsPropagation is the rootfs mount propagation mode for the container."
+          ],
+          "go": "string",
+          "name": "rootfs_propagation",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "rootfsPropagation"
+        },
+        {
+          "docs": [
+            "MaskedPaths masks over the provided paths inside the container."
+          ],
+          "go": "[]string",
+          "name": "masked_paths",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "maskedPaths"
+        },
+        {
+          "docs": [
+            "ReadonlyPaths sets the provided paths as RO inside the container."
+          ],
+          "go": "[]string",
+          "name": "readonly_paths",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "readonlyPaths"
+        },
+        {
+          "docs": [
+            "MountLabel specifies the selinux context for the mounts in the container."
+          ],
+          "go": "string",
+          "name": "mount_label",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mountLabel"
+        },
+        {
+          "docs": [
+            "IntelRdt contains Intel Resource Director Technology (RDT) information for",
+            "handling resource constraints and monitoring metrics (e.g., L3 cache, memory bandwidth) for the container"
+          ],
+          "go": "*LinuxIntelRdt",
+          "name": "intel_rdt",
+          "optional": true,
+          "rust_type": "Option<LinuxIntelRdt>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "intelRdt"
+        },
+        {
+          "docs": [
+            "MemoryPolicy contains NUMA memory policy for the container."
+          ],
+          "go": "*LinuxMemoryPolicy",
+          "name": "memory_policy",
+          "optional": true,
+          "rust_type": "Option<LinuxMemoryPolicy>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "memoryPolicy"
+        },
+        {
+          "docs": [
+            "Personality contains configuration for the Linux personality syscall"
+          ],
+          "go": "*LinuxPersonality",
+          "name": "personality",
+          "optional": true,
+          "rust_type": "Option<LinuxPersonality>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "personality"
+        },
+        {
+          "docs": [
+            "TimeOffsets specifies the offset for supporting time namespaces."
+          ],
+          "go": "map[string]LinuxTimeOffset",
+          "name": "time_offsets",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, LinuxTimeOffset>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "timeOffsets"
+        }
+      ],
+      "LinuxBlockIO": [
+        {
+          "docs": [
+            "Specifies per cgroup weight"
+          ],
+          "go": "*uint16",
+          "name": "weight",
+          "optional": true,
+          "rust_type": "Option<u16>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "weight"
+        },
+        {
+          "docs": [
+            "Specifies tasks' weight in the given cgroup while competing with the cgroup's child cgroups, CFQ scheduler only"
+          ],
+          "go": "*uint16",
+          "name": "leaf_weight",
+          "optional": true,
+          "rust_type": "Option<u16>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "leafWeight"
+        },
+        {
+          "docs": [
+            "Weight per cgroup per device, can override BlkioWeight"
+          ],
+          "go": "[]LinuxWeightDevice",
+          "name": "weight_device",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxWeightDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "weightDevice"
+        },
+        {
+          "docs": [
+            "IO read rate limit per cgroup per device, bytes per second"
+          ],
+          "go": "[]LinuxThrottleDevice",
+          "name": "throttle_read_bps_device",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxThrottleDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "throttleReadBpsDevice"
+        },
+        {
+          "docs": [
+            "IO write rate limit per cgroup per device, bytes per second"
+          ],
+          "go": "[]LinuxThrottleDevice",
+          "name": "throttle_write_bps_device",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxThrottleDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "throttleWriteBpsDevice"
+        },
+        {
+          "docs": [
+            "IO read rate limit per cgroup per device, IO per second"
+          ],
+          "go": "[]LinuxThrottleDevice",
+          "name": "throttle_read_iops_device",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxThrottleDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "throttleReadIOPSDevice"
+        },
+        {
+          "docs": [
+            "IO write rate limit per cgroup per device, IO per second"
+          ],
+          "go": "[]LinuxThrottleDevice",
+          "name": "throttle_write_iops_device",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxThrottleDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "throttleWriteIOPSDevice"
+        }
+      ],
+      "LinuxBlockIODevice": [
+        {
+          "docs": [
+            "Major is the device's major number."
+          ],
+          "go": "int64",
+          "name": "major",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "major"
+        },
+        {
+          "docs": [
+            "Minor is the device's minor number."
+          ],
+          "go": "int64",
+          "name": "minor",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "minor"
+        }
+      ],
+      "LinuxCapabilities": [
+        {
+          "docs": [
+            "Bounding is the set of capabilities checked by the kernel."
+          ],
+          "go": "[]string",
+          "name": "bounding",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "bounding"
+        },
+        {
+          "docs": [
+            "Effective is the set of capabilities checked by the kernel."
+          ],
+          "go": "[]string",
+          "name": "effective",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "effective"
+        },
+        {
+          "docs": [
+            "Inheritable is the capabilities preserved across execve."
+          ],
+          "go": "[]string",
+          "name": "inheritable",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "inheritable"
+        },
+        {
+          "docs": [
+            "Permitted is the limiting superset for effective capabilities."
+          ],
+          "go": "[]string",
+          "name": "permitted",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "permitted"
+        },
+        {
+          "docs": [
+            "Ambient is the ambient set of capabilities that are kept."
+          ],
+          "go": "[]string",
+          "name": "ambient",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ambient"
+        }
+      ],
+      "LinuxCpu": [
+        {
+          "docs": [
+            "CPU shares (relative weight (ratio) vs. other cgroups with cpu shares)."
+          ],
+          "go": "*uint64",
+          "name": "shares",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "shares"
+        },
+        {
+          "docs": [
+            "CPU hardcap limit (in usecs). Allowed cpu time in a given period."
+          ],
+          "go": "*int64",
+          "name": "quota",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "quota"
+        },
+        {
+          "docs": [
+            "CPU hardcap burst limit (in usecs). Allowed accumulated cpu time additionally for burst in a",
+            "given period."
+          ],
+          "go": "*uint64",
+          "name": "burst",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "burst"
+        },
+        {
+          "docs": [
+            "CPU period to be used for hardcapping (in usecs)."
+          ],
+          "go": "*uint64",
+          "name": "period",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "period"
+        },
+        {
+          "docs": [
+            "How much time realtime scheduling may use (in usecs)."
+          ],
+          "go": "*int64",
+          "name": "realtime_runtime",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "realtimeRuntime"
+        },
+        {
+          "docs": [
+            "CPU period to be used for realtime scheduling (in usecs)."
+          ],
+          "go": "*uint64",
+          "name": "realtime_period",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "realtimePeriod"
+        },
+        {
+          "docs": [
+            "CPUs to use within the cpuset. Default is to use any CPU available."
+          ],
+          "go": "string",
+          "name": "cpus",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cpus"
+        },
+        {
+          "docs": [
+            "List of memory nodes in the cpuset. Default is to use any available memory node."
+          ],
+          "go": "string",
+          "name": "mems",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mems"
+        },
+        {
+          "docs": [
+            "cgroups are configured with minimum weight, 0: default behavior, 1: SCHED_IDLE."
+          ],
+          "go": "*int64",
+          "name": "idle",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "idle"
+        }
+      ],
+      "LinuxDevice": [
+        {
+          "docs": [
+            "Path to the device."
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [
+            "Device type, block, char, etc."
+          ],
+          "go": "string",
+          "name": "kind",
+          "optional": false,
+          "rust_type": "LinuxDeviceType",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "Major is the device's major number."
+          ],
+          "go": "int64",
+          "name": "major",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "major"
+        },
+        {
+          "docs": [
+            "Minor is the device's minor number."
+          ],
+          "go": "int64",
+          "name": "minor",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "minor"
+        },
+        {
+          "docs": [
+            "FileMode permission bits for the device."
+          ],
+          "go": "*os.FileMode",
+          "name": "file_mode",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "fileMode"
+        },
+        {
+          "docs": [
+            "UID of the device."
+          ],
+          "go": "*uint32",
+          "name": "uid",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "uid"
+        },
+        {
+          "docs": [
+            "Gid of the device."
+          ],
+          "go": "*uint32",
+          "name": "gid",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "gid"
+        }
+      ],
+      "LinuxDeviceCgroup": [
+        {
+          "docs": [
+            "Allow or deny"
+          ],
+          "go": "bool",
+          "name": "allow",
+          "optional": false,
+          "rust_type": "bool",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "allow"
+        },
+        {
+          "docs": [
+            "Device type, block, char, etc."
+          ],
+          "go": "string",
+          "name": "kind",
+          "optional": true,
+          "rust_type": "Option<LinuxDeviceType>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "Major is the device's major number."
+          ],
+          "go": "*int64",
+          "name": "major",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "major"
+        },
+        {
+          "docs": [
+            "Minor is the device's minor number."
+          ],
+          "go": "*int64",
+          "name": "minor",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "minor"
+        },
+        {
+          "docs": [
+            "Cgroup access permissions format, rwm."
+          ],
+          "go": "string",
+          "name": "access",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "access"
+        }
+      ],
+      "LinuxHugepageLimit": [
+        {
+          "docs": [
+            "Pagesize is the hugepage size.",
+            "Format: \"<size><unit-prefix>B' (e.g. 64KB, 2MB, 1GB, etc.)."
+          ],
+          "go": "string",
+          "name": "page_size",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "pageSize"
+        },
+        {
+          "docs": [
+            "Limit is the limit of \"hugepagesize\" hugetlb reservations (if supported) or usage."
+          ],
+          "go": "uint64",
+          "name": "limit",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "limit"
+        }
+      ],
+      "LinuxIdMapping": [
+        {
+          "docs": [
+            "ContainerID is the starting UID/GID in the container"
+          ],
+          "go": "uint32",
+          "name": "container_id",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "containerID"
+        },
+        {
+          "docs": [
+            "HostID is the starting UID/GID on the host to be mapped to 'ContainerID'"
+          ],
+          "go": "uint32",
+          "name": "host_id",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hostID"
+        },
+        {
+          "docs": [
+            "Size is the number of IDs to be mapped"
+          ],
+          "go": "uint32",
+          "name": "size",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "size"
+        }
+      ],
+      "LinuxIntelRdt": [
+        {
+          "docs": [
+            "The identity for RDT Class of Service"
+          ],
+          "go": "string",
+          "name": "clos_id",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "closID"
+        },
+        {
+          "docs": [
+            "Schemata specifies the complete schemata to be written as is to the",
+            "schemata file in resctrl fs. Each element represents a single line in the schemata file.",
+            "NOTE: This will overwrite schemas specified in the L3CacheSchema and/or",
+            "MemBwSchema fields."
+          ],
+          "go": "[]string",
+          "name": "schemata",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "schemata"
+        },
+        {
+          "docs": [
+            "The schema for L3 cache id and capacity bitmask (CBM)",
+            "Format: \"L3:<cache_id0>=<cbm0>;<cache_id1>=<cbm1>;...\"",
+            "NOTE: Should not be specified if Schemata is non-empty."
+          ],
+          "go": "string",
+          "name": "l3_cache_schema",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "l3CacheSchema"
+        },
+        {
+          "docs": [
+            "The schema of memory bandwidth per L3 cache id",
+            "Format: \"MB:<cache_id0>=bandwidth0;<cache_id1>=bandwidth1;...\"",
+            "The unit of memory bandwidth is specified in \"percentages\" by",
+            "default, and in \"MBps\" if MBA Software Controller is enabled.",
+            "NOTE: Should not be specified if Schemata is non-empty."
+          ],
+          "go": "string",
+          "name": "mem_bw_schema",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "memBwSchema"
+        },
+        {
+          "docs": [
+            "EnableMonitoring enables resctrl monitoring for the container. This will",
+            "create a dedicated resctrl monitoring group for the container."
+          ],
+          "go": "bool",
+          "name": "enable_monitoring",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "enableMonitoring"
+        }
+      ],
+      "LinuxInterfacePriority": [
+        {
+          "docs": [
+            "Name is the name of the network interface"
+          ],
+          "go": "string",
+          "name": "name",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "name"
+        },
+        {
+          "docs": [
+            "Priority for the interface"
+          ],
+          "go": "uint32",
+          "name": "priority",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "priority"
+        }
+      ],
+      "LinuxIoPriority": [
+        {
+          "docs": [],
+          "go": "IOPriorityClass",
+          "name": "class",
+          "optional": false,
+          "rust_type": "IOPriorityClass",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "class"
+        },
+        {
+          "docs": [],
+          "go": "int",
+          "name": "priority",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "priority"
+        }
+      ],
+      "LinuxMemory": [
+        {
+          "docs": [
+            "Memory limit (in bytes)."
+          ],
+          "go": "*int64",
+          "name": "limit",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "limit"
+        },
+        {
+          "docs": [
+            "Memory reservation or soft_limit (in bytes)."
+          ],
+          "go": "*int64",
+          "name": "reservation",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "reservation"
+        },
+        {
+          "docs": [
+            "Total memory limit (memory + swap)."
+          ],
+          "go": "*int64",
+          "name": "swap",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "swap"
+        },
+        {
+          "docs": [
+            "Kernel memory limit (in bytes).",
+            "",
+            "Deprecated: kernel-memory limits are not supported in cgroups v2, and",
+            "were obsoleted in [kernel v5.4]. This field should no longer be used,",
+            "as it may be ignored by runtimes.",
+            "",
+            "[kernel v5.4]: https://github.com/torvalds/linux/commit/0158115f702b0ba208ab0"
+          ],
+          "go": "*int64",
+          "name": "kernel",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "kernel"
+        },
+        {
+          "docs": [
+            "Kernel memory limit for tcp (in bytes)"
+          ],
+          "go": "*int64",
+          "name": "kernel_tcp",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "kernelTCP"
+        },
+        {
+          "docs": [
+            "How aggressive the kernel will swap memory pages."
+          ],
+          "go": "*uint64",
+          "name": "swappiness",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "swappiness"
+        },
+        {
+          "docs": [
+            "DisableOOMKiller disables the OOM killer for out of memory conditions"
+          ],
+          "go": "*bool",
+          "name": "disable_oom_killer",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "disableOOMKiller"
+        },
+        {
+          "docs": [
+            "Enables hierarchical memory accounting"
+          ],
+          "go": "*bool",
+          "name": "use_hierarchy",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "useHierarchy"
+        },
+        {
+          "docs": [
+            "CheckBeforeUpdate enables checking if a new memory limit is lower",
+            "than the current usage during update, and if so, rejecting the new",
+            "limit."
+          ],
+          "go": "*bool",
+          "name": "check_before_update",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "checkBeforeUpdate"
+        }
+      ],
+      "LinuxMemoryPolicy": [
+        {
+          "docs": [
+            "Mode for the set_mempolicy syscall."
+          ],
+          "go": "MemoryPolicyModeType",
+          "name": "mode",
+          "optional": false,
+          "rust_type": "MemoryPolicyModeType",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mode"
+        },
+        {
+          "docs": [
+            "Nodes representing the nodemask for the set_mempolicy syscall in comma separated ranges format.",
+            "Format: \"<node0>-<node1>,<node2>,<node3>-<node4>,...\""
+          ],
+          "go": "string",
+          "name": "nodes",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "nodes"
+        },
+        {
+          "docs": [
+            "Flags for the set_mempolicy syscall."
+          ],
+          "go": "[]MemoryPolicyFlagType",
+          "name": "flags",
+          "optional": true,
+          "rust_type": "Option<Vec<MemoryPolicyFlagType>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "flags"
+        }
+      ],
+      "LinuxNamespace": [
+        {
+          "docs": [
+            "Type is the type of namespace"
+          ],
+          "go": "LinuxNamespaceType",
+          "name": "kind",
+          "optional": false,
+          "rust_type": "LinuxNamespaceType",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "Path is a path to an existing namespace persisted on disk that can be joined",
+            "and is of the same type"
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        }
+      ],
+      "LinuxNetDevice": [
+        {
+          "docs": [
+            "Name of the device in the container namespace"
+          ],
+          "go": "string",
+          "name": "name",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "name"
+        }
+      ],
+      "LinuxNetwork": [
+        {
+          "docs": [
+            "Set class identifier for container's network packets"
+          ],
+          "go": "*uint32",
+          "name": "class_id",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "classID"
+        },
+        {
+          "docs": [
+            "Set priority of network traffic for container"
+          ],
+          "go": "[]LinuxInterfacePriority",
+          "name": "priorities",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxInterfacePriority>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "priorities"
+        }
+      ],
+      "LinuxPersonality": [
+        {
+          "docs": [
+            "Domain for the personality"
+          ],
+          "go": "LinuxPersonalityDomain",
+          "name": "domain",
+          "optional": false,
+          "rust_type": "LinuxPersonalityDomain",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "domain"
+        },
+        {
+          "docs": [
+            "Additional flags"
+          ],
+          "go": "[]LinuxPersonalityFlag",
+          "name": "flags",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxPersonalityFlag>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "flags"
+        }
+      ],
+      "LinuxPids": [
+        {
+          "docs": [
+            "Maximum number of PIDs. Default is \"no limit\"."
+          ],
+          "go": "*int64",
+          "name": "limit",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "limit"
+        }
+      ],
+      "LinuxRdma": [
+        {
+          "docs": [
+            "Maximum number of HCA handles that can be opened. Default is \"no limit\"."
+          ],
+          "go": "*uint32",
+          "name": "hca_handles",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hcaHandles"
+        },
+        {
+          "docs": [
+            "Maximum number of HCA objects that can be created. Default is \"no limit\"."
+          ],
+          "go": "*uint32",
+          "name": "hca_objects",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hcaObjects"
+        }
+      ],
+      "LinuxResources": [
+        {
+          "docs": [
+            "Devices configures the device allowlist."
+          ],
+          "go": "[]LinuxDeviceCgroup",
+          "name": "devices",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxDeviceCgroup>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "devices"
+        },
+        {
+          "docs": [
+            "Memory restriction configuration"
+          ],
+          "go": "*LinuxMemory",
+          "name": "memory",
+          "optional": true,
+          "rust_type": "Option<LinuxMemory>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "memory"
+        },
+        {
+          "docs": [
+            "CPU resource restriction configuration"
+          ],
+          "go": "*LinuxCPU",
+          "name": "cpu",
+          "optional": true,
+          "rust_type": "Option<LinuxCpu>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cpu"
+        },
+        {
+          "docs": [
+            "Task resource restriction configuration."
+          ],
+          "go": "*LinuxPids",
+          "name": "pids",
+          "optional": true,
+          "rust_type": "Option<LinuxPids>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "pids"
+        },
+        {
+          "docs": [
+            "BlockIO restriction configuration"
+          ],
+          "go": "*LinuxBlockIO",
+          "name": "block_io",
+          "optional": true,
+          "rust_type": "Option<LinuxBlockIO>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "blockIO"
+        },
+        {
+          "docs": [
+            "Hugetlb limits (in bytes). Default to reservation limits if supported."
+          ],
+          "go": "[]LinuxHugepageLimit",
+          "name": "hugepage_limits",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxHugepageLimit>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hugepageLimits"
+        },
+        {
+          "docs": [
+            "Network restriction configuration"
+          ],
+          "go": "*LinuxNetwork",
+          "name": "network",
+          "optional": true,
+          "rust_type": "Option<LinuxNetwork>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "network"
+        },
+        {
+          "docs": [
+            "Rdma resource restriction configuration.",
+            "Limits are a set of key value pairs that define RDMA resource limits,",
+            "where the key is device name and value is resource limits."
+          ],
+          "go": "map[string]LinuxRdma",
+          "name": "rdma",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, LinuxRdma>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "rdma"
+        },
+        {
+          "docs": [
+            "Unified resources."
+          ],
+          "go": "map[string]string",
+          "name": "unified",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "unified"
+        }
+      ],
+      "LinuxSeccomp": [
+        {
+          "docs": [],
+          "go": "LinuxSeccompAction",
+          "name": "default_action",
+          "optional": false,
+          "rust_type": "LinuxSeccompAction",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "defaultAction"
+        },
+        {
+          "docs": [],
+          "go": "*uint",
+          "name": "default_errno_ret",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "defaultErrnoRet"
+        },
+        {
+          "docs": [],
+          "go": "[]Arch",
+          "name": "architectures",
+          "optional": true,
+          "rust_type": "Option<Vec<Arch>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "architectures"
+        },
+        {
+          "docs": [],
+          "go": "[]LinuxSeccompFlag",
+          "name": "flags",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxSeccompFilterFlag>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "flags"
+        },
+        {
+          "docs": [],
+          "go": "string",
+          "name": "listener_path",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "listenerPath"
+        },
+        {
+          "docs": [],
+          "go": "string",
+          "name": "listener_metadata",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "listenerMetadata"
+        },
+        {
+          "docs": [],
+          "go": "[]LinuxSyscall",
+          "name": "syscalls",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxSyscall>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "syscalls"
+        }
+      ],
+      "LinuxSeccompArg": [
+        {
+          "docs": [],
+          "go": "uint",
+          "name": "index",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "index"
+        },
+        {
+          "docs": [],
+          "go": "uint64",
+          "name": "value",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "value"
+        },
+        {
+          "docs": [],
+          "go": "uint64",
+          "name": "value_two",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "valueTwo"
+        },
+        {
+          "docs": [],
+          "go": "LinuxSeccompOperator",
+          "name": "op",
+          "optional": false,
+          "rust_type": "LinuxSeccompOperator",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "op"
+        }
+      ],
+      "LinuxSyscall": [
+        {
+          "docs": [],
+          "go": "[]string",
+          "name": "names",
+          "optional": false,
+          "rust_type": "Vec<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "names"
+        },
+        {
+          "docs": [],
+          "go": "LinuxSeccompAction",
+          "name": "action",
+          "optional": false,
+          "rust_type": "LinuxSeccompAction",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "action"
+        },
+        {
+          "docs": [],
+          "go": "*uint",
+          "name": "errno_ret",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "errnoRet"
+        },
+        {
+          "docs": [],
+          "go": "[]LinuxSeccompArg",
+          "name": "args",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxSeccompArg>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "args"
+        }
+      ],
+      "LinuxThrottleDevice": [
+        {
+          "docs": [
+            "Major is the device's major number."
+          ],
+          "go": "int64",
+          "name": "major",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "major"
+        },
+        {
+          "docs": [
+            "Minor is the device's minor number."
+          ],
+          "go": "int64",
+          "name": "minor",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "minor"
+        },
+        {
+          "docs": [
+            "Rate is the IO rate limit per cgroup per device"
+          ],
+          "go": "uint64",
+          "name": "rate",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "rate"
+        }
+      ],
+      "LinuxTimeOffset": [
+        {
+          "docs": [
+            "Secs is the offset of clock (in secs) in the container"
+          ],
+          "go": "int64",
+          "name": "secs",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "secs"
+        },
+        {
+          "docs": [
+            "Nanosecs is the additional offset for Secs (in nanosecs)"
+          ],
+          "go": "uint32",
+          "name": "nanosecs",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "nanosecs"
+        }
+      ],
+      "LinuxWeightDevice": [
+        {
+          "docs": [
+            "Major is the device's major number."
+          ],
+          "go": "int64",
+          "name": "major",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "major"
+        },
+        {
+          "docs": [
+            "Minor is the device's minor number."
+          ],
+          "go": "int64",
+          "name": "minor",
+          "optional": false,
+          "rust_type": "i64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "minor"
+        },
+        {
+          "docs": [
+            "Weight is the bandwidth rate for the device."
+          ],
+          "go": "*uint16",
+          "name": "weight",
+          "optional": true,
+          "rust_type": "Option<u16>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "weight"
+        },
+        {
+          "docs": [
+            "LeafWeight is the bandwidth rate for the device while competing with the cgroup's child cgroups, CFQ scheduler only"
+          ],
+          "go": "*uint16",
+          "name": "leaf_weight",
+          "optional": true,
+          "rust_type": "Option<u16>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "leafWeight"
+        }
+      ],
+      "Mount": [
+        {
+          "docs": [
+            "Destination is the absolute path where the mount will be placed in the container."
+          ],
+          "go": "string",
+          "name": "destination",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "destination"
+        },
+        {
+          "docs": [
+            "Type specifies the mount kind."
+          ],
+          "go": "string",
+          "name": "kind",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "Source specifies the source path of the mount."
+          ],
+          "go": "string",
+          "name": "source",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "source"
+        },
+        {
+          "docs": [
+            "Options are fstab style mount options."
+          ],
+          "go": "[]string",
+          "name": "options",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "options"
+        },
+        {
+          "docs": [
+            "UID/GID mappings used for changing file owners w/o calling chown, fs should support it.",
+            "Every mount point could have its own mapping."
+          ],
+          "go": "[]LinuxIDMapping",
+          "name": "uid_mappings",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxIdMapping>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "uidMappings"
+        },
+        {
+          "docs": [],
+          "go": "[]LinuxIDMapping",
+          "name": "gid_mappings",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxIdMapping>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "gidMappings"
+        }
+      ],
+      "PosixRlimit": [
+        {
+          "docs": [
+            "Type of the rlimit to set"
+          ],
+          "go": "string",
+          "name": "kind",
+          "optional": false,
+          "rust_type": "PosixRlimitType",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "Hard is the hard limit for the specified type"
+          ],
+          "go": "uint64",
+          "name": "hard",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hard"
+        },
+        {
+          "docs": [
+            "Soft is the soft limit for the specified type"
+          ],
+          "go": "uint64",
+          "name": "soft",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "soft"
+        }
+      ],
+      "Process": [
+        {
+          "docs": [
+            "Terminal creates an interactive terminal for the container."
+          ],
+          "go": "bool",
+          "name": "terminal",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "terminal"
+        },
+        {
+          "docs": [
+            "ConsoleSize specifies the size of the console."
+          ],
+          "go": "*Box",
+          "name": "console_size",
+          "optional": true,
+          "rust_type": "Option<Box>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "consoleSize"
+        },
+        {
+          "docs": [
+            "User specifies user information for the process."
+          ],
+          "go": "User",
+          "name": "user",
+          "optional": true,
+          "rust_type": "Option<User>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "user"
+        },
+        {
+          "docs": [
+            "Args specifies the binary and arguments for the application to execute."
+          ],
+          "go": "[]string",
+          "name": "args",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "args"
+        },
+        {
+          "docs": [
+            "CommandLine specifies the full command line for the application to execute on Windows."
+          ],
+          "go": "string",
+          "name": "command_line",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "commandLine"
+        },
+        {
+          "docs": [
+            "Env populates the process environment for the process."
+          ],
+          "go": "[]string",
+          "name": "env",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "env"
+        },
+        {
+          "docs": [
+            "Cwd is the current working directory for the process and must be",
+            "relative to the container's root."
+          ],
+          "go": "string",
+          "name": "cwd",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cwd"
+        },
+        {
+          "docs": [
+            "Capabilities are Linux capabilities that are kept for the process."
+          ],
+          "go": "*LinuxCapabilities",
+          "name": "capabilities",
+          "optional": true,
+          "rust_type": "Option<LinuxCapabilities>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "capabilities"
+        },
+        {
+          "docs": [
+            "Rlimits specifies rlimit options to apply to the process."
+          ],
+          "go": "[]POSIXRlimit",
+          "name": "rlimits",
+          "optional": true,
+          "rust_type": "Option<Vec<PosixRlimit>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "rlimits"
+        },
+        {
+          "docs": [
+            "NoNewPrivileges controls whether additional privileges could be gained by processes in the container."
+          ],
+          "go": "bool",
+          "name": "no_new_privileges",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "noNewPrivileges"
+        },
+        {
+          "docs": [
+            "ApparmorProfile specifies the apparmor profile for the container."
+          ],
+          "go": "string",
+          "name": "apparmor_profile",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "apparmorProfile"
+        },
+        {
+          "docs": [
+            "Specify an oom_score_adj for the container."
+          ],
+          "go": "*int",
+          "name": "oom_score_adj",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "oomScoreAdj"
+        },
+        {
+          "docs": [
+            "Scheduler specifies the scheduling attributes for a process"
+          ],
+          "go": "*Scheduler",
+          "name": "scheduler",
+          "optional": true,
+          "rust_type": "Option<Scheduler>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "scheduler"
+        },
+        {
+          "docs": [
+            "SelinuxLabel specifies the selinux context that the container process is run as."
+          ],
+          "go": "string",
+          "name": "selinux_label",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "selinuxLabel"
+        },
+        {
+          "docs": [
+            "IOPriority contains the I/O priority settings for the cgroup."
+          ],
+          "go": "*LinuxIOPriority",
+          "name": "io_priority",
+          "optional": true,
+          "rust_type": "Option<LinuxIoPriority>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ioPriority"
+        },
+        {
+          "docs": [
+            "ExecCPUAffinity specifies CPU affinity for exec processes."
+          ],
+          "go": "*CPUAffinity",
+          "name": "exec_cpu_affinity",
+          "optional": true,
+          "rust_type": "Option<ExecCpuAffinity>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "execCPUAffinity"
+        }
+      ],
+      "Root": [
+        {
+          "docs": [
+            "Path is the absolute path to the container's root filesystem."
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [
+            "Readonly makes the root filesystem for the container readonly before the process is executed."
+          ],
+          "go": "bool",
+          "name": "readonly",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "readonly"
+        }
+      ],
+      "Scheduler": [
+        {
+          "docs": [
+            "Policy represents the scheduling policy (e.g., SCHED_FIFO, SCHED_RR, SCHED_OTHER)."
+          ],
+          "go": "LinuxSchedulerPolicy",
+          "name": "policy",
+          "optional": false,
+          "rust_type": "LinuxSchedulerPolicy",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "policy"
+        },
+        {
+          "docs": [
+            "Nice is the nice value for the process, which affects its priority."
+          ],
+          "go": "int32",
+          "name": "nice",
+          "optional": true,
+          "rust_type": "Option<i32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "nice"
+        },
+        {
+          "docs": [
+            "Priority represents the static priority of the process."
+          ],
+          "go": "int32",
+          "name": "priority",
+          "optional": true,
+          "rust_type": "Option<i32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "priority"
+        },
+        {
+          "docs": [
+            "Flags is an array of scheduling flags."
+          ],
+          "go": "[]LinuxSchedulerFlag",
+          "name": "flags",
+          "optional": true,
+          "rust_type": "Option<Vec<LinuxSchedulerFlag>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "flags"
+        },
+        {
+          "docs": [
+            "The following ones are used by the DEADLINE scheduler.",
+            "Runtime is the amount of time in nanoseconds during which the process",
+            "is allowed to run in a given period."
+          ],
+          "go": "uint64",
+          "name": "runtime",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "runtime"
+        },
+        {
+          "docs": [
+            "Deadline is the absolute deadline for the process to complete its execution."
+          ],
+          "go": "uint64",
+          "name": "deadline",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "deadline"
+        },
+        {
+          "docs": [
+            "Period is the length of the period in nanoseconds used for determining the process runtime."
+          ],
+          "go": "uint64",
+          "name": "period",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "period"
+        }
+      ],
+      "Solaris": [
+        {
+          "docs": [
+            "SMF FMRI which should go \"online\" before we start the container process."
+          ],
+          "go": "string",
+          "name": "milestone",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "milestone"
+        },
+        {
+          "docs": [
+            "Maximum set of privileges any process in this container can obtain."
+          ],
+          "go": "string",
+          "name": "limitpriv",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "limitpriv"
+        },
+        {
+          "docs": [
+            "The maximum amount of shared memory allowed for this container."
+          ],
+          "go": "string",
+          "name": "max_shm_memory",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "maxShmMemory"
+        },
+        {
+          "docs": [
+            "Specification for automatic creation of network resources for this container."
+          ],
+          "go": "[]SolarisAnet",
+          "name": "anet",
+          "optional": true,
+          "rust_type": "Option<Vec<SolarisAnet>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "anet"
+        },
+        {
+          "docs": [
+            "Set limit on the amount of CPU time that can be used by container."
+          ],
+          "go": "*SolarisCappedCPU",
+          "name": "capped_cpu",
+          "optional": true,
+          "rust_type": "Option<SolarisCappedCPU>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cappedCPU"
+        },
+        {
+          "docs": [
+            "The physical and swap caps on the memory that can be used by this container."
+          ],
+          "go": "*SolarisCappedMemory",
+          "name": "capped_memory",
+          "optional": true,
+          "rust_type": "Option<SolarisCappedMemory>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cappedMemory"
+        }
+      ],
+      "SolarisAnet": [
+        {
+          "docs": [
+            "Specify a name for the automatically created VNIC datalink."
+          ],
+          "go": "string",
+          "name": "linkname",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "linkname"
+        },
+        {
+          "docs": [
+            "Specify the link over which the VNIC will be created."
+          ],
+          "go": "string",
+          "name": "lower_link",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "lowerLink"
+        },
+        {
+          "docs": [
+            "The set of IP addresses that the container can use."
+          ],
+          "go": "string",
+          "name": "allowed_address",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "allowedAddress"
+        },
+        {
+          "docs": [
+            "Specifies whether allowedAddress limitation is to be applied to the VNIC."
+          ],
+          "go": "string",
+          "name": "configure_allowed_address",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "configureAllowedAddress"
+        },
+        {
+          "docs": [
+            "The value of the optional default router."
+          ],
+          "go": "string",
+          "name": "defrouter",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "defrouter"
+        },
+        {
+          "docs": [
+            "Enable one or more types of link protection."
+          ],
+          "go": "string",
+          "name": "link_protection",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "linkProtection"
+        },
+        {
+          "docs": [
+            "Set the VNIC's macAddress"
+          ],
+          "go": "string",
+          "name": "mac_address",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "macAddress"
+        }
+      ],
+      "SolarisCappedCPU": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "ncpus",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ncpus"
+        }
+      ],
+      "SolarisCappedMemory": [
+        {
+          "docs": [],
+          "go": "string",
+          "name": "physical",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "physical"
+        },
+        {
+          "docs": [],
+          "go": "string",
+          "name": "swap",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "swap"
+        }
+      ],
+      "Spec": [
+        {
+          "docs": [
+            "Version of the Open Container Initiative Runtime Specification with which the bundle complies."
+          ],
+          "go": "string",
+          "name": "version",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ociVersion"
+        },
+        {
+          "docs": [
+            "Process configures the container process."
+          ],
+          "go": "*Process",
+          "name": "process",
+          "optional": true,
+          "rust_type": "Option<Process>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "process"
+        },
+        {
+          "docs": [
+            "Root configures the container's root filesystem."
+          ],
+          "go": "*Root",
+          "name": "root",
+          "optional": true,
+          "rust_type": "Option<Root>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "root"
+        },
+        {
+          "docs": [
+            "Hostname configures the container's hostname."
+          ],
+          "go": "string",
+          "name": "hostname",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hostname"
+        },
+        {
+          "docs": [
+            "Domainname configures the container's domainname."
+          ],
+          "go": "string",
+          "name": "domainname",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "domainname"
+        },
+        {
+          "docs": [
+            "Mounts configures additional mounts (on top of Root)."
+          ],
+          "go": "[]Mount",
+          "name": "mounts",
+          "optional": true,
+          "rust_type": "Option<Vec<Mount>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mounts"
+        },
+        {
+          "docs": [
+            "Hooks configures callbacks for container lifecycle events."
+          ],
+          "go": "*Hooks",
+          "name": "hooks",
+          "optional": true,
+          "rust_type": "Option<Hooks>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hooks"
+        },
+        {
+          "docs": [
+            "Annotations contains arbitrary metadata for the container."
+          ],
+          "go": "map[string]string",
+          "name": "annotations",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "annotations"
+        },
+        {
+          "docs": [
+            "Linux is platform-specific configuration for Linux based containers."
+          ],
+          "go": "*Linux",
+          "name": "linux",
+          "optional": true,
+          "rust_type": "Option<Linux>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "linux"
+        },
+        {
+          "docs": [
+            "Solaris is platform-specific configuration for Solaris based containers."
+          ],
+          "go": "*Solaris",
+          "name": "solaris",
+          "optional": true,
+          "rust_type": "Option<Solaris>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "solaris"
+        },
+        {
+          "docs": [
+            "Windows is platform-specific configuration for Windows based containers."
+          ],
+          "go": "*Windows",
+          "name": "windows",
+          "optional": true,
+          "rust_type": "Option<Windows>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "windows"
+        },
+        {
+          "docs": [
+            "VM specifies configuration for virtual-machine-based containers."
+          ],
+          "go": "*VM",
+          "name": "vm",
+          "optional": true,
+          "rust_type": "Option<Vm>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "vm"
+        },
+        {
+          "docs": [
+            "ZOS is platform-specific configuration for z/OS based containers."
+          ],
+          "go": "*ZOS",
+          "name": "zos",
+          "optional": true,
+          "rust_type": "Option<ZOS>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "zos"
+        },
+        {
+          "docs": [
+            "FreeBSD is platform-specific configuration for FreeBSD based containers."
+          ],
+          "go": "*FreeBSD",
+          "name": "freebsd",
+          "optional": true,
+          "rust_type": "Option<FreeBSD>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "freebsd"
+        }
+      ],
+      "State": [
+        {
+          "docs": [
+            "Version is the version of the specification that is supported."
+          ],
+          "go": "string",
+          "name": "version",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "ociVersion"
+        },
+        {
+          "docs": [
+            "ID is the container ID"
+          ],
+          "go": "string",
+          "name": "id",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "id"
+        },
+        {
+          "docs": [
+            "Status is the runtime status of the container."
+          ],
+          "go": "ContainerState",
+          "name": "status",
+          "optional": false,
+          "rust_type": "ContainerState",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "status"
+        },
+        {
+          "docs": [
+            "Pid is the process ID for the container process."
+          ],
+          "go": "int",
+          "name": "pid",
+          "optional": true,
+          "rust_type": "Option<i64>",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "pid"
+        },
+        {
+          "docs": [
+            "Bundle is the path to the container's bundle directory."
+          ],
+          "go": "string",
+          "name": "bundle",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "bundle"
+        },
+        {
+          "docs": [
+            "Annotations are key values associated with the container."
+          ],
+          "go": "map[string]string",
+          "name": "annotations",
+          "optional": true,
+          "rust_type": "Option<std::collections::BTreeMap<String, String>>",
+          "source": "runtime-spec/specs-go/state.go",
+          "wire": "annotations"
+        }
+      ],
+      "User": [
+        {
+          "docs": [
+            "UID is the user id."
+          ],
+          "go": "uint32",
+          "name": "uid",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "uid"
+        },
+        {
+          "docs": [
+            "GID is the group id."
+          ],
+          "go": "uint32",
+          "name": "gid",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "gid"
+        },
+        {
+          "docs": [
+            "Umask is the umask for the init process."
+          ],
+          "go": "*uint32",
+          "name": "umask",
+          "optional": true,
+          "rust_type": "Option<u32>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "umask"
+        },
+        {
+          "docs": [
+            "AdditionalGids are additional group ids set for the container's process."
+          ],
+          "go": "[]uint32",
+          "name": "additional_gids",
+          "optional": true,
+          "rust_type": "Option<Vec<u32>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "additionalGids"
+        },
+        {
+          "docs": [
+            "Username is the user name."
+          ],
+          "go": "string",
+          "name": "username",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "username"
+        }
+      ],
+      "Vm": [
+        {
+          "docs": [
+            "Hypervisor specifies hypervisor-related configuration for virtual-machine-based containers."
+          ],
+          "go": "VMHypervisor",
+          "name": "hypervisor",
+          "optional": true,
+          "rust_type": "Option<VmHypervisor>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hypervisor"
+        },
+        {
+          "docs": [
+            "Kernel specifies kernel-related configuration for virtual-machine-based containers."
+          ],
+          "go": "VMKernel",
+          "name": "kernel",
+          "optional": false,
+          "rust_type": "VmKernel",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "kernel"
+        },
+        {
+          "docs": [
+            "Image specifies guest image related configuration for virtual-machine-based containers."
+          ],
+          "go": "VMImage",
+          "name": "image",
+          "optional": true,
+          "rust_type": "Option<VmImage>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "image"
+        },
+        {
+          "docs": [
+            "Hardware configuration that should be passed to the VM."
+          ],
+          "go": "*HWConfig",
+          "name": "hw_config",
+          "optional": true,
+          "rust_type": "Option<HardwareConfig>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hwConfig"
+        }
+      ],
+      "VmHypervisor": [
+        {
+          "docs": [
+            "Path is the host path to the hypervisor used to manage the virtual machine."
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [
+            "Parameters specifies parameters to pass to the hypervisor."
+          ],
+          "go": "[]string",
+          "name": "parameters",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "parameters"
+        }
+      ],
+      "VmImage": [
+        {
+          "docs": [
+            "Path is the host path to the root image that the VM kernel would boot into."
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [
+            "Format is the root image format type (e.g. \"qcow2\", \"raw\", \"vhd\", etc)."
+          ],
+          "go": "string",
+          "name": "format",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "format"
+        }
+      ],
+      "VmKernel": [
+        {
+          "docs": [
+            "Path is the host path to the kernel used to boot the virtual machine."
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        },
+        {
+          "docs": [
+            "Parameters specifies parameters to pass to the kernel."
+          ],
+          "go": "[]string",
+          "name": "parameters",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "parameters"
+        },
+        {
+          "docs": [
+            "InitRD is the host path to an initial ramdisk to be used by the kernel."
+          ],
+          "go": "string",
+          "name": "initrd",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "initrd"
+        }
+      ],
+      "Windows": [
+        {
+          "docs": [
+            "LayerFolders contains a list of absolute paths to directories containing image layers."
+          ],
+          "go": "[]string",
+          "name": "layer_folders",
+          "optional": false,
+          "rust_type": "Vec<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "layerFolders"
+        },
+        {
+          "docs": [
+            "Devices are the list of devices to be mapped into the container."
+          ],
+          "go": "[]WindowsDevice",
+          "name": "devices",
+          "optional": true,
+          "rust_type": "Option<Vec<WindowsDevice>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "devices"
+        },
+        {
+          "docs": [
+            "Resources contains information for handling resource constraints for the container."
+          ],
+          "go": "*WindowsResources",
+          "name": "resources",
+          "optional": true,
+          "rust_type": "Option<WindowsResources>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "resources"
+        },
+        {
+          "docs": [
+            "CredentialSpec contains a JSON object describing a group Managed Service Account (gMSA) specification."
+          ],
+          "go": "interface{}",
+          "name": "credential_spec",
+          "optional": true,
+          "rust_type": "Option<serde_json::Value>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "credentialSpec"
+        },
+        {
+          "docs": [
+            "Servicing indicates if the container is being started in a mode to apply a Windows Update servicing operation."
+          ],
+          "go": "bool",
+          "name": "servicing",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "servicing"
+        },
+        {
+          "docs": [
+            "IgnoreFlushesDuringBoot indicates if the container is being started in a mode where disk writes are not flushed during its boot process."
+          ],
+          "go": "bool",
+          "name": "ignore_flushes_during_boot",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "ignoreFlushesDuringBoot"
+        },
+        {
+          "docs": [
+            "HyperV contains information for running a container with Hyper-V isolation."
+          ],
+          "go": "*WindowsHyperV",
+          "name": "hyperv",
+          "optional": true,
+          "rust_type": "Option<WindowsHyperV>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "hyperv"
+        },
+        {
+          "docs": [
+            "Network restriction configuration."
+          ],
+          "go": "*WindowsNetwork",
+          "name": "network",
+          "optional": true,
+          "rust_type": "Option<WindowsNetwork>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "network"
+        }
+      ],
+      "WindowsCPUGroupAffinity": [
+        {
+          "docs": [
+            "CPU mask relative to this CPU group."
+          ],
+          "go": "uint64",
+          "name": "mask",
+          "optional": false,
+          "rust_type": "u64",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "mask"
+        },
+        {
+          "docs": [
+            "Processor group the mask refers to, as returned by GetLogicalProcessorInformationEx."
+          ],
+          "go": "uint32",
+          "name": "group",
+          "optional": false,
+          "rust_type": "u32",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "group"
+        }
+      ],
+      "WindowsCPUResources": [
+        {
+          "docs": [
+            "Count is the number of CPUs available to the container. It represents the",
+            "fraction of the configured processor `count` in a container in relation",
+            "to the processors available in the host. The fraction ultimately",
+            "determines the portion of processor cycles that the threads in a",
+            "container can use during each scheduling interval, as the number of",
+            "cycles per 10,000 cycles."
+          ],
+          "go": "*uint64",
+          "name": "count",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "count"
+        },
+        {
+          "docs": [
+            "Shares limits the share of processor time given to the container relative",
+            "to other workloads on the processor. The processor `shares` (`weight` at",
+            "the platform level) is a value between 0 and 10000."
+          ],
+          "go": "*uint16",
+          "name": "shares",
+          "optional": true,
+          "rust_type": "Option<u16>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "shares"
+        },
+        {
+          "docs": [
+            "Maximum determines the portion of processor cycles that the threads in a",
+            "container can use during each scheduling interval, as the number of",
+            "cycles per 10,000 cycles. Set processor `maximum` to a percentage times",
+            "100."
+          ],
+          "go": "*uint16",
+          "name": "maximum",
+          "optional": true,
+          "rust_type": "Option<u16>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "maximum"
+        },
+        {
+          "docs": [
+            "Set of CPUs to affinitize for this container."
+          ],
+          "go": "[]WindowsCPUGroupAffinity",
+          "name": "affinity",
+          "optional": true,
+          "rust_type": "Option<Vec<WindowsCPUGroupAffinity>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "affinity"
+        }
+      ],
+      "WindowsDevice": [
+        {
+          "docs": [
+            "Device identifier: interface class GUID, etc."
+          ],
+          "go": "string",
+          "name": "id",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "id"
+        },
+        {
+          "docs": [
+            "Device identifier type: \"class\", etc."
+          ],
+          "go": "string",
+          "name": "id_type",
+          "optional": false,
+          "rust_type": "String",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "idType"
+        }
+      ],
+      "WindowsHyperV": [
+        {
+          "docs": [
+            "UtilityVMPath is an optional path to the image used for the Utility VM."
+          ],
+          "go": "string",
+          "name": "utility_vm_path",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "utilityVMPath"
+        }
+      ],
+      "WindowsMemoryResources": [
+        {
+          "docs": [
+            "Memory limit in bytes."
+          ],
+          "go": "*uint64",
+          "name": "limit",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "limit"
+        }
+      ],
+      "WindowsNetwork": [
+        {
+          "docs": [
+            "List of HNS endpoints that the container should connect to."
+          ],
+          "go": "[]string",
+          "name": "endpoint_list",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "endpointList"
+        },
+        {
+          "docs": [
+            "Specifies if unqualified DNS name resolution is allowed."
+          ],
+          "go": "bool",
+          "name": "allow_unqualified_dns_query",
+          "optional": true,
+          "rust_type": "Option<bool>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "allowUnqualifiedDNSQuery"
+        },
+        {
+          "docs": [
+            "Comma separated list of DNS suffixes to use for name resolution."
+          ],
+          "go": "[]string",
+          "name": "dns_search_list",
+          "optional": true,
+          "rust_type": "Option<Vec<String>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "DNSSearchList"
+        },
+        {
+          "docs": [
+            "Name (ID) of the container that we will share with the network stack."
+          ],
+          "go": "string",
+          "name": "network_shared_container_name",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "networkSharedContainerName"
+        },
+        {
+          "docs": [
+            "name (ID) of the network namespace that will be used for the container."
+          ],
+          "go": "string",
+          "name": "network_namespace",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "networkNamespace"
+        }
+      ],
+      "WindowsResources": [
+        {
+          "docs": [
+            "Memory restriction configuration."
+          ],
+          "go": "*WindowsMemoryResources",
+          "name": "memory",
+          "optional": true,
+          "rust_type": "Option<WindowsMemoryResources>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "memory"
+        },
+        {
+          "docs": [
+            "CPU resource restriction configuration."
+          ],
+          "go": "*WindowsCPUResources",
+          "name": "cpu",
+          "optional": true,
+          "rust_type": "Option<WindowsCPUResources>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "cpu"
+        },
+        {
+          "docs": [
+            "Storage restriction configuration."
+          ],
+          "go": "*WindowsStorageResources",
+          "name": "storage",
+          "optional": true,
+          "rust_type": "Option<WindowsStorageResources>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "storage"
+        }
+      ],
+      "WindowsStorageResources": [
+        {
+          "docs": [
+            "Specifies maximum Iops for the system drive."
+          ],
+          "go": "*uint64",
+          "name": "iops",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "iops"
+        },
+        {
+          "docs": [
+            "Specifies maximum bytes per second for the system drive."
+          ],
+          "go": "*uint64",
+          "name": "bps",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "bps"
+        },
+        {
+          "docs": [
+            "Sandbox size specifies the minimum size of the system drive in bytes."
+          ],
+          "go": "*uint64",
+          "name": "sandbox_size",
+          "optional": true,
+          "rust_type": "Option<u64>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "sandboxSize"
+        }
+      ],
+      "ZOS": [
+        {
+          "docs": [
+            "Namespaces contains the namespaces that are created and/or joined by the container"
+          ],
+          "go": "[]ZOSNamespace",
+          "name": "namespaces",
+          "optional": true,
+          "rust_type": "Option<Vec<ZOSNamespace>>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "namespaces"
+        }
+      ],
+      "ZOSNamespace": [
+        {
+          "docs": [
+            "Type is the type of namespace"
+          ],
+          "go": "ZOSNamespaceType",
+          "name": "kind",
+          "optional": false,
+          "rust_type": "ZOSNamespaceType",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "type"
+        },
+        {
+          "docs": [
+            "Path is a path to an existing namespace persisted on disk that can be joined",
+            "and is of the same type"
+          ],
+          "go": "string",
+          "name": "path",
+          "optional": true,
+          "rust_type": "Option<String>",
+          "source": "runtime-spec/specs-go/config.go",
+          "wire": "path"
+        }
+      ]
+    }
+  }
+}

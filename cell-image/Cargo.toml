@@ -10,7 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
-oci-spec = { workspace = true, default-features = false, features = ["image"] }
+cell-oci-spec = { workspace = true, default-features = false, features = ["image"] }
 tar = { workspace = true, default-features = false }
 flate2 = "1"
 

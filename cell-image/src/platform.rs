@@ -1,17 +1,17 @@
 //! Linux amd64 selection for the current x86_64 guest backend.
 
-use oci_spec::image::{Arch, Descriptor, ImageConfiguration, Os};
+use cell_oci_spec::image::{Arch, Descriptor, ImageConfiguration, Os};
 
 /// Whether a descriptor can contain an image for this backend.
 ///
 /// An omitted platform permits inspection; the configuration still has to match.
 pub fn descriptor_matches(descriptor: &Descriptor) -> bool {
-    descriptor.platform().as_ref().is_none_or(|platform| {
+    descriptor.platform.as_ref().is_none_or(|platform| {
         supported(
-            platform.os(),
-            platform.architecture(),
-            platform.variant().as_deref(),
-            platform.os_features().as_deref(),
+            &platform.os,
+            &platform.architecture,
+            platform.variant.as_deref(),
+            platform.os_features.as_deref(),
         )
     })
 }
@@ -20,10 +20,10 @@ pub fn descriptor_matches(descriptor: &Descriptor) -> bool {
 /// additional mandatory OS features. An absent variant and `v1` are supported.
 pub fn configuration_matches(config: &ImageConfiguration) -> bool {
     supported(
-        config.os(),
-        config.architecture(),
-        config.variant().as_deref(),
-        config.os_features().as_deref(),
+        &config.os,
+        &config.architecture,
+        config.variant.as_deref(),
+        config.os_features.as_deref(),
     )
 }
 
@@ -60,18 +60,18 @@ mod tests {
             if let (Some(value), Some(changes)) = (value.as_object_mut(), changes.as_object()) {
                 value.extend(changes.clone());
             }
-            let platform: oci_spec::image::Platform = serde_json::from_value(value)?;
+            let platform: cell_oci_spec::image::Platform = serde_json::from_value(value)?;
             assert_eq!(
                 supported(
-                    platform.os(),
-                    platform.architecture(),
-                    platform.variant().as_deref(),
-                    platform.os_features().as_deref()
+                    &platform.os,
+                    &platform.architecture,
+                    platform.variant.as_deref(),
+                    platform.os_features.as_deref()
                 ),
                 expected
             );
         }
-        let platform: oci_spec::image::Platform = serde_json::from_value(json!({
+        let platform: cell_oci_spec::image::Platform = serde_json::from_value(json!({
             "os":"linux", "architecture":"amd64", "os_features":["required"], "os_version":"6"
         }))?;
         let encoded = serde_json::to_value(platform)?;
@@ -80,7 +80,7 @@ mod tests {
         assert!(encoded.get("os_features").is_none());
         assert!(encoded.get("os_version").is_none());
         assert!(
-            serde_json::from_value::<oci_spec::image::Platform>(json!({
+            serde_json::from_value::<cell_oci_spec::image::Platform>(json!({
                 "os":"linux", "architecture":"amd64", "os.features":[], "os_features":["required"]
             }))
             .is_err()
