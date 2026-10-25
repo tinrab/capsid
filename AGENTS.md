@@ -2,7 +2,7 @@
 
 ## Rust development
 
-Follow [RUST_STANDARDS.md](RUST_STANDARDS.md) when writing or reviewing Rust code.
+Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) when writing or reviewing Rust code.
 Use the [justfile](justfile) recipes for formatting, linting, builds, and tests.
 Use host Rust inside `nix develop` and run Python tools through `uv`.
 
