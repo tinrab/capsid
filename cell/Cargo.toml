@@ -24,7 +24,7 @@ axum = "0.8"
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 http-body-util.workspace = true
-tokio-util = { workspace = true, features = ["io", "io-util", "rt"] }
+tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 futures-util.workspace = true
 tar = { workspace = true, default-features = false }
 tempfile.workspace = true
@@ -32,10 +32,11 @@ tempfile.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 aws-lc-rs.workspace = true
 zeroize.workspace = true
+yamux.workspace = true
 kvm-ioctls = "0.25.1"
 rustix = { workspace = true, features = ["fs", "process", "event", "time"] }
 goblin = "0.10"
-socket2.workspace = true
+socket2 = { workspace = true, features = ["all"] }
 nix = { workspace = true, features = ["sched", "net"] }
 ipnet = "2.12.2"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }

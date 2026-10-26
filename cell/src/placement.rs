@@ -83,10 +83,7 @@ pub(crate) fn select(
             || candidate.report.operating_system != "linux"
             || spec.egress == EgressPolicy::Public && !capabilities.public_egress
             || !spec.published_ports.is_empty()
-                && !candidate.report.ingress.is_some_and(|ingress| {
-                    ingress.version == crate::cluster::ingress::VERSION
-                        && crate::cluster::Endpoint::try_from(ingress.endpoint).is_ok()
-                })
+                && !crate::cluster::ingress::capable(&candidate.report)
         {
             continue;
         }

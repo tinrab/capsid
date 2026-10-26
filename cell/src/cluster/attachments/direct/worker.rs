@@ -52,11 +52,14 @@ async fn disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
     }
 }
 
-pub(crate) async fn serve(
+pub(crate) async fn serve<T>(
     root: PathBuf,
-    mut stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    mut stream: tokio_rustls::server::TlsStream<T>,
     mut context: Context,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    T: crate::client::Stream + AsFd + 'static,
+{
     let selected = (*context.current.borrow_and_update()).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotConnected,
@@ -118,6 +121,10 @@ pub(crate) async fn serve(
         return Err(error);
     }
     request.action = Action::Check;
+    let disconnect_on_fin = !matches!(
+        &ticket.operation,
+        crate::cluster::attachments::Operation::Tcp { .. }
+    );
     let work = async {
         let directory = root.clone();
         let prepared = tokio::task::spawn_blocking(move || {
@@ -147,7 +154,9 @@ pub(crate) async fn serve(
     let result = tokio::select! {
         result=work=>result,
         result=monitor=>result,
-        result=disconnected(descriptor)=>result,
+        // TCP FIN closes only the caller's write half. The TCP codec must
+        // continue returning data until the guest also closes its write half.
+        result=disconnected(descriptor),if disconnect_on_fin=>result,
         _=context.current.changed()=>Err(io::Error::new(io::ErrorKind::ConnectionAborted,"worker attachment session changed")),
     };
     request.action = Action::Close;

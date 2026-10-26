@@ -184,6 +184,8 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             diagnostic_unjailed,
             labels,
             ingress_endpoint,
+            relay,
+            control_only,
         } => {
             let paths = DriverPaths {
                 cell: std::env::current_exe()?,
@@ -196,7 +198,19 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                     return Err(io::Error::other(format!("duplicate worker label: {key}")));
                 }
             }
-            cell::cluster::agent::serve_with_ingress(
+            let connectivity = match (ingress_endpoint, relay) {
+                (Some(endpoint), None) => cell::cluster::outbound::Connectivity::Direct(endpoint),
+                (None, Some(relay)) => cell::cluster::outbound::Connectivity::Outbound(relay),
+                (None, None) if control_only => cell::cluster::outbound::Connectivity::ControlOnly,
+                (None, None) => cell::cluster::outbound::Connectivity::load(&state_dir)?,
+                (Some(_), Some(_)) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "worker data connectivity must select one mode",
+                    ));
+                }
+            };
+            cell::cluster::agent::serve_with_connectivity(
                 state_dir,
                 if diagnostic_unjailed {
                     RuntimeMode::DiagnosticUnjailed
@@ -205,7 +219,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                 },
                 paths,
                 node_labels,
-                ingress_endpoint,
+                connectivity,
             )
             .await?;
             return Ok(ExitCode::SUCCESS);

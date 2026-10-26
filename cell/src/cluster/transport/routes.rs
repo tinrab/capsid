@@ -36,8 +36,10 @@ pub(super) async fn handle(
     let execution_request = path == "/worker/v1/execution";
     let secret_environment = path == "/worker/v1/secret-environment";
     let private_services = path == "/worker/v1/private";
-    let proxy_request =
-        path == "/proxy/v1/routes" || path == "/proxy/v1/close" || path == "/proxy/v1/relay";
+    let proxy_request = path == "/proxy/v1/routes"
+        || path == "/proxy/v1/close"
+        || path == "/proxy/v1/relay"
+        || path == "/proxy/v1/outbound";
     let limit = if execution_request || proxy_request || secret_environment {
         crate::cluster::dispatch::EXECUTION_BODY_LIMIT
     } else {
@@ -62,16 +64,16 @@ pub(super) async fn handle(
                             ));
                         }
                         let peer = require_peer(peer)?;
-                        if path == "/proxy/v1/relay" {
+                        if path == "/proxy/v1/relay" || path == "/proxy/v1/outbound" {
                             // Relay liveness is registry metadata. It must not wait behind
                             // image preparation or execution work in the controller actor.
                             let mut registry = Registry::open(&root.join("cluster"), &identity)?;
-                            return crate::cluster::proxy::relay::execute(
-                                &mut registry,
-                                &peer,
-                                epoch,
-                                &body.to_bytes(),
-                            );
+                            let operation = if path == "/proxy/v1/outbound" {
+                                crate::cluster::outbound::authorize
+                            } else {
+                                crate::cluster::proxy::relay::execute
+                            };
+                            return operation(&mut registry, &peer, epoch, &body.to_bytes());
                         }
                         let owner = execution.get().ok_or_else(|| {
                             io::Error::new(

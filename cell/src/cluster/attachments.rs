@@ -22,9 +22,10 @@ use tokio_util::{
 use uuid::Uuid;
 
 pub(crate) mod direct;
+mod tcp;
 pub(super) mod worker;
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const DIRECT_CAPABILITY: u32 = 2;
+pub(crate) const DIRECT_CAPABILITY: u32 = 3;
 const GLOBAL_LIMIT: usize = 32;
 const NODE_LIMIT: usize = 8;
 const PENDING_TTL: Duration = Duration::from_secs(4);
@@ -41,6 +42,9 @@ pub(crate) struct Target {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    Tcp {
+        port: std::num::NonZeroU16,
+    },
     ManagedCopy {
         request_id: String,
         action: cell_protocol::copy::Action,
@@ -65,6 +69,7 @@ pub(crate) enum Operation {
 impl Operation {
     pub(super) fn access(&self) -> Access {
         match self {
+            Self::Tcp { port } => Access::Tcp(*port),
             Self::Logs { .. } => Access::Logs,
             Self::ManagedCopy { .. } => Access::Management,
             _ => Access::Application,
@@ -74,6 +79,7 @@ impl Operation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
+    Tcp(std::num::NonZeroU16),
     Application,
     Logs,
     Management,
@@ -424,6 +430,20 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
     let instance = store
         .get(&target.instance.to_string())
         .map_err(io::Error::other)?;
+    if let Access::Tcp(port) = access
+        && (!instance
+            .spec
+            .published_ports
+            .iter()
+            .any(|declared| declared.guest_port == port)
+            || !matches!(instance.observed, crate::domain::ObservedState::Running { application_ready, .. }
+                if application_ready || instance.spec.process.readiness.is_none()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "TCP attachment requires a declared port and ready application",
+        ));
+    }
     if instance.worker != Some(target.node)
         || (access != Access::Logs
             && (instance.attempt != target.attempt

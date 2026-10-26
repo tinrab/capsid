@@ -61,7 +61,7 @@ impl Fixture {
             session,
             sequence: NonZeroU64::MIN,
             report: crate::node::Inspection {
-                ingress: Some(crate::node::Ingress {
+                ingress: Some(crate::node::Ingress::Direct {
                     version: cluster::ingress::VERSION,
                     endpoint: "127.0.0.1:45556".parse()?,
                 }),
@@ -119,8 +119,7 @@ impl Fixture {
                 self.report
                     .report
                     .ingress
-                    .ok_or_else(|| io::Error::other("endpoint"))?
-                    .endpoint,
+                    .ok_or_else(|| io::Error::other("endpoint"))?,
             )]),
             endpoint: "127.0.0.1:45555".parse().map_err(io::Error::other)?,
         })
@@ -144,12 +143,88 @@ fn tag(generation: u64) -> io::Result<AgentTag> {
 }
 
 #[test]
+fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result {
+    use crate::cluster::outbound::{Approval, Check, authorize};
+    let mut fixture = Fixture::new()?;
+    let poll = fixture.poll()?;
+    fixture.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
+    fixture.report.report.ingress = Some(crate::node::Ingress::Outbound {
+        version: cluster::ingress::VERSION,
+        relay: fixture.proxy,
+        endpoint: poll.endpoint,
+        connected: false,
+    });
+    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    registry.heartbeat(
+        &fixture.worker_peer,
+        &fixture.report,
+        fixture.epoch,
+        now()?,
+        host::boot_time()?.millis,
+    )?;
+    assert!(fixture.send(&poll)?.workers.is_empty());
+    let request = Check {
+        version: crate::cluster::outbound::VERSION,
+        relay_agent: poll.agent,
+        endpoint: poll.endpoint,
+        worker_peer: fixture.worker_peer.clone(),
+        session: fixture.session,
+    };
+    let check = |registry: &mut Registry<'_>, request: &Check, peer: &str| {
+        authorize(
+            registry,
+            peer,
+            fixture.epoch,
+            &serde_json::to_vec(request).map_err(io::Error::other)?,
+        )
+    };
+    let approved: Approval =
+        serde_json::from_slice(&check(&mut registry, &request, &fixture.proxy_peer)?)?;
+    assert_eq!(approved.session, fixture.session);
+    assert_eq!(approved.relay, fixture.proxy);
+    assert!(check(&mut registry, &request, &fixture.worker_peer).is_err());
+
+    let mut forged = Check {
+        worker_peer: fixture.proxy_peer.clone(),
+        ..request
+    };
+    assert!(check(&mut registry, &forged, &fixture.proxy_peer).is_err());
+    forged.worker_peer.clone_from(&fixture.worker_peer);
+    forged.session.node = NodeId::new();
+    assert!(check(&mut registry, &forged, &fixture.proxy_peer).is_err());
+    forged.session = fixture.session;
+    forged.relay_agent = tag(1)?;
+    assert!(check(&mut registry, &forged, &fixture.proxy_peer).is_err());
+    forged.relay_agent = poll.agent;
+    forged.session.agent = tag(2)?;
+    assert!(check(&mut registry, &forged, &fixture.proxy_peer).is_err());
+
+    fixture.report.sequence = NonZeroU64::new(3).ok_or("sequence")?;
+    fixture.report.report.ingress = Some(crate::node::Ingress::Outbound {
+        version: cluster::ingress::VERSION,
+        relay: NodeId::new(),
+        endpoint: poll.endpoint,
+        connected: false,
+    });
+    registry.heartbeat(
+        &fixture.worker_peer,
+        &fixture.report,
+        fixture.epoch,
+        now()?,
+        host::boot_time()?.millis,
+    )?;
+    forged.session = fixture.session;
+    assert!(check(&mut registry, &forged, &fixture.proxy_peer).is_err());
+    Ok(())
+}
+
+#[test]
 fn relay_assignment_fences_incarnations_sequences_addresses_and_controller_restarts() -> Result {
     let mut f = Fixture::new()?;
     let mut poll = f.poll()?;
     assert_eq!(
         f.send(&poll)?.workers.get(&f.worker),
-        Some(&f.report.report.ingress.ok_or("endpoint")?.endpoint)
+        Some(&f.report.report.ingress.ok_or("endpoint")?)
     );
     f.send(&poll)?;
     let mut registry = Registry::open(&f.root.path().join("cluster"), &f.identity)?;
@@ -282,16 +357,17 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
     assert!(inspect(&registry)?[0].online);
     assert_eq!(inspect(&registry)?[0].acknowledged_workers, 0);
     assert!(select(&registry, f.worker).is_err());
-    poll.workers.insert(
-        f.worker,
-        f.report.report.ingress.ok_or("endpoint")?.endpoint,
-    );
+    poll.workers
+        .insert(f.worker, f.report.report.ingress.ok_or("endpoint")?);
     poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
     f.send(&poll)?;
     assert!(select(&registry, f.worker)?.is_some());
     let changed = "127.0.0.1:45558".parse()?;
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.report.report.ingress.as_mut().ok_or("endpoint")?.endpoint = changed;
+    f.report.report.ingress = Some(crate::node::Ingress::Direct {
+        version: cluster::ingress::VERSION,
+        endpoint: changed,
+    });
     registry.heartbeat(
         &f.worker_peer,
         &f.report,
@@ -300,7 +376,8 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
         host::boot_time()?.millis,
     )?;
     assert!(select(&registry, f.worker).is_err());
-    poll.workers.insert(f.worker, changed);
+    poll.workers
+        .insert(f.worker, f.report.report.ingress.ok_or("endpoint")?);
     poll.sequence = NonZeroU64::new(4).ok_or("sequence")?;
     f.send(&poll)?;
     assert!(select(&registry, f.worker)?.is_some());

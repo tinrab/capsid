@@ -37,8 +37,14 @@ pub(super) enum Commands {
         #[arg(long = "label", value_parser = key_value)]
         labels: Vec<(String, String)>,
         /// Accept direct service traffic on an explicit private address.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "relay")]
         ingress_endpoint: Option<cell::cluster::Endpoint>,
+        /// Receive data through an enrolled relay as NODE_ID@IP:PORT.
+        #[arg(long)]
+        relay: Option<cell::cluster::outbound::RelayTarget>,
+        /// Disable data ingress instead of restoring the saved worker connectivity.
+        #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay"])]
+        control_only: bool,
     },
     /// Bootstrap a controller and issue or revoke worker enrollment credentials.
     Cluster {

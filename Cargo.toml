@@ -42,6 +42,7 @@ tokio-util = "0.7"
 rusqlite = "0.40"
 aws-lc-rs = "1.18.2"
 zeroize = "1.9.1"
+yamux = "0.14.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

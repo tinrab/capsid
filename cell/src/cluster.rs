@@ -20,6 +20,7 @@ pub(crate) mod attachments;
 mod dispatch;
 mod execution;
 pub(crate) mod ingress;
+pub mod outbound;
 mod pki;
 pub(crate) mod private_services;
 pub mod proxy;

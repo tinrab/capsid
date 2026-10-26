@@ -115,6 +115,15 @@ fn main() -> io::Result<()> {
             }
             return Err(io::Error::other("connection capacity was not released"));
         }
+        [mode, address] if mode == "hold" => {
+            let held = (0..16)
+                .map(|_| connect(address))
+                .collect::<io::Result<Vec<_>>>()?;
+            println!("capacity-held");
+            io::stdout().flush()?;
+            io::stdin().read_exact(&mut [0])?;
+            drop(held);
+        }
         [mode, address] if mode == "serve" => {
             let listener = TcpListener::bind("0.0.0.0:8080")?;
             println!("api-ready");

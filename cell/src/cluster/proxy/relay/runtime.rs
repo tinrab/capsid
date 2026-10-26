@@ -1,6 +1,6 @@
 use super::{Poll, Snapshot, VERSION};
 use crate::{
-    cluster::{Role, now, private_read, transport, worker},
+    cluster::{Role, now, outbound, pki, private_read, transport, worker},
     domain::{AgentTag, NodeId, ProcessIdentity},
     host,
     store::WorkerJournal,
@@ -12,7 +12,7 @@ use std::{
     io,
     net::SocketAddr,
     num::NonZeroU64,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, RwLock,
@@ -75,6 +75,7 @@ pub fn status(root: &Path) -> io::Result<Status> {
 struct Recording {
     stream: TcpStream,
     bytes: Vec<u8>,
+    recording: bool,
 }
 impl AsyncRead for Recording {
     fn poll_read(
@@ -84,7 +85,7 @@ impl AsyncRead for Recording {
     ) -> TaskPoll<io::Result<()>> {
         let before = buffer.filled().len();
         let result = Pin::new(&mut self.stream).poll_read(cx, buffer);
-        if matches!(result, TaskPoll::Ready(Ok(()))) {
+        if self.recording && matches!(result, TaskPoll::Ready(Ok(()))) {
             let bytes = &buffer.filled()[before..];
             if self.bytes.len().saturating_add(bytes.len()) > 64 * 1024 {
                 return TaskPoll::Ready(Err(io::Error::new(
@@ -112,7 +113,18 @@ impl AsyncWrite for Recording {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
-type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, SocketAddr>)>>>;
+type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, crate::node::Ingress>)>>>;
+
+#[derive(Clone)]
+struct RelayContext {
+    root: PathBuf,
+    relay: NodeId,
+    agent: AgentTag,
+    endpoint: SocketAddr,
+    pool: Arc<outbound::Pool>,
+    routes: Routes,
+    traffic: Arc<(AtomicU64, AtomicU64)>,
+}
 struct Count(Arc<AtomicUsize>);
 impl Drop for Count {
     fn drop(&mut self) {
@@ -120,32 +132,76 @@ impl Drop for Count {
     }
 }
 
-async fn forward(
-    socket: TcpStream,
-    routes: Routes,
-    traffic: Arc<(AtomicU64, AtomicU64)>,
-) -> io::Result<()> {
-    let hello = tokio::time::timeout(
+async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
+    let mut hello = tokio::time::timeout(
         Duration::from_secs(5),
         tokio_rustls::LazyConfigAcceptor::new(
             rustls::server::Acceptor::default(),
             Recording {
                 stream: socket,
                 bytes: Vec::new(),
+                recording: true,
             },
         ),
     )
     .await
     .map_err(io::Error::other)??;
-    let endpoint = {
+    let registration = {
         let client = hello.client_hello();
-        if !client.alpn().is_some_and(|p| matches!(p.collect::<Vec<_>>().as_slice(), [only] if *only == crate::cluster::attachments::direct::ALPN)) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "relay requires attachment ALPN"));
+        let protocols = client
+            .alpn()
+            .map(|protocols| protocols.collect::<Vec<_>>())
+            .unwrap_or_default();
+        if protocols.as_slice() == [outbound::ALPN] {
+            if client.server_name() != Some(pki::proxy_name(context.relay).as_str()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "outbound relay identity mismatch",
+                ));
+            }
+            true
+        } else if matches!(protocols.as_slice(), [only] if *only == crate::cluster::attachments::direct::ALPN
+            || *only == crate::cluster::private_services::ALPN || *only == crate::cluster::ingress::ALPN)
+        {
+            false
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "relay requires an authorized worker protocol",
+            ));
         }
+    };
+    if registration {
+        outbound::configure_socket(&hello.io.stream)?;
+        hello.io.recording = false;
+        hello.io.bytes = Vec::new();
+        let member = worker::load_membership_as(&context.root, Role::Proxy)?;
+        let config = pki::node_server(
+            &member.cluster,
+            &member.certificate.certificate,
+            &member.key,
+            vec![outbound::ALPN.to_vec()],
+        )?;
+        let socket =
+            tokio::time::timeout(Duration::from_secs(3), hello.into_stream(Arc::new(config)))
+                .await
+                .map_err(io::Error::other)??;
+        return outbound::accept(
+            &context.root,
+            context.agent,
+            context.endpoint,
+            socket,
+            context.pool,
+        )
+        .await;
+    }
+    let (node, path) = {
+        let client = hello.client_hello();
         let name = client
             .server_name()
             .ok_or_else(|| io::Error::other("relay requires worker SNI"))?;
-        let routes = routes
+        let routes = context
+            .routes
             .read()
             .map_err(|_| io::Error::other("relay routes unavailable"))?;
         let (deadline, routes) = routes
@@ -156,19 +212,37 @@ async fn forward(
         }
         routes
             .iter()
-            .find_map(|(node, endpoint)| {
-                (name == crate::cluster::pki::worker_name(*node)).then_some(*endpoint)
+            .find_map(|(node, path)| {
+                (name == crate::cluster::pki::worker_name(*node)).then_some((*node, *path))
             })
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "SNI does not identify an authorized attachment worker",
+                    "SNI does not identify an authorized worker",
                 )
             })?
     };
-    let mut upstream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(endpoint))
-        .await
-        .map_err(io::Error::other)??;
+    let mut upstream: crate::client::Attachment = match path {
+        crate::node::Ingress::Direct { endpoint, .. } => Box::new(
+            tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(endpoint))
+                .await
+                .map_err(io::Error::other)??,
+        ),
+        crate::node::Ingress::Outbound {
+            relay,
+            endpoint,
+            connected: true,
+            ..
+        } if relay == context.relay && endpoint == context.endpoint => {
+            Box::new(context.pool.connection(node)?.open().await?)
+        }
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "worker has no active path through this relay",
+            ));
+        }
+    };
     upstream.write_all(&hello.io.bytes).await?;
     let prefix = hello.io.bytes.len() as u64;
     let mut socket = hello.io.stream;
@@ -178,8 +252,11 @@ async fn forward(
     )
     .await
     .map_err(io::Error::other)??;
-    traffic.0.fetch_add(sent + prefix, Ordering::Relaxed);
-    traffic.1.fetch_add(received, Ordering::Relaxed);
+    context
+        .traffic
+        .0
+        .fetch_add(sent + prefix, Ordering::Relaxed);
+    context.traffic.1.fetch_add(received, Ordering::Relaxed);
     Ok(())
 }
 
@@ -222,7 +299,16 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
     let routes: Routes = Arc::new(RwLock::new(None));
     let active = Arc::new(AtomicUsize::new(0));
     let traffic = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
-    let permits = Arc::new(Semaphore::new(32));
+    let permits = Arc::new(Semaphore::new(64));
+    let forwarding = RelayContext {
+        root: root.to_owned(),
+        relay: member.certificate.member.node,
+        agent,
+        endpoint,
+        pool: Arc::new(outbound::Pool::default()),
+        routes: routes.clone(),
+        traffic: traffic.clone(),
+    };
     let mut connections = JoinSet::new();
     let mut status = Status {
         node: member.certificate.member.node,
@@ -246,17 +332,23 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
     let mut sequence = NonZeroU64::MIN;
     let mut pending: Option<Poll> = None;
     let mut acknowledged = BTreeMap::new();
+    let mut connection_errors = 0usize;
     let result = async {
         loop {
             tokio::select! {
                 _=term.recv()=>break,
                 _=interrupt.recv()=>break,
-                Some(_)=connections.join_next(),if !connections.is_empty()=>{},
+                Some(result)=connections.join_next(),if !connections.is_empty()=>{
+                    if let Err(error)=result.map_err(io::Error::other).and_then(|value|value) {
+                        if connection_errors<16 {eprintln!("relay connection: {}",error.to_string().chars().take(512).collect::<String>());}
+                        connection_errors=connection_errors.saturating_add(1);
+                    }
+                },
                 accepted=listener.accept()=>{
                     let (socket,_)=accepted?;
                     if let Ok(permit)=permits.clone().try_acquire_owned() {
-                        let routes=routes.clone(); let count=active.clone(); count.fetch_add(1,Ordering::Relaxed); let traffic=traffic.clone();
-                        connections.spawn(async move { let _permit=permit; let _count=Count(count); let _=forward(socket,routes,traffic).await; });
+                        let context=forwarding.clone(); let count=active.clone(); count.fetch_add(1,Ordering::Relaxed);
+                        connections.spawn(async move { let _permit=permit; let _count=Count(count); forward(socket,context).await });
                     }
                 },
                 _=tick.tick()=>{
@@ -271,7 +363,7 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
                             if snapshot.version!=VERSION || snapshot.node!=status.node || snapshot.epoch.get()<epoch {
                                 return Err(io::Error::other("relay response changed identity or moved backwards"));
                             }
-                            for endpoint in snapshot.workers.values() { let _:crate::cluster::Endpoint=(*endpoint).try_into()?; }
+                            for ingress in snapshot.workers.values() { let _:crate::cluster::Endpoint=ingress.endpoint().try_into()?; }
                             journal.accept_controller_epoch(snapshot.epoch).map_err(io::Error::other)?;
                             epoch=snapshot.epoch.get(); status.controller_epoch=epoch;
                             if snapshot.workers.len()>1024 {return Err(io::Error::other("attachment worker map exceeds capacity"));}

@@ -169,7 +169,8 @@ impl Activity {
     }
 }
 
-const DATA_LIMIT: usize = 16 * 1024;
+/// Maximum payload of one forwarding data frame.
+pub const DATA_LIMIT: usize = 16 * 1024;
 
 fn retry(error: &io::Error) -> bool {
     matches!(

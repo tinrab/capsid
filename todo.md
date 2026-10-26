@@ -1,65 +1,155 @@
-# v0.1 alpha release checklist
+# Outbound worker connectivity
 
-The application runner is implemented, but v0.1 is not ready to ship yet.
-The review at commit `8011465` on October 20, 2026 confirmed two gaps: a fresh
-tracked checkout cannot build, and plain `cell run IMAGE` fails under the
-supported unprivileged profile. Fix those and finish the release handoff before
-adding more runtime features.
+Make Cell work when workers can initiate connections to the controller and a
+relay but cannot accept inbound connections. Use the existing worker and proxy
+roles, enrollment, private-service permissions, and workload lifecycle.
 
-The target remains the [first alpha contract](docs/alpha.md): Linux x86-64 with
-KVM, one trusted operating team, OCI applications in Firecracker microVMs,
-local services and jobs, persistent local volumes, and SSH control of owned
-servers. Cluster placement and proxy networking remain an experimental preview.
-The broader [original idea](docs/idea.md) stays in [plan.md](plan.md).
+The first complete workflow is an API calling PostgreSQL at `db:5432` across two
+isolated workers. Both run real Firecracker VMs. Block direct worker traffic,
+keep guest internet access disabled, and leave the database host port
+unpublished. Then verify attachments and published services over the same worker
+connections.
 
-## Verified baseline
+This is the next local-development milestone from
+[the original networking design](docs/idea.md#my-first-networking-design).
+Packaging, distribution, documentation projects, physical-host qualification,
+standalone public reverse tunnels, and shared workspaces stay outside this work.
+The wider roadmap remains in [plan.md](plan.md).
 
-The retained [alpha.3 candidate](verification/alpha-native.md) passes 105 native
-checks across eight drivers. Its archive and recorded source identities passed
-the evidence audit at the reviewed commit, including persistent storage. Source
-checks record 459 passing Rust tests, one ignored native test, five installer
-bootstrap tests, and three scratch-placement tests. Clippy passes.
+## Start with the existing evidence
 
-- [x] Package the CLI, Firecracker, guest kernel, agent, builder, formatter, and trust roots. Install and upgrade a real diagnostic user service; run without Rust, Nix, or a checkout on the destination.
-- [x] Run supported OCI images with automatic preparation and caching. Exercise application output, exit status, logs, interactive exec, file copy, stop/start, and removal with explicit isolated networking.
-- [x] Verify persistent volumes on this host's Btrfs filesystem, including data retention, exclusive attachment, read-only mounts, non-root ownership, eight-volume remounting, and safe removal-request replay after name reuse.
-- [x] Deploy declarative services and jobs. Verify readiness, scaling, failed-update capacity preservation, bounded retries, retained results, and explicit handling of unknown outcomes.
-- [x] Repeat application and job workflows over SSH with local forwarding, host-key verification, reconnects, and no local KVM requirement for the client.
-- [x] Exercise controller, workers, and proxy on this machine with actual authenticated traffic, capacity rejection, placement, and reconnection. Record the shared-kernel and shared-hardware limits.
+- [x] Build an outbound-only topology with two worker network namespaces, a controller, and a reachable relay. Prove that unsolicited inbound connections and direct worker traffic fail.
+- [x] Enroll real workers, boot a guest on each worker without a network device, and stop and remove both attempts through outbound control. Retain the [baseline report](.artifacts/outbound/baseline-1/report.json).
+- [x] Inject a failure after guest startup and verify cleanup before namespace teardown. The [fault report](.artifacts/outbound/cleanup-fault-1/report.json) deliberately fails the workflow and records successful cleanup without forced process kills.
+- [x] Compare TLS with Yamux against libp2p circuit relay in the same restricted topology. Exercise concurrent streams, half-close, cancellation, slow readers, saturation, relay restart, and worker reconnect.
+- [x] Select TLS with Yamux for integration. Retain the [comparison](.artifacts/outbound/transport-comparison.json) and both transport reports.
 
-These results qualify that artifact within its recorded scope. They do not prove
-that a clean source checkout builds or that untested CLI defaults work.
+The [complete local qualification](.artifacts/outbound/qualification-3/report.json)
+passes all eight runtime cases and 143 checks with one source snapshot, normal
+and fault-injection builds, and matching guest assets. Source verification also
+passes. The [completion audit](.artifacts/outbound/qualification-3/completion-audit.json)
+verifies all 450 source hashes, both executable hashes, and the guest artifacts.
+None of the 140 recorded process identities remains alive.
 
-## 1. Fix before the next candidate
+The [outbound smoke test](.artifacts/outbound/qualification-3/outbound/report.json)
+passes 15 checks with actual Cell enrollment, two real guests, no worker TCP
+listeners, and repeated attachment cleanup. The
+[private-service run](.artifacts/outbound/qualification-3/outbound-private/report.json)
+passes 26 checks, including PostgreSQL, terminal resize, copy replay, published
+services, port forwarding, live logs, relay loss, revocation, and cleanup.
 
-- [ ] Make the source checkout self-contained. [Cargo.toml](Cargo.toml) patches `oci-spec` to `thirdparty/oci-spec`, but that crate has no tracked files and is excluded by [.gitignore](.gitignore). A checkout extracted from `git archive HEAD` fails `cargo check --offline --locked -p cell-cli` on the missing `oci-spec` patch. Track the required patched source or provide a pinned, reproducible alternative, with its provenance and patch notes. Keep the existing tar patch and include patched dependencies in source identity records. Verify from a fresh tracked checkout, without copying ignored files from this machine. Use the host Rust toolchain.
-- [ ] Make plain `cell run IMAGE` work with the supported installation profile. The CLI defaults to public egress, while the documented diagnostic user service lacks the required networking capabilities. The packaged CLI returned exit 1 with a capability error in the review; the same command with `--egress none` returned exit 0 and the expected output. Choose a deliberate profile default, preserve `CELL_EGRESS` and explicit policy selection, and keep unsupported explicit public requests actionable. Add acceptance from a real installed user service with no `CELL_EGRESS` and no `--egress` flag. Keep local and SSH context behavior consistent.
+A relay-only partition test exposed missing detection of an idle broken data path.
+The [reproducer](.artifacts/outbound/partition-before/report.json) fails before
+the fix; the [corrected run](.artifacts/outbound/partition-after/report.json)
+detects the loss while controller heartbeats continue and then reconnects.
+A delayed TCP response also exposed a half-close bug in attachment disconnect
+handling. The [reproducer](.artifacts/outbound/halfclose-before/report.json) fails
+before the fix; the [corrected workflow](.artifacts/outbound/halfclose-after/report.json)
+passes all 26 private-worker checks. Both regressions also pass in the complete
+local qualification.
 
-## 2. Finish the handoff
+Both transport prototypes are removed from the working tree. Their
+[verified archive](.artifacts/outbound/transport-prototypes/archive.json) retains
+the sources and the exact comparison executable. The comparison's generated
+identities remain distinct from the production enrollment checks. Keep libp2p
+as a measured alternative to the selected transport.
 
-- [ ] Ship the existing pinned service and job examples and a short quickstart with the archive. The current payload omits examples and documentation, while the README deploy commands require a checkout. Include the new files in manifest verification and exercise their installed paths outside the checkout. Update the operator guide and alpha contract to reflect completed storage acceptance and the selected networking default; the operator guide still calls volume qualification deferred.
-- [ ] Finish release metadata and attribution. The repository has no root project license or Cargo license metadata, and the archive has no license or notice files. Record the intended project license and inventory the bundled components and their provenance. Include the applicable license and notice material in the release; Firecracker's provided `LICENSE`, `NOTICE`, and `THIRD-PARTY` files are already installed by [flake.nix](flake.nix) but are omitted by the packager. Verify these files as part of the archive manifest.
-- [ ] Add source-only CI from a fresh checkout using the documented host Rust toolchain, locked Nix development tools, and `uv`. Run `scripts/dev.py --tier source`, including the documented minimum Rust version or an explicitly revised minimum. There is currently no project CI configuration. Keep KVM acceptance an explicit separate run on the available machine; a new physical host is not required for this task.
-- [ ] Prepare a release handoff with a versioned archive, checksum, release notes, source revision, and a compact acceptance summary. The current download and evidence links point into ignored `.artifacts/` workspace storage. Choose durable release locations and update user-facing links when assets are available. Keep credentials, workload state, and temporary test data out of the release.
+## 1. Verify authenticated outbound sessions
 
-## 3. Freeze and validate once
+Verify that two enrolled workers register with an enrolled relay and a client
+executes a command in a real guest without any worker TCP listener.
 
-Implement the remaining fixes as one coherent batch, then qualify the final
-candidate. Preserve alpha.3 and its existing evidence. Documentation-only edits
-need documentation checks; they do not require repeating every native driver.
+- [x] Finish explicit worker configuration for direct ingress, outbound relay delivery, and control-only operation. Validate the relay identity and address at the boundary.
+- [x] Persist the selected connectivity mode. Reconnect after restart, but treat saved configuration as intent rather than proof of a live connection.
+- [x] Reuse Cell's certificate enrollment. Bind each registration to the cluster, worker identity, worker role, worker session, relay identity, relay actor, and controller epoch.
+- [x] Reject registration by the wrong role, impersonation of another worker, duplicate registrations, stale sessions, and revoked nodes. Prevent an old connection's cleanup from removing its replacement.
+- [x] Separate configured reachability from current availability in worker reports. Reject unsupported protocol versions and unavailable paths before workload launch side effects.
+- [x] Keep management requests on the existing outbound controller path. Carry application and attachment bytes through the relay while preserving end-to-end client or source-worker authentication at the destination.
+- [x] Bound connections, streams, pending opens, buffered bytes, handshake time, and idle time. Define capacity errors and use bounded reconnect backoff with jitter.
+- [x] Give connection tasks explicit owners. Observe failures and cancel and join stream tasks on shutdown. Expose useful status without credentials.
+- [x] Run the production relay smoke test with both workers behind the filters. Verify guest exec and bidirectional relay byte counters, and confirm that neither worker opens a TCP listener.
 
-- [ ] Choose the next release version before building. Run the source tier against the final source from a clean checkout, then build and identify the exact archive. Include regressions for the missing source dependency, the default run command, and the new packaged files.
-- [ ] Run `scripts/test_alpha_candidate.py` against that archive on `/var/tmp`, including persistent storage, installed applications, jobs, volumes, compatibility, SSH, upgrades, and bounded worker behavior. Use a genuine retained predecessor for the upgrade and incompatible downgrade checks. Run `scripts/audit_alpha_report.py --require-persistent-storage --verify-source` against the resulting report. Record ignored tests and any limits separately; keep failures and historical results intact.
-- [ ] Have another operator follow [the operator checklist](docs/alpha-operator-check.md), install the final candidate, run an application, and diagnose one failed launch. Record the exact archive, commands, diagnosis, documentation corrections, and cleanup. This remains unverified. Another AI run does not satisfy it; a second dedicated physical host is not required.
-- [ ] Close the v0.1 alpha release after these checks pass. Make the selected release tag, downloadable archive, checksum, notes, and source/evidence links agree. Keep trusted-workload limits and the experimental cluster status visible. Mark publication complete only when the release assets are actually available.
+Acceptance: real Cell enrollment, registration, guest execution, and cleanup
+pass through outbound sessions. Synthetic transport results alone do not close
+this step.
 
-## Keep outside this release
+## 2. Connect private services across the isolated workers
 
-Privileged jailer qualification, additional physical hosts, storage-stress and
-durability-fault qualification, and host filesystem remediation remain deferred
-as requested. Normal local persistent-storage acceptance is already complete.
+- [x] Extend private-service connection planning to select the worker's current relay path. Require the needed capabilities and current relay availability during placement.
+- [x] Carry API-to-database traffic through established outbound sessions. Preserve network-scoped names, declared ports, explicit permissions, service identity, and readiness.
+- [x] Authenticate the original source worker at the destination. Bind permission to the source attachment and attempt, destination service and attempt, port, current worker sessions, and expiry.
+- [x] Preserve accepted request identities and network intent across stop/start and declarative reconciliation. A reconnect must not create a new workload attempt or grant new permissions.
+- [x] Restrict relay delivery to enrolled workers and authorized operations. Reject arbitrary host destinations, management endpoints, metadata endpoints, and undeclared application ports.
+- [x] Run an API and PostgreSQL in separate real VMs on the two isolated workers. Complete a write and read through `db:5432` with guest internet disabled and no published database host port.
+- [x] Deny an unrelated caller, an undeclared port, a forged source identity, and a stale attempt. Apply the same checks when a caller uses the service address directly.
 
-The full cluster pilot, HA, replicated storage, dynamic shared workspaces,
-ngrok-style public tunnels, snapshots, autoscaling, GPUs, other architectures,
-private-registry authentication, Dockerfile builds, and alternative runtimes
-remain in [plan.md](plan.md). None is needed to finish the current alpha scope.
+Acceptance: the database workflow passes while probes still prove that direct
+worker connections and unsolicited inbound delivery are blocked.
+
+## 3. Carry attachments and published traffic through the relay
+
+- [x] Exercise exec, interactive terminal behavior, live logs, file copy in both directions, and declared-port forwarding through outbound worker sessions.
+- [x] Deliver traffic from an enrolled proxy to a ready published service through the target worker's outbound connection.
+- [x] Preserve attachment authorization, operation identities, log offsets, cancellation, and file-transfer validation. Reject unauthorized attachments and undeclared ports.
+- [x] Preserve directly connected operation. Report the selected path, current connectivity, and bounded failure reasons through existing inspection commands.
+- [x] Keep public listeners, management endpoints, and private-service permissions distinct. A registered relay session must not grant access to every operation on its worker.
+
+Acceptance: all attachment operations and published-service traffic work with
+worker ingress blocked. Cancellation releases capacity, and failed streams do
+not replay commands or application bytes.
+
+## 4. Recover without changing workload ownership
+
+- [x] Define stream behavior on worker disconnect, relay loss, controller loss, permission expiry, and revocation. Deny new streams when current authority cannot be established.
+- [x] Reconnect after relay restart and network interruption. Reauthenticate and reject delayed registrations, stale routes, and messages from prior worker or controller incarnations.
+- [x] Preserve running VMs and attempt identities during transport failures. Report uncertain operation outcomes without automatically repeating commands or relaunching workloads.
+- [x] Enforce online revocation and bound how long disconnected authorization remains valid. Cached routes and old sessions must not restore revoked access.
+- [x] Interrupt the relay during a database operation and an attachment. Observe explicit failures, preserve the original VMs, and establish fresh authorized connections after recovery.
+- [x] Exercise controller outage, worker restart, backend replacement, readiness failure, service name reuse, and cancellation during stream setup.
+- [x] Saturate a worker's streams and test slow readers. Verify that an unrelated worker still progresses and that capacity returns after streams close.
+- [x] Verify cleanup after both success and injected failure. Leave no owned VMs, listeners, connection tasks, descriptors, or network resources behind.
+
+Acceptance: reconnect restores authorized connectivity without duplicate
+execution or replay. Local execution survives a transport outage within the
+existing workload policy, and revoked or stale authority stays rejected.
+
+## 5. Qualify the complete local workflow
+
+- [x] Extend the reusable namespace fixture and Python acceptance driver to cover the database workflow, attachments, proxy traffic, denial cases, and recovery.
+- [x] Use a freshly built executable and matching guest assets, disposable state, explicit report directories, and deterministic cleanup.
+- [x] Run formatting, lint, and source verification through the `justfile` inside `nix develop`. Run Python tools through `uv`.
+- [x] Rerun direct private networking, setup faults, guest egress restrictions, no-NIC isolation, port publication, SSH, attachments, and cluster ingress with the same candidate executable.
+- [x] Repeat stream creation, cancellation, disconnect, and recovery under bounded load. Measure latency, throughput, memory, and descriptor counts before and after each batch.
+- [x] Record source, executable, guest, topology, and transport identities with the results. Record skipped checks and missing prerequisites separately from passes.
+- [x] Remove unused prototype code after the selected implementation and regressions pass. Preserve enough evidence to explain the transport choice.
+
+Finish when the API-to-PostgreSQL workflow, attachments, published traffic,
+authorization failures, reconnect, revocation, and cleanup all pass with worker
+ingress blocked. Existing direct connectivity and guest isolation must also pass.
+Qualify these results as local tests on one Linux kernel.
+
+## Run the complete qualification
+
+Run inside `nix develop`. Supply the pinned PostgreSQL OCI layout and a fresh
+report directory. The driver builds the normal and fault-injection executables,
+builds matching guest assets, and checks source identities before and after the
+runtime cases.
+
+```sh
+just qualify-outbound .artifacts/outbound/qualification-next .artifacts/outbound/postgres-oci
+```
+
+For a focused check, use `just test-outbound --relay --report-dir NEW_DIRECTORY`.
+Add `--sessions-only` to check enrollment and invalid registrations without
+booting guests. Use `just test-outbound-private` with explicit `--assets`,
+`--layout`, `--postgres-layout`, and `--report-dir` paths for the database workflow.
+
+Rerun the archived comparison with an explicit executable:
+
+```sh
+just compare-outbound --transport tls --probe-binary .artifacts/outbound/transport-prototypes/cell-outbound-probe --report-dir NEW_DIRECTORY
+```
+
+Use `--transport p2p` for the archived libp2p candidate. The archived sources can
+rebuild that executable. Prototype comparisons and production acceptance retain
+separate reports and input identities.

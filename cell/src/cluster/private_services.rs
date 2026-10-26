@@ -70,10 +70,7 @@ fn denied(reason: &str) -> io::Error {
 
 pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
     report.private_network_version == Some(crate::private_network::VERSION)
-        && report.ingress.is_some_and(|ingress| {
-            ingress.version == super::ingress::VERSION
-                && super::Endpoint::try_from(ingress.endpoint).is_ok()
-        })
+        && super::ingress::capable(report)
 }
 
 /// Admission uses current advertised reachability, before acquiring images.
@@ -143,7 +140,7 @@ pub(super) fn execute(
             let endpoint = report
                 .ingress
                 .ok_or_else(|| denied("private backend has no ingress"))?
-                .endpoint;
+                .endpoint();
             serde_json::to_vec(&Dial {
                 source_session: session,
                 destination_session: Session {
@@ -376,11 +373,14 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
     super::ingress::relay(&mut stream, &mut remote).await
 }
 
-pub(super) async fn incoming(
+pub(super) async fn incoming<T>(
     root: PathBuf,
-    mut stream: tokio_rustls::server::TlsStream<TcpStream>,
+    mut stream: tokio_rustls::server::TlsStream<T>,
     current: watch::Receiver<Option<Session>>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    T: crate::client::Stream + 'static,
+{
     let session =
         (*current.borrow()).ok_or_else(|| denied("private destination worker is disconnected"))?;
     let source_peer = stream

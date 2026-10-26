@@ -57,16 +57,16 @@ class CliSession:
         self.daemon_logs = []
         self.bootstrap_retry = None
 
-    def command(self, *argv, expected=0):
-        return self.execute(*argv, expected=expected).stdout
+    def command(self, *argv, expected=0, timeout=60):
+        return self.execute(*argv, expected=expected, timeout=timeout).stdout
 
-    def execute(self, *argv, expected=0):
+    def execute(self, *argv, expected=0, timeout=60):
         """Retain both output streams when the diagnostic itself is under test."""
         result = subprocess.run(
             [str(self.cell), "--socket", str(self.socket_path), *map(str, argv)],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=timeout,
             check=False,
             env=self.environment,
         )

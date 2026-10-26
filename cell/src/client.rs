@@ -33,13 +33,31 @@ pub(crate) mod transport;
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// HTTP upgrade capability for authorized guest TCP attachments.
-pub const TCP_ATTACHMENT_VERSION: u32 = 1;
+pub const TCP_ATTACHMENT_VERSION: u32 = 2;
 
 /// Byte stream for a local or delegated guest attachment.
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 /// Attachment transport independent of its local HTTP or end-to-end TLS route.
 pub type Attachment = Box<dyn Stream>;
+
+#[derive(Clone, Copy)]
+enum Upgrade {
+    Exec,
+    Tcp {
+        instance: crate::domain::InstanceId,
+        port: std::num::NonZeroU16,
+    },
+}
+
+impl Upgrade {
+    fn protocol(self) -> &'static str {
+        match self {
+            Self::Exec => "cell-exec-v1",
+            Self::Tcp { .. } => "cell-tcp-v1",
+        }
+    }
+}
 
 enum Endpoint {
     Local {
@@ -100,7 +118,7 @@ impl Client {
     /// Attach to an existing exec using a bounded, versioned HTTP upgrade.
     /// Connection failure never repeats command creation or changes endpoints.
     pub async fn attach_exec(&self, path: &str) -> io::Result<Attachment> {
-        self.attach_stream(path, "cell-exec-v1", true).await
+        self.attach_stream(path, Upgrade::Exec).await
     }
 
     /// Open one attempt-checked connection to a declared guest loopback port.
@@ -112,18 +130,13 @@ impl Client {
     ) -> io::Result<Attachment> {
         self.attach_stream(
             &format!("/v1/instances/{instance}/tcp/{port}"),
-            "cell-tcp-v1",
-            false,
+            Upgrade::Tcp { instance, port },
         )
         .await
     }
 
-    async fn attach_stream(
-        &self,
-        path: &str,
-        protocol: &'static str,
-        retry_conflict: bool,
-    ) -> io::Result<Attachment> {
+    async fn attach_stream(&self, path: &str, kind: Upgrade) -> io::Result<Attachment> {
+        let protocol = kind.protocol();
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let stream = self.connect().await?;
@@ -151,9 +164,7 @@ impl Client {
                     .get(crate::cluster::attachments::direct::HEADER)
                     .is_some_and(|v| v == "1")
                 {
-                    if protocol != "cell-exec-v1"
-                        || response.status() != axum::http::StatusCode::ACCEPTED
-                    {
+                    if response.status() != axum::http::StatusCode::ACCEPTED {
                         return Err(io::Error::other(
                             "unsupported delegated attachment response",
                         ));
@@ -163,9 +174,16 @@ impl Client {
                         .await
                         .map_err(io::Error::other)?
                         .to_bytes();
-                    match direct::attach(&bytes).await {
+                    let result = match kind {
+                        Upgrade::Exec => direct::attach(&bytes).await,
+                        Upgrade::Tcp { instance, port } => {
+                            direct::tcp(&bytes, instance, port).await
+                        }
+                    };
+                    match result {
                         Err(error)
-                            if retry_conflict && error.kind() == io::ErrorKind::AlreadyExists =>
+                            if matches!(kind, Upgrade::Exec)
+                                && error.kind() == io::ErrorKind::AlreadyExists =>
                         {
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             continue;
@@ -182,7 +200,7 @@ impl Client {
                         .to_bytes();
                     // A disconnect can take a few scheduler ticks to release its
                     // input lease. Only attachment is retried, never creation.
-                    if retry_conflict && status == axum::http::StatusCode::CONFLICT {
+                    if matches!(kind, Upgrade::Exec) && status == axum::http::StatusCode::CONFLICT {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                         continue;
                     }

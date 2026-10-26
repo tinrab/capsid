@@ -184,10 +184,11 @@ Use OverlayFS inside the guest to combine application files with the private wri
 Enable the OverlayFS inode index so that copying a lower-layer file into the
 writable layer preserves its hard links. The pinned guest formatter also needs
 the timestamp patch in `flake.nix` to copy nanoseconds into ext4 extended
-inodes. These corrections first used recipe `ext4-6`. The current `ext4-7`
-recipe also validates metadata before unpacking and rejects unsupported
-attributes, file types, and timestamp values. Its pinned tar parser handles
-binary PAX records by byte length. Older prepared images retain their original
+inodes. These corrections first used recipe `ext4-6`. The current `ext4-8`
+recipe validates metadata before unpacking and rejects unsupported
+attributes, file types, and timestamp values. Its internal streaming reader uses
+published tar header types and handles binary PAX records by byte length without
+a vendored dependency. Older prepared images retain their original
 runtime and filesystem. See [metadata policy and verification](verification/metadata-policy.md)
 and the [formatter correction](verification/filesystem-metadata.md).
 
@@ -431,7 +432,39 @@ Forward published TCP connections through the worker and guest agent over vsock 
 
 Firecracker's host Unix-socket to guest-vsock transport supports this management path. [Firecracker vsock documentation](https://github.com/firecracker-microvm/firecracker/blob/v1.17.0/docs/vsock.md)
 
-For ordinary applications, default to public-internet egress with protected destinations blocked. Provide `--egress none` for isolated execution. With no egress, omit the guest network device; exec and published ports continue over vsock.
+For ordinary applications, default to public-internet egress with protected destinations blocked. Provide `--egress none` for isolated execution. Omit the guest network device when both public egress and private attachment are absent; exec and published ports continue over vsock.
+
+Private application networking has its own attachment and permission contract.
+Create a network with immutable service identities and declared TCP ports, then
+attach instances with explicit provided ports and caller permissions. Membership
+alone grants no access. Network-scoped DNS names resolve to stable synthetic
+addresses; an address cannot bypass the port policy or be reassigned after name
+reuse. Private attachment works with either public egress policy.
+
+The namespace gateway asks its host worker to authorize every new connection.
+For enrolled workers, application bytes travel directly between the workers'
+advertised ingress endpoints over mTLS. Both ends consult current controller
+authority. Plans expire after five seconds and carry both worker sessions,
+controller epoch, service identity, source instance and attempt, destination
+instance and attempt, and TCP port. Old sessions, revoked permissions, stale
+attempts, and expired plans cannot authorize a new connection. An owning worker
+checks its live supervisor and VMM before authorizing the first connection from
+a job, independently of delayed controller observations.
+During a rollout, candidates may use their allowed dependencies, while only the
+current bound replicas receive traffic. Promotion revokes new connections from
+the old replica before its VM is stopped.
+
+Controller loss denies new private connections. Established connections may
+continue within the existing connection, buffer, idle, and lifetime limits.
+Daemon recovery adopts live attempts by boot and process identities. Inspection
+shows retained membership, permissions, backend readiness, and bounded denial
+categories without credentials.
+
+The current qualification covers standalone local workloads and workloads on
+directly connected enrolled workers. The controller's embedded standalone
+runtime has no advertised worker ingress endpoint, so mixed connections between
+that runtime and enrolled workers are outside these two qualified topologies.
+Run communicating cluster workloads on enrolled workers.
 
 Future shared storage must also work under `--egress none`. Prefer an authorized storage channel over the existing vsock transport. A backend requiring guest IP networking needs an explicitly isolated storage-only network and a revised capability contract, not an implicit exemption granting access to host or cluster networks.
 
@@ -560,7 +593,7 @@ Cluster placement filters architecture, runtime capabilities, labels, capacity, 
 
 A local volume pins its instance to its node. Node loss makes that workload unavailable until storage returns or the operator restores it. Stateless services can be replaced elsewhere.
 
-Workers and proxies require controller connectivity. Proxies also need to reach worker data endpoints. Worker-to-worker connectivity is not required. Publish immutable prepared artifacts through an authenticated controller-managed store initially, with digest-verified worker caches. Cached execution can continue during controller failure; uncached preparation and downloads may be unavailable.
+Workers and proxies require controller connectivity. Proxies also need to reach worker data endpoints. Private application services additionally require direct worker-to-worker ingress reachability; placements require the advertised private-service capability and endpoint. Publish immutable prepared artifacts through an authenticated controller-managed store initially, with digest-verified worker caches. Cached execution can continue during controller failure; uncached preparation and downloads may be unavailable.
 
 Shared workspaces later add an explicit worker-to-storage-service connectivity requirement. Scheduling checks backend reachability and storage capacity as well as compute capacity. Cross-node access does not imply replicated storage or automatic storage failover; a workspace can remain dependent on one storage node.
 

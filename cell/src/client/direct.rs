@@ -58,6 +58,23 @@ pub(super) async fn attach(bytes: &[u8]) -> io::Result<Attachment> {
     }
 }
 
+pub(super) async fn tcp(
+    bytes: &[u8],
+    instance: crate::domain::InstanceId,
+    port: std::num::NonZeroU16,
+) -> io::Result<Attachment> {
+    let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
+    if delegation.ticket.target.instance != instance
+        || !matches!(delegation.ticket.operation, Operation::Tcp { port: granted } if granted == port)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "TCP delegation differs from the selected instance or port",
+        ));
+    }
+    Ok(Box::new(direct::connect(&delegation).await?))
+}
+
 pub(super) enum Copy {
     Stream(Attachment),
     Complete(cell_protocol::copy::Receipt),

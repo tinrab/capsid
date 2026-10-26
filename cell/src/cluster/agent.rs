@@ -85,6 +85,11 @@ pub struct Status {
     pub record: Record,
     /// Whether that exact process still exists on the current kernel.
     pub process_live: bool,
+    /// Persisted selection of direct, outbound, or control-only connectivity.
+    pub connectivity: super::outbound::Connectivity,
+    /// Outbound availability checked against the current process and session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<super::outbound::Status>,
 }
 
 /// Read local status without starting an agent, contacting KVM, or changing state.
@@ -92,9 +97,52 @@ pub fn status(root: &Path) -> io::Result<Status> {
     let record: Record = private_read(&root.join("agent-status.json"))?;
     let process_live =
         record.host_boot_id == host::boot_id()? && host::process_is_live(&record.process)?;
+    let connectivity = super::outbound::Connectivity::load(root)?;
+    let outbound = if let super::outbound::Connectivity::Outbound(relay) = connectivity {
+        let mut status: super::outbound::Status =
+            match private_read(&root.join("outbound-status.json")) {
+                Ok(status) => status,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => super::outbound::Status {
+                    relay,
+                    relay_agent: None,
+                    session: None,
+                    connected: false,
+                    error: Some("outbound worker has not started".into()),
+                },
+                Err(error) => return Err(error),
+            };
+        if status.relay != relay {
+            return Err(io::Error::other(
+                "outbound status belongs to another relay configuration",
+            ));
+        }
+        let current = match record.state {
+            State::Connected {
+                controller_epoch, ..
+            } => Some(Session {
+                node: record.node,
+                agent: record.agent,
+                controller_epoch,
+            }),
+            _ => None,
+        };
+        if !process_live
+            || current.is_none()
+            || status.session != current
+            || status.connected && status.relay_agent.is_none()
+        {
+            status.connected = false;
+            status.error = Some("outbound connection has no live current worker session".into());
+        }
+        Some(status)
+    } else {
+        None
+    };
     Ok(Status {
         record,
         process_live,
+        connectivity,
+        outbound,
     })
 }
 
@@ -295,27 +343,22 @@ fn diagnostic(error: &io::Error) -> String {
 /// Run a KVM-qualified enrolled agent until a termination signal arrives.
 /// Reconcile durably accepted worker intent; remote command delivery is separate.
 pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<()> {
-    serve_with_labels(root, mode, paths, Default::default()).await
+    let connectivity = super::outbound::Connectivity::load(&root)?;
+    serve_with_connectivity(root, mode, paths, Default::default(), connectivity).await
 }
 
-/// Run an enrolled worker with operator labels for workload placement.
-pub async fn serve_with_labels(
+/// Run an enrolled worker with an explicit direct or outbound data path.
+pub async fn serve_with_connectivity(
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
     labels: std::collections::BTreeMap<String, String>,
+    connectivity: super::outbound::Connectivity,
 ) -> io::Result<()> {
-    serve_with_ingress(root, mode, paths, labels, None).await
-}
-
-/// Run an enrolled worker with optional direct private application ingress.
-pub async fn serve_with_ingress(
-    root: PathBuf,
-    mode: RuntimeMode,
-    paths: DriverPaths,
-    labels: std::collections::BTreeMap<String, String>,
-    endpoint: Option<super::Endpoint>,
-) -> io::Result<()> {
+    let endpoint = match connectivity {
+        super::outbound::Connectivity::Direct(endpoint) => Some(endpoint),
+        _ => None,
+    };
     crate::node::validate_labels(&labels)?;
     let _lock = super::worker::lock(&root)?;
     let root = std::fs::canonicalize(root)?;
@@ -325,10 +368,11 @@ pub async fn serve_with_ingress(
             "finish pending credential recovery before starting the worker",
         ));
     }
-    if endpoint.is_some() && !super::ingress::server_capable(&root)? {
+    if connectivity.ingress() && !super::ingress::server_capable(&root)? {
         renew_locked(&root).await?;
     }
     let membership = load_membership(&root)?;
+    host::atomic_json(&root.join("worker-connectivity.json"), &connectivity)?;
     let mut client = ClientState::open(&root)?;
     let mut record = Record {
         cluster: membership.cluster.id,
@@ -349,7 +393,7 @@ pub async fn serve_with_ingress(
         let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
         drop(kvm.create_vm().map_err(io::Error::other)?);
         let mut worker = Worker::open(root.clone(), mode, paths)?;
-        if endpoint.is_some() {
+        if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
         worker.configure_remote_secret_source(secret_source.clone());
@@ -369,10 +413,22 @@ pub async fn serve_with_ingress(
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let execution = super::execution::Task::start(root.clone())?;
     let attachments = super::attachments::worker::Task::start(root.clone(), worker.management());
-    let private = if endpoint.is_some() {
+    let private = if connectivity.ingress() {
         Some(super::private_services::Task::start(root.clone()).await?)
     } else {
         None
+    };
+    let outbound = match connectivity {
+        super::outbound::Connectivity::Outbound(relay) => Some(super::outbound::Task::start(
+            root.clone(),
+            relay,
+            attachments.direct(worker.management()),
+            private
+                .as_ref()
+                .ok_or_else(|| io::Error::other("outbound worker requires its private gateway"))?
+                .context(),
+        )?),
+        _ => None,
     };
     let ingress = match endpoint {
         Some(endpoint) => Some(
@@ -393,8 +449,17 @@ pub async fn serve_with_ingress(
         let mut report = worker.inspect()?;
         if let Some(ingress)=&ingress { ingress.check()?; }
         if let Some(private)=&private { private.check()?; }
-        if endpoint.is_some() { report.attachment_version=Some(super::attachments::DIRECT_CAPABILITY); }
-        report.ingress=endpoint.map(|endpoint|crate::node::Ingress { version:super::ingress::VERSION,endpoint:endpoint.into() });
+        if connectivity.ingress() { report.attachment_version=Some(super::attachments::DIRECT_CAPABILITY); }
+        report.ingress=match connectivity {
+            super::outbound::Connectivity::ControlOnly => None,
+            super::outbound::Connectivity::Direct(endpoint) => Some(crate::node::Ingress::Direct {
+                version:super::ingress::VERSION,endpoint:endpoint.into(),
+            }),
+            super::outbound::Connectivity::Outbound(relay) => Some(crate::node::Ingress::Outbound {
+                version:super::ingress::VERSION,relay:relay.node,endpoint:relay.endpoint.into(),
+                connected:outbound.as_ref().ok_or_else(||io::Error::other("outbound worker task missing"))?.connected()?,
+            }),
+        };
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&labels);
         }
@@ -450,6 +515,10 @@ pub async fn serve_with_ingress(
     record.state = State::Stopped;
     host::atomic_json(&status_path, &record)
     }.await;
+    let outbound_result = match outbound {
+        Some(task) => task.shutdown().await,
+        None => Ok(()),
+    };
     execution.shutdown().await;
     attachments.shutdown().await;
     if let Some(ingress) = ingress {
@@ -458,7 +527,7 @@ pub async fn serve_with_ingress(
     if let Some(private) = private {
         private.shutdown().await?;
     }
-    result
+    result.and(outbound_result)
 }
 
 #[cfg(test)]

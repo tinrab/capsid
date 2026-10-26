@@ -75,14 +75,16 @@ pub(super) fn sign(
         .push(DnType::CommonName, format!("cell-{role_name}-{node}"));
     params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    if role == Role::Worker {
-        params
-            .extended_key_usages
-            .push(ExtendedKeyUsagePurpose::ServerAuth);
-        params.subject_alt_names.push(SanType::DnsName(
-            worker_name(node).try_into().map_err(io::Error::other)?,
-        ));
-    }
+    params
+        .extended_key_usages
+        .push(ExtendedKeyUsagePurpose::ServerAuth);
+    let name = match role {
+        Role::Worker => worker_name(node),
+        Role::Proxy => proxy_name(node),
+    };
+    params
+        .subject_alt_names
+        .push(SanType::DnsName(name.try_into().map_err(io::Error::other)?));
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     let current = time::OffsetDateTime::from_unix_timestamp(current).map_err(io::Error::other)?;
     params.not_before = current - time::Duration::minutes(5);
@@ -121,6 +123,33 @@ pub(super) fn key(pem: &str) -> io::Result<PrivateKeyDer<'static>> {
 
 pub(super) fn worker_name(node: NodeId) -> String {
     format!("worker-{node}.cell.invalid")
+}
+
+pub(super) fn proxy_name(node: NodeId) -> String {
+    format!("proxy-{node}.cell.invalid")
+}
+
+pub(super) fn node_server(
+    info: &Info,
+    certificate: &str,
+    private_key: &str,
+    protocols: Vec<Vec<u8>>,
+) -> io::Result<rustls::ServerConfig> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots(&info.ca_certificate)?),
+        Arc::clone(&provider),
+    )
+    .build()
+    .map_err(io::Error::other)?;
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certificates(certificate)?, key(private_key)?)
+        .map_err(io::Error::other)?;
+    config.alpn_protocols = protocols;
+    Ok(config)
 }
 
 pub(super) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {

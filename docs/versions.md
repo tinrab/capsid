@@ -9,8 +9,10 @@ reports retain the versions and executable hashes they actually exercised.
 | Managed secret environments | 1 | [`ENVIRONMENT_VERSION`](../cell/src/secrets.rs) |
 | Managed secret service configuration | 1 | [`MANAGEMENT_VERSION`](../cell/src/secrets.rs) |
 | Offline recovery inventory | 3 | [`INVENTORY_VERSION`](../cell/src/recovery.rs) |
-| Attachment relay metadata | 1 | [`VERSION`](../cell/src/cluster/proxy/relay.rs) |
-| Direct attachment grants | 1 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
+| Attachment relay metadata | 2 | [`VERSION`](../cell/src/cluster/proxy/relay.rs) |
+| Outbound worker registration | 1 | [`VERSION`](../cell/src/cluster/outbound.rs) |
+| Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
+| Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
 | Controller database | 37 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker journal | 24 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
@@ -23,7 +25,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Builder bundle | 9 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
 | Builder control protocol | 2 | [`BUILDER_PROTOCOL_VERSION`](../cell-image/src/builder.rs) |
 | TCP forwarding | 1 | [`VERSION`](../cell-protocol/src/forwarding.rs) |
-| TCP attachment | 1 | [`TCP_ATTACHMENT_VERSION`](../cell/src/client.rs) |
+| TCP attachment | 2 | [`TCP_ATTACHMENT_VERSION`](../cell/src/client.rs) |
 | SSH transport | 1 | [`VERSION`](../cell/src/client/ssh/framing.rs) |
 | Guest egress | 1 | [`EGRESS_VERSION`](../cell-protocol/src/lib.rs) |
 | Private networking | 1 | [`PRIVATE_NETWORK_VERSION`](../cell-protocol/src/lib.rs) |

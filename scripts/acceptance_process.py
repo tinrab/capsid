@@ -1,6 +1,7 @@
 """Process identity and read-only state inspection shared by acceptance drivers."""
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -38,3 +39,21 @@ def journal(root, attempt):
 def identity(pid):
     fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     return {"pid": pid, "start_ticks": int(fields[19])}
+
+
+def resources(pid):
+    """Sample this live process's CPU, memory, threads, and descriptors."""
+    root = Path(f"/proc/{pid}")
+    fields = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    status = dict(
+        line.split(":", 1) for line in (root / "status").read_text().splitlines()
+    )
+    return {
+        "pid": pid,
+        "start_ticks": int(fields[19]),
+        "cpu_seconds": (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
+        "rss_kib": int(status["VmRSS"].split()[0]),
+        "peak_rss_kib": int(status["VmHWM"].split()[0]),
+        "threads": int(status["Threads"]),
+        "descriptors": len(list((root / "fd").iterdir())),
+    }

@@ -11,6 +11,17 @@ impl Drop for Cancel {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Selection {
+    Local {
+        endpoint: GuestEndpoint,
+    },
+    Remote {
+        target: crate::cluster::attachments::Target,
+    },
+}
+
 pub(super) async fn attach(
     State(state): State<ApiState>,
     Path((target, port)): Path<(String, NonZeroU16)>,
@@ -40,9 +51,41 @@ pub(super) async fn attach(
             "streaming attachment limit reached".into(),
         )
     })?;
-    let endpoint: GuestEndpoint =
+    let selection: Selection =
         serde_json::from_value(state.call(Action::TcpAttach(target, port)).await?.0)
             .map_err(io::Error::other)?;
+    let endpoint = match selection {
+        Selection::Local { endpoint } => endpoint,
+        Selection::Remote { target } => {
+            if !attachments::accepts_proxy(request.headers()) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "remote TCP requires a client supporting delegated attachments".into(),
+                ));
+            }
+            let plan = state
+                .cluster
+                .attachment_plan((*state.root).clone(), target.node)
+                .await?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "remote TCP requires an enrolled attachment relay",
+                    )
+                })?;
+            let delegation = state
+                .cluster
+                .delegate_attachment(
+                    (*state.root).clone(),
+                    plan,
+                    target,
+                    crate::cluster::attachments::Operation::Tcp { port },
+                    Box::new(permit),
+                )
+                .await?;
+            return Ok(attachments::delegated(delegation));
+        }
+    };
     let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
         use cell_protocol::{forwarding, read_frame, write_frame};
         let mut wire = host::connect_vsock(

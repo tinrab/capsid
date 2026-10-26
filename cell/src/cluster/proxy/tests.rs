@@ -46,7 +46,20 @@ async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -
     let usage = parsed
         .extended_key_usage()?
         .ok_or("missing extended usage")?;
-    assert!(usage.value.client_auth && !usage.value.server_auth);
+    assert!(usage.value.client_auth && usage.value.server_auth);
+    let names = parsed
+        .subject_alternative_name()?
+        .ok_or("missing relay name")?;
+    assert_eq!(
+        names.value.general_names,
+        [
+            x509_parser::extensions::GeneralName::URI(&format!(
+                "spiffe://cell/{}/proxy/{}",
+                info.id, first.node
+            )),
+            x509_parser::extensions::GeneralName::DNSName(&pki::proxy_name(first.node)),
+        ]
+    );
     let denied = transport::request::<crate::cluster::MemberInfo>(
         &info,
         Some((&before.certificate.certificate, &before.key)),

@@ -16,7 +16,7 @@ mod runtime;
 pub use runtime::{Status, serve, status};
 
 /// Attachment relay metadata protocol.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const LEASE_MS: u64 = 4000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -27,7 +27,7 @@ pub(in crate::cluster) struct Poll {
     pub sequence: NonZeroU64,
     pub last_controller_epoch: u64,
     pub endpoint: SocketAddr,
-    pub workers: BTreeMap<NodeId, SocketAddr>,
+    pub workers: BTreeMap<NodeId, crate::node::Ingress>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +35,7 @@ pub(in crate::cluster) struct Snapshot {
     pub version: u32,
     pub node: NodeId,
     pub epoch: NonZeroU64,
-    pub workers: BTreeMap<NodeId, SocketAddr>,
+    pub workers: BTreeMap<NodeId, crate::node::Ingress>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,10 +118,11 @@ pub(in crate::cluster) fn execute(
         || request.last_controller_epoch > epoch.get()
         || request.agent.generation.get() > i64::MAX as u64
         || request.workers.len() > 1024
-        || request
-            .workers
-            .values()
-            .any(|e| super::super::Endpoint::try_from(*e).is_err())
+        || request.workers.values().any(|ingress| {
+            !ingress.available()
+                || ingress.version() != super::super::ingress::VERSION
+                || super::super::Endpoint::try_from(ingress.endpoint()).is_err()
+        })
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -212,9 +213,13 @@ pub(in crate::cluster) fn execute(
                 return None;
             }
             let ingress = report.ingress?;
-            (ingress.version == super::super::ingress::VERSION
-                && super::super::Endpoint::try_from(ingress.endpoint).is_ok())
-            .then_some((node.id, ingress.endpoint))
+            (ingress.available()
+                && ingress.version() == super::super::ingress::VERSION
+                && super::super::Endpoint::try_from(ingress.endpoint()).is_ok()
+                && ingress.relay().is_none_or(|relay| {
+                    relay == member.node && ingress.endpoint() == record.request.endpoint
+                }))
+            .then_some((node.id, ingress))
         })
         .collect();
     serde_json::to_vec(&Snapshot {
@@ -268,20 +273,26 @@ pub(in crate::cluster) fn select(
             return None;
         }
         let ingress = report.ingress?;
-        (ingress.version == super::super::ingress::VERSION
-            && super::super::Endpoint::try_from(ingress.endpoint).is_ok())
-        .then_some(ingress.endpoint)
+        (ingress.available()
+            && ingress.version() == super::super::ingress::VERSION
+            && super::super::Endpoint::try_from(ingress.endpoint()).is_ok())
+        .then_some(ingress)
     });
     let capable = worker_endpoint.is_some();
     if !capable {
         return Err(io::Error::new(
             io::ErrorKind::NotConnected,
-            "proxy attachment requires an online worker advertising attachment version 2 and an ingress endpoint",
+            "proxy attachment requires an online worker advertising attachment version 3 and an ingress endpoint",
         ));
     }
     for r in rows {
         if fresh(&r, epoch, millis)
             && r.request.workers.get(&worker).copied() == worker_endpoint
+            && worker_endpoint.is_none_or(|ingress| {
+                ingress
+                    .relay()
+                    .is_none_or(|relay| relay == r.node && ingress.endpoint() == r.request.endpoint)
+            })
             && registry.authenticate_proxy(&r.peer, now()?).is_ok()
         {
             return Ok(Some(Plan {

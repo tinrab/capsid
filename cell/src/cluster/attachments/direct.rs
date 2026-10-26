@@ -18,8 +18,8 @@ use uuid::Uuid;
 mod tests;
 pub(crate) mod worker;
 
-pub(crate) const VERSION: u32 = 1;
-pub(crate) const ALPN: &[u8] = b"cell-attachment-v1";
+pub(crate) const VERSION: u32 = 2;
+pub(crate) const ALPN: &[u8] = b"cell-attachment-v2";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const CERT_TTL: i64 = 60;
 // A valid check may use the full control request budget after its polling delay.

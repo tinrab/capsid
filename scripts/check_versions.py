@@ -16,7 +16,13 @@ CONTRACTS = [
     ),
     ("Offline recovery inventory", "cell/src/recovery.rs", "INVENTORY_VERSION"),
     ("Attachment relay metadata", "cell/src/cluster/proxy/relay.rs", "VERSION"),
+    ("Outbound worker registration", "cell/src/cluster/outbound.rs", "VERSION"),
     ("Direct attachment grants", "cell/src/cluster/attachments/direct.rs", "VERSION"),
+    (
+        "Worker delegated attachments",
+        "cell/src/cluster/attachments.rs",
+        "DIRECT_CAPABILITY",
+    ),
     ("Enrolled proxy routes", "cell/src/cluster/proxy/routes.rs", "VERSION"),
     ("Controller database", "cell/src/store.rs", "CONTROLLER_SCHEMA_VERSION"),
     ("Worker journal", "cell/src/store.rs", "WORKER_SCHEMA_VERSION"),

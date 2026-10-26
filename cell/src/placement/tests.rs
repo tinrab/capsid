@@ -42,7 +42,7 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
         ),
         Err(StoreError::Busy(_))
     ));
-    worker.report.ingress = Some(crate::node::Ingress {
+    worker.report.ingress = Some(crate::node::Ingress::Direct {
         version: crate::cluster::ingress::VERSION,
         endpoint: "127.0.0.2:9000".parse()?,
     });
@@ -247,7 +247,7 @@ fn published_services_require_an_active_private_data_listener_with_the_supported
     let mut worker = candidate(2);
     let request = RequestId::new();
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.ingress = Some(crate::node::Ingress {
+    worker.report.ingress = Some(crate::node::Ingress::Direct {
         version: 1,
         endpoint: "127.0.0.1:19000".parse()?,
     });
@@ -255,14 +255,31 @@ fn published_services_require_an_active_private_data_listener_with_the_supported
         select(&connection, request, &spec, std::slice::from_ref(&worker))?,
         worker.node
     );
-    worker
-        .report
-        .ingress
-        .as_mut()
-        .ok_or("missing listener")?
-        .version = 2;
+    worker.report.ingress = Some(crate::node::Ingress::Outbound {
+        version: crate::cluster::ingress::VERSION,
+        relay: NodeId::new(),
+        endpoint: "127.0.0.1:19000".parse()?,
+        connected: false,
+    });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.ingress = Some(crate::node::Ingress {
+    worker.report.ingress = Some(crate::node::Ingress::Outbound {
+        version: crate::cluster::ingress::VERSION,
+        relay: NodeId::new(),
+        endpoint: "127.0.0.1:19000".parse()?,
+        connected: true,
+    });
+    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
+    worker.report.attachment_version = Some(crate::cluster::attachments::DIRECT_CAPABILITY);
+    assert_eq!(
+        select(&connection, request, &spec, std::slice::from_ref(&worker))?,
+        worker.node
+    );
+    worker.report.ingress = Some(crate::node::Ingress::Direct {
+        version: crate::cluster::ingress::VERSION + 1,
+        endpoint: "127.0.0.1:19000".parse()?,
+    });
+    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
+    worker.report.ingress = Some(crate::node::Ingress::Direct {
         version: 1,
         endpoint: "203.0.113.1:19000".parse()?,
     });

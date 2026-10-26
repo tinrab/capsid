@@ -33,11 +33,22 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const VERSION: u32 = 1;
-const ALPN: &[u8] = b"cell-service-ingress-v1";
+pub(super) const ALPN: &[u8] = b"cell-service-ingress-v1";
 const TTL: i64 = 300;
 const LIMIT: usize = 16;
 const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const IDLE: Duration = Duration::from_secs(300);
+
+/// Admit only a current data protocol and a connected outbound relay capability.
+pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
+    report.ingress.is_some_and(|ingress| {
+        ingress.available()
+            && ingress.version() == VERSION
+            && Endpoint::try_from(ingress.endpoint()).is_ok()
+            && (ingress.relay().is_none()
+                || report.attachment_version == Some(super::attachments::DIRECT_CAPABILITY))
+    })
+}
 
 struct Traffic<T> {
     inner: T,
@@ -498,30 +509,22 @@ impl Task {
     }
 }
 
-async fn serve(
+pub(super) async fn serve<T>(
     root: PathBuf,
-    socket: tokio::net::TcpStream,
+    socket: T,
     direct: Option<super::attachments::direct::worker::Context>,
     private: Option<tokio::sync::watch::Receiver<Option<super::sessions::Session>>>,
-) -> io::Result<()> {
+) -> io::Result<()>
+where
+    T: crate::client::Stream + std::os::fd::AsFd + 'static,
+{
     let membership = load_membership(&root)?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-        Arc::new(pki::roots(&membership.cluster.ca_certificate)?),
-        provider.clone(),
-    )
-    .build()
-    .map_err(io::Error::other)?;
-    let mut config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(
-            pki::certificates(&membership.certificate.certificate)?,
-            pki::key(&membership.key)?,
-        )
-        .map_err(io::Error::other)?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
+    let mut config = pki::node_server(
+        &membership.cluster,
+        &membership.certificate.certificate,
+        &membership.key,
+        vec![ALPN.to_vec()],
+    )?;
     if private.is_some() {
         config
             .alpn_protocols

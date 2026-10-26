@@ -49,6 +49,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
     parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument(
         "--readiness-probe",
@@ -215,7 +216,7 @@ def main():
 
         # Import a caller-owned layout through the byte-upload API.
         source = root / "client-only-image"
-        shutil.copytree(REPO / "fixtures/oci/hello", source)
+        shutil.copytree(args.layout.resolve(strict=True), source)
         remote("image", "import", source, "--name", "app")
         assert json.loads(node.command("image", "ls", "--json"))
         assert json.loads(decoy.command("image", "ls", "--json")) == []

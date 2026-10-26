@@ -16,7 +16,7 @@ pub struct Inspection {
     /// Durable worker-owned local block volume lifecycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_volume_version: Option<u32>,
-    /// Private worker data listener, present only while direct service ingress is available.
+    /// Configured worker data path, with explicit readiness for outbound connections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress: Option<Ingress>,
     /// Durable management boots, absent until the worker implements the lifecycle.
@@ -25,7 +25,7 @@ pub struct Inspection {
     /// Running-instance copy over attempt-bound worker channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_copy_version: Option<u32>,
-    /// Attachment capability: 1 supports reverse channels; 2 also supports direct proxy transport.
+    /// Attachment capability: 1 supports reverse channels; 3 adds delegated TCP and proxy transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_version: Option<u32>,
     /// Placement capabilities, absent on workers that predate scheduling.
@@ -53,14 +53,60 @@ pub struct Inspection {
     pub capacity: Capacity,
 }
 
-/// Private worker data endpoint for service ingress and direct attachments.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Ingress {
-    /// Protocol understood by this listener.
-    pub version: u32,
-    /// Explicit operator-selected private address. Controllers validate it before use.
-    pub endpoint: std::net::SocketAddr,
+/// Worker data reachability, independent of guest egress and application permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Ingress {
+    /// Accept authenticated connections at the worker's own private address.
+    Direct {
+        /// Worker ingress protocol.
+        version: u32,
+        /// Explicit worker listener address.
+        endpoint: std::net::SocketAddr,
+    },
+    /// Receive encrypted streams through an authenticated worker-initiated session.
+    Outbound {
+        /// Worker ingress protocol.
+        version: u32,
+        /// Enrolled proxy identity selected by the operator.
+        relay: NodeId,
+        /// Relay address dialed by clients and this worker.
+        endpoint: std::net::SocketAddr,
+        /// A live registration belongs to the current worker and controller session.
+        connected: bool,
+    },
+}
+
+impl Ingress {
+    /// Protocol understood by this configured data path.
+    pub fn version(self) -> u32 {
+        match self {
+            Self::Direct { version, .. } | Self::Outbound { version, .. } => version,
+        }
+    }
+
+    /// Address clients dial while retaining end-to-end worker authentication.
+    pub fn endpoint(self) -> std::net::SocketAddr {
+        match self {
+            Self::Direct { endpoint, .. } | Self::Outbound { endpoint, .. } => endpoint,
+        }
+    }
+
+    /// Enrolled relay identity when the worker uses an outbound path.
+    pub fn relay(self) -> Option<NodeId> {
+        match self {
+            Self::Direct { .. } => None,
+            Self::Outbound { relay, .. } => Some(relay),
+        }
+    }
+
+    /// Whether the process currently advertises a usable data path.
+    pub fn available(self) -> bool {
+        match self {
+            Self::Direct { .. } => true,
+            Self::Outbound { connected, .. } => connected,
+        }
+    }
 }
 
 /// Worker-owned placement configuration carried by ordered capacity reports.

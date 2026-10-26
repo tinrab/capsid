@@ -379,9 +379,11 @@ impl Jobs {
                 if let Some(node) = instance.worker {
                     let Some(ingress) = nodes
                         .iter()
-                        .find(|candidate| candidate.node == node)
+                        .find(|candidate| {
+                            candidate.node == node
+                                && crate::cluster::ingress::capable(&candidate.report)
+                        })
                         .and_then(|candidate| candidate.report.ingress)
-                        .filter(|ingress| ingress.version == crate::cluster::ingress::VERSION)
                     else {
                         continue;
                     };
@@ -390,7 +392,7 @@ impl Jobs {
                         workload.id,
                         &target,
                         node,
-                        crate::cluster::Endpoint::try_from(ingress.endpoint)?,
+                        crate::cluster::Endpoint::try_from(ingress.endpoint())?,
                         &instance.spec.published_ports,
                     )?;
                 }

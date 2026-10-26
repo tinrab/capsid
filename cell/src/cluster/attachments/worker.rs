@@ -122,6 +122,7 @@ impl Task {
 }
 
 pub(super) enum Prepared {
+    Tcp(std::os::unix::net::UnixStream),
     Managed {
         request: cell_protocol::copy::Request,
         id: crate::domain::AttemptId,
@@ -220,6 +221,47 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
     match &ticket.operation {
+        Operation::Tcp { port } => {
+            use cell_protocol::forwarding;
+            if !instance
+                .spec
+                .published_ports
+                .iter()
+                .any(|declared| declared.guest_port == *port)
+                || !matches!(snapshot.observed, crate::domain::ObservedState::Running { application_ready, .. }
+                    if application_ready || instance.spec.process.readiness.is_none())
+                || config.instance != instance.id
+                || config.attempt != ticket.target.attempt
+                || config.spec != instance.spec
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "TCP attachment requires the current ready attempt and declared port",
+                ));
+            }
+            let mut wire =
+                host::connect_vsock(&socket, forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+            cell_protocol::write_frame(
+                &mut wire,
+                &forwarding::Request {
+                    version: forwarding::VERSION,
+                    attempt: ticket.target.attempt.to_string(),
+                    port: *port,
+                },
+            )?;
+            let response: forwarding::Response = cell_protocol::read_frame(&mut wire)?;
+            if !response.accepted
+                || response.version != forwarding::VERSION
+                || response.attempt != ticket.target.attempt.to_string()
+            {
+                return Err(io::Error::other("guest rejected declared TCP attachment"));
+            }
+            let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+            socket.set_read_timeout(None)?;
+            socket.set_write_timeout(None)?;
+            socket.set_nonblocking(true)?;
+            Ok(Prepared::Tcp(socket))
+        }
         Operation::ManagedCopy { .. } => Err(io::Error::other(
             "management attachment reached application execution",
         )),
@@ -354,6 +396,10 @@ pub(super) async fn transfer<
     management: crate::worker::ManagementHandle,
 ) -> io::Result<()> {
     match prepared {
+        Prepared::Tcp(socket) => {
+            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            super::tcp::relay(&mut channel, &mut guest).await?;
+        }
         Prepared::Managed {
             request,
             id,

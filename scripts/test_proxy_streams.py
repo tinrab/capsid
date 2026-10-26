@@ -215,7 +215,7 @@ def main():
         key.chmod(0o600)
         context = ssl.create_default_context(cadata=cap["cluster"]["ca_certificate"])
         context.load_cert_chain(cert, key)
-        context.set_alpn_protocols(["cell-attachment-v1"])
+        context.set_alpn_protocols(["cell-attachment-v2"])
         wire = context.wrap_socket(
             socket.create_connection(("127.0.0.1", relay_port), timeout=5),
             server_hostname=f"worker-{worker_id}.cell.invalid",
@@ -323,7 +323,7 @@ def main():
             lambda: (
                 online()
                 and any(
-                    n["id"] == worker_id and n["report"]["attachment_version"] == 2
+                    n["id"] == worker_id and n["report"]["attachment_version"] == 3
                     for n in json.loads(session.command("cluster", "nodes", "--json"))
                 )
             )

@@ -289,7 +289,20 @@ async fn expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> 
     let (_, leaf) =
         x509_parser::parse_x509_certificate(der[0].as_ref()).map_err(|_| "bad certificate")?;
     let usage = leaf.extended_key_usage()?.ok_or("missing usage")?;
-    assert!(usage.value.client_auth && !usage.value.server_auth);
+    assert!(usage.value.client_auth && usage.value.server_auth);
+    let names = leaf
+        .subject_alternative_name()?
+        .ok_or("missing relay name")?;
+    assert_eq!(
+        names.value.general_names,
+        [
+            x509_parser::extensions::GeneralName::URI(&format!(
+                "spiffe://cell/{}/proxy/{}",
+                member.cluster.id, recovered.node
+            )),
+            x509_parser::extensions::GeneralName::DNSName(&pki::proxy_name(recovered.node)),
+        ]
+    );
     service.shutdown().await;
     Ok(())
 }

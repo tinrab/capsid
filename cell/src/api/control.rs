@@ -206,12 +206,22 @@ pub(super) fn dispatch(
                 return Err(ApiError(StatusCode::FORBIDDEN, "guest port is not declared for this instance; declare a TCP publication when creating it".into()));
             }
             let directory = root.join("attempts").join(instance.attempt.to_string());
-            remote_attachment_guard(&instance)?;
+            if let Some(node) = instance.worker {
+                return encode(tcp::Selection::Remote {
+                    target: crate::cluster::attachments::Target {
+                        node,
+                        instance: instance.id,
+                        attempt: instance.attempt,
+                    },
+                });
+            }
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-            encode(GuestEndpoint {
-                socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
-                attempt: instance.attempt.to_string(),
-                request_id: String::new(),
+            encode(tcp::Selection::Local {
+                endpoint: GuestEndpoint {
+                    socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                    attempt: instance.attempt.to_string(),
+                    request_id: String::new(),
+                },
             })
         }
         Action::Deploy(request) => {
