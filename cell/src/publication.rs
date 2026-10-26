@@ -566,7 +566,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         {
             last_bind = Some(Instant::now());
             match Publications::bind(&config.ports).and_then(|mut ports| {
-                ports.start_routed(routing.clone())?;
+                ports.start_routed(Arc::clone(&routing))?;
                 Ok(ports)
             }) {
                 Ok(ports) => {

@@ -219,10 +219,10 @@ struct DeadlineIo<T> {
 }
 impl<T> DeadlineIo<T> {
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
-        if std::future::Future::poll(self.cancel.as_mut(), cx).is_ready() {
+        if Future::poll(self.cancel.as_mut(), cx).is_ready() {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
-        if std::future::Future::poll(self.deadline.as_mut(), cx).is_ready() {
+        if Future::poll(self.deadline.as_mut(), cx).is_ready() {
             Err(io::ErrorKind::TimedOut.into())
         } else {
             Ok(())

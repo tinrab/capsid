@@ -93,11 +93,11 @@ pub async fn run(client: Client, target: &str, ports: Ports) -> io::Result<()> {
                 if let Err(error) = result { eprintln!("forwarding worker: {error}"); }
             },
             connection = async {
-                let permit = capacity.clone().acquire_owned().await.map_err(io::Error::other)?;
+                let permit = Arc::clone(&capacity).acquire_owned().await.map_err(io::Error::other)?;
                 Ok::<_, io::Error>((listener.accept().await?, permit))
             } => {
                 let ((mut socket, _), permit) = connection?;
-                let client = client.clone();
+                let client = Arc::clone(&client);
                 let id = instance.id;
                 streams.spawn(async move {
                     let _permit = permit;

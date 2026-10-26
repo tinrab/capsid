@@ -197,10 +197,10 @@ pub struct ImageJobs {
 }
 
 impl ImageJobs {
-    pub(crate) fn management_runtime(&self) -> Option<crate::supervisor::ManagementRuntime> {
+    pub(crate) fn management_runtime(&self) -> Option<supervisor::ManagementRuntime> {
         self.assets
             .as_ref()
-            .map(|assets| crate::supervisor::ManagementRuntime {
+            .map(|assets| supervisor::ManagementRuntime {
                 kernel: assets.kernel.clone(),
                 runtime: assets.runtime.clone(),
             })
@@ -1066,7 +1066,7 @@ mod tests {
             image: Box::new(PreparedRecord {
                 id: "a".repeat(64),
                 manifest: ContentDigest::read(b"manifest".as_slice())?,
-                defaults: cell_image::ImageDefaults {
+                defaults: ImageDefaults {
                     entrypoint: vec!["/app".to_owned()],
                     command: Vec::new(),
                     environment: Default::default(),

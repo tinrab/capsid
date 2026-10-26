@@ -802,7 +802,7 @@ mod tests {
         let (started, ready) = mpsc::sync_channel(1);
         let (cancel, _cancelled) = tokio::sync::oneshot::channel();
         let disconnected = Arc::new(AtomicBool::new(false));
-        let observed = disconnected.clone();
+        let observed = Arc::clone(&disconnected);
         let worker = thread::spawn(move || -> io::Result<()> {
             let (accepted, acknowledgement) = mpsc::sync_channel(1);
             sender

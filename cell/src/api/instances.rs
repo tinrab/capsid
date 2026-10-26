@@ -284,12 +284,14 @@ pub(super) async fn session_attach(
             "streaming exec requires a cell-exec-v1 HTTP upgrade".into(),
         ));
     }
-    let permit = state.sessions.clone().try_acquire_owned().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "streaming attachment limit reached".into(),
-        )
-    })?;
+    let permit = Arc::clone(&state.sessions)
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "streaming attachment limit reached".into(),
+            )
+        })?;
     let selection = state
         .attachment_target(target.clone(), query.attempt, None)
         .await?;
@@ -436,7 +438,7 @@ pub(super) async fn copy_files(
             "file copy requires a cell-files-v1 HTTP upgrade".into(),
         ));
     }
-    let permit = state.copies.clone().try_acquire_owned().map_err(|_| {
+    let permit = Arc::clone(&state.copies).try_acquire_owned().map_err(|_| {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "file-copy concurrency limit reached".into(),
@@ -471,9 +473,7 @@ pub(super) async fn copy_files(
         .map_err(io::Error::other)?;
         match target {
             CopyTarget::Complete { receipt } => {
-                return Ok(
-                    Json(cell_protocol::copy::Response::Complete { receipt }).into_response()
-                );
+                return Ok(Json(copy::Response::Complete { receipt }).into_response());
             }
             CopyTarget::ManagedRemote { target } => {
                 let scope = attachments::management_scope(state.clone(), target.attempt)?;
@@ -753,9 +753,9 @@ pub(super) async fn import(
 ) -> Result<Json<Value>, ApiError> {
     let transfer = transfer(&headers)?.unwrap_or_default();
     let response_id = v.clone();
-    let root = s.root.clone();
+    let root = Arc::clone(&s.root);
     let cache = s.cache.clone();
-    let permit = s.uploads.clone().try_acquire_owned().map_err(|_| {
+    let permit = Arc::clone(&s.uploads).try_acquire_owned().map_err(|_| {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "cache transfer concurrency limit reached".to_owned(),

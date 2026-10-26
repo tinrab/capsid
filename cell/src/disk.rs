@@ -712,7 +712,7 @@ impl DiskClaims {
 /// New owners never refer back to an old receipt after publishing their own.
 pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()> {
     let directory = root.join("disk-leases/owners");
-    let entries = match std::fs::read_dir(&directory) {
+    let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -766,7 +766,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
                 }
             }
         }
-        std::fs::remove_file(path)?;
+        fs::remove_file(path)?;
         File::open(&directory)?.sync_all()?;
     }
     File::open(&directory)?.sync_all()?;
@@ -957,7 +957,7 @@ fn check_legacy(root: &Path, disk: Disk, claim: Option<AttemptId>) -> io::Result
     let Disk::Instance(instance) = disk else {
         return Ok(());
     };
-    let attempts = match std::fs::read_dir(root.join("attempts")) {
+    let attempts = match fs::read_dir(root.join("attempts")) {
         Ok(attempts) => attempts,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -1233,7 +1233,7 @@ mod tests {
         old.leases[0].save(State::Grouped {
             owner: dead_owner.clone(),
         })?;
-        std::fs::remove_file(&old_path)?;
+        fs::remove_file(&old_path)?;
         drop(old);
         let next_attempt = AttemptId::new();
         let mut next = DiskClaims::acquire(root.path(), vec![disk], next_attempt)?;
@@ -1263,7 +1263,7 @@ mod tests {
         old.leases[0].save(State::Grouped {
             owner: old.record.owner.clone(),
         })?;
-        std::fs::remove_file(old_path)?;
+        fs::remove_file(old_path)?;
         drop(old);
         collect_attempt(root.path(), attempt)?;
         collect_attempt(root.path(), attempt)?;
@@ -1361,7 +1361,7 @@ mod tests {
         record.disks.clear();
         host::atomic_json(&path, &record)?;
         assert!(DiskLease::acquire(root.path(), disk, AttemptId::new()).is_err());
-        std::fs::remove_file(path)?;
+        fs::remove_file(path)?;
         assert!(DiskLease::acquire(root.path(), disk, AttemptId::new()).is_err());
         Ok(())
     }
@@ -1430,7 +1430,7 @@ mod tests {
         group.release()?;
         let path = group.path.clone();
         drop(group);
-        std::fs::rename(
+        fs::rename(
             path,
             root.path()
                 .join("disk-leases/owners")

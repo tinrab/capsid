@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::*;
 use crate::cluster::{self, Enrollment, pki};
 use crate::domain::{AgentId, RequestId};
@@ -488,7 +490,7 @@ fn registry_five_migration_retains_proxy_routes_and_adds_empty_fencing_history_a
         registry
             .connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-        crate::cluster::REGISTRY_SCHEMA_VERSION
+        cluster::REGISTRY_SCHEMA_VERSION
     );
     let after = fencing::inspect(&mut registry, fixture.node)?;
     assert_eq!(before.sha256, after.sha256);
@@ -510,11 +512,11 @@ fn concurrent_registry_openers_recheck_schema_after_acquiring_the_migration_lock
         "DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
     )?;
     drop(registry);
-    let gate = std::sync::Arc::new(std::sync::Barrier::new(9));
+    let gate = Arc::new(std::sync::Barrier::new(9));
     let mut threads = Vec::new();
     for _ in 0..8 {
         let directory = directory.clone();
-        let gate = gate.clone();
+        let gate = Arc::clone(&gate);
         threads.push(std::thread::spawn(move || -> io::Result<()> {
             let identity: Identity = private_read(&directory.join("identity.json"))?;
             gate.wait();
@@ -523,7 +525,7 @@ fn concurrent_registry_openers_recheck_schema_after_acquiring_the_migration_lock
                 .connection
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .map_err(io::Error::other)?;
-            if version != crate::cluster::REGISTRY_SCHEMA_VERSION {
+            if version != cluster::REGISTRY_SCHEMA_VERSION {
                 return Err(io::Error::other("concurrent migration did not complete"));
             }
             Ok(())
@@ -578,15 +580,15 @@ fn failure_in_the_last_registry_migration_rolls_back_all_earlier_schema_steps() 
 fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignments() -> Result {
     let mut fixture = Fixture::new()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
-    let relay = crate::cluster::proxy::relay::Poll {
-        version: crate::cluster::proxy::relay::VERSION,
+    let relay = cluster::proxy::relay::Poll {
+        version: cluster::proxy::relay::VERSION,
         workers: BTreeMap::new(),
         agent: fixture.poll().agent,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
         endpoint: "127.0.0.1:45555".parse()?,
     };
-    crate::cluster::proxy::relay::execute(
+    cluster::proxy::relay::execute(
         &mut registry,
         &fixture.peer,
         fixture.epoch,
@@ -598,7 +600,7 @@ fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignmen
     fixture.send(&fixture.poll())?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     assert!(
-        crate::cluster::proxy::relay::execute(
+        cluster::proxy::relay::execute(
             &mut registry,
             &fixture.peer,
             fixture.epoch,

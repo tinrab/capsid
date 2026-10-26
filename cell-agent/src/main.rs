@@ -807,7 +807,8 @@ fn run() -> io::Result<()> {
     let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, GUEST_PORT)?;
     let mut forwarding = forwarding::Forwarding::start(&cmdline, attempt.clone())?;
     let session_registry = sessions::Registry::default();
-    let mut session_service = sessions::Service::start(session_registry.clone(), attempt.clone())?;
+    let mut session_service =
+        sessions::Service::start(Arc::clone(&session_registry), attempt.clone())?;
     let mut copy_service = copy::Service::start(attempt.clone())?;
     listener.set_nonblocking(true)?;
     let mut agent = Agent {

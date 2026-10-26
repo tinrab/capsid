@@ -13,7 +13,7 @@ async fn traffic_in_either_direction_resets_activity_and_abandoned_channels_beco
     ));
     let mut tracked = Traffic {
         inner: local,
-        last: last.clone(),
+        last: Arc::clone(&last),
     };
     peer.write_all(b"input").await?;
     let mut input = [0; 5];

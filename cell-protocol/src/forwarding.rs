@@ -122,7 +122,7 @@ impl Connections {
         if self.stop.load(Ordering::Acquire) || self.jobs.len() >= MAX_CONNECTIONS {
             return Ok(false);
         }
-        let stop = self.stop.clone();
+        let stop = Arc::clone(&self.stop);
         self.jobs.push(
             thread::Builder::new()
                 .name("tcp-forward".into())
@@ -277,7 +277,7 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::R
         failed: AtomicBool::new(false),
         stop,
     });
-    let other = activity.clone();
+    let other = Arc::clone(&activity);
     let worker = thread::Builder::new()
         .name("tcp-return".into())
         .stack_size(STACK)
@@ -321,8 +321,8 @@ mod tests {
         let (right, mut server) = UnixStream::pair()?;
         let (host_wire, guest_wire) = UnixStream::pair()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let guest_stop = stop.clone();
-        let relay = thread::spawn(move || super::relay(socket(left), socket(host_wire), stop));
+        let guest_stop = Arc::clone(&stop);
+        let relay = thread::spawn(move || relay(socket(left), socket(host_wire), stop));
         let guest =
             thread::spawn(move || super::relay(socket(right), socket(guest_wire), guest_stop));
         let producer = thread::spawn(move || -> io::Result<Vec<u8>> {
@@ -357,7 +357,7 @@ mod tests {
         let (_client, left) = UnixStream::pair()?;
         let (right, _server) = UnixStream::pair()?;
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
+        let flag = Arc::clone(&stop);
         let worker = thread::spawn(move || relay(socket(left), socket(right), flag));
         thread::sleep(Duration::from_millis(50));
         assert!(!worker.is_finished());

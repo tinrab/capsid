@@ -192,7 +192,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                 firecracker: executable("firecracker")?,
                 jailer: executable("jailer")?,
             };
-            let mut node_labels = std::collections::BTreeMap::new();
+            let mut node_labels = BTreeMap::new();
             for (key, value) in labels {
                 if node_labels.insert(key.clone(), value).is_some() {
                     return Err(io::Error::other(format!("duplicate worker label: {key}")));
@@ -260,11 +260,11 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                     replace_pending,
                 },
         } => {
-            let file = crate::output::JsonFile::create(&output)?;
+            let file = output::JsonFile::create(&output)?;
             let request = cell::cluster::recovery_request(&state_dir, replace_pending)?;
             file.publish(&request)?;
             writeln!(
-                crate::output::stdout(),
+                output::stdout(),
                 "recovery request written: {}",
                 output.display()
             )?;
@@ -543,7 +543,7 @@ fn doctor(storage_path: PathBuf, json: bool) -> io::Result<ExitCode> {
         storage_path,
         minimum_free_bytes: 3 * 1024 * 1024 * 1024,
     });
-    let mut stdout = crate::output::stdout().lock();
+    let mut stdout = output::stdout().lock();
     if json {
         output::json(&mut stdout, &report, true)?;
     } else {

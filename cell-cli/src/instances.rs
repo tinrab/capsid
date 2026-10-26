@@ -5,7 +5,7 @@ use super::*;
 pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {
         Commands::Run(args) => {
-            let crate::args::RunArgs {
+            let RunArgs {
                 worker,
                 name,
                 prepared,
@@ -220,7 +220,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 .or(Some(creation.instance.attempt));
             wait_operation(&client, creation.operation).await?;
             if detach {
-                writeln!(crate::output::stdout(), "{}", creation.instance.spec.name)?;
+                writeln!(output::stdout(), "{}", creation.instance.spec.name)?;
             } else {
                 if matches!(creation.instance.observed, ObservedState::Removed)
                     && creation.instance.completion.is_none()
@@ -249,15 +249,9 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if json {
                 print_json(&instances)?;
             } else {
-                writeln!(
-                    crate::output::stdout(),
-                    "NAME\tSTATE\tPORTS\tINSTANCE\tATTEMPT"
-                )?;
+                writeln!(output::stdout(), "NAME\tSTATE\tPORTS\tINSTANCE\tATTEMPT")?;
                 for instance in instances {
-                    let ports = if matches!(
-                        instance.observed,
-                        cell::domain::ObservedState::Running { .. }
-                    ) {
+                    let ports = if matches!(instance.observed, ObservedState::Running { .. }) {
                         instance
                             .spec
                             .published_ports
@@ -274,7 +268,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         String::new()
                     };
                     writeln!(
-                        crate::output::stdout(),
+                        output::stdout(),
                         "{}\t{}\t{}\t{}\t{}",
                         instance.spec.name,
                         state_name(&instance.observed),
@@ -295,7 +289,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if intent.state != RunState::Cancelled {
                 return Err(io::Error::other("run request was not cancelled"));
             }
-            writeln!(crate::output::stdout(), "{request}")?;
+            writeln!(output::stdout(), "{request}")?;
         }
         Commands::Inspect {
             target,
@@ -323,7 +317,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if json {
                 print_json(&history)?;
             } else {
-                writeln!(crate::output::stdout(), "ATTEMPT\tSTATE\tOUTCOME")?;
+                writeln!(output::stdout(), "ATTEMPT\tSTATE\tOUTCOME")?;
                 for attempt in history {
                     let outcome = match &attempt.observed {
                         ObservedState::Stopped {
@@ -336,7 +330,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         _ => String::new(),
                     };
                     writeln!(
-                        crate::output::stdout(),
+                        output::stdout(),
                         "{}\t{}\t{}",
                         attempt.id,
                         state_name(&attempt.observed),
@@ -380,7 +374,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 let instance: Instance = client
                     .get(&instance_path(&operation.instance.to_string())?)
                     .await?;
-                writeln!(crate::output::stdout(), "{}", instance.spec.name)?;
+                writeln!(output::stdout(), "{}", instance.spec.name)?;
             }
         }
         Commands::Logs {
@@ -520,7 +514,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                                 truncated,
                             },
                     } => {
-                        crate::output::stdout().write_all(&stdout)?;
+                        output::stdout().write_all(&stdout)?;
                         io::stderr().write_all(&stderr)?;
                         if truncated {
                             eprintln!("exec output exceeded retained history and was truncated");
@@ -762,8 +756,8 @@ pub(super) async fn print_logs(
         if truncated {
             eprintln!("log history was truncated before the requested offset");
         }
-        crate::output::stdout().write_all(&bytes)?;
-        crate::output::stdout().flush()?;
+        output::stdout().write_all(&bytes)?;
+        output::stdout().flush()?;
         Ok((next_offset, bytes.len()))
     } else {
         Err(io::Error::other("unexpected log response"))

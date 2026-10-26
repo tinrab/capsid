@@ -360,14 +360,12 @@ pub struct InstanceSpec {
 
 impl InstanceSpec {
     /// Trusted union of private listening ports and host publications.
-    pub(crate) fn tcp_ports(
-        &self,
-    ) -> std::io::Result<std::collections::BTreeSet<std::num::NonZeroU16>> {
+    pub(crate) fn tcp_ports(&self) -> io::Result<std::collections::BTreeSet<std::num::NonZeroU16>> {
         crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())
     }
 
     /// Conservative host reservation, including optional resolver and kernel state.
-    pub(crate) fn reserved_memory_mib(&self) -> std::io::Result<u64> {
+    pub(crate) fn reserved_memory_mib(&self) -> io::Result<u64> {
         Ok(u64::from(self.resources.memory_mib)
             + 128
             + crate::private_network::gateway_memory_mib(self.private_network.is_some())
@@ -527,7 +525,7 @@ pub struct RunIntent {
     pub worker: Option<NodeId>,
     /// Legacy rollout preparation retained for migration and cache ownership.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepared: Option<crate::domain::PreparationId>,
+    pub prepared: Option<PreparationId>,
     /// Volume IDs pinned when this request was first accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<crate::volume::Mount>,

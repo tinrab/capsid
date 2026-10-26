@@ -22,7 +22,7 @@ pub(crate) fn tcp_ports(
     published_ports: &[crate::ports::PublishedPort],
     attachment: Option<&Attachment>,
 ) -> io::Result<BTreeSet<NonZeroU16>> {
-    let ports: std::collections::BTreeSet<_> = published_ports
+    let ports: BTreeSet<_> = published_ports
         .iter()
         .map(|p| p.guest_port)
         .chain(
@@ -32,7 +32,7 @@ pub(crate) fn tcp_ports(
         )
         .collect();
     if ports.len() > cell_protocol::forwarding::MAX_PORTS {
-        return Err(std::io::Error::other(
+        return Err(io::Error::other(
             "too many combined private and published TCP ports",
         ));
     }

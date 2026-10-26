@@ -358,7 +358,7 @@ fn transfer(
         }
     }
     let _slot = Slot {
-        live: live.clone(),
+        live: Arc::clone(&live),
         id: request.request_id.clone(),
     };
     let mut wire = Wire {
@@ -476,9 +476,9 @@ impl Service {
             history: disk.count()?,
         }));
         let owner = Arc::new(Mutex::new(None));
-        let context = owner.clone();
+        let context = Arc::clone(&owner);
         let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
+        let stopping = Arc::clone(&stop);
         let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, copy::PORT)?;
         listener.set_nonblocking(true)?;
         let worker = thread::Builder::new()
@@ -489,9 +489,9 @@ impl Service {
                 while !stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let disk = disk.clone();
-                            let live = live.clone();
-                            let owner = context.clone();
+                            let disk = Arc::clone(&disk);
+                            let live = Arc::clone(&live);
+                            let owner = Arc::clone(&context);
                             let attempt = attempt.clone();
                             connections.spawn(move |stop| {
                                 let handshake =

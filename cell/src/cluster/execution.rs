@@ -32,7 +32,7 @@ impl Task {
         let (session, mut current) = watch::channel(None);
         let (stop, mut stopping) = watch::channel(false);
         let error = Arc::new(Mutex::new(None));
-        let saved = error.clone();
+        let saved = Arc::clone(&error);
         let task = tokio::spawn(async move {
             let mut downloads: tokio::task::JoinSet<io::Result<()>> = tokio::task::JoinSet::new();
             let mut active = None;

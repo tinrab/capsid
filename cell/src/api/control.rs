@@ -20,7 +20,7 @@ fn remote_spec_options(spec: &InstanceSpec) -> io::Result<()> {
     }
     Ok(())
 }
-fn remote_run_options(run: &crate::domain::RunSpec) -> io::Result<()> {
+fn remote_run_options(run: &RunSpec) -> io::Result<()> {
     if !run.published_ports.is_empty() || !run.restart.is_never() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,

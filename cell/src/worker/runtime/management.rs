@@ -130,7 +130,7 @@ pub(crate) struct Session {
     cancel: CancellationToken,
     _lifetime: Arc<()>,
 }
-impl crate::management::transfer::Control for Session {
+impl management::transfer::Control for Session {
     fn ready(&self) -> io::Result<PathBuf> {
         Session::ready(self)
     }

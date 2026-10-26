@@ -612,8 +612,8 @@ impl Connection {
         };
         let permit = Arc::new(AtomicBool::new(false));
         let poisoned = Arc::new(AtomicBool::new(false));
-        let allowed = permit.clone();
-        let failed = poisoned.clone();
+        let allowed = Arc::clone(&permit);
+        let failed = Arc::clone(&poisoned);
         projection.authorizer(Some(move |context: AuthContext<'_>| {
             if failed.load(Ordering::Relaxed)
                 || (!allowed.load(Ordering::Relaxed)
@@ -694,7 +694,7 @@ impl MutationPermit {
     fn new(flag: &Arc<AtomicBool>) -> Self {
         Self {
             previous: flag.swap(true, Ordering::Relaxed),
-            flag: flag.clone(),
+            flag: Arc::clone(flag),
         }
     }
 }

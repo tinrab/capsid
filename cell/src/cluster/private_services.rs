@@ -245,12 +245,12 @@ impl Task {
                     Some(_) = connections.join_next(), if !connections.is_empty() => {},
                     accepted = listener.accept() => {
                         let (stream, _) = accepted?;
-                        let Ok(permit) = permits.clone().try_acquire_owned() else {
+                        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                             continue;
                         };
                         let root = root.clone();
                         let session = *session.borrow();
-                        let errors = errors.clone();
+                        let errors = Arc::clone(&errors);
                         connections.spawn(async move {
                             let _permit = permit;
                             if let Err(error) = outgoing(&root, stream, session).await {

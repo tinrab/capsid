@@ -52,10 +52,7 @@ impl Worker {
             .map_err(io::Error::other)
     }
 
-    pub(crate) fn collect_remote_history(
-        &mut self,
-        intents: &mut crate::store::WorkerJournal,
-    ) -> io::Result<()> {
+    pub(crate) fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> io::Result<()> {
         for attempt in intents.execution_collections(self.history_cursor)? {
             self.history_cursor = Some(attempt.instance);
             match self

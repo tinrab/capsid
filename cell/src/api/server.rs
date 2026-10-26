@@ -247,10 +247,10 @@ pub async fn serve(
         }
     });
     let uploads = Arc::new(Semaphore::new(UPLOAD_CONCURRENCY as usize));
-    let draining_uploads = uploads.clone();
+    let draining_uploads = Arc::clone(&uploads);
     let state = ApiState {
         secret_key_configured,
-        cluster: cluster.clone(),
+        cluster: Arc::clone(&cluster),
         root: Arc::new(root),
         sender,
         uploads,

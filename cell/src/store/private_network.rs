@@ -495,11 +495,7 @@ mod tests {
                 },
             )?;
             let instance = store
-                .create_run(
-                    request,
-                    crate::domain::NamedCreation { run, manifest },
-                    resolved,
-                )?
+                .create_run(request, NamedCreation { run, manifest }, resolved)?
                 .instance;
             store.observe(
                 instance.id,
@@ -814,7 +810,7 @@ mod tests {
         let network = store.create_private_network(RequestId::new(), spec()?)?;
         let mut workload: crate::workload::Spec = serde_json::from_value(serde_json::json!({
             "name":"api", "kind":"service", "image":"hello", "egress":"none",
-            "private_network":{"network":crate::domain::NetworkId::new(),"allow":["db:5432"]}
+            "private_network":{"network":NetworkId::new(),"allow":["db:5432"]}
         }))?;
         assert!(
             store

@@ -234,7 +234,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                     "private secret handoff requires a direct supervisor",
                 ));
             }
-            let input = std::io::stdin().as_fd().try_clone_to_owned()?;
+            let input = io::stdin().as_fd().try_clone_to_owned()?;
             let mut reader = std::os::unix::net::UnixStream::from(input);
             crate::secrets::receive_launch_environment(
                 &mut reader,

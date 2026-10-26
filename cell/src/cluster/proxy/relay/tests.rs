@@ -164,7 +164,7 @@ fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result 
     )?;
     assert!(fixture.send(&poll)?.workers.is_empty());
     let request = Check {
-        version: crate::cluster::outbound::VERSION,
+        version: cluster::outbound::VERSION,
         relay_agent: poll.agent,
         endpoint: poll.endpoint,
         worker_peer: fixture.worker_peer.clone(),

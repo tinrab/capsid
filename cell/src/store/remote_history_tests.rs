@@ -169,10 +169,7 @@ fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return
     let proof = f.journal.execution_observations()?.remove(0);
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.count()?, 15);
-    let old = std::mem::replace(
-        &mut f.source,
-        ControllerStore::open(std::path::Path::new(":memory:"))?,
-    );
+    let old = std::mem::replace(&mut f.source, ControllerStore::open(Path::new(":memory:"))?);
     drop(old);
     std::fs::remove_file(f.root.path().join("source.db"))?;
     f.source = ControllerStore::open(&f.root.path().join("source.db"))?;

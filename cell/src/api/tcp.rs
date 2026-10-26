@@ -45,12 +45,14 @@ pub(super) async fn attach(
             "TCP attachment requires a cell-tcp-v1 HTTP upgrade".into(),
         ));
     }
-    let permit = state.sessions.clone().try_acquire_owned().map_err(|_| {
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "streaming attachment limit reached".into(),
-        )
-    })?;
+    let permit = Arc::clone(&state.sessions)
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "streaming attachment limit reached".into(),
+            )
+        })?;
     let selection: Selection =
         serde_json::from_value(state.call(Action::TcpAttach(target, port)).await?.0)
             .map_err(io::Error::other)?;
@@ -112,7 +114,7 @@ pub(super) async fn attach(
         }
         let (raw, relay) = std::os::unix::net::UnixStream::pair()?;
         raw.set_nonblocking(true)?;
-        let relay = std::os::fd::OwnedFd::from(relay).into();
+        let relay = OwnedFd::from(relay).into();
         Ok((raw, relay, wire.into_socket()))
     })
     .await
@@ -124,7 +126,7 @@ pub(super) async fn attach(
         let _permit = permit;
         if let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await {
             let cancel = Cancel(Arc::new(AtomicBool::new(false)));
-            let stopped = cancel.0.clone();
+            let stopped = Arc::clone(&cancel.0);
             // The guest's transport is framed, including FIN and completion
             // receipts. Keep HTTP attachment bytes on the raw side of the codec.
             let codec = tokio::task::spawn_blocking(move || {

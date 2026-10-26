@@ -212,9 +212,7 @@ async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
         }
         routes
             .iter()
-            .find_map(|(node, path)| {
-                (name == crate::cluster::pki::worker_name(*node)).then_some((*node, *path))
-            })
+            .find_map(|(node, path)| (name == pki::worker_name(*node)).then_some((*node, *path)))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -306,8 +304,8 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
         agent,
         endpoint,
         pool: Arc::new(outbound::Pool::default()),
-        routes: routes.clone(),
-        traffic: traffic.clone(),
+        routes: Arc::clone(&routes),
+        traffic: Arc::clone(&traffic),
     };
     let mut connections = JoinSet::new();
     let mut status = Status {
@@ -346,8 +344,8 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
                 },
                 accepted=listener.accept()=>{
                     let (socket,_)=accepted?;
-                    if let Ok(permit)=permits.clone().try_acquire_owned() {
-                        let context=forwarding.clone(); let count=active.clone(); count.fetch_add(1,Ordering::Relaxed);
+                    if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
+                        let context=forwarding.clone(); let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
                         connections.spawn(async move { let _permit=permit; let _count=Count(count); forward(socket,context).await });
                     }
                 },

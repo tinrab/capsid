@@ -391,7 +391,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     let (wire, client) = tokio::io::duplex(8192);
     let staging = worker_root.join("management").join(intent.id.to_string());
     let transferring = async_runtime.spawn_blocking(move || {
-        crate::management::transfer::run(wire, staging, request, &session, cancel)
+        management::transfer::run(wire, staging, request, &session, cancel)
     });
     let receiving =
         async_runtime.spawn_blocking(move || -> io::Result<cell_protocol::copy::Receipt> {

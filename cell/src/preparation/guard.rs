@@ -360,7 +360,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
     let mut blocked = Vec::new();
     let boot = host::boot_id()?;
     for directory in crate::recovery::entries(&root.join("preparations"))? {
-        let metadata = std::fs::symlink_metadata(&directory)?;
+        let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() {
             return Err(io::Error::other("preparation path is not a directory"));
         }

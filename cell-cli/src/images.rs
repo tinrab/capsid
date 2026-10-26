@@ -50,7 +50,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         if json {
                             print_json(&job)?;
                         } else {
-                            writeln!(crate::output::stdout(), "{}", request.reference)?;
+                            writeln!(output::stdout(), "{}", request.reference)?;
                         }
                         break;
                     }
@@ -99,17 +99,17 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     .await?;
                 eprintln!("image preparation {} attempt {}", job.id, job.attempt);
                 wait_preparation(&client, job).await?;
-                writeln!(crate::output::stdout(), "{name}")?;
+                writeln!(output::stdout(), "{name}")?;
             }
             ImageCommands::Ls { json } => {
                 let images: Vec<CatalogEntry> = client.get("/v1/image-catalog").await?;
                 if json {
                     print_json(&images)?;
                 } else {
-                    writeln!(crate::output::stdout(), "NAME\tSTATE\tPREPARATION")?;
+                    writeln!(output::stdout(), "NAME\tSTATE\tPREPARATION")?;
                     for entry in images {
                         writeln!(
-                            crate::output::stdout(),
+                            output::stdout(),
                             "{}\t{}\t{}",
                             entry.name,
                             preparation_name(&entry.preparation.state),
@@ -128,7 +128,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     print_json(&usage)?;
                 } else {
                     writeln!(
-                        crate::output::stdout(),
+                        output::stdout(),
                         "{} bytes stored, {} reserved, limit {}, {} leases",
                         usage.used_bytes,
                         usage.reserved_bytes,
@@ -161,7 +161,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                                 print_json(&operation)?;
                             } else {
                                 writeln!(
-                                    crate::output::stdout(),
+                                    output::stdout(),
                                     "removed {images} images and {artifacts} artifacts; reclaimed {reclaimed_bytes} bytes"
                                 )?;
                             }

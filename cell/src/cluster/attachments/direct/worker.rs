@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 #[derive(Clone)]
 pub(crate) struct Context {
-    pub current: watch::Receiver<Option<crate::cluster::sessions::Session>>,
+    pub current: watch::Receiver<Option<cluster::sessions::Session>>,
     pub management: crate::worker::ManagementHandle,
 }
 
@@ -112,7 +112,7 @@ where
     };
     let accepted = tokio::select! {
         result=tokio::time::timeout(Duration::from_secs(35),claim)=>result.map_err(io::Error::other)?,
-        result=disconnected(descriptor.clone())=>result.and_then(|()|Err(io::ErrorKind::ConnectionAborted.into())),
+        result=disconnected(Arc::clone(&descriptor))=>result.and_then(|()|Err(io::ErrorKind::ConnectionAborted.into())),
         _=context.current.changed()=>Err(io::Error::new(io::ErrorKind::ConnectionAborted,"worker attachment session changed")),
     };
     if let Err(error) = accepted {
@@ -123,7 +123,7 @@ where
     request.action = Action::Check;
     let disconnect_on_fin = !matches!(
         &ticket.operation,
-        crate::cluster::attachments::Operation::Tcp { .. }
+        cluster::attachments::Operation::Tcp { .. }
     );
     let work = async {
         let directory = root.clone();
@@ -135,13 +135,12 @@ where
         let failure = prepared
             .as_ref()
             .err()
-            .map(|e| crate::cluster::attachments::Failure {
+            .map(|e| cluster::attachments::Failure {
                 busy: e.kind() == io::ErrorKind::AlreadyExists,
                 message: e.to_string().chars().take(2048).collect(),
             });
         write(&mut stream, &Handshake { failure }).await?;
-        crate::cluster::attachments::worker::transfer(&root, prepared?, stream, context.management)
-            .await
+        cluster::attachments::worker::transfer(&root, prepared?, stream, context.management).await
     };
     let monitor = async {
         loop {

@@ -85,7 +85,7 @@ impl Operations {
         &self,
         operation: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
-        let permit = self.0.clone().try_acquire_owned().map_err(|_| {
+        let permit = Arc::clone(&self.0).try_acquire_owned().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "cluster control operations are at capacity",
@@ -99,7 +99,7 @@ impl Operations {
         .map_err(io::Error::other)?
     }
     async fn drain(&self) {
-        let _guard = self.0.clone().acquire_many_owned(32).await;
+        let _guard = Arc::clone(&self.0).acquire_many_owned(32).await;
     }
 }
 
@@ -152,8 +152,8 @@ impl Service {
                     root.to_owned(),
                     identity,
                     self.operations.clone(),
-                    self.execution.clone(),
-                    self.attachments.clone(),
+                    Arc::clone(&self.execution),
+                    Arc::clone(&self.attachments),
                 )
                 .await?,
             );
@@ -234,7 +234,7 @@ impl Service {
         operation: super::attachments::Operation,
         scope: Box<dyn Send>,
     ) -> io::Result<super::attachments::direct::Delegation> {
-        let broker = self.attachments.clone();
+        let broker = Arc::clone(&self.attachments);
         self.operations
             .run(move || {
                 let identity = identity(&root)?;
@@ -330,8 +330,8 @@ async fn start(
     let listener = TcpListener::bind(identity.info.endpoint.0).await?;
     let identity = Arc::new(identity);
     let root = Arc::new(root);
-    let epoch_identity = identity.clone();
-    let epoch_root = root.clone();
+    let epoch_identity = Arc::clone(&identity);
+    let epoch_root = Arc::clone(&root);
     let epoch = operations
         .run(move || {
             Registry::open(&epoch_root.join("cluster"), &epoch_identity)?.next_controller_epoch()
@@ -354,7 +354,7 @@ async fn start(
                 _=&mut stopping=>break,
                 result=listener.accept()=>{
                     let Ok((stream,_))=result else { break };
-                    let Ok(permit)=permits.clone().try_acquire_owned() else { continue };
+                    let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else { continue };
                     let (acceptor,context)=(acceptor.clone(),context.clone());
                     clients.spawn(async move {
                         let _permit=permit;
@@ -401,7 +401,7 @@ mod shutdown_tests {
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(io::Error::other)?;
         let directory = root.path().to_owned();
-        let issuing = service.clone();
+        let issuing = Arc::clone(&service);
         let issuer = tokio::spawn(async move { issuing.token(directory, Role::Worker, 900).await });
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
@@ -421,7 +421,7 @@ mod shutdown_tests {
         }
         issuer.abort();
         let _ = issuer.await;
-        let stopping = service.clone();
+        let stopping = Arc::clone(&service);
         let shutdown = tokio::spawn(async move {
             stopping.shutdown().await;
         });

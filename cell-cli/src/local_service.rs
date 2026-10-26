@@ -169,7 +169,7 @@ pub(super) async fn up(
         ))
     })??;
     writeln!(
-        crate::output::stdout(),
+        output::stdout(),
         "Cell is ready at unix://{} ({manager} service {unit})",
         socket.display()
     )?;
@@ -415,7 +415,7 @@ async fn preflight(installed: &installation::Installation) -> io::Result<()> {
         )));
     }
     let assets = installed.release.join("share/cell/guests/builder.json");
-    cell::preparation::validate_guest_assets(&assets).map_err(|error| {
+    preparation::validate_guest_assets(&assets).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!(

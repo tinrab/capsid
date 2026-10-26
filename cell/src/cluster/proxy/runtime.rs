@@ -189,7 +189,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
         .build()?;
     let client = super::super::ingress::Client::new()?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let signal_stop = stopping.clone();
+    let signal_stop = Arc::clone(&stopping);
     let _signal = control.spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
         if let (Ok(mut term), Ok(mut interrupt)) = (
@@ -335,7 +335,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
                         .collect::<io::Result<Vec<_>>>()?;
                     if publications.is_none() {
                         let mut ports = Publications::bind(&definition.ports)?;
-                        ports.start_routed(routing.clone())?;
+                        ports.start_routed(Arc::clone(&routing))?;
                         publications = Some(ports);
                     }
                     *routing

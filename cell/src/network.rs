@@ -184,9 +184,9 @@ impl Publications {
         if self.listeners.is_empty() {
             return Ok(());
         }
-        let listeners = self.listeners.clone();
-        let stop = self.stop.clone();
-        let activity = self.activity.clone();
+        let listeners = Arc::clone(&self.listeners);
+        let stop = Arc::clone(&self.stop);
+        let activity = Arc::clone(&self.activity);
         self.worker = Some(
             thread::Builder::new()
                 .name("tcp-publications".into())
@@ -205,8 +205,10 @@ impl Publications {
                                     else {
                                         continue;
                                     };
-                                    let count =
-                                        ConnectionCount::new(activity.clone(), endpoint.attempt)?;
+                                    let count = ConnectionCount::new(
+                                        Arc::clone(&activity),
+                                        endpoint.attempt,
+                                    )?;
                                     // Count the old target before a route writer can acknowledge
                                     // its replacement. Otherwise draining can miss a handshake.
                                     let endpoint = endpoint.clone();
@@ -217,7 +219,7 @@ impl Publications {
                                         stream.set_nodelay(true)?;
                                         let guest = match endpoint.destination {
                                             Destination::Remote(remote) => {
-                                                remote.connect(port, stop.clone())?.into()
+                                                remote.connect(port, Arc::clone(&stop))?.into()
                                             }
                                             Destination::Local(socket) => {
                                                 let mut guest = host::connect_vsock(
@@ -423,13 +425,13 @@ mod tests {
             let (sender, received) = mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
             let release = Arc::new(AtomicBool::new(!paused));
-            let (stopped, gate) = (stop.clone(), release.clone());
+            let (stopped, gate) = (Arc::clone(&stop), Arc::clone(&release));
             let worker = thread::spawn(move || {
                 let mut connections = Connections::default();
                 while !stopped.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let (sender, gate) = (sender.clone(), gate.clone());
+                            let (sender, gate) = (sender.clone(), Arc::clone(&gate));
                             connections.spawn(move |stop| {
                                 let mut wire = forwarding::Handshake::new(
                                     std::os::fd::OwnedFd::from(stream).into(),
@@ -536,7 +538,7 @@ mod tests {
             a.endpoint.clone(),
             b.endpoint.clone(),
         ])?));
-        publication.start_routed(routing.clone())?;
+        publication.start_routed(Arc::clone(&routing))?;
         for n in 0..8 {
             assert_eq!(
                 exchange(&publication, b"request")?,
@@ -591,7 +593,7 @@ mod tests {
             true,
         )?;
         let routing = Arc::new(RwLock::new(Backends::new(vec![guest.endpoint.clone()])?));
-        publication.start_routed(routing.clone())?;
+        publication.start_routed(Arc::clone(&routing))?;
         let mut captured = connect(&publication)?;
         captured.write_all(b"request")?;
         guest
@@ -656,9 +658,9 @@ mod tests {
         let counts = Arc::new(Mutex::new(BTreeMap::new()));
         let old = AttemptId::new();
         let new = AttemptId::new();
-        let first = ConnectionCount::new(counts.clone(), old)?;
-        let second = ConnectionCount::new(counts.clone(), old)?;
-        let replacement = ConnectionCount::new(counts.clone(), new)?;
+        let first = ConnectionCount::new(Arc::clone(&counts), old)?;
+        let second = ConnectionCount::new(Arc::clone(&counts), old)?;
+        let replacement = ConnectionCount::new(Arc::clone(&counts), new)?;
         assert_eq!(
             counts.lock().map_err(|_| "poisoned counts")?.get(&old),
             Some(&2)

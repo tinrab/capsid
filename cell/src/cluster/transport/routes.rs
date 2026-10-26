@@ -272,8 +272,12 @@ async fn attachment(
         }
         (claim.session, Some(claim))
     };
-    let (directory, authority, certificate, selected) =
-        (root.clone(), identity.clone(), peer.clone(), broker.clone());
+    let (directory, authority, certificate, selected) = (
+        Arc::clone(&root),
+        Arc::clone(&identity),
+        peer.clone(),
+        Arc::clone(&broker),
+    );
     let (bytes, claimed) = operations
         .run(move || {
             Registry::open(&directory.join("cluster"), &authority)?.with_execution(
@@ -315,10 +319,10 @@ async fn attachment(
         let monitor = async {
             loop {
                 let (directory, authority, certificate, owner, selected) = (
-                    root.clone(),
-                    identity.clone(),
+                    Arc::clone(&root),
+                    Arc::clone(&identity),
                     peer.clone(),
-                    execution.clone(),
+                    Arc::clone(&execution),
                     target.clone(),
                 );
                 let result =

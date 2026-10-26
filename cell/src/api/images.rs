@@ -75,7 +75,7 @@ pub(super) async fn receive_artifact(
             "artifact must contain 1 to 512 MiB".to_owned(),
         ));
     }
-    let permit = s.uploads.clone().try_acquire_owned().map_err(|_| {
+    let permit = Arc::clone(&s.uploads).try_acquire_owned().map_err(|_| {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "artifact upload limit reached".to_owned(),
@@ -103,7 +103,7 @@ pub(super) async fn receive_artifact(
             .await
             .map_err(|_| io::Error::other("upload admission ended before allocation"))?;
         let cache = s.cache.clone();
-        let root = s.root.clone();
+        let root = Arc::clone(&s.root);
         let reserved = object.clone();
         let artifact_id = id.clone();
         let (writer, file, permit) = tokio::task::spawn_blocking(move || -> io::Result<_> {
@@ -111,7 +111,7 @@ pub(super) async fn receive_artifact(
             let writer = cache.reserve(transfer, vec![reserved], None, WriterKind::Transfer)?;
             crate::fault::transfer_checkpoint(&root, "upload_reserved", transfer)?;
             let temporary = writer.staging()?.join(format!("{artifact_id}.tmp"));
-            let file = std::fs::OpenOptions::new()
+            let file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&temporary)?;

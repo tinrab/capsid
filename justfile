@@ -17,10 +17,55 @@ format-check:
     cargo fmt --all -- --check
     {{ ruff }} format --no-cache --check scripts cell-oci-spec/tools
 
-# Check formatting, metadata, Python lint, and every Rust target and feature.
-lint:
+# Check style and Clippy; defaults to every workspace target and feature.
+[arg("features", long="features")]
+[arg("fix", long="fix", value="true")]
+[arg("package", long="package")]
+[positional-arguments]
+lint fix="false" package="" features="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    case "$1" in
+        true) fixes=(--fix --allow-dirty) ;;
+        false) fixes=() ;;
+        *) echo "fix must be true or false" >&2; exit 1 ;;
+    esac
+
+    scope=(--workspace)
+    if [[ -n "$2" ]]; then
+        scope=(--package "$2")
+    fi
+
+    # An empty feature selection uses the package's default features.
+    features=()
+    if [[ "$3" == "all" ]]; then
+        features=(--all-features)
+    elif [[ -n "$3" ]]; then
+        features=(--features "$3")
+    fi
+
+    disallow=(
+        warnings
+        deprecated
+        unused_extern_crates
+        unused_import_braces
+        unused_qualifications
+        clippy::clone_on_ref_ptr
+        clippy::all
+        clippy::correctness
+        clippy::suspicious
+        clippy::complexity
+        clippy::perf
+        clippy::style
+    )
+    lint_flags=()
+    for lint in "${disallow[@]}"; do
+        lint_flags+=(-D "$lint")
+    done
+
     {{ python }} scripts/dev.py --tier fast
-    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+    cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- "${lint_flags[@]}"
 
 # Type-check every workspace target and feature without building executables.
 check:

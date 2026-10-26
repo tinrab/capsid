@@ -48,7 +48,7 @@ impl Runtime {
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
-        let saved = report.clone();
+        let saved = Arc::clone(&report);
         let (stop, stopping) = mpsc::sync_channel(1);
         let (commands, receiving) = mpsc::sync_channel(16);
         let task = thread::Builder::new()

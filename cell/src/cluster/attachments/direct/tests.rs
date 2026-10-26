@@ -140,7 +140,7 @@ async fn direct_tickets_claim_once_bind_worker_session_and_release_the_scope_onl
     let fixture = Fixture::new()?;
     let broker = Arc::new(Broker::default());
     let released = Arc::new(AtomicBool::new(false));
-    let value = fixture.delegate(&broker, Box::new(Scope(released.clone())))?;
+    let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&released))))?;
     let mut request = fixture.request(&value)?;
     assert!(!broker.direct_apply(&request, false)?.ready);
     assert!(!released.load(Ordering::Acquire));
@@ -181,7 +181,7 @@ async fn unclaimed_expiry_and_controller_shutdown_release_management_scopes_with
     let fixture = Fixture::new()?;
     let broker = Arc::new(Broker::default());
     let expired = Arc::new(AtomicBool::new(false));
-    let value = fixture.delegate(&broker, Box::new(Scope(expired.clone())))?;
+    let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&expired))))?;
     broker
         .entries
         .lock()
@@ -201,7 +201,7 @@ async fn unclaimed_expiry_and_controller_shutdown_release_management_scopes_with
     })
     .await?;
     let stopped = Arc::new(AtomicBool::new(false));
-    fixture.delegate(&broker, Box::new(Scope(stopped.clone())))?;
+    fixture.delegate(&broker, Box::new(Scope(Arc::clone(&stopped))))?;
     broker.shutdown().await;
     assert!(stopped.load(Ordering::Acquire));
     Ok(())
@@ -251,7 +251,7 @@ async fn a_valid_control_check_can_take_five_seconds_without_expiring_its_active
     let fixture = Fixture::new()?;
     let broker = Arc::new(Broker::default());
     let released = Arc::new(AtomicBool::new(false));
-    let value = fixture.delegate(&broker, Box::new(Scope(released.clone())))?;
+    let value = fixture.delegate(&broker, Box::new(Scope(Arc::clone(&released))))?;
     let mut request = fixture.request(&value)?;
     broker.direct_apply(&request, true)?;
     // The transport permits a ten-second authorization request. Simulate a

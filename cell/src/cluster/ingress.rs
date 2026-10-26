@@ -468,10 +468,10 @@ impl Task {
                     Some(_)=connections.join_next(),if !connections.is_empty()=>{},
                     accepted=listener.accept()=>{
                         let (socket,_)=accepted?;
-                        let Ok(permit)=permits.clone().try_acquire_owned() else {continue;};
+                        let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else {continue;};
                         let root=root.clone();
                         let stop=cancelled.clone();
-                        let errors=errors.clone();
+                        let errors=Arc::clone(&errors);
                         let direct=direct.clone();
                         let private=private.clone();
                         connections.spawn(async move {
@@ -592,7 +592,7 @@ where
     let last = Arc::new(Mutex::new(std::time::Instant::now()));
     let mut stream = Traffic {
         inner: stream,
-        last: last.clone(),
+        last: Arc::clone(&last),
     };
     // Certificate expiry bounds new admissions. Established TCP sessions survive refresh.
     tokio::select! {
@@ -706,7 +706,7 @@ impl Client {
             ));
         }
         Ok(Remote {
-            client: self.clone(),
+            client: Arc::clone(self),
             path,
             workload,
             target: target.clone(),

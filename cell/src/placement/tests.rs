@@ -184,7 +184,7 @@ fn volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Res
     };
     let volume =
         store.create_volume_on(RequestId::new(), volume_spec.clone(), Some(workers[0].node))?;
-    let connection = rusqlite::Connection::open(&path)?;
+    let connection = Connection::open(&path)?;
     let (_, mut spec) = input("volume-placement")?;
     spec.mounts = vec![Mount {
         volume: volume.id,
@@ -241,7 +241,7 @@ fn published_services_require_an_active_private_data_listener_with_the_supported
 {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
-    let connection = rusqlite::Connection::open(root.path().join("controller.db"))?;
+    let connection = Connection::open(root.path().join("controller.db"))?;
     let (_, mut spec) = input("published")?;
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);

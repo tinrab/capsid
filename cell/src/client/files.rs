@@ -319,7 +319,7 @@ impl Client {
     }
 }
 
-fn expect_eof(wire: &mut impl std::io::Read) -> io::Result<()> {
+fn expect_eof(wire: &mut impl io::Read) -> io::Result<()> {
     let mut byte = [0; 1];
     if wire.read(&mut byte)? != 0 {
         return Err(io::Error::new(

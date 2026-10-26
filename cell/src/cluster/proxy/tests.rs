@@ -60,7 +60,7 @@ async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -
             x509_parser::extensions::GeneralName::DNSName(&pki::proxy_name(first.node)),
         ]
     );
-    let denied = transport::request::<crate::cluster::MemberInfo>(
+    let denied = transport::request::<MemberInfo>(
         &info,
         Some((&before.certificate.certificate, &before.key)),
         Method::GET,

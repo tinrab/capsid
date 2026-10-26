@@ -102,7 +102,7 @@ impl UploadBudget {
             }
         }
         Ok(UploadAllocation {
-            pending: self.pending.clone(),
+            pending: Arc::clone(&self.pending),
             bytes,
             reserved,
         })

@@ -627,7 +627,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<AttemptId>> {
             .parse::<AttemptId>()
             .map_err(io::Error::other)?;
         let path = directory.join("job.json");
-        match std::fs::symlink_metadata(&path) {
+        match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if !crate::recovery::entries(&directory)?.is_empty() {
                     blocked.push(attempt);

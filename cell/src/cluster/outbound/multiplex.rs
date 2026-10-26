@@ -68,9 +68,7 @@ impl Handle {
     pub(in crate::cluster) async fn open(&self) -> io::Result<Stream> {
         let (send, receive) = oneshot::channel();
         tokio::time::timeout(Duration::from_secs(3), async {
-            let permit = self
-                .capacity
-                .clone()
+            let permit = Arc::clone(&self.capacity)
                 .acquire_owned()
                 .await
                 .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?;
@@ -107,7 +105,7 @@ pub(in crate::cluster) fn channel() -> (Handle, mpsc::Receiver<Stream>, Driver) 
     (
         Handle {
             requests: open,
-            capacity: capacity.clone(),
+            capacity: Arc::clone(&capacity),
         },
         streams,
         Driver {
@@ -121,7 +119,7 @@ pub(in crate::cluster) fn channel() -> (Handle, mpsc::Receiver<Stream>, Driver) 
 impl Driver {
     pub(in crate::cluster) async fn run<T>(mut self, socket: T, mode: yamux::Mode) -> io::Result<()>
     where
-        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        T: AsyncRead + AsyncWrite + Unpin,
     {
         let mut config = yamux::Config::default();
         config
@@ -156,7 +154,7 @@ impl Driver {
                     }
                     Event::Inbound(Some(Ok(stream))) => {
                         // Reject excess streams without buffering unbounded work.
-                        if let Ok(permit) = self.capacity.clone().try_acquire_owned() {
+                        if let Ok(permit) = Arc::clone(&self.capacity).try_acquire_owned() {
                             let _ = self.incoming.try_send(Stream { inner: stream.compat(), _permit: permit });
                         }
                     }

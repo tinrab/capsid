@@ -205,7 +205,7 @@ pub(crate) fn worker_inventory(root: &Path) -> io::Result<Option<(u64, Vec<super
         )
         .map_err(io::Error::other)?;
     let generation = u64::try_from(generation).map_err(io::Error::other)?;
-    let epoch = std::num::NonZeroU64::new(generation)
+    let epoch = NonZeroU64::new(generation)
         .ok_or_else(|| io::Error::other("cluster listener has no accepted incarnation"))?;
     let nodes = registry.nodes(epoch, crate::host::boot_time()?.millis)?;
     Ok(Some((generation, nodes)))
@@ -311,7 +311,7 @@ pub(crate) fn execute(
                     Some(&plan)
                 },
                 |report| {
-                    if report.attachment_version != Some(super::attachments::DIRECT_CAPABILITY) {
+                    if report.attachment_version != Some(attachments::DIRECT_CAPABILITY) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "worker does not advertise direct attachments",

@@ -325,7 +325,7 @@ impl VerifiedImage {
                 "digest":digest,"size":bytes.len()
             }))?;
         }
-        descriptor.annotations = Some(std::collections::BTreeMap::from([(
+        descriptor.annotations = Some(BTreeMap::from([(
             "org.opencontainers.image.ref.name".to_owned(),
             "cell".to_owned(),
         )]));

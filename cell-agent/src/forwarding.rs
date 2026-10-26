@@ -47,9 +47,9 @@ impl Forwarding {
         let ready = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let mut service = Self {
-            enabled: enabled.clone(),
-            ready: ready.clone(),
-            stop: stop.clone(),
+            enabled: Arc::clone(&enabled),
+            ready: Arc::clone(&ready),
+            stop: Arc::clone(&stop),
             worker: None,
         };
         if ports.is_empty() {
@@ -67,9 +67,9 @@ impl Forwarding {
                     while !stop.load(Ordering::Acquire) {
                         match listener.accept() {
                             Ok((stream, _)) => {
-                                let enabled = enabled.clone();
-                                let ready = ready.clone();
-                                let ports = ports.clone();
+                                let enabled = Arc::clone(&enabled);
+                                let ready = Arc::clone(&ready);
+                                let ports = Arc::clone(&ports);
                                 let attempt = attempt.clone();
                                 connections.spawn(move |stop| {
                                     let mut stream =

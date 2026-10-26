@@ -18,12 +18,12 @@ fn key_file() -> io::Result<(tempfile::TempDir, std::path::PathBuf)> {
         .prefix("cell-secret-test-")
         .tempdir()?;
     let path = directory.path().join("host.key");
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&path)?;
-    std::io::Write::write_all(&mut file, &[7; 32])?;
+    io::Write::write_all(&mut file, &[7; 32])?;
     Ok((directory, path))
 }
 

@@ -44,7 +44,7 @@ impl Monitor {
         let timeout = Duration::from_millis(*timeout_ms);
         let state = Arc::new(Mutex::new((Status::default(), None)));
         let stop = Arc::new(AtomicBool::new(false));
-        let (output, stopped) = (state.clone(), stop.clone());
+        let (output, stopped) = (Arc::clone(&state), Arc::clone(&stop));
         let worker = thread::Builder::new()
             .name("http-readiness".into())
             .stack_size(128 * 1024)

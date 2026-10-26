@@ -214,7 +214,7 @@ pub(super) enum Commands {
         #[arg(long)]
         instance: cell::domain::InstanceId,
         #[arg(long)]
-        attempt: cell::domain::AttemptId,
+        attempt: AttemptId,
         #[arg(long)]
         staging: cell::domain::DiskStagingId,
         #[arg(long)]

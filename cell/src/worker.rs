@@ -375,7 +375,7 @@ impl Worker {
         for mount in &spec.mounts {
             let backing = crate::volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
             crate::volume_jobs::check_backend(&backing)?;
-            if !std::fs::symlink_metadata(backing)?.is_file() {
+            if !fs::symlink_metadata(backing)?.is_file() {
                 return Err(io::Error::other(
                     "volume backing is missing or not a regular file",
                 ));
@@ -1413,14 +1413,8 @@ mod tests {
             },
         );
         let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let instance = store
-            .create(crate::domain::RequestId::new(), spec)?
-            .instance;
-        store.request(
-            instance.id,
-            crate::domain::RequestId::new(),
-            crate::domain::OperationKind::Stop,
-        )?;
+        let instance = store.create(RequestId::new(), spec)?.instance;
+        store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
         let instance = store.get(&instance.id.to_string())?;
         // The stub records that cleanup process creation was reached. Resolving
         // this unconfigured secret first would fail before any child was spawned.
@@ -1894,7 +1888,7 @@ mod tests {
             schema_version: 1,
             attempt: instance.attempt,
             host_boot_id: worker.boot.clone(),
-            supervisor: crate::domain::ProcessIdentity {
+            supervisor: ProcessIdentity {
                 pid: std::process::id(),
                 start_ticks: 0,
             },

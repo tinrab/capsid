@@ -144,7 +144,7 @@ pub(crate) struct Session {
 
 impl Session {
     pub fn shared(&self) -> Arc<Mutex<State>> {
-        self.state.clone()
+        Arc::clone(&self.state)
     }
 
     pub fn active(&self) -> io::Result<bool> {
@@ -456,7 +456,7 @@ fn attach(
     if let Some(reason) = rejection {
         return write_frame(&mut wire, &Event::Rejected { reason });
     }
-    let _attachment = Attachment(state.clone());
+    let _attachment = Attachment(Arc::clone(&state));
     write_frame(&mut wire, &Event::Attached)?;
     let mut socket = wire.into_socket();
     socket.set_read_timeout(None)?;
@@ -590,7 +590,7 @@ impl Service {
         let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, session::PORT)?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
+        let stopping = Arc::clone(&stop);
         let worker = thread::Builder::new()
             .name("exec-attachments".into())
             .stack_size(256 * 1024)
@@ -599,7 +599,7 @@ impl Service {
                 while !stopping.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let registry = registry.clone();
+                            let registry = Arc::clone(&registry);
                             let attempt = attempt.clone();
                             connections.spawn(move |stop| {
                                 let mut wire =

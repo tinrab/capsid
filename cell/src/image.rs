@@ -399,7 +399,7 @@ pub(crate) fn transfer_objects(
     bytes: &[u8],
 ) -> Result<Vec<crate::storage::ObjectSpec>, ImageError> {
     let manifest = transport_manifest(id, bytes)?;
-    let mut objects = std::collections::BTreeMap::new();
+    let mut objects = BTreeMap::new();
     for artifact in [manifest.kernel, manifest.runtime, manifest.application] {
         objects.insert(
             artifact.sha256.clone(),

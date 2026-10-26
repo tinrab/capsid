@@ -305,7 +305,7 @@ mod tests {
             )?;
             let mut descriptors = Vec::new();
             loop {
-                match std::fs::File::open("/dev/null") {
+                match File::open("/dev/null") {
                     Ok(fd) => descriptors.push(fd),
                     Err(error)
                         if error.raw_os_error()

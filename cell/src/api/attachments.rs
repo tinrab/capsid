@@ -324,7 +324,7 @@ pub(super) fn managed_copy(
     tokio::spawn(async move {
         let _permit = permit;
         let _scope = scope;
-        let broker = state.cluster.attachments.clone();
+        let broker = Arc::clone(&state.cluster.attachments);
         let work = async {
             let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(5), upgrade).await
             else {
@@ -385,7 +385,7 @@ pub(super) fn managed_copy(
                     }
                 }
             };
-            let backend = tokio::select! {result=handshake=>result,_=client_disconnected(peer.clone())=>return};
+            let backend = tokio::select! {result=handshake=>result,_=client_disconnected(Arc::clone(&peer))=>return};
             match backend {
                 Ok(channel) => {
                     let _ = tokio::time::timeout(

@@ -37,7 +37,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 if json {
                     print_json(&volume)?;
                 } else {
-                    writeln!(crate::output::stdout(), "{}", volume.spec.name)?;
+                    writeln!(output::stdout(), "{}", volume.spec.name)?;
                 }
             }
             VolumeCommands::Ls { json } => {
@@ -45,10 +45,10 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 if json {
                     print_json(&volumes)?;
                 } else {
-                    writeln!(crate::output::stdout(), "NAME\tSIZE_MIB\tSTATE\tVOLUME")?;
+                    writeln!(output::stdout(), "NAME\tSIZE_MIB\tSTATE\tVOLUME")?;
                     for volume in volumes {
                         writeln!(
-                            crate::output::stdout(),
+                            output::stdout(),
                             "{}\t{}\t{:?}\t{}",
                             volume.spec.name,
                             volume.spec.size_mib,
@@ -72,7 +72,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     )
                     .await?;
                 let removed = wait_volume(&client, volume, true).await?;
-                writeln!(crate::output::stdout(), "{}", removed.spec.name)?;
+                writeln!(output::stdout(), "{}", removed.spec.name)?;
             }
         },
         _ => {

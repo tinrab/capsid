@@ -285,7 +285,7 @@ impl Broker {
             );
         }
         let registration = Registration {
-            broker: self.clone(),
+            broker: Arc::clone(self),
             id,
         };
         let stream = tokio::time::timeout(PENDING_TTL, receive).await
@@ -550,7 +550,7 @@ mod tests {
         broker: &Arc<Broker>,
         target: Target,
     ) -> tokio::task::JoinHandle<io::Result<Channel>> {
-        let owner = broker.clone();
+        let owner = Arc::clone(broker);
         let task = tokio::spawn(async move {
             owner
                 .open(
@@ -801,7 +801,7 @@ mod tests {
         let target = target();
         let legacy = session(target.node);
         let modern = session(target.node);
-        let owner = broker.clone();
+        let owner = Arc::clone(&broker);
         let destination = target.clone();
         let copy = tokio::spawn(async move {
             owner
@@ -845,7 +845,7 @@ mod tests {
         let broker = Arc::new(Broker::default());
         let target = target();
         let selected = session(target.node);
-        let owner = broker.clone();
+        let owner = Arc::clone(&broker);
         let task = tokio::spawn(async move {
             owner
                 .open(

@@ -358,16 +358,13 @@ fn a_large_directory_tree_fits_a_small_descriptor_budget() -> io::Result<()> {
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
     let scratch = tempfile::tempdir()?;
-    std::fs::create_dir(input.path().join("source"))?;
+    fs::create_dir(input.path().join("source"))?;
     for index in 0..1500 {
-        std::fs::create_dir(input.path().join(format!("source/directory-{index}")))?;
+        fs::create_dir(input.path().join(format!("source/directory-{index}")))?;
     }
     let snapshot = Snapshot::capture(&Root::open(input.path())?, b"source", scratch.path())?;
     snapshot.publish(&Root::open(output.path())?, b"/", None)?;
-    assert_eq!(
-        std::fs::read_dir(output.path().join("source"))?.count(),
-        1500
-    );
+    assert_eq!(fs::read_dir(output.path().join("source"))?.count(), 1500);
     Ok(())
 }
 

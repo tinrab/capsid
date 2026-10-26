@@ -13,13 +13,13 @@ use crate::{
 };
 
 const SCHEMA: u32 = 14;
-const MAX_ACTIVE: i64 = crate::execution::ACTIVE_CAPACITY;
+const MAX_ACTIVE: i64 = execution::ACTIVE_CAPACITY;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Intent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    collect: Vec<crate::domain::AttemptId>,
+    collect: Vec<AttemptId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collected: Vec<crate::domain::WorkerRecord>,
     instance: Instance,

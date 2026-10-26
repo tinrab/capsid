@@ -48,9 +48,7 @@ pub use remote::{RemoteInstance, RemoteVolume};
 /// Offline inventory response format, including enrolled-worker dependencies.
 pub const INVENTORY_VERSION: u32 = 3;
 
-fn controller_attempts(
-    root: &Path,
-) -> io::Result<(u32, HashMap<AttemptId, crate::domain::InstanceId>)> {
+fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, InstanceId>)> {
     let (schema, history): (_, Vec<Attempt>) = records(
         &root.join("controller.db"),
         crate::store::CONTROLLER_SCHEMA_VERSION,

@@ -557,8 +557,8 @@ mod tests {
         let bytes = serde_json::to_vec(
             &serde_json::json!({"schema_version":2,"guest_protocol_version":cell_protocol::VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","kernel":descriptor,"runtime":descriptor,"application":descriptor,"argv":["/app"],"env":{},"process":cell_protocol::ProcessSettings::default()}),
         )?;
-        let id = crate::image::content_id(&bytes);
-        let (objects, metadata) = crate::image::manifest_requirements(&id, &bytes)?;
+        let id = image::content_id(&bytes);
+        let (objects, metadata) = image::manifest_requirements(&id, &bytes)?;
         let writer = cache.reserve(
             TransferId::new(),
             objects,
@@ -568,7 +568,7 @@ mod tests {
         let path = root.join("disk");
         fs::write(&path, b"fake disk bytes")?;
         writer.publish(&object, &path)?;
-        crate::image::import_manifest(root, &id, &bytes, &writer)?;
+        image::import_manifest(root, &id, &bytes, &writer)?;
         let receipt = writer.finish()?;
         cache.lock()?.consume(receipt.transfer)?;
         assert_eq!(cache.lock()?.usage()?.used_bytes, 8192);
@@ -676,7 +676,7 @@ mod tests {
                 private_context: None,
                 publisher: None,
                 require_existing_disk: false,
-                purpose: crate::supervisor::Purpose::Application,
+                purpose: supervisor::Purpose::Application,
                 network: Default::default(),
                 instance: created.instance.id,
                 attempt,
