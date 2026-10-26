@@ -15,6 +15,7 @@ pub use server::serve;
 
 mod attachments;
 mod files;
+mod job_groups;
 mod private_network;
 mod secrets;
 mod tcp;
@@ -220,6 +221,12 @@ struct ApiState {
 }
 
 enum Action {
+    GroupCreate(crate::job_group::CreateRequest),
+    Groups,
+    Group(String),
+    GroupSubmit(String, crate::job_group::SubmitRequest),
+    GroupCancel(String, crate::job_group::MutationRequest),
+    GroupRemove(String, crate::job_group::MutationRequest),
     PrivateConnect(crate::private_network::ConnectRequest),
     NetworkCreate(crate::private_network::CreateRequest),
     Networks,

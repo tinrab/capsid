@@ -81,7 +81,7 @@ pub enum Commands {
     },
 }
 
-fn read_spec(path: &Path) -> io::Result<Spec> {
+pub(super) fn read_spec(path: &Path) -> io::Result<Spec> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(64 * 1024 + 1)

@@ -264,24 +264,32 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
     let objects = crate::image::transfer_objects(id, manifest).map_err(io::Error::other)?;
     let cache = ArtifactCache::open(root);
     let transfer = TransferId::new();
-    let writer = cache.reserve(
-        transfer,
-        objects.clone(),
-        Some(ManifestSpec {
-            digest: format!("sha256:{id}").parse().map_err(io::Error::other)?,
-            bytes: manifest.len() as u64,
-        }),
-        WriterKind::Transfer,
-    )?;
+    // The agent uses a multi-thread executor. Keep blocking work inside this
+    // task so cancellation joins the cache lease owner after publication ends.
+    let writer = tokio::task::block_in_place(|| {
+        cache.reserve(
+            transfer,
+            objects.clone(),
+            Some(ManifestSpec {
+                digest: format!("sha256:{id}").parse().map_err(io::Error::other)?,
+                bytes: manifest.len() as u64,
+            }),
+            WriterKind::Transfer,
+        )
+    })?;
     for object in &objects {
         let existing = root.join("artifacts").join(object.digest.hex());
-        if existing.is_file()
-            && existing.metadata()?.len() == object.bytes
-            && crate::image::checksum(&existing).map_err(io::Error::other)? == object.digest.hex()
-        {
+        let cached = tokio::task::block_in_place(|| -> io::Result<bool> {
+            Ok(existing.is_file()
+                && existing.metadata()?.len() == object.bytes
+                && crate::image::checksum(&existing).map_err(io::Error::other)?
+                    == object.digest.hex())
+        })?;
+        if cached {
             continue;
         }
-        let mut staging = tempfile::NamedTempFile::new_in(writer.staging()?)?;
+        let mut staging =
+            tokio::task::block_in_place(|| tempfile::NamedTempFile::new_in(writer.staging()?))?;
         let mut offset = 0;
         while offset < object.bytes {
             let member = load_membership(root)?;
@@ -308,16 +316,20 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
                     "artifact chunk length differs from its manifest",
                 ));
             }
-            staging.write_all(&bytes)?;
+            tokio::task::block_in_place(|| staging.write_all(&bytes))?;
             offset += bytes.len() as u64;
         }
-        staging.as_file().sync_all()?;
-        writer.publish(object, staging.path())?;
+        tokio::task::block_in_place(|| -> io::Result<()> {
+            staging.as_file().sync_all()?;
+            writer.publish(object, staging.path())
+        })?;
     }
-    crate::image::import_manifest(root, id, manifest, &writer).map_err(io::Error::other)?;
-    writer.finish()?;
-    cache.lock()?.consume(transfer)?;
-    Ok(())
+    tokio::task::block_in_place(|| -> io::Result<()> {
+        crate::image::import_manifest(root, id, manifest, &writer).map_err(io::Error::other)?;
+        writer.finish()?;
+        cache.lock()?.consume(transfer)?;
+        Ok(())
+    })
 }
 
 fn wanted(
@@ -343,4 +355,80 @@ fn wanted(
             .management_observations(instance)?
             .iter()
             .any(|observation| observation.id == id && !observation.state.terminated()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn cached_image_verification_allows_heartbeats_on_a_single_executor_worker()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let image = tokio::task::block_in_place(|| -> io::Result<Image> {
+            ArtifactCache::configure(root.path(), None)?;
+            std::fs::create_dir_all(root.path().join("artifacts"))?;
+            std::fs::create_dir_all(root.path().join("images"))?;
+            let temporary = tempfile::NamedTempFile::new_in(root.path())?;
+            temporary.as_file().set_len(16 * 1024 * 1024)?;
+            let digest = crate::image::checksum(temporary.path()).map_err(io::Error::other)?;
+            let artifact = root.path().join("artifacts").join(&digest);
+            std::fs::rename(temporary.path(), &artifact)?;
+            let object =
+                serde_json::json!({"path":digest,"sha256":digest,"size_bytes":16*1024*1024});
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "schema_version":2,"architecture":"x86_64",
+                "guest_protocol_version":cell_protocol::VERSION,"firecracker_version":"1.17.0",
+                "kernel":object,"runtime":object,"application":object,
+                "argv":["/bin/true"],"env":{},"process":cell_protocol::ProcessSettings::default()
+            }))?;
+            let id = crate::image::content_id(&manifest);
+            let directory = root.path().join("images").join(&id);
+            std::fs::create_dir(&directory)?;
+            std::fs::hard_link(artifact, directory.join(&digest))?;
+            std::fs::write(directory.join("prepared.json"), &manifest)?;
+            Ok(Image {
+                management: None,
+                instance: crate::domain::InstanceId::new(),
+                id,
+                manifest,
+            })
+        })?;
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&ticks);
+        let heartbeat = tokio::spawn(async move {
+            loop {
+                count.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+            }
+        });
+        let directory = root.path().to_owned();
+        let installation = tokio::spawn(async move {
+            let before = ticks.load(Ordering::Relaxed);
+            install(
+                &directory,
+                Session {
+                    node: crate::domain::NodeId::new(),
+                    agent: crate::domain::AgentTag {
+                        id: crate::domain::AgentId::new(),
+                        generation: std::num::NonZeroU64::MIN,
+                    },
+                    controller_epoch: std::num::NonZeroU64::MIN,
+                },
+                &image,
+            )
+            .await?;
+            Ok::<_, io::Error>(ticks.load(Ordering::Relaxed) - before)
+        });
+        let progressed = installation.await?;
+        heartbeat.abort();
+        let _ = heartbeat.await;
+        assert!(
+            progressed? > 0,
+            "image verification starved the heartbeat task"
+        );
+        Ok(())
+    }
 }

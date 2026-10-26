@@ -48,7 +48,7 @@ struct Guest {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [root, action] = args.as_slice() else {
-        return Err("use ROOT source|step|apply|observations|ack|guest".into());
+        return Err("use ROOT version|source|step|apply|observations|ack|guest".into());
     };
     let root = PathBuf::from(root);
     let mut input = Vec::new();
@@ -56,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take((cell::execution::MAX_COMMAND_BYTES + 4096) as u64)
         .read_to_end(&mut input)?;
     let response = match action.as_str() {
+        "version" => serde_json::json!({"execution_version":cell::execution::VERSION}),
         "source" | "step" => {
             std::fs::create_dir_all(&root)?;
             let mut source = ControllerStore::open(&root.join("controller.db"))?;

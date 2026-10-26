@@ -101,7 +101,7 @@ pub(crate) fn poll(
     if let Some((epoch, nodes)) = crate::cluster::worker_inventory(root)? {
         store.observe_worker_availability(epoch, &crate::host::boot_time()?, &nodes)?;
     }
-    for workload in store.workloads()? {
+    for workload in store.dispatch_workloads()? {
         if workload.state == super::Lifecycle::Removed {
             continue;
         }
@@ -144,6 +144,14 @@ fn poll_replica(
     let revision = store.workload_revision(replica.revision)?;
     match &replica.state {
         State::Pending if workload.state == super::Lifecycle::Active => {
+            if !store.group_launch_admitted(workload.id)? {
+                store.block_replica(
+                    workload.id,
+                    replica.id,
+                    Some("waiting for job-group admission or cancellation".into()),
+                )?;
+                return Ok(());
+            }
             if !revision.mounts.is_empty()
                 && workload.replicas.iter().any(|other| {
                     other.id != replica.id

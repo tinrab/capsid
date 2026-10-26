@@ -1,155 +1,115 @@
-# Outbound worker connectivity
+# Local job groups qualified
 
-Make Cell work when workers can initiate connections to the controller and a
-relay but cannot accept inbound connections. Use the existing worker and proxy
-roles, enrollment, private-service permissions, and workload lifecycle.
+Qualify durable groups of independent jobs on two outbound-only workers using
+real KVM. The acceptance target is 40 jobs with at most four application VMs
+alive at once, including attempts that are starting, stopping, or uncertain.
 
-The first complete workflow is an API calling PostgreSQL at `db:5432` across two
-isolated workers. Both run real Firecracker VMs. Block direct worker traffic,
-keep guest internet access disabled, and leave the database host port
-unpublished. Then verify attachments and published services over the same worker
-connections.
+Each member remains an ordinary Cell job with its own retry policy, private
+files, attempts, and retained result. The group owns the queue, concurrency
+limit, cancellation, and removal.
 
-This is the next local-development milestone from
-[the original networking design](docs/idea.md#my-first-networking-design).
-Packaging, distribution, documentation projects, physical-host qualification,
-standalone public reverse tunnels, and shared workspaces stay outside this work.
-The wider roadmap remains in [plan.md](plan.md).
+## Current status
 
-## Start with the existing evidence
+The [combined qualification](.artifacts/job-groups/qualification-4/report.json)
+passed with fresh executables and guest assets built from frozen source. The
+[requirement audit](.artifacts/job-groups/qualification-4/audit.json) maps all
+38 checklist items to source tests, reviewed guards, and runtime evidence.
 
-- [x] Build an outbound-only topology with two worker network namespaces, a controller, and a reachable relay. Prove that unsolicited inbound connections and direct worker traffic fail.
-- [x] Enroll real workers, boot a guest on each worker without a network device, and stop and remove both attempts through outbound control. Retain the [baseline report](.artifacts/outbound/baseline-1/report.json).
-- [x] Inject a failure after guest startup and verify cleanup before namespace teardown. The [fault report](.artifacts/outbound/cleanup-fault-1/report.json) deliberately fails the workflow and records successful cleanup without forced process kills.
-- [x] Compare TLS with Yamux against libp2p circuit relay in the same restricted topology. Exercise concurrent streams, half-close, cancellation, slow readers, saturation, relay restart, and worker reconnect.
-- [x] Select TLS with Yamux for integration. Retain the [comparison](.artifacts/outbound/transport-comparison.json) and both transport reports.
+The later [review fixes](.artifacts/review-fixes/report.json) cover forwarding
+lifetimes, retained v1 deliveries, retry capacity, and the worker-intent driver.
+Full source checks and targeted real-VM regressions passed for those changes.
+The combined qualification above applies to its recorded candidate.
 
-The [complete local qualification](.artifacts/outbound/qualification-3/report.json)
-passes all eight runtime cases and 143 checks with one source snapshot, normal
-and fault-injection builds, and matching guest assets. Source verification also
-passes. The [completion audit](.artifacts/outbound/qualification-3/completion-audit.json)
-verifies all 450 source hashes, both executable hashes, and the guest artifacts.
-None of the 140 recorded process identities remains alive.
+All 40 jobs completed once with the expected outputs on both outbound-only
+workers. The observer recorded a peak of four application VMs. Controller and
+worker restarts, partitions, cancellation, retries, retained-file retrieval,
+competing groups, repeated batches, and receipt limits passed. All 14 group
+checks ran without skips.
 
-The [outbound smoke test](.artifacts/outbound/qualification-3/outbound/report.json)
-passes 15 checks with actual Cell enrollment, two real guests, no worker TCP
-listeners, and repeated attachment cleanup. The
-[private-service run](.artifacts/outbound/qualification-3/outbound-private/report.json)
-passes 26 checks, including PostgreSQL, terminal resize, copy replay, published
-services, port forwarding, live logs, relay loss, revocation, and cleanup.
+Formatting, strict linting, the complete source tier, eight networking suites,
+standalone jobs, scaling, and node drain passed. The injected driver failure
+reached the expected exception with four live VMs and 36 queued jobs. Both
+group runs cleaned up without observer errors, cleanup errors, or forced kills.
+The audit confirmed that all 243 recorded cleanup process identities had ended.
 
-A relay-only partition test exposed missing detection of an idle broken data path.
-The [reproducer](.artifacts/outbound/partition-before/report.json) fails before
-the fix; the [corrected run](.artifacts/outbound/partition-after/report.json)
-detects the loss while controller heartbeats continue and then reconnects.
-A delayed TCP response also exposed a half-close bug in attachment disconnect
-handling. The [reproducer](.artifacts/outbound/halfclose-before/report.json) fails
-before the fix; the [corrected workflow](.artifacts/outbound/halfclose-after/report.json)
-passes all 26 private-worker checks. Both regressions also pass in the complete
-local qualification.
+The debug host build completed the 40-job batch in 185.55 seconds, about
+0.216 jobs per second including queueing and output validation. Startup latency
+was sampled for 35 attempts, with five missing observations. Detailed queue
+latencies, resource samples from three batches, and retained-record counts are
+in the audit. This is local diagnostic evidence from one Linux kernel.
 
-Both transport prototypes are removed from the working tree. Their
-[verified archive](.artifacts/outbound/transport-prototypes/archive.json) retains
-the sources and the exact comparison executable. The comparison's generated
-identities remain distinct from the production enrollment checks. Keep libp2p
-as a measured alternative to the selected transport.
+## 1. Verify cancellation and result retention
 
-## 1. Verify authenticated outbound sessions
+- [x] Trace the failed member from the pre-cancellation snapshot through slot reservation, instance creation, cancellation acceptance, and termination.
+- [x] Determine whether launch crossed accepted cancellation or occurred between the earlier snapshot and acceptance. Preserve the raw evidence before changing the test or runtime.
+- [x] Fix the cause and add a focused regression. Prove that cancellation prevents new admission after acceptance and terminates work admitted earlier.
+- [x] Keep completed results and private files available until explicit removal.
+- [x] Rerun the recovery and cancellation case with real VMs, then run the complete group suite on the corrected candidate.
 
-Verify that two enrolled workers register with an enrolled relay and a client
-executes a command in a real guest without any worker TCP listener.
+## 2. Audit persistence and admission
 
-- [x] Finish explicit worker configuration for direct ingress, outbound relay delivery, and control-only operation. Validate the relay identity and address at the boundary.
-- [x] Persist the selected connectivity mode. Reconnect after restart, but treat saved configuration as intent rather than proof of a live connection.
-- [x] Reuse Cell's certificate enrollment. Bind each registration to the cluster, worker identity, worker role, worker session, relay identity, relay actor, and controller epoch.
-- [x] Reject registration by the wrong role, impersonation of another worker, duplicate registrations, stale sessions, and revoked nodes. Prevent an old connection's cleanup from removing its replacement.
-- [x] Separate configured reachability from current availability in worker reports. Reject unsupported protocol versions and unavailable paths before workload launch side effects.
-- [x] Keep management requests on the existing outbound controller path. Carry application and attachment bytes through the relay while preserving end-to-end client or source-worker authentication at the destination.
-- [x] Bound connections, streams, pending opens, buffered bytes, handshake time, and idle time. Define capacity errors and use bounded reconnect backoff with jitter.
-- [x] Give connection tasks explicit owners. Observe failures and cancel and join stream tasks on shutdown. Expose useful status without credentials.
-- [x] Run the production relay smoke test with both workers behind the filters. Verify guest exec and bidirectional relay byte counters, and confirm that neither worker opens a TCP listener.
+- [x] Check every launch path, including direct starts, automatic retries, explicit reruns, and recovery. Enforce group ownership before launch side effects.
+- [x] Prove that concurrent submissions and dispatch cannot duplicate membership or exceed the concurrency limit.
+- [x] Reject conflicting request reuse, excess members, and exhausted metadata quotas atomically.
+- [x] Bound retained runs and mutation receipts. Keep cancellation and removal possible when ordinary history reaches its limit.
+- [x] Release a slot only after confirmed termination or proof that launch never occurred. Reject stale observations after the run, attempt, or reservation changes.
+- [x] Preserve retry backoff and attempt budgets. Require another reservation before retry, and never automatically replace an uncertain attempt.
+- [x] Preserve resource admission, placement, node drain, private-network permissions, and volume ownership. Queued jobs reserve no application VM memory.
+- [x] Expose blocked-progress reasons and member job, run, instance, attempt, and worker identities in inspection.
 
-Acceptance: real Cell enrollment, registration, guest execution, and cleanup
-pass through outbound sessions. Synthetic transport results alone do not close
-this step.
+Use focused store and lifecycle tests for transaction rollback, concurrency,
+stale observations, and quota limits. Use real VMs to verify execution ownership.
 
-## 2. Connect private services across the isolated workers
+## 3. Complete recovery and cancellation coverage
 
-- [x] Extend private-service connection planning to select the worker's current relay path. Require the needed capabilities and current relay availability during placement.
-- [x] Carry API-to-database traffic through established outbound sessions. Preserve network-scoped names, declared ports, explicit permissions, service identity, and readiness.
-- [x] Authenticate the original source worker at the destination. Bind permission to the source attachment and attempt, destination service and attempt, port, current worker sessions, and expiry.
-- [x] Preserve accepted request identities and network intent across stop/start and declarative reconciliation. A reconnect must not create a new workload attempt or grant new permissions.
-- [x] Restrict relay delivery to enrolled workers and authorized operations. Reject arbitrary host destinations, management endpoints, metadata endpoints, and undeclared application ports.
-- [x] Run an API and PostgreSQL in separate real VMs on the two isolated workers. Complete a write and read through `db:5432` with guest internet disabled and no published database host port.
-- [x] Deny an unrelated caller, an undeclared port, a forged source identity, and a stale attempt. Apply the same checks when a caller uses the service address directly.
+- [x] Restart the controller with active and queued work. Preserve identities, queue order, reservations, and live attempts.
+- [x] Restart a worker daemon while its VMs survive. Recover the original attempts without extra slots.
+- [x] Partition a worker with live VMs. Retain uncertain attempts and their slots while eligible work progresses on the healthy worker.
+- [x] Reconnect the worker and reconcile its original attempts. Reject delayed replies and stale observations.
+- [x] Lose replies after create, submit, dispatch, cancel, and remove. Replay the original request identities without extra members or attempts.
+- [x] Exercise known failure, timeout, explicit rerun, and unknown outcome through the CLI and API.
+- [x] Race cancellation against submission, reservation, launch, completion, and retry. Prove that queued work cannot start after accepted cancellation.
+- [x] Restart the controller after cancellation. Preserve cancellation intent and keep unreachable live VMs pending until termination is confirmed.
+- [x] Retrieve finished results and private files after cancellation and after execution slots are released.
+- [x] Refuse removal while execution or owned cleanup remains unresolved. Respect volume references during cleanup.
+- [x] Remove a group and reuse its name. Keep old receipts bound to the original group.
+- [x] Run competing groups alongside ungrouped work. Verify bounded dispatch and progress as capacity becomes available.
+- [x] Verify existing management authorization. Group membership must grant guests no additional access to other members or the controller.
 
-Acceptance: the database workflow passes while probes still prove that direct
-worker connections and unsolicited inbound delivery are blocked.
+Request replay preserves accepted identities. It cannot guarantee exactly-once
+application side effects.
 
-## 3. Carry attachments and published traffic through the relay
+## 4. Qualify one final candidate
 
-- [x] Exercise exec, interactive terminal behavior, live logs, file copy in both directions, and declared-port forwarding through outbound worker sessions.
-- [x] Deliver traffic from an enrolled proxy to a ready published service through the target worker's outbound connection.
-- [x] Preserve attachment authorization, operation identities, log offsets, cancellation, and file-transfer validation. Reject unauthorized attachments and undeclared ports.
-- [x] Preserve directly connected operation. Report the selected path, current connectivity, and bounded failure reasons through existing inspection commands.
-- [x] Keep public listeners, management endpoints, and private-service permissions distinct. A registered relay session must not grant access to every operation on its worker.
+- [x] Run formatting, linting, and the complete source checks after the implementation stabilizes.
+- [x] Build a fresh executable and matching guest assets. Use pinned OCI input, disposable state, and a new report directory.
+- [x] Submit 40 distinguishable jobs with concurrency four. Observe four active VMs and 36 queued jobs, with both outbound-only workers participating.
+- [x] Correlate reservations and attempts with actual VMM process identities throughout execution. Validate all 40 results and outputs.
+- [x] Validate management-VM classification against worker ownership records. Fail on unexplained live VMs, and preserve raw observations on failure.
+- [x] Run repeated batches. Check memory, descriptors, metadata growth, and leftover processes. Compare resource samples only for the same process identity.
+- [x] Record queue wait, VM startup latency, completion throughput, and controller and worker resource use. Record missing samples explicitly.
+- [x] Pass standalone-job, service-scaling, node-drain, private-network, and outbound-attachment regressions on the same candidate.
+- [x] Inject a driver failure with active and queued work. Verify cleanup before namespace teardown. Treat forced cleanup as a failure.
+- [x] Record source, executable, guest asset, OCI input, driver, observer, and topology identities. Report skips separately from passes.
+- [x] Keep source unchanged during qualification. Require no observer errors, cleanup errors, unexplained processes, or forced kills for a passing run.
+- [x] Audit every requirement above against source tests and runtime reports before marking this milestone complete.
 
-Acceptance: all attachment operations and published-service traffic work with
-worker ingress blocked. Cancellation releases capacity, and failed streams do
-not replay commands or application bytes.
-
-## 4. Recover without changing workload ownership
-
-- [x] Define stream behavior on worker disconnect, relay loss, controller loss, permission expiry, and revocation. Deny new streams when current authority cannot be established.
-- [x] Reconnect after relay restart and network interruption. Reauthenticate and reject delayed registrations, stale routes, and messages from prior worker or controller incarnations.
-- [x] Preserve running VMs and attempt identities during transport failures. Report uncertain operation outcomes without automatically repeating commands or relaunching workloads.
-- [x] Enforce online revocation and bound how long disconnected authorization remains valid. Cached routes and old sessions must not restore revoked access.
-- [x] Interrupt the relay during a database operation and an attachment. Observe explicit failures, preserve the original VMs, and establish fresh authorized connections after recovery.
-- [x] Exercise controller outage, worker restart, backend replacement, readiness failure, service name reuse, and cancellation during stream setup.
-- [x] Saturate a worker's streams and test slow readers. Verify that an unrelated worker still progresses and that capacity returns after streams close.
-- [x] Verify cleanup after both success and injected failure. Leave no owned VMs, listeners, connection tasks, descriptors, or network resources behind.
-
-Acceptance: reconnect restores authorized connectivity without duplicate
-execution or replay. Local execution survives a transport outage within the
-existing workload policy, and revoked or stale authority stays rejected.
-
-## 5. Qualify the complete local workflow
-
-- [x] Extend the reusable namespace fixture and Python acceptance driver to cover the database workflow, attachments, proxy traffic, denial cases, and recovery.
-- [x] Use a freshly built executable and matching guest assets, disposable state, explicit report directories, and deterministic cleanup.
-- [x] Run formatting, lint, and source verification through the `justfile` inside `nix develop`. Run Python tools through `uv`.
-- [x] Rerun direct private networking, setup faults, guest egress restrictions, no-NIC isolation, port publication, SSH, attachments, and cluster ingress with the same candidate executable.
-- [x] Repeat stream creation, cancellation, disconnect, and recovery under bounded load. Measure latency, throughput, memory, and descriptor counts before and after each batch.
-- [x] Record source, executable, guest, topology, and transport identities with the results. Record skipped checks and missing prerequisites separately from passes.
-- [x] Remove unused prototype code after the selected implementation and regressions pass. Preserve enough evidence to explain the transport choice.
-
-Finish when the API-to-PostgreSQL workflow, attachments, published traffic,
-authorization failures, reconnect, revocation, and cleanup all pass with worker
-ingress blocked. Existing direct connectivity and guest isolation must also pass.
-Qualify these results as local tests on one Linux kernel.
-
-## Run the complete qualification
-
-Run inside `nix develop`. Supply the pinned PostgreSQL OCI layout and a fresh
-report directory. The driver builds the normal and fault-injection executables,
-builds matching guest assets, and checks source identities before and after the
-runtime cases.
+Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and use the
+[justfile](justfile) recipes. Run host Rust inside `nix develop` and Python
+through `uv`.
 
 ```sh
-just qualify-outbound .artifacts/outbound/qualification-next .artifacts/outbound/postgres-oci
+nix develop --command just format
+nix develop --command just lint
+nix develop --command just verify
+nix develop --command just test-job-groups --help
+nix develop --command just qualify-job-groups <new-report-dir> <postgres-oci-layout>
 ```
 
-For a focused check, use `just test-outbound --relay --report-dir NEW_DIRECTORY`.
-Add `--sessions-only` to check enrollment and invalid registrations without
-booting guests. Use `just test-outbound-private` with explicit `--assets`,
-`--layout`, `--postgres-layout`, and `--report-dir` paths for the database workflow.
+Completion requires one final candidate to pass the 40-job workflow, recovery,
+cancellation, replay, retention, cleanup, and affected regressions. Describe the
+evidence as local diagnostic testing on one Linux kernel.
 
-Rerun the archived comparison with an explicit executable:
-
-```sh
-just compare-outbound --transport tls --probe-binary .artifacts/outbound/transport-prototypes/cell-outbound-probe --report-dir NEW_DIRECTORY
-```
-
-Use `--transport p2p` for the archived libp2p candidate. The archived sources can
-rebuild that executable. Prototype comparisons and production acceptance retain
-separate reports and input identities.
+Keep this milestone focused on local development. The broader roadmap remains
+in [plan.md](plan.md). Documentation, packaging, distribution, and physical-host
+qualification remain outside this milestone.

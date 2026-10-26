@@ -31,8 +31,16 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--archive", type=Path)
     parser.add_argument("--cell", type=Path)
+    parser.add_argument(
+        "--assets", type=Path, help="development guest assets instead of an archive"
+    )
+    parser.add_argument(
+        "--layout",
+        type=Path,
+        help="development OCI fixture instead of the repository fixture",
+    )
     parser.add_argument(
         "--older",
         type=Path,
@@ -41,23 +49,41 @@ def main():
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
+    if args.archive is None and (
+        args.cell is None or args.assets is None or args.layout is None
+    ):
+        parser.error("provide --archive or all of --cell, --assets, and --layout")
+    if args.archive is not None and (
+        args.assets is not None or args.layout is not None
+    ):
+        parser.error(
+            "--assets and --layout select development inputs without --archive"
+        )
+    if args.older is not None and args.archive is None:
+        parser.error("--older requires --archive")
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, output / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-drain-", default_dir="/var/tmp"))
     package = root / "package"
-    unpack(args.archive.resolve(), package)
+    if args.archive:
+        unpack(args.archive.resolve(), package)
     cell = root / "cell"
     shutil.copyfile(args.cell.resolve() if args.cell else package / "bin/cell", cell)
     cell.chmod(0o700)
-    os.environ.update(
-        PATH=str(package / "bin") + os.pathsep + os.environ["PATH"],
-        CELL_CONFIG_DIR=str(root / "client"),
-    )
+    os.environ["CELL_CONFIG_DIR"] = str(root / "client")
+    if args.archive:
+        os.environ["PATH"] = str(package / "bin") + os.pathsep + os.environ["PATH"]
     state = root / "s"
     state.mkdir(mode=0o700)
     session = CliSession(
-        cell, state, output, True, package / "share/cell/guests/builder.json"
+        cell,
+        state,
+        output,
+        True,
+        args.assets.resolve()
+        if args.assets
+        else package / "share/cell/guests/builder.json",
     )
     if args.older:
         with tarfile.open(args.older) as archive:
@@ -74,7 +100,8 @@ def main():
         "result": "failed",
         "checks": [],
         "state_root": str(root),
-        "archive_sha256": digest(args.archive),
+        "archive_sha256": digest(args.archive) if args.archive else None,
+        "guest_assets": json.loads(session.guest_assets.read_bytes()),
         "cell_sha256": digest(cell),
         "cell_override": args.cell is not None,
         "older_archive_sha256": digest(args.older) if args.older else None,
@@ -216,7 +243,11 @@ def main():
             nodes.append(json.loads(joined.stdout)["node"])
         start_agent(0)
         session.command(
-            "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
+            "image",
+            "import",
+            args.layout.resolve() if args.layout else REPO / "fixtures/oci/hello",
+            "--name",
+            "base",
         )
         volume = json.loads(
             session.command(

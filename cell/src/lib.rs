@@ -25,6 +25,7 @@ pub mod formatter;
 pub mod host;
 pub mod image;
 pub mod job;
+pub mod job_group;
 pub mod logs;
 #[cfg(target_os = "linux")]
 pub(crate) mod management;

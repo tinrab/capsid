@@ -26,6 +26,7 @@ mod dispatch;
 pub(crate) use authority::check_recovery_projection;
 pub(crate) use dispatch::recovery_ownership;
 mod execution;
+pub(crate) mod job_groups;
 mod jobs;
 mod management;
 pub use management::Lease as ManagementLease;
@@ -99,7 +100,8 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
     Ok(connection)
 }
 
-/// Controller schema 37 retains private network identities, service addresses, and mutation receipts.
+/// Controller schema 38 retains job-group queues, admission ownership, and replay receipts.
+/// It retains private network identities, service addresses, and mutation receipts.
 /// It retains encrypted secret revisions and replay receipts.
 /// It retains worker-loss incidents and uncertain job markers.
 /// It retains node drain policies, receipts, and rollout ownership.
@@ -108,14 +110,15 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 37;
-/// Node journal 24 fences supervisor-owned private network helpers and cleanup.
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 38;
+/// Node journal 25 retains controller-owned group identity for resource accounting.
+/// It fences supervisor-owned private network helpers and cleanup.
 /// It retains managed environment handoff semantics.
 /// It retains the enrolled worker or proxy role independently of credentials.
 /// It retains accepted volume catalogues and removal tombstones.
 /// It fences executables that could discard helper launch ownership.
 /// It retains formatter, completion, disk, and volume cleanup proof.
-pub const WORKER_SCHEMA_VERSION: u32 = 24;
+pub const WORKER_SCHEMA_VERSION: u32 = 25;
 const WORKER_AUTHORITY_BINDING_VERSION: u32 = 10;
 
 /// Identity of independently retained accepted controller history.
@@ -844,6 +847,23 @@ fn request_in_transaction(
         .optional()?
         .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
     let mut instance: Instance = serde_json::from_str(&record)?;
+    if instance.job_group.is_some()
+        && matches!(origin, crate::restart::Origin::Operator)
+        && match action {
+            OperationKind::Stop => {
+                instance.desired == DesiredState::Absent
+                    || instance.desired == DesiredState::Stopped
+                        && !jobs::needs_operator_stop(transaction, &instance)?
+            }
+            OperationKind::Remove => instance.desired == DesiredState::Absent,
+            _ => false,
+        }
+    {
+        return Err(StoreError::Conflict(
+            "group member already has this desired state; replay the accepted lifecycle request"
+                .into(),
+        ));
+    }
     if action == OperationKind::Start
         && matches!(origin, crate::restart::Origin::Operator)
         && let Some(node) = instance.worker

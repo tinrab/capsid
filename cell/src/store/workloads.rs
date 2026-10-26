@@ -191,6 +191,7 @@ pub(super) fn launch_allowed(
     };
     let workload: Workload = serde_json::from_str(&record)?;
     Ok(workload.state == Lifecycle::Active
+        && super::job_groups::admitted(connection, workload.id)?
         && workload.replicas.iter().any(|replica| {
             replica.run_request == request && replica.state == State::Pending
                 || matches!(replica.state, State::Bound { .. })
@@ -200,7 +201,7 @@ pub(super) fn launch_allowed(
         }))
 }
 
-fn created(
+pub(super) fn created(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<crate::domain::Instance>, StoreError> {
@@ -405,6 +406,126 @@ fn cleanup_request(
     )
 }
 
+pub(super) fn deploy_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    id: RequestId,
+    spec: Spec,
+) -> Result<Workload, StoreError> {
+    spec.validate()
+        .map_err(|error| StoreError::Conflict(error.to_string()))?;
+    if let Some(old) = request(tx, id)? {
+        return match old {
+            Request::Deploy {
+                spec: original,
+                workload,
+                ..
+            } if *original == spec => find(tx, &workload.to_string()),
+            _ => Err(StoreError::Conflict(
+                "workload request ID was already used with different input".into(),
+            )),
+        };
+    }
+    super::private_network::validate_attachment(tx, spec.private_network.as_ref())?;
+    let mut workload = match find(tx, &spec.name) {
+        Ok(mut old) => {
+            if super::job_groups::membership(tx, old.id)?.is_some() {
+                return Err(StoreError::Conflict("group members are immutable; replay their accepted submission or use workload retry".into()));
+            }
+            if old.state != Lifecycle::Active {
+                return Err(StoreError::Conflict(
+                    "workload removal is in progress".into(),
+                ));
+            }
+            let current = revision(tx, old.revision)?;
+            if old.desired_replicas != spec.replicas
+                && !old.managed_publications
+                && !current.spec.publish.is_empty()
+            {
+                return Err(StoreError::Conflict("legacy instance-owned publications require removal and redeployment before scaling".into()));
+            }
+            if current.spec != spec.template {
+                validate_template_change(tx, &old, &current.spec, &spec.template, spec.replicas)?;
+                let next = Revision {
+                    id: RevisionId::new(),
+                    workload: old.id,
+                    spec: spec.template.clone(),
+                    run_request: None,
+                    mounts: template_mounts(tx, &spec.template)?,
+                };
+                insert_revision(tx, &next)?;
+                old.revision = next.id;
+                old.template_generation = increment(old.template_generation)?;
+                old.generation = increment(old.generation)?;
+                old.update = spec.update.clone();
+            } else if old.desired_replicas != spec.replicas {
+                old.generation = increment(old.generation)?;
+            }
+            old.desired_replicas = spec.replicas;
+            old
+        }
+        Err(StoreError::WorkloadNotFound(_)) => {
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            if count >= crate::workload::MAX_WORKLOADS as i64 {
+                return Err(StoreError::Busy("local workload capacity is full"));
+            }
+            let workload = Workload {
+                generation: 1,
+                template_generation: 1,
+                update: spec.update.clone(),
+                id: WorkloadId::new(),
+                name: spec.name.clone(),
+                revision: RevisionId::new(),
+                state: Lifecycle::Active,
+                job: (spec.kind == crate::workload::Kind::Job).then(crate::domain::JobRunId::new),
+                replicas: Vec::new(),
+                desired_replicas: spec.replicas,
+                managed_publications: spec.kind == crate::workload::Kind::Service,
+            };
+            tx.execute(
+                "INSERT INTO workloads(id,name,record) VALUES(?1,?2,?3)",
+                params![
+                    workload.id.to_string(),
+                    workload.name,
+                    serde_json::to_string(&workload)?
+                ],
+            )?;
+            insert_revision(
+                tx,
+                &Revision {
+                    id: workload.revision,
+                    workload: workload.id,
+                    spec: spec.template.clone(),
+                    run_request: None,
+                    mounts: template_mounts(tx, &spec.template)?,
+                },
+            )?;
+            super::jobs::insert_initial(tx, &workload)?;
+            workload
+        }
+        Err(error) => return Err(error),
+    };
+    reconcile_slots(tx, &mut workload)?;
+    start_rollout(tx, &mut workload)?;
+    save(tx, &workload)?;
+    tx.execute(
+        "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+        params![
+            id.to_string(),
+            serde_json::to_string(&Request::Deploy {
+                spec: Box::new(spec),
+                workload: workload.id,
+                selection: desired(&workload),
+                job: workload.job
+            })?
+        ],
+    )?;
+    Ok(workload)
+}
+
 impl ControllerStore {
     pub(crate) fn manually_stopped(
         &self,
@@ -554,125 +675,10 @@ impl ControllerStore {
 
     /// Persist desired template, count, uniform launch identities, and receipt together.
     pub fn deploy_workload(&mut self, id: RequestId, spec: Spec) -> Result<Workload, StoreError> {
-        spec.validate()
-            .map_err(|error| StoreError::Conflict(error.to_string()))?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = request(&tx, id)? {
-            return match old {
-                Request::Deploy {
-                    spec: original,
-                    workload,
-                    ..
-                } if *original == spec => find(&tx, &workload.to_string()),
-                _ => Err(StoreError::Conflict(
-                    "workload request ID was already used with different input".into(),
-                )),
-            };
-        }
-        super::private_network::validate_attachment(&tx, spec.private_network.as_ref())?;
-        let mut workload = match find(&tx, &spec.name) {
-            Ok(mut old) => {
-                if old.state != Lifecycle::Active {
-                    return Err(StoreError::Conflict(
-                        "workload removal is in progress".into(),
-                    ));
-                }
-                let current = revision(&tx, old.revision)?;
-                if old.desired_replicas != spec.replicas
-                    && !old.managed_publications
-                    && !current.spec.publish.is_empty()
-                {
-                    return Err(StoreError::Conflict("legacy instance-owned publications require removal and redeployment before scaling".into()));
-                }
-                if current.spec != spec.template {
-                    validate_template_change(
-                        &tx,
-                        &old,
-                        &current.spec,
-                        &spec.template,
-                        spec.replicas,
-                    )?;
-                    let next = Revision {
-                        id: RevisionId::new(),
-                        workload: old.id,
-                        spec: spec.template.clone(),
-                        run_request: None,
-                        mounts: template_mounts(&tx, &spec.template)?,
-                    };
-                    insert_revision(&tx, &next)?;
-                    old.revision = next.id;
-                    old.template_generation = increment(old.template_generation)?;
-                    old.generation = increment(old.generation)?;
-                    old.update = spec.update.clone();
-                } else if old.desired_replicas != spec.replicas {
-                    old.generation = increment(old.generation)?;
-                }
-                old.desired_replicas = spec.replicas;
-                old
-            }
-            Err(StoreError::WorkloadNotFound(_)) => {
-                let count: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL",
-                    [],
-                    |row| row.get(0),
-                )?;
-                if count >= crate::workload::MAX_WORKLOADS as i64 {
-                    return Err(StoreError::Busy("local workload capacity is full"));
-                }
-                let workload = Workload {
-                    generation: 1,
-                    template_generation: 1,
-                    update: spec.update.clone(),
-                    id: WorkloadId::new(),
-                    name: spec.name.clone(),
-                    revision: RevisionId::new(),
-                    state: Lifecycle::Active,
-                    job: (spec.kind == crate::workload::Kind::Job)
-                        .then(crate::domain::JobRunId::new),
-                    replicas: Vec::new(),
-                    desired_replicas: spec.replicas,
-                    managed_publications: spec.kind == crate::workload::Kind::Service,
-                };
-                tx.execute(
-                    "INSERT INTO workloads(id,name,record) VALUES(?1,?2,?3)",
-                    params![
-                        workload.id.to_string(),
-                        workload.name,
-                        serde_json::to_string(&workload)?
-                    ],
-                )?;
-                insert_revision(
-                    &tx,
-                    &Revision {
-                        id: workload.revision,
-                        workload: workload.id,
-                        spec: spec.template.clone(),
-                        run_request: None,
-                        mounts: template_mounts(&tx, &spec.template)?,
-                    },
-                )?;
-                super::jobs::insert_initial(&tx, &workload)?;
-                workload
-            }
-            Err(error) => return Err(error),
-        };
-        reconcile_slots(&tx, &mut workload)?;
-        start_rollout(&tx, &mut workload)?;
-        save(&tx, &workload)?;
-        tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
-            params![
-                id.to_string(),
-                serde_json::to_string(&Request::Deploy {
-                    spec: Box::new(spec),
-                    workload: workload.id,
-                    selection: desired(&workload),
-                    job: workload.job
-                })?
-            ],
-        )?;
+        let workload = deploy_in_transaction(&tx, id, spec)?;
         tx.commit()?;
         Ok(workload)
     }
@@ -928,6 +934,7 @@ impl ControllerStore {
             };
         }
         let mut workload = find(&tx, target)?;
+        super::job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
             super::jobs::deleting(&tx, &workload)?;
             workload.state = Lifecycle::Deleting;

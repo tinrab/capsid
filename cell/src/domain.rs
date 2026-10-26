@@ -144,6 +144,10 @@ identity!(
     "Identity of one operator-requested finite job run and its bounded attempts."
 );
 identity!(
+    JobGroupId,
+    "Identity of a durable finite-job concurrency group."
+);
+identity!(
     PreparationId,
     "Identity of one image preparation operation."
 );
@@ -655,6 +659,9 @@ pub struct NamedCreation {
 /// Durable controller record for one instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Instance {
+    /// Controller-owned group membership; callers cannot set this through launch input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_group: Option<JobGroupId>,
     /// Explicit enrolled execution target; absent means the local worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,

@@ -342,12 +342,14 @@ fn diagnostic(error: &io::Error) -> String {
 
 /// Run a KVM-qualified enrolled agent until a termination signal arrives.
 /// Reconcile durably accepted worker intent; remote command delivery is separate.
+/// Artifact installation requires a Tokio multi-thread runtime.
 pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<()> {
     let connectivity = super::outbound::Connectivity::load(&root)?;
     serve_with_connectivity(root, mode, paths, Default::default(), connectivity).await
 }
 
 /// Run an enrolled worker with an explicit direct or outbound data path.
+/// Uses the same runtime requirements as [`serve`].
 pub async fn serve_with_connectivity(
     root: PathBuf,
     mode: RuntimeMode,
@@ -610,6 +612,30 @@ mod tests {
             },
         };
         Ok((root, service, worker, report))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_admission_uses_current_execution_and_job_capabilities() -> Result {
+        let (root, service, worker, mut report) = fixture(1800).await?;
+        report.scheduling = Some(crate::node::Scheduling {
+            history_version: None,
+            jobs_version: Some(crate::job::VERSION),
+            version: crate::workload::PLACEMENT_VERSION,
+            labels: Default::default(),
+            public_egress: false,
+            overhead_mib: 128,
+            public_egress_mib: 0,
+        });
+        let mut client = ClientState::open(&worker)?;
+        client.tick(report.clone()).await?;
+        super::super::require_worker(root.path(), report.id)?;
+        super::super::require_job_worker(root.path(), report.id)?;
+        report.execution_version = Some(crate::execution::VERSION + 1);
+        client.tick(report.clone()).await?;
+        assert!(super::super::require_worker(root.path(), report.id).is_err());
+        assert!(super::super::require_job_worker(root.path(), report.id).is_err());
+        service.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -167,7 +167,11 @@ impl WorkerJournal {
     pub fn accept_execution(&mut self, delivery: &Delivery) -> io::Result<Receipt> {
         let command = &delivery.command;
         let bytes = serde_json::to_vec(command)?;
-        if command.protocol != execution::VERSION
+        // A retained v1 payload must keep its original receipt across upgrade.
+        // Group ownership requires v2 and cannot be introduced by a v1 command.
+        let supported = command.protocol == execution::VERSION
+            || command.protocol == 1 && command.instance.job_group.is_none();
+        if !supported
             || bytes.len() > execution::MAX_COMMAND_BYTES
             || command.sequence.get() > i64::MAX as u64
         {
@@ -264,6 +268,7 @@ impl WorkerJournal {
         let previous: Option<Intent> = existing.map(|r| serde_json::from_str(&r)).transpose()?;
         if let Some(old) = &previous {
             if old.instance.worker != incoming.worker
+                || old.instance.job_group != incoming.job_group
                 || old.instance.spec != incoming.spec
                 || old.instance.publisher != incoming.publisher
                 || old.instance.creation_input != incoming.creation_input

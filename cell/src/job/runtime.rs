@@ -84,7 +84,7 @@ pub(crate) fn poll_all(
     store: &mut ControllerStore,
     management: &management::Jobs,
 ) -> Result<(), RunError> {
-    for workload in store.workloads()? {
+    for workload in store.dispatch_workloads()? {
         if workload.job.is_some()
             && !matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
         {
@@ -360,6 +360,15 @@ fn poll(
                 return blocked(store, &run, plan, "attempt history collection is pending")
                     .map_err(RunError::from);
             }
+            if !store.group_launch_admitted(workload.id)? {
+                return blocked(
+                    store,
+                    &run,
+                    plan,
+                    "waiting for job-group admission or cancellation",
+                )
+                .map_err(RunError::from);
+            }
             let restart = if let Some(node) = instance.worker {
                 crate::cluster::require_job_worker(root, node).map(|()| true)
             } else {
@@ -390,7 +399,25 @@ fn poll(
             if crate::fault::run_blocked(root, "job_retry_ready", plan.start)? {
                 return Ok(());
             }
-            store.start_job(&run, instance.id, plan, &now)?;
+            let candidates = if instance.worker.is_some() {
+                match crate::cluster::placement_candidates(root, &std::collections::BTreeMap::new())
+                {
+                    Ok(candidates) => candidates,
+                    Err(error) => {
+                        return blocked(store, &run, plan, &error.to_string())
+                            .map_err(RunError::from);
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            match store.start_job(&run, instance.id, plan, &now, &candidates) {
+                Ok(_) => {}
+                Err(error @ StoreError::Busy(_)) => {
+                    return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         State::Finished { .. } => {}
     }

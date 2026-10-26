@@ -16,16 +16,56 @@ pub(crate) struct Candidate {
     pub report: Inspection,
 }
 
-/// Reservations are the complete immutable instance limits, retained through
-/// stop, disconnection, deletion, and uncertain execution until removal proof.
-/// No second mutable allocation ledger can diverge from accepted intent.
+/// Reservations retain uncertain execution and all backing disks. Proven-terminal
+/// group attempts release compute while retries wait for worker admission.
 pub(crate) fn select(
     connection: &Connection,
     request: RequestId,
     spec: &InstanceSpec,
     candidates: &[Candidate],
 ) -> Result<NodeId, StoreError> {
-    let workload = crate::store::workloads::publisher(connection, request)?;
+    select_for(
+        connection,
+        crate::store::workloads::publisher(connection, request)?,
+        spec,
+        candidates,
+        None,
+    )
+}
+
+/// Reacquire compute for a retained instance without allocating another disk or intent.
+pub(crate) fn admit_restart(
+    connection: &Connection,
+    instance: &Instance,
+    candidates: &[Candidate],
+) -> Result<(), StoreError> {
+    let candidates = candidates.iter().filter(|candidate| {
+        Some(candidate.node) == instance.worker
+            && candidate
+                .report
+                .scheduling
+                .as_ref()
+                .is_some_and(|capabilities| {
+                    capabilities.jobs_version == Some(crate::job::REMOTE_VERSION)
+                })
+    });
+    select_for(
+        connection,
+        instance.publisher,
+        &instance.spec,
+        candidates,
+        Some(instance.id),
+    )?;
+    Ok(())
+}
+
+fn select_for<'a>(
+    connection: &Connection,
+    workload: Option<crate::domain::WorkloadId>,
+    spec: &InstanceSpec,
+    candidates: impl IntoIterator<Item = &'a Candidate>,
+    restarting: Option<crate::domain::InstanceId>,
+) -> Result<NodeId, StoreError> {
     let mut storage_node = None;
     for mount in &spec.mounts {
         let volume = crate::store::find_volume(connection, &mount.volume.to_string())?;
@@ -109,9 +149,13 @@ pub(crate) fn select(
         let mut ram = memory(spec)
             .saturating_add(management.0)
             .saturating_add(volumes.0);
-        let mut disk = (u64::from(spec.resources.writable_mib) * 1024 * 1024)
-            .saturating_add(management.1)
-            .saturating_add(volumes.1);
+        let mut disk = (if restarting.is_none() {
+            u64::from(spec.resources.writable_mib) * 1024 * 1024
+        } else {
+            0
+        })
+        .saturating_add(management.1)
+        .saturating_add(volumes.1);
         let mut active = 0;
         let mut siblings = 0;
         for instance in &instances {
@@ -122,8 +166,12 @@ pub(crate) fn select(
             }
             active += 1;
             siblings += usize::from(workload.is_some() && instance.publisher == workload);
-            cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
-            ram = ram.saturating_add(memory(&instance.spec));
+            if Some(instance.id) != restarting
+                && !crate::store::job_groups::dormant(connection, instance)?
+            {
+                cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
+                ram = ram.saturating_add(memory(&instance.spec));
+            }
             disk =
                 disk.saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
         }
@@ -133,7 +181,7 @@ pub(crate) fn select(
             memory_mib: ram,
             disk_bytes: disk,
         };
-        if active >= crate::execution::ACTIVE_CAPACITY
+        if active + i64::from(restarting.is_none()) > crate::execution::ACTIVE_CAPACITY
             || cpu > capacity.logical_cpus as u64
             || !reservations.fits_memory(capacity.memory_total_mib, 0)
             || !crate::admission::Reservations::default()

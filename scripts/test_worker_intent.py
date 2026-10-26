@@ -30,28 +30,34 @@ REPO = Path(__file__).resolve().parent.parent
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--cell", type=Path)
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
+    if args.archive is None and (args.cell is None or args.assets is None):
+        parser.error("use --archive or both --cell and --assets")
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-wi-", default_dir="/var/tmp"))
     node, state, worker, source = (root / name for name in ("node", "s", "w", "source"))
-    unpack(args.archive.resolve(), node)
+    if args.archive:
+        unpack(args.archive.resolve(), node)
+        os.environ["PATH"] = str(node / "bin") + os.pathsep + os.environ["PATH"]
     state.mkdir(mode=0o700)
-    os.environ.update(
-        PATH=str(node / "bin") + os.pathsep + os.environ["PATH"],
-        CELL_CONFIG_DIR=str(root / "config"),
-    )
+    os.environ["CELL_CONFIG_DIR"] = str(root / "config")
     cell = args.cell.resolve() if args.cell else node / "bin/cell"
-    probe = args.probe.resolve()
-    session = CliSession(
-        cell, state, report_dir, True, node / "share/cell/guests/builder.json"
+    assets = (
+        args.assets.resolve()
+        if args.assets
+        else node / "share/cell/guests/builder.json"
     )
+    probe = args.probe.resolve()
+    session = CliSession(cell, state, report_dir, True, assets)
     worker_session = SimpleNamespace(root=worker, daemon=None)
     observers = [NodeObserver(session), NodeObserver(worker_session)]
     agents, commands = [], []
@@ -59,7 +65,8 @@ def main():
     report = {
         "result": "failed",
         "checks": [],
-        "archive_sha256": digest(args.archive),
+        "archive_sha256": digest(args.archive) if args.archive else None,
+        "guest_assets": json.loads(assets.read_bytes()),
         "cell_sha256": digest(cell),
         "probe_sha256": digest(probe),
         "driver_sha256": digest(Path(__file__)),
@@ -164,7 +171,7 @@ def main():
             "node": saved["node"],
             "agent": saved["agent"],
             "controller_epoch": saved["state"]["controller_epoch"],
-            "command": {"protocol": 1, "sequence": sequence, **value},
+            "command": {"protocol": execution_version, "sequence": sequence, **value},
         }
         receipt = invoke("apply", envelope)
         commands.append(envelope)
@@ -218,10 +225,10 @@ def main():
         return json.loads((worker / "attempts" / attempt / "status.json").read_bytes())
 
     try:
+        execution_version = invoke("version")["execution_version"]
+        report["execution_version"] = execution_version
         session.start()
-        session.command(
-            "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
-        )
+        session.command("image", "import", args.layout.resolve(), "--name", "base")
         selected = json.loads(session.command("image", "inspect", "base"))[
             "preparation"
         ]["state"]["image"]["id"]

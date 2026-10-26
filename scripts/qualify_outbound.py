@@ -108,7 +108,15 @@ def main():
     def python(label, script, *arguments, runtime=None):
         run(
             label,
-            ["uv", "run", "--no-project", REPO / "scripts" / script, *arguments],
+            [
+                "uv",
+                "run",
+                "--no-project",
+                "--python",
+                sys.executable,
+                REPO / "scripts" / script,
+                *arguments,
+            ],
             runtime,
         )
 

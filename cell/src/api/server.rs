@@ -184,6 +184,9 @@ pub async fn serve(
             {
                 eprintln!("run acquisition: {error}");
             }
+            if let Err(error) = crate::job_group::runtime::poll(&worker, &mut store) {
+                eprintln!("job-group reconciliation: {error}");
+            }
             if let Err(error) =
                 crate::workload::sources::poll(&actor_root, &mut store, &images, &mut pulls)
             {
@@ -278,6 +281,14 @@ pub async fn serve(
             get(secrets::inspect).post(secrets::put),
         )
         .route("/v1/workloads", get(workload_list).post(deploy_workload))
+        .route(
+            "/v1/job-groups",
+            get(job_groups::list).post(job_groups::create),
+        )
+        .route("/v1/job-groups/{target}", get(job_groups::inspect))
+        .route("/v1/job-groups/{target}/submit", post(job_groups::submit))
+        .route("/v1/job-groups/{target}/cancel", post(job_groups::cancel))
+        .route("/v1/job-groups/{target}/remove", post(job_groups::remove))
         .route("/v1/workloads/{target}", get(workload_inspect))
         .route("/v1/workloads/{target}/revisions", get(workload_revisions))
         .route("/v1/workloads/{target}/runs", get(job_runs))

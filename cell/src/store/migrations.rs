@@ -81,6 +81,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     management::initialize(connection)?;
     drain::initialize(connection)?;
     failure::initialize(connection)?;
+    job_groups::initialize(connection)?;
     #[cfg(target_os = "linux")]
     secrets::initialize(connection)?;
     connection.pragma_update(None, "user_version", CONTROLLER_SCHEMA_VERSION)?;

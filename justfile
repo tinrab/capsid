@@ -1,6 +1,6 @@
 # Run inside `nix develop` (or direnv); Rust and uv come from the host.
 
-python := "uv run --no-project"
+python := "uv run --no-project --no-managed-python"
 ruff := "uv tool run ruff==0.17.0"
 
 # List available development commands.
@@ -104,6 +104,21 @@ test-outbound *args:
 [positional-arguments]
 test-outbound-private *args:
     {{ python }} scripts/test_private_workers.py --outbound "$@"
+
+# Qualify accepted worker intent with a local probe and real VMs.
+[positional-arguments]
+test-worker-intent *args:
+    {{ python }} scripts/test_worker_intent.py "$@"
+
+# Qualify durable grouped jobs through two outbound-only workers and real VMs.
+[positional-arguments]
+test-job-groups *args:
+    {{ python }} scripts/test_job_groups.py "$@"
+
+# Build and qualify groups, fault cleanup, and affected local regressions.
+[positional-arguments]
+qualify-job-groups report_dir postgres_layout:
+    {{ python }} scripts/qualify_job_groups.py --report-dir "$1" --postgres-layout "$2"
 
 # Build matching dev assets and run the complete outbound and local regression suite.
 [positional-arguments]

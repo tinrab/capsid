@@ -26,6 +26,7 @@ async fn control(root: &Path, request: &Request) -> io::Result<Reply> {
         request,
     )
     .await
+    .map_err(|error| io::Error::new(error.kind(), format!("attachment control: {error}")))
 }
 
 async fn disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
@@ -89,7 +90,10 @@ where
     let descriptor = Arc::new(stream.get_ref().0.as_fd().try_clone_to_owned()?);
     let ticket: Ticket = tokio::time::timeout(Duration::from_secs(3), read(&mut stream))
         .await
-        .map_err(io::Error::other)??;
+        .map_err(io::Error::other)?
+        .map_err(|error| {
+            io::Error::new(error.kind(), format!("reading attachment ticket: {error}"))
+        })?;
     if grant != Grant::new(member.cluster.id, &ticket, grant.proxy)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -139,8 +143,22 @@ where
                 busy: e.kind() == io::ErrorKind::AlreadyExists,
                 message: e.to_string().chars().take(2048).collect(),
             });
-        write(&mut stream, &Handshake { failure }).await?;
-        cluster::attachments::worker::transfer(&root, prepared?, stream, context.management).await
+        write(&mut stream, &Handshake { failure })
+            .await
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("sending attachment handshake: {error}"),
+                )
+            })?;
+        cluster::attachments::worker::transfer(&root, prepared?, stream, context.management)
+            .await
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("forwarding attachment response: {error}"),
+                )
+            })
     };
     let monitor = async {
         loop {

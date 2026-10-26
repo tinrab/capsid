@@ -2,6 +2,7 @@
 """Exercise declared replica counts, routing, draining, and recovery through real KVM."""
 
 import argparse
+import errno
 import http.client
 import json
 import os
@@ -339,7 +340,20 @@ def main():
         assert not process(old_publisher)
         with socket.socket() as foreign:
             foreign.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            foreign.bind(("127.0.0.1", port))
+            # Observe listener release directly. A dead process leader can be
+            # visible before its last thread releases the shared descriptor table.
+            released_by = time.monotonic() + 5
+            while True:
+                try:
+                    foreign.bind(("127.0.0.1", port))
+                    break
+                except OSError as error:
+                    if (
+                        error.errno != errno.EADDRINUSE
+                        or time.monotonic() >= released_by
+                    ):
+                        raise
+                    time.sleep(0.02)
             foreign.listen()
             session.start()
 

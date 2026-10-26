@@ -175,7 +175,7 @@ fn require_capability(root: &Path, node: NodeId, job: bool) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(io::Error::other)?;
-    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND json_extract(record,'$.phase.last.report.execution_version')=1 AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=1))",rusqlite::params![node.to_string(),job],|r|r.get(0)).map_err(io::Error::other)?;
+    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND json_extract(record,'$.phase.last.report.execution_version')=?3 AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?4))",rusqlite::params![node.to_string(),job,crate::execution::VERSION,crate::job::VERSION],|r|r.get(0)).map_err(io::Error::other)?;
     if !allowed || !capable {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

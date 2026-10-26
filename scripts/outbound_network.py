@@ -141,6 +141,30 @@ class OutboundNetwork:
         }
 
     @contextmanager
+    def worker_partition(self, index):
+        """Drop worker uplink traffic without changing its addresses or routes."""
+        worker = self.workers[index]
+        worker.run(
+            "nft",
+            "-f",
+            "-",
+            input="""table inet cell_worker_fault {
+            chain input {
+                type filter hook input priority -10; policy accept;
+                iifname "uplink" counter drop
+            }
+            chain output {
+                type filter hook output priority -10; policy accept;
+                oifname "uplink" counter drop
+            }
+        }""",
+        )
+        try:
+            yield
+        finally:
+            worker.run("nft", "delete", "table", "inet", "cell_worker_fault")
+
+    @contextmanager
     def relay_partition(self, index):
         """Silently drop this worker's relay packets while control stays reachable."""
         worker = self.workers[index]

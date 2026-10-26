@@ -338,6 +338,7 @@ impl ControllerStore {
             ));
         }
         let instance = Instance {
+            job_group: job_groups::group_for_launch(&transaction, request)?,
             worker,
             publisher: workloads::publisher(&transaction, request)?,
             pruned_attempts: 0,

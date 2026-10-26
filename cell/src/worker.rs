@@ -1025,15 +1025,36 @@ impl Worker {
         Ok(())
     }
 
+    fn reserved_cpus(&self, all: &[Instance]) -> io::Result<u64> {
+        let local = self.journal.node_id().map_err(io::Error::other)?;
+        let mut cpus = 0u64;
+        for instance in all {
+            if instance.worker != Some(local) || instance.observed == ObservedState::Removed {
+                continue;
+            }
+            if instance.job_group.is_some()
+                && matches!(
+                    instance.observed,
+                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                )
+                && self
+                    .journal
+                    .get(instance.attempt)
+                    .map_err(io::Error::other)?
+                    .is_some_and(|record| {
+                        record.instance == instance.id && record.cleanup != CleanupState::Pending
+                    })
+            {
+                continue;
+            }
+            cpus = cpus.saturating_add(u64::from(instance.spec.resources.vcpus));
+        }
+        Ok(cpus)
+    }
+
     fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
         if instance.worker.is_some() {
-            let local = self.journal.node_id().map_err(io::Error::other)?;
-            let cpus = all
-                .iter()
-                .filter(|i| i.worker == Some(local) && i.observed != ObservedState::Removed)
-                .fold(0u64, |sum, i| {
-                    sum.saturating_add(u64::from(i.spec.resources.vcpus))
-                });
+            let cpus = self.reserved_cpus(all)?;
             if cpus > std::thread::available_parallelism()?.get() as u64 {
                 return Err(io::Error::other(
                     "worker CPU admission refused: accepted allocations exceed logical CPUs",
@@ -1639,6 +1660,50 @@ mod tests {
         assert_eq!(
             store.get(&instance.id.to_string())?.observed,
             snapshot.observed
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_group_cpu_reservation_requires_current_attempt_termination_proof()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_files, mut worker, mut instance, _snapshot) =
+            uncreated_attempt(crate::egress::EgressPolicy::None)?;
+        instance.worker = Some(worker.journal.node_id()?);
+        instance.job_group = Some(crate::domain::JobGroupId::new());
+        instance.observed = ObservedState::Stopped {
+            outcome: Some(cell_protocol::ExitOutcome::Code(0)),
+        };
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            u64::from(instance.spec.resources.vcpus)
+        );
+        let mut record = WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: worker.boot.clone(),
+            supervisor: None,
+            observed: instance.observed.clone(),
+            cleanup: CleanupState::Pending,
+        };
+        worker.journal.save(&record)?;
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            u64::from(instance.spec.resources.vcpus)
+        );
+        record.cleanup = CleanupState::TerminationConfirmed;
+        worker.journal.save(&record)?;
+        assert_eq!(worker.reserved_cpus(std::slice::from_ref(&instance))?, 0);
+        instance.job_group = None;
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            u64::from(instance.spec.resources.vcpus)
+        );
+        instance.job_group = Some(crate::domain::JobGroupId::new());
+        instance.attempt = AttemptId::new();
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            u64::from(instance.spec.resources.vcpus)
         );
         Ok(())
     }

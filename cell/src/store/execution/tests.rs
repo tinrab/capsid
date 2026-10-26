@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
     domain::{
-        ClusterId, DesiredState, InstanceSpec, OperationId, RequestId, ResourceLimits,
-        StartupStage, WorkerRecord,
+        ClusterId, DesiredState, InstanceSpec, OperationId, OperationKind, RequestId,
+        ResourceLimits, StartupStage, WorkerRecord,
     },
     execution::Command,
     store::ControllerStore,
@@ -52,6 +52,74 @@ impl Fixture {
             delivery,
         })
     }
+}
+
+#[test]
+fn retained_v1_delivery_keeps_its_receipt_and_allows_v2_stop_and_removal() -> Result {
+    let mut f = Fixture::new()?;
+    let node = f.delivery.node;
+    let path = f.root.path().join("controller.db");
+    let mut source = ControllerStore::open(&path)?;
+    let instance = source
+        .create_on(
+            RequestId::new(),
+            f.delivery.command.instance.spec.clone(),
+            Some(node),
+        )?
+        .instance;
+    let mut original = source
+        .worker_command(node, None, false)?
+        .ok_or("missing delivery")?;
+    original.protocol = 1;
+    source.connection.execute("UPDATE execution_channels SET record=json_set(record,'$.pending.protocol',1) WHERE node=?1",[node.to_string()])?;
+    let original_bytes = serde_json::to_vec(&original)?;
+    assert!(!String::from_utf8(original_bytes.clone())?.contains("job_group"));
+    let receipt = execution::command_receipt(&original)?;
+    source.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    drop(source);
+    let mut source = ControllerStore::open(&path)?;
+    let pending = source
+        .worker_command(node, None, false)?
+        .ok_or("lost retained delivery")?;
+    assert_eq!(serde_json::to_vec(&pending)?, original_bytes);
+    f.delivery.command = pending;
+    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
+    f.journal = WorkerJournal::open(&f.root.path().join("worker/worker.db"))?;
+    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
+    let stop = source
+        .worker_command(node, Some(&receipt), false)?
+        .ok_or("missing stop")?;
+    assert_eq!(stop.protocol, execution::VERSION);
+    assert_eq!(stop.sequence.get(), original.sequence.get() + 1);
+    assert_eq!(stop.instance.desired, DesiredState::Stopped);
+    f.delivery.command = stop;
+    let stopped = f.journal.accept_execution(&f.delivery)?;
+    source.observe(
+        instance.id,
+        instance.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    source.request(instance.id, RequestId::new(), OperationKind::Remove)?;
+    f.delivery.command = source
+        .worker_command(node, Some(&stopped), false)?
+        .ok_or("missing removal")?;
+    assert_eq!(f.delivery.command.instance.desired, DesiredState::Absent);
+    f.journal.accept_execution(&f.delivery)?;
+    Ok(())
+}
+
+#[test]
+fn v1_delivery_cannot_introduce_group_ownership_or_unknown_versions() -> Result {
+    for version in [0, 1, execution::VERSION + 1] {
+        let mut f = Fixture::new()?;
+        f.delivery.command.protocol = version;
+        if version == 1 {
+            f.delivery.command.instance.job_group = Some(crate::domain::JobGroupId::new());
+        }
+        assert!(f.journal.accept_execution(&f.delivery).is_err());
+        assert!(f.journal.execution_receipt()?.is_none());
+    }
+    Ok(())
 }
 
 #[test]

@@ -63,6 +63,9 @@ pub(super) fn dispatch(
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
+        Action::GroupCreate(value) => Some(value.request_id),
+        Action::GroupSubmit(_, value) => Some(value.request_id),
+        Action::GroupCancel(_, value) | Action::GroupRemove(_, value) => Some(value.request_id),
         Action::NetworkCreate(value) => Some(value.request_id),
         Action::NetworkRemove(_, value) => Some(*value),
         Action::SecretPut(value) => Some(value.request_id),
@@ -93,6 +96,7 @@ pub(super) fn dispatch(
     if matches!(
         &action,
         Action::ReserveUpload(_, _)
+            | Action::GroupSubmit(_, _)
             | Action::Deploy(_)
             | Action::WorkloadRollback(_, _)
             | Action::WorkloadScale(_, _)
@@ -108,6 +112,50 @@ pub(super) fn dispatch(
         eprintln!("shared resource reservations: {error}");
     }
     match action {
+        Action::GroupCreate(request) => {
+            let group = store.create_job_group(request.request_id, request.spec)?;
+            encode(store.inspect_job_group(&group.id.to_string())?)
+        }
+        Action::Groups => encode(store.job_groups()?),
+        Action::Group(target) => encode(store.inspect_job_group(&target)?),
+        Action::GroupSubmit(target, request) => {
+            // Resolve accepted identities before consulting mutable live prerequisites.
+            let workload = if let Some(workload) =
+                store.group_submission(&target, request.request_id, &request.spec)?
+            {
+                workload
+            } else {
+                worker.validate_egress(request.spec.egress)?;
+                store.validate_private_attachment(request.spec.private_network.as_ref())?;
+                if request.spec.private_network.is_some()
+                    && matches!(request.spec.placement, crate::workload::Placement::Local)
+                {
+                    crate::egress::preflight_private()?;
+                }
+                if !request.spec.secret_environment.is_empty() {
+                    store.check_secret_bindings(
+                        secret_key,
+                        &request.spec.secret_environment,
+                        &request.spec.environment,
+                    )?;
+                }
+                store.submit_group_job(&target, request.request_id, request.spec)?
+            };
+            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            inspection.job_submission = store
+                .job_submission(request.request_id)?
+                .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                .transpose()?;
+            encode(inspection)
+        }
+        Action::GroupCancel(target, request) => {
+            let group = store.cancel_job_group(&target, request.request_id)?;
+            encode(store.inspect_job_group(&group.id.to_string())?)
+        }
+        Action::GroupRemove(target, request) => {
+            let group = store.remove_job_group(&target, request.request_id)?;
+            encode(store.inspect_job_group(&group.id.to_string())?)
+        }
         Action::PrivateConnect(request) => {
             let (service, target) = store.private_destination(&request, None)?;
             crate::private_network::verify_source(

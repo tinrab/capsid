@@ -111,6 +111,11 @@ pub(super) enum Commands {
         #[command(subcommand)]
         command: workload::Commands,
     },
+    /// Queue ordinary finite jobs under a durable concurrency budget.
+    JobGroup {
+        #[command(subcommand)]
+        command: job_group::Commands,
+    },
     /// Check this host and current execution identity without changing configuration.
     Doctor {
         #[arg(long, default_value = ".")]

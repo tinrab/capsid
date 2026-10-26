@@ -41,6 +41,7 @@ mod cluster;
 mod context;
 mod copy;
 mod forward;
+mod job_group;
 mod output;
 mod proxy;
 mod secret;
@@ -454,6 +455,7 @@ async fn run_selected(
             return workload::deploy(&client, &file, detach, request_id, json).await;
         }
         Commands::Workload { command } => return workload::execute(&client, command).await,
+        Commands::JobGroup { command } => return job_group::execute(&client, command).await,
         Commands::Secret { command } => return secret::execute(&client, command).await,
         Commands::Scale {
             target,

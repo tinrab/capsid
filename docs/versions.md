@@ -14,8 +14,9 @@ reports retain the versions and executable hashes they actually exercised.
 | Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
 | Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
-| Controller database | 37 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
-| Worker journal | 24 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Controller database | 38 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Worker journal | 25 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Worker execution commands | 2 | [`VERSION`](../cell/src/execution.rs) |
 | Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
 | Direct service ingress | 1 | [`VERSION`](../cell/src/cluster/ingress.rs) |
 | Remote local volumes | 1 | [`VERSION`](../cell/src/remote_volumes.rs) |
@@ -41,6 +42,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Service publisher snapshot | 2 | [`SNAPSHOT_VERSION`](../cell/src/publication.rs) |
 | Service updates | 4 | [`UPDATE_VERSION`](../cell/src/workload.rs) |
 | Finite jobs | 1 | [`VERSION`](../cell/src/job.rs) |
+| Finite job groups | 1 | [`VERSION`](../cell/src/job_group.rs) |
 | Automatic restart | 1 | [`VERSION`](../cell/src/restart.rs) |
 | Attempt retention | 1 | [`VERSION`](../cell/src/retention.rs) |
 | Application readiness | 1 | [`VERSION`](../cell-protocol/src/readiness.rs) |

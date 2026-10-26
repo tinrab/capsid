@@ -33,6 +33,9 @@ pub(crate) fn poll(
         if store.workload(&revision.workload.to_string())?.state != Lifecycle::Active {
             continue;
         }
+        if !store.group_launch_admitted(revision.workload)? {
+            continue;
+        }
         match advance(root, store, images, pulls, &revision, &source) {
             Ok(()) => {}
             Err(RunError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {}

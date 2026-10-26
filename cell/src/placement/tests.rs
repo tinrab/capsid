@@ -8,6 +8,142 @@ use crate::{
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> Result {
+    use crate::store::job_groups::Observation;
+
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("controller.db");
+    let mut store = ControllerStore::open(&path)?;
+    let group = store.create_job_group(
+        RequestId::new(),
+        crate::job_group::Spec {
+            name: "batch".into(),
+            concurrency: 1.try_into()?,
+        },
+    )?;
+    let definition = serde_json::from_value(
+        serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"cpu":1,"memory":"128MiB","writable":"32MiB"}}),
+    )?;
+    let workload = store.submit_group_job("batch", RequestId::new(), definition)?;
+    let member = store.group_memberships()?.pop().ok_or("missing member")?;
+    let run = store.job_run("member", workload.job.ok_or("missing run")?)?;
+    let now = crate::host::boot_time()?;
+    store.reconcile_job_groups(
+        &[Observation {
+            member,
+            run: run.clone(),
+            instance: None,
+            terminated: true,
+        }],
+        &now,
+    )?;
+    let replica = workload.job_replica().ok_or("missing replica")?;
+    let (named, spec) = input("first")?;
+    let mut worker = candidate(1);
+    worker.report.capacity.memory_total_mib = 800;
+    worker.report.capacity.memory_available_mib = 800;
+    let creation = store.create_scheduled_run(
+        replica.run_request,
+        named,
+        spec,
+        std::slice::from_ref(&worker),
+    )?;
+    assert_eq!(creation.instance.job_group, Some(group.id));
+    store.observe_replica(
+        workload.id,
+        replica.id,
+        &replica.state,
+        crate::workload::State::Bound {
+            instance: creation.instance.id,
+        },
+    )?;
+    let connection = Connection::open(&path)?;
+    let (_, next) = input("next")?;
+    assert!(matches!(
+        select(
+            &connection,
+            RequestId::new(),
+            &next,
+            std::slice::from_ref(&worker)
+        ),
+        Err(StoreError::Busy(_))
+    ));
+    store.observe(
+        creation.instance.id,
+        creation.instance.attempt,
+        ObservedState::Stopped {
+            outcome: Some(cell_protocol::ExitOutcome::Code(0)),
+        },
+    )?;
+    let mut finished = run.clone();
+    finished.attempts = 1;
+    finished.state = crate::job::State::Finished {
+        result: crate::job::Outcome::Exited {
+            attempt: creation.instance.attempt,
+            outcome: cell_protocol::ExitOutcome::Code(0),
+        },
+    };
+    store.observe_job(&run, &finished)?;
+    let member = store.group_memberships()?.pop().ok_or("missing member")?;
+    let instance = store.get(&creation.instance.id.to_string())?;
+    store.reconcile_job_groups(
+        &[Observation {
+            member,
+            run: finished.clone(),
+            instance: Some(instance.clone()),
+            terminated: false,
+        }],
+        &now,
+    )?;
+    assert!(matches!(
+        select(
+            &connection,
+            RequestId::new(),
+            &next,
+            std::slice::from_ref(&worker)
+        ),
+        Err(StoreError::Busy(_))
+    ));
+    let member = store.group_memberships()?.pop().ok_or("missing member")?;
+    store.reconcile_job_groups(
+        &[Observation {
+            member,
+            run: finished,
+            instance: Some(instance),
+            terminated: true,
+        }],
+        &now,
+    )?;
+    assert_eq!(
+        select(
+            &connection,
+            RequestId::new(),
+            &next,
+            std::slice::from_ref(&worker)
+        )?,
+        worker.node
+    );
+    worker.report.capacity.storage_available_bytes = 560 * 1024 * 1024;
+    assert!(
+        crate::admission::Reservations {
+            memory_mib: 0,
+            disk_bytes: 32 * 1024 * 1024
+        }
+        .fits_disk(worker.report.capacity.storage_available_bytes, 0)
+    );
+    assert!(matches!(
+        select(
+            &connection,
+            RequestId::new(),
+            &next,
+            std::slice::from_ref(&worker)
+        ),
+        Err(StoreError::Busy(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
