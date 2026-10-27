@@ -10,6 +10,10 @@ use crate::{
 
 /// State required to reconcile a VM, without granting controller authority.
 pub trait IntentStore {
+    /// Immutable template source used only when preparing a fresh private disk.
+    fn template_source(&self, _instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {
+        Ok(None)
+    }
     /// A source supervisor owns capture until files and VMM exit are observed.
     fn checkpoint_capture_pending(&self, _instance: InstanceId) -> io::Result<bool> {
         Ok(false)
@@ -67,6 +71,10 @@ pub trait IntentStore {
 }
 
 impl IntentStore for ControllerStore {
+    fn template_source(&self, instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {
+        self.template_launch_source(instance)
+            .map_err(io::Error::other)
+    }
     fn checkpoint_capture_pending(&self, instance: InstanceId) -> io::Result<bool> {
         Ok(self
             .checkpoints()

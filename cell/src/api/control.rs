@@ -40,7 +40,9 @@ pub(super) fn refresh_admission(
 ) -> io::Result<crate::admission::Reservations> {
     // An unreadable owner must never leave a previously smaller budget usable.
     worker.reserve_auxiliary(None);
-    let helpers = management.reservations()? + crate::volume_jobs::reservations(root, store)?;
+    let helpers = management.reservations()?
+        + crate::volume_jobs::reservations(root, store)?
+        + crate::template::files::reservations(root, store)?;
     let resources = images.reservations()? + helpers;
     worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
     worker.reserve_auxiliary(Some(resources));
@@ -64,6 +66,8 @@ pub(super) fn dispatch(
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
+        Action::TemplateCreate(value) => Some(value.request_id),
+        Action::TemplateRemove(_, value) => Some(value.request_id),
         Action::CheckpointCreate(value) => Some(value.request_id),
         Action::CheckpointRestore(_, value) | Action::CheckpointRemove(_, value) => {
             Some(value.request_id)
@@ -116,16 +120,17 @@ pub(super) fn dispatch(
     };
     if let Some(target) = checkpoint_target {
         let instance = store.get(target)?;
-        if store.checkpoint_busy(instance.id)? {
+        if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "instance is owned by an active checkpoint operation".into(),
+                "instance is owned by an active checkpoint or template capture".into(),
             ));
         }
     }
     if matches!(
         &action,
         Action::ReserveUpload(_, _)
+            | Action::TemplateCreate(_)
             | Action::GroupSubmit(_, _)
             | Action::Deploy(_)
             | Action::WorkloadRollback(_, _)
@@ -599,6 +604,57 @@ pub(super) fn dispatch(
             Some(id) => encode(store.attempt(&target, id)?),
             None => encode(store.attempts(&target)?),
         },
+        Action::TemplateCreate(request) => {
+            if let Some(record) = store.template_create_replay(&request)? {
+                return encode(store.inspect_template(&record.id.to_string())?);
+            }
+            let instance = store.get(&request.instance)?;
+            if instance.worker.is_some()
+                || instance.desired != crate::domain::DesiredState::Stopped
+                || !matches!(instance.observed, ObservedState::Stopped { .. })
+            {
+                return Err(StoreError::Conflict(
+                    "template capture requires an explicitly stopped local standalone source"
+                        .into(),
+                )
+                .into());
+            }
+            if management.busy(instance.id) || store.management_busy(instance.id)? {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source still has a file-management owner; wait for its operation to finish").into());
+            }
+            if !worker.restart_ready(&instance)? {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source application termination is not confirmed; stop it and wait for cleanup").into());
+            }
+            let _cache = ArtifactCache::open(root).try_lock()?;
+            let reservation = crate::template::files::reservation(root, &instance.spec)?;
+            let reserved = worker.reservations(&store.list()?, None)?
+                + worker.auxiliary().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "template capture is waiting for shared storage reservations",
+                    )
+                })?;
+            crate::template::files::headroom(
+                root,
+                reservation.saturating_add(reserved.disk_bytes),
+            )?;
+            let record = store.create_template(&request, reservation)?;
+            encode(store.inspect_template(&record.id.to_string())?)
+        }
+        Action::Templates => {
+            let mut values = Vec::new();
+            for record in store.templates()? {
+                if record.state != crate::template::State::Deleted {
+                    values.push(store.inspect_template(&record.id.to_string())?);
+                }
+            }
+            encode(values)
+        }
+        Action::Template(target) => encode(store.inspect_template(&target)?),
+        Action::TemplateRemove(target, request) => {
+            let record = store.remove_template(&target, request.request_id)?;
+            encode(store.inspect_template(&record.id.to_string())?)
+        }
         Action::CheckpointCreate(request) => {
             if let Some(record) = store.checkpoint_create_replay(&request)? {
                 return encode(record);

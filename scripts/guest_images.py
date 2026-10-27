@@ -44,6 +44,15 @@ PRIVATE_NETWORK_VERSION = int(
 )
 
 
+FILESYSTEM_TEMPLATE_VERSION = int(
+    re.search(
+        r"pub const FILESYSTEM_TEMPLATE_VERSION: u32 = (\d+);",
+        (
+            Path(__file__).resolve().parent.parent / "cell-protocol/src/lib.rs"
+        ).read_text(),
+    )[1]
+)
+
 TCP_FORWARDING_VERSION = int(
     re.search(
         r"pub const VERSION: u32 = (\d+);",

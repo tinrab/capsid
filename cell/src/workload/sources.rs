@@ -148,6 +148,12 @@ fn advance(
         _ => return Ok(()),
     };
     let preparation = match selected {
+        RunSource::Template { .. } => {
+            return Err(io::Error::other(
+                "filesystem templates currently support standalone sandboxes only",
+            )
+            .into());
+        }
         RunSource::Preparation { preparation } => *preparation,
         RunSource::Registry {
             reference,
@@ -310,6 +316,11 @@ pub(crate) fn cache_roots(
             continue;
         };
         let preparation = match source {
+            RunSource::Template { .. } => {
+                return Err(io::Error::other(
+                    "filesystem templates currently support standalone sandboxes only",
+                ));
+            }
             RunSource::Preparation { preparation } => Some(preparation),
             RunSource::Registry { pull_request, .. } => {
                 let path = root.join("pulls.db");

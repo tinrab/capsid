@@ -61,6 +61,7 @@ pub mod storage;
 pub mod store;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
+pub mod template;
 #[cfg(target_os = "linux")]
 pub mod tunnel;
 pub mod volume;

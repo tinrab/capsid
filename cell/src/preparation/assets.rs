@@ -49,6 +49,8 @@ mod install_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Assets {
     #[serde(default)]
+    pub filesystem_template_version: Option<u32>,
+    #[serde(default)]
     pub volume_mount_version: Option<u32>,
     #[serde(default)]
     pub readiness_version: Option<u32>,
@@ -66,6 +68,8 @@ pub(crate) struct Assets {
 
 #[derive(Deserialize)]
 struct Manifest {
+    #[serde(default)]
+    filesystem_template_version: Option<u32>,
     #[serde(default)]
     volume_mount_version: Option<u32>,
     #[serde(default)]
@@ -138,6 +142,7 @@ impl Assets {
             Ok(asset)
         };
         Ok(Self {
+            filesystem_template_version: manifest.filesystem_template_version,
             volume_mount_version: manifest.volume_mount_version,
             readiness_version: manifest.readiness_version,
             egress_version: manifest.egress_version,
@@ -152,7 +157,7 @@ impl Assets {
     pub fn fingerprint(&self) -> String {
         image::content_id(
             format!(
-                "{}:{}:{}:builder-v1{}{}{}{}",
+                "{}:{}:{}:builder-v1{}{}{}{}{}",
                 self.kernel.sha256,
                 self.builder.sha256,
                 self.runtime.sha256,
@@ -164,6 +169,9 @@ impl Assets {
                     .unwrap_or_default(),
                 self.readiness_version
                     .map(|v| format!(":readiness-v{v}"))
+                    .unwrap_or_default(),
+                self.filesystem_template_version
+                    .map(|version| format!(":template-v{version}"))
                     .unwrap_or_default(),
                 self.volume_mount_version
                     .map(|version| format!(":volume-v{version}"))

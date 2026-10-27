@@ -11,6 +11,7 @@ use std::{
 };
 
 use cell_protocol::{GuestAction, GuestResult, GuestState};
+mod startup;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -71,6 +72,9 @@ pub(crate) struct ManagementRuntime {
 /// Trusted host configuration, written before launching the independent service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupervisorConfig {
+    /// Pinned filesystem source for a new cold-boot instance.
+    #[serde(default)]
+    pub(crate) template: Option<uuid::Uuid>,
     /// Accepted restore input, absent for ordinary cold boots.
     #[serde(default)]
     pub(crate) restore: Option<crate::checkpoint::restore::Intent>,
@@ -302,6 +306,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         }
     };
     crate::fault::checkpoint(state, "supervisor_preparation", attempt)?;
+    startup::record(&directory, attempt, startup::Boundary::Preparation)?;
     if let Err(error) = prepare(state, &config, &mut disk) {
         drop(publications);
         snapshot.observed = if disk.creation_uncertain() {
@@ -330,6 +335,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     snapshot.observed = ObservedState::Pending {
         stage: StartupStage::Boot,
     };
+    startup::record(&directory, attempt, startup::Boundary::FilesReady)?;
     host::atomic_json(&status_path, &snapshot)?;
     let root = vm_root(state, &config);
     let public_egress = config.spec.egress == crate::egress::EgressPolicy::Public;
@@ -687,6 +693,19 @@ fn prepare(
             "retained instance writable disk is missing; refusing to create an empty replacement",
         ));
     }
+    if !disk.exists()
+        && let Some(template) = config.template
+    {
+        crate::template::files::instantiate(state, template, &config.spec, &disk)?;
+        if config.mode == RuntimeMode::Jailed {
+            rustix::fs::chown(
+                &disk,
+                Some(rustix::process::Uid::from_raw(65534)),
+                Some(rustix::process::Gid::from_raw(65534)),
+            )?;
+            File::open(&disk)?.sync_all()?;
+        }
+    }
     if !disk.exists() {
         let staging_id = crate::domain::DiskStagingId::new();
         let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
@@ -782,7 +801,7 @@ fn prepare(
         )
     };
     let mut json = serde_json::json!({
-        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{tcp_boot}{extra}{private_boot}", config.attempt)},
+        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{tcp_boot}{extra}{private_boot}{}", config.attempt, if config.template.is_some() && !config.require_existing_disk { " cell.template=fresh" } else { "" })},
         "machine-config": {"vcpu_count": config.spec.resources.vcpus, "mem_size_mib": config.spec.resources.memory_mib},
         "drives": [
             {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},
@@ -1000,6 +1019,7 @@ fn supervise(
         }
     };
     snapshot.vmm = VmmState::Running { process: identity };
+    startup::record(directory, config.attempt, startup::Boundary::VmmStarted)?;
     let status_path = directory.join("status.json");
     publish_observation(&status_path, snapshot, publications)?;
     let mut persisted_snapshot = snapshot.clone();
@@ -1150,6 +1170,11 @@ fn supervise(
         if let Ok(GuestResult::State { state }) = response {
             match state {
                 GuestState::Ready if !application_attempted => {
+                    startup::record(
+                        directory,
+                        config.attempt,
+                        startup::Boundary::ManagementReady,
+                    )?;
                     if let Err(error) = configure_volumes(&socket, config) {
                         child.kill()?;
                         child.wait()?;
@@ -1248,6 +1273,22 @@ fn supervise(
                         reason: "guest does not support monitored readiness and publication gating"
                             .into(),
                     };
+                    child.kill()?;
+                    child.wait()?;
+                    return Ok(());
+                }
+                if config.template.is_some()
+                    && !matches!(
+                        request("template-capabilities", GuestAction::Capabilities),
+                        Ok(GuestResult::Capabilities {
+                            filesystem_template_version: Some(
+                                cell_protocol::FILESYSTEM_TEMPLATE_VERSION
+                            ),
+                            ..
+                        })
+                    )
+                {
+                    snapshot.observed = ObservedState::Failed { stage: StartupStage::Application, reason: "guest runtime does not support fresh filesystem-template initialization".into() };
                     child.kill()?;
                     child.wait()?;
                     return Ok(());
@@ -1485,6 +1526,7 @@ mod tests {
         let directory = temporary.path().join("attempts").join(attempt.to_string());
         private_directory(&directory)?;
         let config = SupervisorConfig {
+            template: None,
             restore: None,
             startup_workspaces: Vec::new(),
             private_context: None,

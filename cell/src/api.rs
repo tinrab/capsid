@@ -7,6 +7,7 @@ mod control;
 mod images;
 mod instances;
 mod server;
+mod templates;
 use cache::*;
 use cluster::*;
 use control::{dispatch, refresh_admission};
@@ -223,6 +224,10 @@ struct ApiState {
 }
 
 enum Action {
+    TemplateCreate(crate::template::CreateRequest),
+    Templates,
+    Template(String),
+    TemplateRemove(String, crate::template::RemoveRequest),
     CheckpointCreate(crate::checkpoint::CreateRequest),
     Checkpoints,
     Checkpoint(String),
@@ -581,6 +586,7 @@ mod tests {
 
         let request_id = RequestId::new();
         let run = RunSpec {
+            template: None,
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
@@ -681,6 +687,7 @@ mod tests {
             Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _))
         ));
         let changed = RunSpec {
+            template: None,
             restart: Default::default(),
             egress: Default::default(),
             published_ports: Vec::new(),

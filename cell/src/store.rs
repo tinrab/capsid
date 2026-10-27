@@ -33,6 +33,7 @@ mod execution;
 pub(crate) mod job_groups;
 mod jobs;
 mod management;
+mod templates;
 pub use management::Lease as ManagementLease;
 pub(crate) use management::reservations as management_reservations;
 pub(crate) mod drain;
@@ -53,6 +54,9 @@ pub(crate) mod workloads;
 /// Failure to persist state or apply a conflicting operator request.
 #[derive(Debug, Error)]
 pub enum StoreError {
+    /// No retained filesystem template has this identity or current name.
+    #[error("template not found: {0}")]
+    TemplateNotFound(String),
     /// Recovery snapshots or journal publication failed on the host filesystem.
     #[error("state filesystem: {0}")]
     Io(#[from] std::io::Error),
@@ -121,7 +125,7 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 44;
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 45;
 /// Node journal 26 retains explicit filesystem features for named-volume provisioning.
 /// It retains controller-owned group identity for resource accounting.
 /// It fences supervisor-owned private network helpers and cleanup.
@@ -859,9 +863,10 @@ fn request_in_transaction(
         .optional()?
         .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
     let mut instance: Instance = serde_json::from_str(&record)?;
-    if checkpoints::operation_busy(transaction, id)? {
+    if checkpoints::operation_busy(transaction, id)? || templates::operation_busy(transaction, id)?
+    {
         return Err(StoreError::Conflict(
-            "instance is owned by an active checkpoint operation".into(),
+            "instance is owned by an active checkpoint or template capture".into(),
         ));
     }
     if action == OperationKind::Remove && checkpoints::pins_instance(transaction, id)? {

@@ -83,10 +83,11 @@ pub(crate) fn start(
         return Ok(RunResponse::Created(Box::new(creation)));
     }
     if let Some(intent) = store.run_intent(request)? {
-        if intent.worker != target {
-            return Err(
-                StoreError::Conflict("run request belongs to another worker".into()).into(),
-            );
+        if intent.run != run || intent.worker != target {
+            return Err(StoreError::Conflict(
+                "run request was already accepted with different creation input".into(),
+            )
+            .into());
         }
         return Ok(RunResponse::Pending(Box::new(intent)));
     }
@@ -105,6 +106,36 @@ pub(crate) fn start(
         if run.private_network.is_some() {
             crate::egress::preflight_private()?;
         }
+    }
+    if let Some(template) = &run.template {
+        if target.is_some() {
+            return Err(io::Error::other(
+                "filesystem templates currently support local standalone runs only",
+            )
+            .into());
+        }
+        let record = store.template(template)?;
+        if record.state != crate::template::State::Ready {
+            return Err(
+                StoreError::Conflict("template is not ready or is being deleted".into()).into(),
+            );
+        }
+        let image = crate::template::files::image(root, &record.image)?;
+        let mut spec = record.resolve(&run, &image)?;
+        spec.mounts = mounts;
+        spec.workspaces = workspaces;
+        worker.validate(&spec)?;
+        let manifest = cell_image::ContentDigest::read(crate::checkpoint::open_file(
+            &crate::template::files::directory(root, record.id).join("manifest.json"),
+        )?)?;
+        let source = RunSource::Template {
+            template: record.id,
+            manifest,
+            spec: Box::new(spec),
+        };
+        return Ok(RunResponse::Pending(Box::new(
+            store.begin_run(request, run, source)?,
+        )));
     }
     let source = match images.lookup(&run.image) {
         Ok(entry) => match entry.preparation.state {
@@ -222,6 +253,33 @@ fn advance(
         return Ok(Some(RunStage::Queued));
     }
     let preparation = match &intent.source {
+        RunSource::Template { manifest, spec, .. } => {
+            if crate::fault::run_blocked(root, "run_capacity", intent.request_id)? {
+                return Ok(Some(RunStage::Capacity));
+            }
+            let all = store.list()?;
+            if let Err(error) = worker.admit_replacement(
+                &spec.resources,
+                spec.egress,
+                spec.private_network.is_some(),
+                &all,
+            ) {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    return Ok(Some(RunStage::Capacity));
+                }
+                return Err(error.into());
+            }
+            worker.validate(spec)?;
+            store.create_run(
+                intent.request_id,
+                NamedCreation {
+                    run: intent.run.clone(),
+                    manifest: manifest.clone(),
+                },
+                *spec.clone(),
+            )?;
+            return Ok(None);
+        }
         RunSource::Preparation { preparation } => *preparation,
         RunSource::Registry {
             reference,
@@ -326,6 +384,10 @@ pub(crate) fn cache_roots(
             Some(prepared)
         } else {
             match &intent.source {
+                RunSource::Template { spec, .. } => {
+                    roots.images.insert(spec.image.clone());
+                    None
+                }
                 RunSource::Preparation { preparation } => Some(*preparation),
                 RunSource::Registry { pull_request, .. } => {
                     let connection = connection
@@ -348,4 +410,133 @@ pub(crate) fn cache_roots(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        admission::Reservations,
+        domain::{InstanceSpec, ObservedState, OperationKind},
+        supervisor::RuntimeMode,
+        template::{CreateRequest, Manifest, State},
+        worker::DriverPaths,
+    };
+
+    #[test]
+    fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("node");
+        let paths = DriverPaths {
+            cell: "/unused/cell".into(),
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        };
+        let mut worker = Worker::open(
+            root.as_path().to_owned(),
+            RuntimeMode::DiagnosticUnjailed,
+            paths.clone(),
+        )?;
+        let images = ImageJobs::open(
+            root.as_path().to_owned(),
+            None,
+            RuntimeMode::DiagnosticUnjailed,
+            paths,
+            Default::default(),
+        )?;
+        let mut pulls = PullJobs::open(root.as_path(), Default::default())?;
+        let path = root.as_path().join("controller.db");
+        let mut store = ControllerStore::open(&path)?;
+        let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+            "name":"source", "image":"a".repeat(64), "argv":["/bin/sh"], "env":{},
+            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        }))?;
+        let source = store.create(RequestId::new(), spec.clone())?.instance;
+        store.request(source.id, RequestId::new(), OperationKind::Stop)?;
+        store.observe(
+            source.id,
+            source.attempt,
+            ObservedState::Stopped { outcome: None },
+        )?;
+        let captured = store.create_template(
+            &CreateRequest {
+                request_id: RequestId::new(),
+                instance: "source".into(),
+                name: Some("python".into()),
+            },
+            128 * 1024 * 1024,
+        )?;
+        let mut ready = captured.clone();
+        ready.state = State::Ready;
+        let artifact = crate::checkpoint::Artifact {
+            size_bytes: 1,
+            sha256: "b".repeat(64),
+        };
+        ready.manifest = Some(Manifest {
+            version: crate::template::VERSION,
+            id: captured.id,
+            image: spec.image.clone(),
+            private_disk: artifact.clone(),
+            kernel: artifact.clone(),
+            runtime: artifact.clone(),
+            application: artifact,
+        });
+        store.observe_template(&captured, &ready)?;
+        let request = RequestId::new();
+        let run: RunSpec = serde_json::from_value(serde_json::json!({
+            "name":"clone", "image":"", "template":"python",
+            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        }))?;
+        spec.name = "clone".into();
+        store.begin_run(
+            request,
+            run.clone(),
+            RunSource::Template {
+                template: captured.id,
+                manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+                spec: Box::new(spec),
+            },
+        )?;
+        // Charge all host RAM to another accepted owner. No large VM is started.
+        worker.reserve_auxiliary(Some(Reservations {
+            memory_mib: crate::admission::host_memory()?.0,
+            disk_bytes: 0,
+        }));
+        poll(root.as_path(), &worker, &mut store, &images, &mut pulls)?;
+        drop(store);
+        let mut store = ControllerStore::open(&path)?;
+        poll(root.as_path(), &worker, &mut store, &images, &mut pulls)?;
+        let intent = store.run_intent(request)?.ok_or("missing pending clone")?;
+        assert!(matches!(
+            intent.state,
+            RunState::Pending {
+                stage: RunStage::Capacity
+            }
+        ));
+        assert!(
+            matches!(intent.source, RunSource::Template { template, .. } if template == captured.id)
+        );
+        assert!(store.creation(request)?.is_none());
+        assert_eq!(store.list()?.len(), 1);
+        assert_eq!(
+            std::fs::read_dir(root.as_path().join("attempts"))?.count(),
+            0
+        );
+        let mut conflicting = run;
+        conflicting.name = "other".into();
+        assert!(matches!(
+            start(
+                root.as_path(),
+                &worker,
+                &mut store,
+                &images,
+                request,
+                conflicting,
+                None
+            ),
+            Err(RunError::Store(StoreError::Conflict(_)))
+        ));
+        Ok(())
+    }
 }

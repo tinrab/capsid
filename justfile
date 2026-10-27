@@ -90,6 +90,16 @@ run *args:
 verify:
     {{ python }} scripts/dev.py --tier source
 
+# Build trusted OCI and application runtimes with filesystem-template initialization.
+[positional-arguments]
+build-template-fixture output:
+    {{ python }} scripts/build_builder.py --output "$1"
+
+# Exercise sealed Python environments and independent local filesystem clones.
+[positional-arguments]
+test-templates *args:
+    {{ python }} scripts/test_templates.py "$@"
+
 # Build trusted guest assets with the current checkpoint-capable agent.
 [positional-arguments]
 build-checkpoint-fixture output:

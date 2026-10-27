@@ -125,6 +125,7 @@ impl From<crate::store::StoreError> for BoundaryError {
         use crate::store::StoreError;
         let category = match &error {
             StoreError::NotFound(_)
+            | StoreError::TemplateNotFound(_)
             | StoreError::CheckpointNotFound(_)
             | StoreError::RunNotFound(_)
             | StoreError::WorkloadNotFound(_)

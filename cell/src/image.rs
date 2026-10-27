@@ -39,6 +39,8 @@ struct Artifact {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    filesystem_template_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     volume_mount_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     readiness_version: Option<u32>,
@@ -86,6 +88,8 @@ impl VerifiedArtifact {
 /// A validated local image. This type does not imply that its contents are untrusted-safe.
 #[derive(Debug, Clone)]
 pub struct PreparedImage {
+    /// Fresh filesystem-template identity initialization capability.
+    pub filesystem_template_version: Option<u32>,
     /// Optional boot-time block-volume support in this pinned runtime.
     pub volume_mount_version: Option<u32>,
     /// Monitored readiness and publication gating in this pinned guest.
@@ -134,6 +138,7 @@ impl PreparedImage {
             size_bytes: value.size_bytes,
         };
         serde_json::to_vec(&Manifest {
+            filesystem_template_version: self.filesystem_template_version,
             volume_mount_version: self.volume_mount_version,
             readiness_version: self.readiness_version,
             egress_version: self.egress_version,
@@ -164,6 +169,7 @@ impl PreparedImage {
             source,
         })?;
         Ok(Self {
+            filesystem_template_version: manifest.filesystem_template_version,
             volume_mount_version: manifest.volume_mount_version,
             readiness_version: manifest.readiness_version,
             egress_version: manifest.egress_version,
@@ -252,6 +258,14 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     {
         return Err(ImageError::Invalid(
             "unsupported private network guest capability".into(),
+        ));
+    }
+    if manifest
+        .filesystem_template_version
+        .is_some_and(|version| version != cell_protocol::FILESYSTEM_TEMPLATE_VERSION)
+    {
+        return Err(ImageError::Invalid(
+            "unsupported fresh filesystem-template guest capability".into(),
         ));
     }
     if manifest
@@ -627,6 +641,7 @@ mod tests {
             size_bytes: 20,
         };
         let manifest = Manifest {
+            filesystem_template_version: None,
             volume_mount_version: None,
             readiness_version: None,
             egress_version: None,

@@ -320,6 +320,7 @@ impl Jobs {
             source_attempt: instance.attempt,
             request: boot.request,
             config: SupervisorConfig {
+                template: None,
                 restore: None,
                 startup_workspaces: Vec::new(),
                 private_context: None,

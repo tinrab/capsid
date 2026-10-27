@@ -48,6 +48,7 @@ mod job_group;
 mod output;
 mod proxy;
 mod secret;
+mod template;
 mod terminal;
 mod tunnel;
 mod workload;
@@ -457,6 +458,10 @@ async fn run_selected(
         }
         Commands::Checkpoint { command } => {
             checkpoint::execute(&client, command).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Template { command } => {
+            template::execute(&client, command).await?;
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Restore {

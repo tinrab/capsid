@@ -10,6 +10,7 @@ from pathlib import Path
 import scratch
 from guest_images import (
     EGRESS_VERSION,
+    FILESYSTEM_TEMPLATE_VERSION,
     FIXTURE_PROCESS,
     PROTOCOL_VERSION,
     READINESS_VERSION,
@@ -116,6 +117,7 @@ def main():
             "egress_version": EGRESS_VERSION,
             "volume_mount_version": VOLUME_MOUNT_VERSION,
             "readiness_version": READINESS_VERSION,
+            "filesystem_template_version": FILESYSTEM_TEMPLATE_VERSION,
             "firecracker_version": "1.17.0",
             "kernel": artifact("vmlinux"),
             "runtime": artifact("runtime.ext4"),

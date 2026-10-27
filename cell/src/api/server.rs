@@ -115,6 +115,7 @@ pub async fn serve(
     let actor_root = root.clone();
     let actor = thread::spawn(move || {
         let mut autoscale = crate::autoscale::runtime::Runtime::new();
+        let mut templates = crate::template::runtime::Jobs::new();
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
                 Ok(Message::Attachment {
@@ -230,6 +231,9 @@ pub async fn serve(
             }
             if let Err(error) = crate::checkpoint::runtime::poll(&actor_root, &mut store, &worker) {
                 eprintln!("checkpoint reconciliation: {error}");
+            }
+            if let Err(error) = templates.poll(&actor_root, &mut store, &worker) {
+                eprintln!("filesystem templates: {error}");
             }
             if let Err(error) = worker.reconcile(&mut store) {
                 eprintln!("worker reconciliation: {error}");
@@ -398,6 +402,12 @@ pub async fn serve(
             post(checkpoints::restore),
         )
         .route("/v1/checkpoints/{target}/remove", post(checkpoints::remove))
+        .route(
+            "/v1/templates",
+            get(templates::list).post(templates::create),
+        )
+        .route("/v1/templates/{target}", get(templates::inspect))
+        .route("/v1/templates/{target}/remove", post(templates::remove))
         .route("/v1/instances/{target}/exec", post(exec))
         .route("/v1/instances/{target}/files", post(copy_files))
         .route("/v1/instances/{target}/tcp/{port}", get(tcp::attach))

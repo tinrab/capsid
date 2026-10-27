@@ -80,6 +80,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     remote_logs::initialize(connection)?;
     management::initialize(connection)?;
     checkpoints::initialize(connection)?;
+    templates::initialize(connection)?;
     autoscale::initialize(connection)?;
     drain::initialize(connection)?;
     failure::initialize(connection)?;

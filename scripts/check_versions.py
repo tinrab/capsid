@@ -8,6 +8,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CONTRACTS = [
+    ("Filesystem sandbox templates", "cell/src/template.rs", "VERSION"),
+    (
+        "Fresh template guest initialization",
+        "cell-protocol/src/lib.rs",
+        "FILESYSTEM_TEMPLATE_VERSION",
+    ),
     ("Local service autoscaling", "cell/src/autoscale.rs", "VERSION"),
     ("Publisher connection samples", "cell/src/publication.rs", "METRICS_VERSION"),
     ("Session checkpoint manifests", "cell/src/checkpoint.rs", "VERSION"),

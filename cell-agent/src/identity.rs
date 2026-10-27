@@ -122,6 +122,32 @@ pub(super) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
 pub(super) struct ApplicationRoot(OwnedFd);
 
 impl ApplicationRoot {
+    pub fn initialize_clone(&self, attempt: &str) -> io::Result<()> {
+        use std::io::Write as _;
+        match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let directory = rustix::fs::openat2(
+            &self.0,
+            "/etc",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+        )?;
+        let temporary = format!(".cell-machine-id-{attempt}");
+        let mut file = File::from(rustix::fs::openat(
+            &directory,
+            temporary.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o444),
+        )?);
+        writeln!(file, "{}", attempt.replace('-', ""))?;
+        file.sync_all()?;
+        rustix::fs::renameat(&directory, temporary.as_str(), &directory, "machine-id")?;
+        File::from(directory).sync_all()
+    }
+
     pub fn configure_dns(&self, attempt: &str) -> io::Result<()> {
         use std::io::Write;
         match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
@@ -372,6 +398,39 @@ mod tests {
         symlink("/../../etc/passwd", temporary.path().join("etc/passwd"))?;
         assert!(root.resolve("root").is_err());
         assert_eq!(root.resolve("1234:5678")?.uid.as_raw(), 1234);
+        Ok(())
+    }
+
+    #[test]
+    fn test_clone_machine_identity_replaces_the_leaf_without_modifying_links() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        fs::create_dir(temporary.path().join("etc"))?;
+        fs::write(temporary.path().join("original"), b"prepared identity")?;
+        fs::hard_link(
+            temporary.path().join("original"),
+            temporary.path().join("etc/machine-id"),
+        )?;
+        let root = ApplicationRoot::open(temporary.path())?;
+        root.initialize_clone("e497b3e7-4416-4e1a-9b2b-699bc9ecef5d")?;
+        assert_eq!(
+            fs::read_to_string(temporary.path().join("etc/machine-id"))?,
+            "e497b3e744164e1a9b2b699bc9ecef5d\n"
+        );
+        assert_eq!(
+            fs::read(temporary.path().join("original"))?,
+            b"prepared identity"
+        );
+        fs::remove_file(temporary.path().join("etc/machine-id"))?;
+        symlink("/original", temporary.path().join("etc/machine-id"))?;
+        root.initialize_clone("e497b3e7-4416-4e1a-9b2b-699bc9ecef5e")?;
+        assert_eq!(
+            fs::read(temporary.path().join("original"))?,
+            b"prepared identity"
+        );
+        assert_eq!(
+            fs::read_to_string(temporary.path().join("etc/machine-id"))?,
+            "e497b3e744164e1a9b2b699bc9ecef5e\n"
+        );
         Ok(())
     }
 }

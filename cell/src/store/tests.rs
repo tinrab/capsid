@@ -451,6 +451,7 @@ fn spec(name: &str) -> InstanceSpec {
 fn named(name: &str) -> Result<NamedCreation, Box<dyn std::error::Error>> {
     Ok(NamedCreation {
         run: RunSpec {
+            template: None,
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),

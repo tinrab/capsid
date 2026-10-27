@@ -281,6 +281,7 @@ pub(super) async fn wait_run(
                         eprintln!(
                             "run request {request}: {}",
                             match stage {
+                                cell::domain::RunStage::Capacity => "waiting for local capacity",
                                 cell::domain::RunStage::Queued => "queued",
                                 cell::domain::RunStage::Resolving => "resolving",
                                 cell::domain::RunStage::Transferring => "transferring",

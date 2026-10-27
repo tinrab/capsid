@@ -427,6 +427,9 @@ impl InstanceSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
+    /// Reusable filesystem template selected instead of an OCI image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// Original workspace selections, pinned before deferred acquisition.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<crate::workspace::MountRequest>,
@@ -511,6 +514,15 @@ impl FromStr for PullPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RunSource {
+    /// Template and effective launch configuration frozen at acceptance.
+    Template {
+        /// Immutable template identity, independent of later name reuse.
+        template: Uuid,
+        /// Content digest of the immutable filesystem-template manifest.
+        manifest: cell_image::ContentDigest,
+        /// Effective launch configuration, including immutable image selection.
+        spec: Box<InstanceSpec>,
+    },
     /// Acquire through one independently identified durable pull request.
     Registry {
         /// Normalized reference, independent of future local alias changes.
@@ -529,6 +541,8 @@ pub enum RunSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStage {
+    /// A pinned source is ready, but local execution capacity is unavailable.
+    Capacity,
     /// The parent exists and its child job has not yet started.
     Queued,
     /// Resolving registry metadata.
@@ -591,6 +605,18 @@ pub struct RunIntent {
 impl RunSpec {
     /// Validate overrides before admitting acquisition or reserving a name.
     pub fn validate(&self) -> io::Result<()> {
+        if let Some(template) = &self.template {
+            validate_instance_selector(template)?;
+            if !self.image.is_empty() {
+                return Err(io::Error::other(
+                    "select either an image or a filesystem template",
+                ));
+            }
+        } else if self.image.is_empty() {
+            return Err(io::Error::other(
+                "run requires an image or filesystem template",
+            ));
+        }
         if let Some(attachment) = &self.private_network {
             attachment.validate()?;
         }
@@ -705,7 +731,7 @@ pub(crate) fn validate_application_input(
 pub struct NamedCreation {
     /// Input compared for future retries before resolving a local image name.
     pub run: RunSpec,
-    /// Selected OCI manifest, distinct from the prepared filesystem identity.
+    /// Selected image or filesystem-template manifest content digest.
     pub manifest: cell_image::ContentDigest,
 }
 

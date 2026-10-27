@@ -61,6 +61,7 @@ impl ControllerStore {
             }
             return Ok(old);
         }
+        templates::admit_source(&tx, &source)?;
         if let Some(node) = worker {
             drain::admit(&tx, node)?;
             failure::admit(&tx, node)?;

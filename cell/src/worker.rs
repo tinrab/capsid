@@ -224,7 +224,7 @@ impl Worker {
         self.reserved_auxiliary = resources;
     }
 
-    fn auxiliary(&self) -> Option<Reservations> {
+    pub(crate) fn auxiliary(&self) -> Option<Reservations> {
         Some(self.reserved_auxiliary? + self.reserved_volumes?)
     }
 
@@ -1281,6 +1281,7 @@ impl Worker {
             })
             .transpose()?;
         let config = SupervisorConfig {
+            template: store.template_source(instance.id)?,
             restore: store.checkpoint_restore_source(instance.id, instance.attempt)?,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,

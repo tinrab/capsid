@@ -324,6 +324,11 @@ impl Pruner {
 
 fn roots(root: &Path, store: &ControllerStore, images: &ImageJobs, all: bool) -> io::Result<Roots> {
     let mut roots = images.cache_roots(all)?;
+    for template in store.templates().map_err(io::Error::other)? {
+        if template.state != crate::template::State::Deleted {
+            roots.images.insert(template.image);
+        }
+    }
     roots
         .images
         .extend(store.management_images().map_err(io::Error::other)?);
@@ -674,6 +679,7 @@ mod tests {
         host::atomic_json(
             &directory.join("supervisor.json"),
             &SupervisorConfig {
+                template: None,
                 restore: None,
                 startup_workspaces: Vec::new(),
                 private_context: None,

@@ -488,6 +488,7 @@ impl Agent {
                 })
             }
             GuestAction::Capabilities => Ok(GuestResult::Capabilities {
+                filesystem_template_version: Some(cell_protocol::FILESYSTEM_TEMPLATE_VERSION),
                 checkpoint_version: Some(cell_protocol::checkpoint::VERSION),
                 exec_session_version: cell_protocol::session::VERSION,
                 file_copy_version: Some(cell_protocol::copy::VERSION),
@@ -944,6 +945,19 @@ fn run() -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing cell.attempt boot identity"))?
         .to_owned();
     let root = ApplicationRoot::open(std::path::Path::new("/run/app"))?;
+    if cmdline
+        .split_whitespace()
+        .any(|argument| argument == "cell.template=fresh")
+    {
+        for directory in ["/run/data/.cell-copy", "/run/data/.cell-identity"] {
+            match fs::remove_dir_all(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        root.initialize_clone(&attempt)?;
+    }
     if cmdline
         .split_whitespace()
         .any(|arg| arg == "cell.egress=public" || arg == "cell.network=private")

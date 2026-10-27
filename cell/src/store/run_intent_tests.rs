@@ -3,6 +3,7 @@ use crate::domain::{PullPolicy, ResourceLimits};
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
+        template: None,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),

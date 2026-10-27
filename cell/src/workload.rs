@@ -460,6 +460,7 @@ impl Template {
 
     fn run_for_name(&self, name: String) -> RunSpec {
         RunSpec {
+            template: None,
             workspaces: self.workspaces.clone(),
             private_network: self.private_network.clone(),
             secret_environment: self.secret_environment.clone(),

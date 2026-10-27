@@ -32,6 +32,8 @@ pub const GUEST_PORT: u32 = 1024;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 /// Maximum output bytes per stream retained for a noninteractive exec.
 pub const MAX_EXEC_OUTPUT: usize = 4096;
+/// Fresh filesystem-template boot resets Cell copy state and guest machine identity.
+pub const FILESYSTEM_TEMPLATE_VERSION: u32 = 1;
 /// Maximum guest log bytes returned in one response.
 pub const MAX_LOG_CHUNK: usize = 4096;
 /// Maximum retained application history available from the phase-one runtime.
@@ -224,6 +226,9 @@ pub struct GuestResponse {
 pub enum GuestResult {
     /// Optional services supported by this boot.
     Capabilities {
+        /// Optional fresh filesystem-template boot initialization.
+        #[serde(default)]
+        filesystem_template_version: Option<u32>,
         /// Optional full-session checkpoint barrier and attempt rebinding capability.
         #[serde(default)]
         checkpoint_version: Option<u32>,

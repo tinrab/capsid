@@ -17,6 +17,11 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Commands {
+    /// Create, inspect, and delete reusable filesystem templates.
+    Template {
+        #[command(subcommand)]
+        command: template::Commands,
+    },
     /// Save, inspect, and delete full local session checkpoints.
     Checkpoint {
         #[command(subcommand)]
@@ -599,14 +604,17 @@ pub enum NetworkCommands {
 /// Inputs for one application launch, allocated only for the run command.
 #[derive(clap::Args)]
 pub(super) struct RunArgs {
+    /// Cold-boot from a sealed local filesystem template. Private capacity must match its source.
+    #[arg(long, conflicts_with_all = ["prepared", "image", "worker"])]
+    pub(super) template: Option<String>,
     #[arg(long)]
     pub(super) name: Option<String>,
-    #[arg(long, required_unless_present = "image", conflicts_with = "image")]
+    #[arg(long, required_unless_present_any = ["image", "template"], conflicts_with_all = ["image", "template"])]
     pub(super) prepared: Option<PathBuf>,
     /// Execute on an enrolled worker. Initially requires detached mode.
     #[arg(long = "node", requires = "detach")]
     pub(super) worker: Option<cell::domain::NodeId>,
-    #[arg(required_unless_present = "prepared", conflicts_with = "prepared")]
+    #[arg(required_unless_present_any = ["prepared", "template"], conflicts_with_all = ["prepared", "template"])]
     pub(super) image: Option<String>,
     /// Acquire missing registry content, or require the local cache with never.
     #[arg(long = "pull", default_value = "missing", conflicts_with = "prepared")]

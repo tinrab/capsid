@@ -6,6 +6,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
     match command {
         Commands::Run(args) => {
             let RunArgs {
+                template,
                 worker,
                 name,
                 prepared,
@@ -122,8 +123,11 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 memory_mib,
                 writable_mib,
             };
-            let creation: Creation = match (prepared, image) {
-                (Some(path), None) => {
+            if template.is_some() {
+                template::require(&client).await?;
+            }
+            let creation: Creation = match (prepared, image, template) {
+                (Some(path), None, None) => {
                     if entrypoint.is_some() {
                         return Err(io::Error::other(
                             "--entrypoint applies to OCI image sources",
@@ -174,8 +178,9 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         )
                         .await?
                 }
-                (None, Some(image)) => {
+                (None, image, template) if image.is_some() || template.is_some() => {
                     let run = RunSpec {
+                        template,
                         workspaces,
                         private_network,
                         secret_environment,
@@ -186,7 +191,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         egress,
                         published_ports,
                         name,
-                        image,
+                        image: image.unwrap_or_default(),
                         pull_policy,
                         argv,
                         entrypoint,
