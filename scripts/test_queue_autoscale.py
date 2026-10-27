@@ -450,6 +450,13 @@ class Coordinator:
             f"/tmp/release-{task['id']}",
         )
 
+    def task_argv(self, identity):
+        return [
+            "/bin/sh",
+            "-c",
+            f"while [ ! -e /tmp/release-{identity} ]; do sleep 0.2; done; echo {identity}",
+        ]
+
     def tick(self, reports=True):
         value = self.inspect()
         for instance, task in list(self.active.items()):
@@ -488,11 +495,7 @@ class Coordinator:
                     {
                         "request_id": task["request_id"],
                         "expected_attempt": target["attempt"],
-                        "argv": [
-                            "/bin/sh",
-                            "-c",
-                            f"while [ ! -e /tmp/release-{identity} ]; do sleep 0.2; done; echo {identity}",
-                        ],
+                        "argv": self.task_argv(identity),
                     },
                 )
                 self.active[target["instance"]] = task

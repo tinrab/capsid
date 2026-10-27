@@ -9,6 +9,11 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 CONTRACTS = [
     (
+        "Template-backed local services",
+        "cell/src/workload.rs",
+        "TEMPLATE_SERVICE_VERSION",
+    ),
+    (
         "Template-backed local finite jobs",
         "cell/src/workload.rs",
         "TEMPLATE_JOB_VERSION",

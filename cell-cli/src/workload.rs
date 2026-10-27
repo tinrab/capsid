@@ -13,7 +13,7 @@ use cell::{
     domain::{JobRunId, ObservedState, RequestId, RevisionId},
     job::{Outcome as JobOutcome, RetryRequest, Run as JobRun, State as JobState},
     workload::{
-        DeployRequest, Inspection, Lifecycle, RemoveRequest, Revision, RollbackRequest,
+        DeployRequest, Inspection, Lifecycle, RemoveRequest, RevisionInspection, RollbackRequest,
         ScaleRequest, Spec, State, UpdatePhase, Workload,
     },
 };
@@ -102,14 +102,18 @@ pub(super) fn read_spec(path: &Path) -> io::Result<Spec> {
 }
 
 pub(super) fn require_source(health: &serde_json::Value, spec: &Spec) -> io::Result<()> {
+    let (capability, version) = match spec.kind {
+        cell::workload::Kind::Job => ("template_job_version", cell::workload::TEMPLATE_JOB_VERSION),
+        cell::workload::Kind::Service => (
+            "template_service_version",
+            cell::workload::TEMPLATE_SERVICE_VERSION,
+        ),
+    };
     if matches!(spec.source, cell::workload::Source::Template(_))
-        && health
-            .get("template_job_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(cell::workload::TEMPLATE_JOB_VERSION))
+        && health.get(capability).and_then(serde_json::Value::as_u64) != Some(u64::from(version))
     {
         return Err(io::Error::other(
-            "selected daemon does not support template-backed finite jobs",
+            "selected daemon does not support this template-backed workload kind",
         ));
     }
     Ok(())
@@ -316,18 +320,25 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             return job_submission(client, inspection, detach, json).await;
         }
         Commands::Revisions { target, json } => {
-            let values: Vec<Revision> =
+            let values: Vec<RevisionInspection> =
                 client.get(&format!("{}/revisions", path(&target)?)).await?;
             if json {
                 return super::print_json(&values).map(|()| ExitCode::SUCCESS);
             }
-            writeln!(crate::output::stdout(), "REVISION\tSOURCE")?;
+            writeln!(crate::output::stdout(), "REVISION\tSOURCE\tPINNED_TEMPLATE")?;
             for value in values {
+                let pinned = match value.source.state {
+                    cell::workload::AcquisitionState::Ready {
+                        template: Some(id), ..
+                    } => id.to_string(),
+                    _ => "-".into(),
+                };
                 writeln!(
                     crate::output::stdout(),
-                    "{}\t{}",
-                    value.id,
-                    value.spec.source
+                    "{}\t{}\t{}",
+                    value.revision.id,
+                    value.revision.spec.source,
+                    pinned,
                 )?;
             }
             Ok(())

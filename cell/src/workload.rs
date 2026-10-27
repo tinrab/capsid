@@ -15,9 +15,11 @@ use crate::{
 };
 
 /// Capability for deployment and uniform replica inspection.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// Local finite jobs may pin a reusable filesystem template before queue admission.
 pub const TEMPLATE_JOB_VERSION: u32 = 1;
+/// Local services pin filesystem templates across scaling, updates, and rollback.
+pub const TEMPLATE_SERVICE_VERSION: u32 = 1;
 /// Opt-in placement on enrolled workers with transactional resource promises.
 pub const PLACEMENT_VERSION: u32 = 1;
 /// Bound the local declarative reconciliation queue independently of run admission.
@@ -496,10 +498,10 @@ impl Template {
             }
             Source::Template(template) => {
                 crate::domain::validate_instance_selector(template)?;
-                if self.kind != Kind::Job || !matches!(self.placement, Placement::Local) {
+                if !matches!(self.placement, Placement::Local) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "filesystem templates support local finite jobs only; services and remote placement require an image",
+                        "filesystem templates require local placement; remote placement requires an image",
                     ));
                 }
             }
@@ -508,7 +510,7 @@ impl Template {
         self.run_for_name(self.name.clone()).validate()
     }
 
-    /// Translate a revision into the existing durable image-based run model.
+    /// Translate a revision into the existing durable run model.
     pub(crate) fn run(&self, revision: RevisionId) -> RunSpec {
         self.run_for_name(format!("wl-{revision}"))
     }
@@ -763,7 +765,17 @@ pub struct Revision {
     pub mounts: Vec<crate::volume::Mount>,
 }
 
-/// Image acquisition owned by a revision, independently of any replica launch.
+/// Immutable definition and its accepted source, including historical rollback pins.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionInspection {
+    /// Service configuration revision, distinct from a saved filesystem template.
+    #[serde(flatten)]
+    pub revision: Revision,
+    /// Durable source selection shared by this revision's launches.
+    pub source: Acquisition,
+}
+
+/// Source acquisition owned by a revision, independently of any replica launch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acquisition {
     /// Definition whose process settings are resolved against the selected image.
@@ -794,7 +806,7 @@ pub enum AcquisitionState {
         /// Reusable filesystem template pinned at submission, absent for image sources.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<uuid::Uuid>,
-        /// Immutable OCI manifest selection.
+        /// Immutable image or filesystem-template manifest selection.
         manifest: cell_image::ContentDigest,
         /// Resolved process defaults and pinned storage; each launch changes its name.
         resolved: Box<crate::domain::InstanceSpec>,
@@ -938,6 +950,8 @@ pub struct Inspection {
 pub struct ReplicaInspection {
     /// Durable replica lifecycle and rollout.
     pub replica: Replica,
+    /// Source pinned by the serving revision, also retained during a rollout.
+    pub source: Acquisition,
     /// Its serving retained instance, if creation completed.
     pub instance: Option<Instance>,
     /// Its revision candidate, if creation completed.
@@ -988,6 +1002,22 @@ mod publication_tests {
 #[cfg(test)]
 mod source_tests {
     use super::*;
+
+    #[test]
+    fn test_template_services_accept_local_autoscaling_and_reject_remote_placement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut spec: Spec = serde_json::from_value(serde_json::json!({
+            "name":"workers", "kind":"service", "template":"python", "egress":"none",
+            "readiness":{"kind":"file", "path":"/tmp/ready"},
+            "autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":3000,"idle_timeout_ms":10000}}
+        }))?;
+        spec.validate()?;
+        spec.template.placement = Placement::Cluster {
+            labels: BTreeMap::new(),
+        };
+        assert!(spec.validate().is_err());
+        Ok(())
+    }
 
     #[test]
     fn test_declarations_accept_one_source_and_reject_unknown_or_conflicting_fields()

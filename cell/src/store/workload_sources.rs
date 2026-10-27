@@ -28,7 +28,7 @@ fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError>
     Ok(())
 }
 
-/// Pin a template inside the same transaction that accepts the job and queue member.
+/// Pin a template inside the transaction that accepts its workload revision.
 pub(super) fn accept_template(
     connection: &Connection,
     revision: &Revision,
@@ -41,17 +41,17 @@ pub(super) fn accept_template(
     } = selection
     else {
         return Err(StoreError::Conflict(
-            "job requires a resolved filesystem-template selection".into(),
+            "workload requires a resolved filesystem-template selection".into(),
         ));
     };
     super::templates::admit_source(connection, selection)?;
     if !matches!(revision.spec.source, crate::workload::Source::Template(_))
-        || revision.spec.kind != crate::workload::Kind::Job
+        || !matches!(revision.spec.placement, crate::workload::Placement::Local)
         || spec.mounts != revision.mounts
         || spec.workspaces != revision.workspaces
     {
         return Err(StoreError::Conflict(
-            "template selection differs from the accepted job configuration".into(),
+            "template selection differs from the accepted workload configuration".into(),
         ));
     }
     let mut source = read(connection, revision.id)?;

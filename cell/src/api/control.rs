@@ -410,7 +410,19 @@ pub(super) fn dispatch(
                 .transpose()?;
             encode(inspection)
         }
-        Action::WorkloadRevisions(target) => encode(store.workload_revisions(&target)?),
+        Action::WorkloadRevisions(target) => {
+            let revisions = store
+                .workload_revisions(&target)?
+                .into_iter()
+                .map(|revision| {
+                    Ok(crate::workload::RevisionInspection {
+                        source: store.revision_source(revision.id)?,
+                        revision,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            encode(revisions)
+        }
         Action::WorkloadRollback(target, request) => {
             let workload =
                 store.rollback_workload(&target, request.request_id, request.revision)?;

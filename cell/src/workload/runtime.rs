@@ -52,6 +52,7 @@ pub(crate) fn inspect(
             };
             Ok::<_, StoreError>(super::ReplicaInspection {
                 replica: replica.clone(),
+                source: store.revision_source(replica.revision)?,
                 instance,
                 candidate,
                 acquisition,

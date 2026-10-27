@@ -261,14 +261,11 @@ def main():
         session.command("image", "prune", "--all", "--json", timeout=120)
         check("one prepared Python template survives source removal and image pruning")
 
-        service = definition("invalid-service")
-        service["kind"] = "service"
-        service.pop("job")
         remote = definition("invalid-remote")
         remote["placement"] = {"mode": "cluster", "labels": {}}
         wrong_size = definition("invalid-size")
         wrong_size["resources"]["writable"] = "256MiB"
-        for invalid in (service, remote, wrong_size):
+        for invalid in (remote, wrong_size):
             lab.request(
                 "POST",
                 "/v1/workloads",

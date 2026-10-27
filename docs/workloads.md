@@ -14,6 +14,19 @@ instances through immutable revisions. [Finite jobs](jobs.md) use `kind = "job"`
 and have separate completion and retry semantics. Jobs require exactly one replica.
 Unsupported fields and policies fail explicitly.
 
+Local services and finite jobs can select a saved filesystem template with
+`template = "python"` in place of `image`. Each accepted revision pins the
+template's immutable ID before waiting for capacity. Set `resources.writable`
+to the captured disk size. Every new replica receives an independent disk and
+fresh guest identity. An ordinary restart retains that replica's disk and identity.
+
+Template services use the same readiness, publications, updates, rollback, and
+local autoscaling policies as image services. Remote template placement is
+unsupported. Template deletion blocks new declarations while accepted revisions
+retain their source for scaling, replacement, and rollback. Historical revisions
+keep that source until workload removal and instance cleanup release ownership.
+`cell template inspect` lists the blocking workloads, revisions, and instances.
+
 New services keep [published ports](service-publications.md) independently of
 their VM. Ports remain reserved during manual stop and retained start. A bind
 conflict leaves the declaration pending, with the error visible in inspection,
@@ -81,9 +94,12 @@ contain that replica's observations. These fields are empty for other counts.
 
 `source` describes acquisition for the desired revision. Its `request_id` is
 independent of every replica launch. `source.state.kind` is `deferred`, `queued`,
-`acquiring`, `ready`, or `failed`. A ready source stores the selected OCI
+`acquiring`, `ready`, or `failed`. A ready source stores the selected
 manifest and resolved process configuration in `source.state.resolved`.
+For a filesystem template, `source.state.template` is its immutable UUID.
 Changing a tag or local image alias cannot change that selection.
+Each entry in `replicas` includes its serving revision's `source`, and
+`cell workload revisions --json` includes the pinned source for every revision.
 
 Image acquisition does not create a VM. Replica reconciliation owns creation,
 including capacity and exclusive-volume checks. Cancelling a replica launch

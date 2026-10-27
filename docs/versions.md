@@ -6,6 +6,7 @@ reports retain the versions and executable hashes they actually exercised.
 
 | Contract | Version | Source |
 | --- | ---: | --- |
+| Template-backed local services | 1 | [`TEMPLATE_SERVICE_VERSION`](../cell/src/workload.rs) |
 | Template-backed local finite jobs | 1 | [`TEMPLATE_JOB_VERSION`](../cell/src/workload.rs) |
 | Filesystem sandbox templates | 1 | [`VERSION`](../cell/src/template.rs) |
 | Fresh template guest initialization | 1 | [`FILESYSTEM_TEMPLATE_VERSION`](../cell-protocol/src/lib.rs) |
@@ -22,7 +23,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
 | Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
-| Controller database | 46 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Controller database | 47 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker journal | 28 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker execution commands | 4 | [`VERSION`](../cell/src/execution.rs) |
 | Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
@@ -46,7 +47,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Dynamic workspace mounts | 2 | [`MOUNT_VERSION`](../cell-protocol/src/workspace.rs) |
 | Workspace data routes | 1 | [`VERSION`](../cell/src/workspace/data.rs) |
 | Automatic removal | 1 | [`AUTO_REMOVE_VERSION`](../cell/src/domain.rs) |
-| Declarative workloads | 6 | [`VERSION`](../cell/src/workload.rs) |
+| Declarative workloads | 7 | [`VERSION`](../cell/src/workload.rs) |
 | Service publication | 1 | [`VERSION`](../cell/src/publication.rs) |
 | Service route fencing | 1 | [`FENCING_VERSION`](../cell/src/publication.rs) |
 | Service route sets | 2 | [`ROUTE_SET_VERSION`](../cell/src/publication.rs) |

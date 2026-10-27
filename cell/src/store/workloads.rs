@@ -444,7 +444,7 @@ pub(super) fn deploy_with_source(
     let declared = spec.clone();
     if matches!(spec.source, crate::workload::Source::Template(_)) && source.is_none() {
         return Err(StoreError::Conflict(
-            "template jobs require source resolution before acceptance".into(),
+            "template workloads require source resolution before acceptance".into(),
         ));
     }
     let mut spec = spec;

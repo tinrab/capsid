@@ -135,12 +135,25 @@ pub struct Inspection {
     pub record: Record,
     /// Pending run or retained-instance creation request identities.
     pub consumers: Vec<RequestId>,
-    /// Accepted finite-job declarations, including members still waiting for a slot.
+    /// Accepted workloads, including queued jobs and services with retained revisions.
     pub workload_consumers: Vec<crate::domain::WorkloadId>,
+    /// Retained revisions and their instances that prevent template collection.
+    pub revision_consumers: Vec<RevisionConsumer>,
     /// Aggregate reserved logical bytes for the local catalogue.
     pub catalogue_reserved_bytes: u64,
     /// Explicit logical storage limit.
     pub storage_budget: u64,
+}
+
+/// One revision retains its source until workload removal and instance cleanup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionConsumer {
+    /// Workload that owns the revision, including its rollback history.
+    pub workload: crate::domain::WorkloadId,
+    /// Immutable revision that selected this filesystem template.
+    pub revision: crate::domain::RevisionId,
+    /// Instances whose cleanup still retains the revision's source.
+    pub instances: Vec<InstanceId>,
 }
 
 impl Record {

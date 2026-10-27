@@ -8,8 +8,8 @@ use super::{ControllerStore, StoreError, find_instance, workloads};
 use crate::{
     domain::{DesiredState, InstanceId, ObservedState, RequestId, RunSource},
     template::{
-        CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, Record, STORAGE_BUDGET,
-        State,
+        CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, Record, RevisionConsumer,
+        STORAGE_BUDGET, State,
     },
 };
 
@@ -117,6 +117,26 @@ fn consumers(connection: &Connection, template: Uuid) -> Result<Vec<RequestId>, 
         .map(|row| row?.parse().map_err(|_| conflict("invalid retained template consumer identity"))).collect()
 }
 
+fn revision_consumers(
+    connection: &Connection,
+    template: Uuid,
+) -> Result<Vec<RevisionConsumer>, StoreError> {
+    connection.prepare("SELECT r.id,r.workload FROM workload_sources s JOIN workload_revisions r ON r.id=s.revision JOIN workloads w ON w.id=r.workload WHERE json_extract(s.record,'$.state.template')=?1 AND (w.name IS NOT NULL OR EXISTS(SELECT 1 FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.revision=r.id AND json_extract(i.record,'$.observed.kind')<>'removed')) ORDER BY r.id")?
+        .query_map([template.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .map(|row| {
+            let (revision, workload) = row?;
+            let instances = connection.prepare("SELECT i.id FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.revision=?1 AND json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id")?
+                .query_map([&revision], |row| row.get::<_, String>(0))?
+                .map(|row| row?.parse().map_err(|_| conflict("invalid retained template instance identity")))
+                .collect::<Result<_, _>>()?;
+            Ok(RevisionConsumer {
+                workload: workload.parse().map_err(|_| conflict("invalid template workload identity"))?,
+                revision: revision.parse().map_err(|_| conflict("invalid template revision identity"))?,
+                instances,
+            })
+        }).collect()
+}
+
 impl ControllerStore {
     /// List retained templates and deletion tombstones.
     pub fn templates(&self) -> Result<Vec<Record>, StoreError> {
@@ -139,11 +159,17 @@ impl ControllerStore {
     /// Inspect storage reservations and the concrete references preventing collection.
     pub fn inspect_template(&self, target: &str) -> Result<Inspection, StoreError> {
         let record = self.template(target)?;
+        let revision_consumers = revision_consumers(&self.connection, record.id)?;
+        let mut workload_consumers: Vec<_> = revision_consumers
+            .iter()
+            .map(|owner| owner.workload)
+            .collect();
+        workload_consumers.sort_unstable();
+        workload_consumers.dedup();
         Ok(Inspection {
             consumers: consumers(&self.connection, record.id)?,
-            workload_consumers: self.connection.prepare("SELECT DISTINCT w.id FROM workload_sources s JOIN workload_revisions r ON r.id=s.revision JOIN workloads w ON w.id=r.workload WHERE json_extract(s.record,'$.state.template')=?1 AND (w.name IS NOT NULL OR EXISTS(SELECT 1 FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.revision=r.id AND json_extract(i.record,'$.observed.kind')<>'removed')) ORDER BY w.id")?
-                .query_map([record.id.to_string()], |row| row.get::<_,String>(0))?
-                .map(|row| row?.parse().map_err(|_| conflict("invalid template job consumer identity"))).collect::<Result<_,_>>()?,
+            workload_consumers,
+            revision_consumers,
             record,
             catalogue_reserved_bytes: reserved(&self.connection)?,
             storage_budget: STORAGE_BUDGET,
@@ -402,7 +428,7 @@ impl ControllerStore {
         let source = self.revision_source(
             revision
                 .parse()
-                .map_err(|_| conflict("invalid template job revision identity"))?,
+                .map_err(|_| conflict("invalid template workload revision identity"))?,
         )?;
         Ok(match source.state {
             crate::workload::AcquisitionState::Ready { template, .. } => template,
@@ -662,6 +688,90 @@ mod tests {
     }
 
     #[test]
+    fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -> Result {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("controller.db");
+        let mut store = ControllerStore::open(&path)?;
+        let (_, record) = capture(&mut store)?;
+        let record = ready(&mut store, &record)?;
+        let (mut definition, selection) = job_source(&store, &record, "workers")?;
+        definition.template.kind = crate::workload::Kind::Service;
+        let accepted = RequestId::new();
+        let first =
+            store.deploy_workload_with_source(accepted, definition.clone(), Some(selection))?;
+        let pinned = store.revision_source(first.revision)?;
+        store.remove_template("python", RequestId::new())?;
+        drop(store);
+        let mut store = ControllerStore::open(&path)?;
+        assert_eq!(store.revision_source(first.revision)?, pinned);
+        assert_eq!(store.deploy_workload(accepted, definition.clone())?, first);
+        let (mut rejected, selection) = job_source(&store, &record, "new-service")?;
+        rejected.template.kind = crate::workload::Kind::Service;
+        assert!(matches!(
+            store.deploy_workload_with_source(RequestId::new(), rejected, Some(selection)),
+            Err(StoreError::Conflict(_))
+        ));
+
+        let second = store.create_template(
+            &CreateRequest {
+                request_id: RequestId::new(),
+                instance: "source".into(),
+                name: Some("python-v2".into()),
+            },
+            128 * 1024 * 1024,
+        )?;
+        let second = ready(&mut store, &second)?;
+        let (_, selection) = job_source(&store, &second, "workers")?;
+        definition.template.source = crate::workload::Source::Template("python-v2".into());
+        let updated =
+            store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
+        assert_ne!(updated.revision, first.revision);
+        let owners = store.inspect_template("python")?;
+        assert_eq!(owners.workload_consumers, vec![first.id]);
+        assert_eq!(owners.revision_consumers.len(), 1);
+        assert_eq!(owners.revision_consumers[0].revision, first.revision);
+        assert!(owners.revision_consumers[0].instances.is_empty());
+
+        store.scale_workload("workers", RequestId::new(), 2)?;
+        let rollback = RequestId::new();
+        let restored = store.rollback_workload("workers", rollback, first.revision)?;
+        assert_eq!(restored.desired_replicas, 2);
+        assert_eq!(store.revision_source(restored.revision)?, pinned);
+        assert_eq!(
+            store.rollback_workload("workers", rollback, first.revision)?,
+            restored
+        );
+        assert_eq!(
+            store.inspect_template("python-v2")?.revision_consumers[0].revision,
+            updated.revision
+        );
+
+        let deleting = store.remove_workload("workers", RequestId::new())?;
+        for replica in deleting.replicas {
+            store.observe_replica(
+                deleting.id,
+                replica.id,
+                &replica.state,
+                crate::workload::State::Removed,
+            )?;
+        }
+        store.finish_workload_removal(first.id)?;
+        assert!(
+            store
+                .inspect_template("python")?
+                .revision_consumers
+                .is_empty()
+        );
+        assert!(
+            store
+                .inspect_template("python-v2")?
+                .revision_consumers
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().join("controller.db");
@@ -727,7 +837,14 @@ mod tests {
     }
 
     #[test]
-    fn test_template_job_waits_for_worker_capacity_without_allocating_an_attempt() -> Result {
+    fn test_template_jobs_and_services_wait_for_capacity_without_allocating_attempts() -> Result {
+        for kind in [crate::workload::Kind::Job, crate::workload::Kind::Service] {
+            capacity_wait(kind)?;
+        }
+        Ok(())
+    }
+
+    fn capacity_wait(kind: crate::workload::Kind) -> Result {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("node");
         let paths = crate::worker::DriverPaths {
@@ -745,7 +862,8 @@ mod tests {
         let mut store = ControllerStore::open(&path)?;
         let (_, record) = capture(&mut store)?;
         let record = ready(&mut store, &record)?;
-        let (definition, selection) = job_source(&store, &record, "waiting")?;
+        let (mut definition, selection) = job_source(&store, &record, "waiting")?;
+        definition.template.kind = kind;
         let job =
             store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
         let metadata = root.join("images").join(&record.image);
@@ -764,7 +882,7 @@ mod tests {
             memory_mib: crate::admission::host_memory()?.0,
             disk_bytes: 0,
         }));
-        let launch = job.job_replica().ok_or("missing replica")?.run_request;
+        let launch = job.replicas.first().ok_or("missing replica")?.run_request;
         for _ in 0..2 {
             let revision = store.workload_revision(job.revision)?;
             match crate::workload::sources::launch(
@@ -780,12 +898,9 @@ mod tests {
             store = ControllerStore::open(&path)?;
         }
         assert!(store.creation(launch)?.is_none());
-        assert_eq!(
-            store
-                .job_run(&job.id.to_string(), job.job.ok_or("missing job run")?)?
-                .attempts,
-            0
-        );
+        if let Some(run) = job.job {
+            assert_eq!(store.job_run(&job.id.to_string(), run)?.attempts, 0);
+        }
         assert_eq!(std::fs::read_dir(root.join("attempts"))?.count(), 0);
         assert_eq!(
             store.inspect_template("python")?.workload_consumers,

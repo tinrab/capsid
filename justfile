@@ -105,6 +105,11 @@ test-templates *args:
 test-template-jobs *args:
     {{ python }} scripts/test_template_jobs.py "$@"
 
+# Exercise prepared service replicas, queue retirement, updates, and rollback locally.
+[positional-arguments]
+test-template-services *args:
+    {{ python }} scripts/test_template_services.py "$@"
+
 # Exercise ordinary finite jobs, including the focused controller-recovery case.
 [positional-arguments]
 test-jobs *args:

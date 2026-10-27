@@ -120,8 +120,10 @@ impl Jobs {
                             }
                         }
                     } else {
-                        next.blocked =
-                            Some("waiting for accepted run, job, or instance references".into());
+                        next.blocked = Some(
+                            "waiting for accepted run, workload revision, or instance references"
+                                .into(),
+                        );
                     }
                     if next != record {
                         store

@@ -120,7 +120,7 @@ fn advance(
             let _guard = ArtifactCache::open(root).try_lock()?;
             let super::Source::Image(image) = &revision.spec.source else {
                 return Err(io::Error::other(
-                    "template job was accepted without its pinned source",
+                    "template workload was accepted without its pinned source",
                 )
                 .into());
             };
@@ -181,9 +181,10 @@ fn advance(
     };
     let preparation = match selected {
         RunSource::Template { .. } => {
-            return Err(
-                io::Error::other("template job is missing its acceptance-time source pin").into(),
-            );
+            return Err(io::Error::other(
+                "template workload is missing its acceptance-time source pin",
+            )
+            .into());
         }
         RunSource::Preparation { preparation } => *preparation,
         RunSource::Registry {
@@ -354,7 +355,7 @@ pub(crate) fn cache_roots(
         let preparation = match source {
             RunSource::Template { .. } => {
                 return Err(io::Error::other(
-                    "template job is missing its acceptance-time source pin",
+                    "template workload is missing its acceptance-time source pin",
                 ));
             }
             RunSource::Preparation { preparation } => Some(preparation),
