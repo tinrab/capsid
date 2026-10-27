@@ -26,6 +26,7 @@ mod authority;
 mod dispatch;
 pub(crate) use authority::check_recovery_projection;
 pub(crate) use dispatch::recovery_ownership;
+mod autoscale;
 mod checkpoints;
 mod execution;
 pub(crate) mod job_groups;
@@ -119,7 +120,7 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 42;
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 43;
 /// Node journal 26 retains explicit filesystem features for named-volume provisioning.
 /// It retains controller-owned group identity for resource accounting.
 /// It fences supervisor-owned private network helpers and cleanup.

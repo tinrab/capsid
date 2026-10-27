@@ -63,6 +63,15 @@ pub(super) enum Request {
         revision: RevisionId,
         selection: DesiredSelection,
     },
+    Autoscale {
+        target: String,
+        workload: WorkloadId,
+        action: crate::autoscale::Action,
+    },
+    AutomaticScale {
+        workload: WorkloadId,
+        selection: DesiredSelection,
+    },
     Scale {
         target: String,
         workload: WorkloadId,
@@ -94,7 +103,7 @@ pub(super) fn find(connection: &Connection, target: &str) -> Result<Workload, St
     Ok(serde_json::from_str(&record)?)
 }
 
-fn revision(connection: &Connection, id: RevisionId) -> Result<Revision, StoreError> {
+pub(super) fn revision(connection: &Connection, id: RevisionId) -> Result<Revision, StoreError> {
     let record: String = connection
         .query_row(
             "SELECT record FROM workload_revisions WHERE id=?1",
@@ -425,6 +434,8 @@ pub(super) fn deploy_in_transaction(
             )),
         };
     }
+    let declared = spec.clone();
+    let mut spec = spec;
     super::private_network::validate_attachment(tx, spec.private_network.as_ref())?;
     let mut workload = match find(tx, &spec.name) {
         Ok(mut old) => {
@@ -436,6 +447,12 @@ pub(super) fn deploy_in_transaction(
                     "workload removal is in progress".into(),
                 ));
             }
+            spec.replicas = super::autoscale::configured_count(
+                tx,
+                &old,
+                spec.autoscale.as_ref(),
+                spec.replicas,
+            )?;
             let current = revision(tx, old.revision)?;
             if old.desired_replicas != spec.replicas
                 && !old.managed_publications
@@ -516,6 +533,9 @@ pub(super) fn deploy_in_transaction(
         }
         Err(error) => return Err(error),
     };
+    if super::autoscale::configure(tx, &workload, declared.autoscale.as_ref())? {
+        workload.generation = increment(workload.generation)?;
+    }
     reconcile_slots(tx, &mut workload)?;
     start_rollout(tx, &mut workload)?;
     save(tx, &workload)?;
@@ -524,7 +544,7 @@ pub(super) fn deploy_in_transaction(
         params![
             id.to_string(),
             serde_json::to_string(&Request::Deploy {
-                spec: Box::new(spec),
+                spec: Box::new(declared),
                 workload: workload.id,
                 selection: desired(&workload),
                 job: workload.job
@@ -532,6 +552,38 @@ pub(super) fn deploy_in_transaction(
         ],
     )?;
     Ok(workload)
+}
+
+/// Shared count mutation; callers own authorization, durable receipts, and policy ownership.
+pub(super) fn scale_in_transaction(
+    connection: &rusqlite::Transaction<'_>,
+    workload: &mut Workload,
+    replicas: u16,
+) -> Result<(), StoreError> {
+    if workload.state != Lifecycle::Active || workload.job.is_some() {
+        return Err(StoreError::Conflict(
+            "only active services can scale; finite jobs use explicit retry".into(),
+        ));
+    }
+    let template = revision(connection, workload.revision)?;
+    if workload.desired_replicas != replicas
+        && !workload.managed_publications
+        && !template.spec.publish.is_empty()
+    {
+        return Err(StoreError::Conflict(
+            "legacy instance-owned publications require removal and redeployment before scaling"
+                .into(),
+        ));
+    }
+    validate_count(replicas, template.spec.has_exclusive_storage())?;
+    if workload.desired_replicas != replicas {
+        workload.generation = increment(workload.generation)?;
+    }
+    workload.desired_replicas = replicas;
+    reconcile_slots(connection, workload)?;
+    start_rollout(connection, workload)?;
+    save(connection, workload)?;
+    Ok(())
 }
 
 impl ControllerStore {
@@ -591,7 +643,8 @@ impl ControllerStore {
             Some(
                 Request::Deploy { selection, .. }
                 | Request::Rollback { selection, .. }
-                | Request::Scale { selection, .. },
+                | Request::Scale { selection, .. }
+                | Request::AutomaticScale { selection, .. },
             ) => Some(selection),
             _ => None,
         })
@@ -719,26 +772,8 @@ impl ControllerStore {
             };
         }
         let mut workload = find(&tx, target)?;
-        if workload.state != Lifecycle::Active || workload.job.is_some() {
-            return Err(StoreError::Conflict(
-                "only active services can scale; finite jobs use explicit retry".into(),
-            ));
-        }
-        let template = revision(&tx, workload.revision)?;
-        if workload.desired_replicas != replicas
-            && !workload.managed_publications
-            && !template.spec.publish.is_empty()
-        {
-            return Err(StoreError::Conflict("legacy instance-owned publications require removal and redeployment before scaling".into()));
-        }
-        validate_count(replicas, template.spec.has_exclusive_storage())?;
-        if workload.desired_replicas != replicas {
-            workload.generation = increment(workload.generation)?;
-        }
-        workload.desired_replicas = replicas;
-        reconcile_slots(&tx, &mut workload)?;
-        start_rollout(&tx, &mut workload)?;
-        save(&tx, &workload)?;
+        scale_in_transaction(&tx, &mut workload, replicas)?;
+        super::autoscale::pause(&tx, workload.id, "manual scale")?;
         tx.execute(
             "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
             params![
@@ -815,6 +850,7 @@ impl ControllerStore {
         )?;
         workload.generation = increment(workload.generation)?;
         workload.template_generation = increment(workload.template_generation)?;
+        super::autoscale::pause(&tx, workload.id, "manual rollback")?;
         workload.revision = selected;
         workload.update = template.update;
         reconcile_slots(&tx, &mut workload)?;
@@ -945,6 +981,7 @@ impl ControllerStore {
         super::job_groups::admit_member_removal(&tx, workload.id)?;
         if workload.state == Lifecycle::Active {
             super::jobs::deleting(&tx, &workload)?;
+            super::autoscale::pause(&tx, workload.id, "declaration removal")?;
             workload.state = Lifecycle::Deleting;
             for replica in &mut workload.replicas {
                 if !matches!(replica.state, State::Deleting { .. } | State::Removed) {

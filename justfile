@@ -163,6 +163,11 @@ test-outbound-private *args:
 test-worker-intent *args:
     {{ python }} scripts/test_worker_intent.py "$@"
 
+# Exercise local connection autoscaling with two small guests; --faults needs a fault-injection build.
+[positional-arguments]
+test-autoscale *args:
+    {{ python }} scripts/test_autoscale.py "$@"
+
 # Check local CLI lifecycle, execution receipts, and recovery with real VMs.
 [positional-arguments]
 test-cli *args:

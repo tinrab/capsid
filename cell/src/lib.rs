@@ -4,6 +4,7 @@
 mod admission;
 #[cfg(target_os = "linux")]
 pub mod api;
+pub mod autoscale;
 #[cfg(target_os = "linux")]
 pub mod checkpoint;
 #[cfg(unix)]

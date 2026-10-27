@@ -260,6 +260,7 @@ pub(crate) fn launch(
         super::Placement::Local => {
             worker.validate(&spec)?;
             if replacement {
+                crate::fault::service_capacity(root, request)?;
                 worker.admit_replacement(
                     &spec.resources,
                     spec.egress,

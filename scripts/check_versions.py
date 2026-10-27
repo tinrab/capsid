@@ -8,6 +8,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CONTRACTS = [
+    ("Local service autoscaling", "cell/src/autoscale.rs", "VERSION"),
+    ("Publisher connection samples", "cell/src/publication.rs", "METRICS_VERSION"),
     ("Session checkpoint manifests", "cell/src/checkpoint.rs", "VERSION"),
     ("Guest session checkpoint", "cell-protocol/src/checkpoint.rs", "VERSION"),
     ("Standalone reverse tunnels", "cell/src/tunnel.rs", "VERSION"),

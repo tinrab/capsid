@@ -112,7 +112,7 @@ pub(super) enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Set a declared service's desired replica count.
+    /// Set service replicas manually and pause any autoscaling policy.
     Scale {
         target: String,
         #[arg(long)]

@@ -278,6 +278,9 @@ fn public_egress() -> EgressPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spec {
+    /// Optional controller-owned connection scaling policy, independent of the template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoscale: Option<crate::autoscale::Policy>,
     /// Desired retained service replicas, independent of the template.
     #[serde(default = "one")]
     pub replicas: u16,
@@ -369,6 +372,14 @@ pub struct Template {
 impl Spec {
     /// Validate count and template before admission or side effects.
     pub fn validate(&self) -> io::Result<()> {
+        if let Some(policy) = &self.autoscale {
+            policy.validate(&self.template)?;
+            if self.replicas < policy.min_replicas || self.replicas > policy.max_replicas {
+                return Err(io::Error::other(
+                    "initial replicas must lie within autoscale bounds",
+                ));
+            }
+        }
         if self.kind == Kind::Job && self.replicas != 1 {
             return Err(io::Error::other("finite jobs require exactly one replica"));
         }
@@ -827,6 +838,9 @@ impl From<Publication> for PublicationWire {
 /// Declaration status plus authoritative launch and instance observations.
 #[derive(Serialize, Deserialize)]
 pub struct Inspection {
+    /// Current scaling policy and demand, absent when automatic scaling is disabled.
+    #[serde(default)]
+    pub autoscale: Option<crate::autoscale::Inspection>,
     /// Desired revision's acquisition, even when it has no running replica.
     pub source: Acquisition,
     /// Every replica's current execution and candidate, without a primary replica.

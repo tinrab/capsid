@@ -87,6 +87,27 @@ pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()
     Ok(())
 }
 
+/// Hold a declared replica before any instance or VM attempt is allocated.
+pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    {
+        let flag = root.join("faults/service_capacity_busy");
+        if flag.exists() {
+            crate::host::atomic_json(
+                &flag.with_extension("reached"),
+                &serde_json::json!({"request_id":request}),
+            )?;
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "injected service capacity pressure",
+            ));
+        }
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, request);
+    Ok(())
+}
+
 /// Controller checkpoints report readiness without blocking lifecycle requests.
 pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Result<bool> {
     #[cfg(feature = "fault-injection")]

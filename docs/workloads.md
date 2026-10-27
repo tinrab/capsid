@@ -117,6 +117,7 @@ outcomes, timing, capacity, and inspection.
 | `kind` | Required; `"service"` |
 | `image` | Required local image name or registry reference |
 | `replicas` | Service: 0..16, default 1. Job: exactly 1. Exclusive named volumes: at most 1. |
+| `autoscale` | Optional local service connection policy, disabled by default; see [local autoscaling](#autoscale-a-local-service) |
 | `restart` | `"never"` by default, or explicit `"on-failure"` and `"unless-stopped"` |
 | `pull` | `"missing"` or `"never"`, as with `cell run --pull` |
 | `command` | Argument array overriding the image command; empty uses image defaults |
@@ -187,14 +188,74 @@ candidate across the service. Rollback retains the current desired count.
 
 A submission receipt contains the accepted revision, count, desired generation,
 and template generation. Retrying a historical request returns that selection
-without changing current intent. A fresh `deploy` makes the file's count
-authoritative again. Client timeout and disconnect do not cancel reconciliation.
+without changing current intent. For services without an autoscaling policy, a
+fresh `deploy` makes the file's count authoritative again. An unchanged
+autoscaling policy retains its current desired count and pause state.
+Client timeout and disconnect do not cancel reconciliation.
 
 [Scaling acceptance](../verification/scaling-qualification.md) records the exercised
 workflows, including all 16 supported replicas and count changes during updates.
 The same commands work through an existing SSH context, for example
 `cell --context vps scale web --replicas 3`. The declaration file stays on the
 invoking machine. Published ports bind on the server.
+
+## Autoscale a local service
+
+To enable automatic scaling for a local service with managed TCP publications
+and no exclusive storage, add this policy to its declaration. Keep the initial
+`replicas` value within the configured bounds.
+
+```toml
+[autoscale]
+min_replicas = 1
+max_replicas = 2
+upper_connections = 8
+lower_connections = 2
+scale_up_window_ms = 5000
+scale_down_window_ms = 60000
+cooldown_ms = 15000
+```
+
+The controller adds one replica after connections per ready serving replica
+stay above the upper threshold for the scale-up window. It removes one after
+demand stays below the lower threshold for the longer scale-down window.
+Readiness, admission, and draining use the ordinary service lifecycle.
+
+This metric counts open TCP connections through service-owned listeners.
+Idle keep-alive connections and WebSockets count too. It does not measure
+requests, CPU usage, or traffic through direct instance attachments.
+Missing, stale, or incomplete observations hold the current desired count.
+Pending replicas, manual instance suspension, and unresolved rollouts also
+prevent further automatic decisions.
+
+Use these commands to inspect or transfer count ownership:
+
+```sh
+cell workload inspect web
+cell workload autoscale pause web --json
+cell workload autoscale resume web --json
+```
+
+Inspection includes `autoscale.policy`, `mode`, `progress`, the latest complete
+`demand`, its serving attempt identities, `sample_age_ms`, the current observation `window`,
+and `last_decision`. Each accepted decision has a durable request identity.
+Pause and resume accept `--request-id` for retries.
+
+A fresh `cell scale` pauses the policy, even if the count is unchanged or zero.
+Resume requires the count to be inside the policy bounds. Replaying an older
+scale or ownership request does not override a later operator action.
+
+Reapplying an unchanged policy preserves its current count and pause state.
+Replacing or removing a policy applies the declaration's initial count.
+Replacement preserves an existing pause; explicit rollback pauses the policy.
+Count changes preserve the application's revision and pinned image selection.
+After daemon restart, accepted decisions recover and new decisions require
+fresh observations and a new stabilization window.
+
+Automatic scaling requires at least one replica and supports the existing
+service replica limit. Finite jobs, cluster placement, and exclusive storage
+are unsupported. Automatic scale-to-zero and machine provisioning remain
+separate work.
 
 ## Reapply and recovery
 

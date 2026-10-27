@@ -271,6 +271,7 @@ enum Action {
     JobRetry(String, crate::job::RetryRequest),
     WorkloadRollback(String, crate::workload::RollbackRequest),
     WorkloadScale(String, crate::workload::ScaleRequest),
+    Autoscale(String, crate::autoscale::Mutation),
     WorkloadRemove(String, crate::workload::RemoveRequest),
     VolumeCreate(crate::volume::CreateRequest),
     Volumes,

@@ -97,7 +97,16 @@ impl Route {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ConnectionMetrics {
+    pub version: u32,
+    pub collected_at: crate::restart::BootTime,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<ConnectionMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress_version: Option<u32>,
     pub route_set_version: Option<u32>,
@@ -147,6 +156,7 @@ impl Snapshot {
                 value
             }
             StoredSnapshot::Legacy(value) if value.version == VERSION => Snapshot {
+                metrics: None,
                 ingress_version: None,
                 route_set_version: None,
                 route_fencing_version: value.route_fencing_version,

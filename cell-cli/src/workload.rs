@@ -21,6 +21,11 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Pause or resume a declaration's local connection autoscaling policy.
+    Autoscale {
+        #[command(subcommand)]
+        command: crate::autoscale::Commands,
+    },
     /// List the retained results of a finite job's operator-requested runs.
     Runs {
         target: String,
@@ -104,6 +109,9 @@ pub async fn deploy(
     json: bool,
 ) -> io::Result<ExitCode> {
     let spec = read_spec(file)?;
+    if spec.autoscale.is_some() {
+        crate::autoscale::require(client).await?;
+    }
     if !spec.secret_environment.is_empty() {
         crate::secret::require_environment_support(client).await?;
     }
@@ -240,6 +248,10 @@ async fn compatible(client: &Client) -> io::Result<()> {
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
     compatible(client).await?;
     let result = match command {
+        Commands::Autoscale { command } => {
+            crate::autoscale::execute(client, command).await?;
+            Ok(())
+        }
         Commands::Runs { target, json } => {
             let runs: Vec<JobRun> = client.get(&format!("{}/runs", path(&target)?)).await?;
             if json {

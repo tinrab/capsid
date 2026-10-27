@@ -75,6 +75,12 @@ pub(crate) fn inspect(
         None
     };
     Ok(Inspection {
+        autoscale: store
+            .autoscale(workload.id)?
+            .map(|control| {
+                crate::host::boot_time().map(|now| crate::autoscale::Inspection::new(control, &now))
+            })
+            .transpose()?,
         source: store.revision_source(workload.revision)?,
         replicas,
         job: workload

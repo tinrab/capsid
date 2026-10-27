@@ -114,6 +114,7 @@ pub async fn serve(
     );
     let actor_root = root.clone();
     let actor = thread::spawn(move || {
+        let mut autoscale = crate::autoscale::runtime::Runtime::new();
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
                 Ok(Message::Attachment {
@@ -239,6 +240,9 @@ pub async fn serve(
             if let Err(error) = worker.collect_history(&mut store) {
                 eprintln!("attempt history collection: {error}");
             }
+            if let Err(error) = autoscale.poll(&actor_root, &mut store) {
+                eprintln!("autoscale reconciliation: {error}");
+            }
             if let Err(error) =
                 crate::restart::runtime::poll(&actor_root, &worker, &mut store, &management)
             {
@@ -313,6 +317,7 @@ pub async fn serve(
         .route("/v1/workloads/{target}/retry", post(job_retry))
         .route("/v1/workloads/{target}/rollback", post(workload_rollback))
         .route("/v1/workloads/{target}/scale", post(workload_scale))
+        .route("/v1/workloads/{target}/autoscale", post(workload_autoscale))
         .route("/v1/workloads/{target}/remove", post(workload_remove))
         .route("/v1/volumes", get(volume_list).post(volume_create))
         .route(

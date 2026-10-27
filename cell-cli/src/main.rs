@@ -38,6 +38,7 @@ mod workspace;
 use images::wait_run;
 use instances::*;
 use volumes::volume_path;
+mod autoscale;
 mod checkpoint;
 mod cluster;
 mod context;

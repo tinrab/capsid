@@ -31,11 +31,66 @@ pub const FENCING_VERSION: u32 = 1;
 
 /// Bounded target sets with generation acknowledgement and per-attempt counts.
 pub const ROUTE_SET_VERSION: u32 = 2;
+/// Complete, timestamped connection accounting for local autoscaling.
+pub const METRICS_VERSION: u32 = 1;
 /// Publisher snapshots contain the complete acknowledged route set.
 pub(crate) const SNAPSHOT_VERSION: u32 = 2;
 
 pub(crate) mod wire;
 use wire::{Route, Snapshot};
+
+pub(crate) struct ConnectionSample {
+    pub process: crate::domain::ProcessIdentity,
+    pub route_generation: u64,
+    pub targets: Vec<PublicationTarget>,
+    pub connections: BTreeMap<crate::domain::AttemptId, u32>,
+    pub collected_at: crate::restart::BootTime,
+}
+
+/// Read a complete sample only from the live owner of the currently requested route.
+pub(crate) fn connection_sample(
+    root: &Path,
+    id: WorkloadId,
+    minimum: &crate::restart::BootTime,
+    now: &crate::restart::BootTime,
+) -> io::Result<ConnectionSample> {
+    let snapshot = read_snapshot(root, id)?
+        .ok_or_else(|| io::Error::other("publication sample is missing"))?;
+    if !alive(&snapshot)? || !snapshot.bound || snapshot.error.is_some() {
+        return Err(io::Error::other(
+            "publication owner is unavailable or has an error",
+        ));
+    }
+    let metrics = snapshot
+        .metrics
+        .ok_or_else(|| io::Error::other("publisher does not supply complete connection samples"))?;
+    if metrics.version != METRICS_VERSION
+        || !metrics.collected_at.reached_by(now)
+        || !minimum.reached_by(&metrics.collected_at)
+        || now.millis.saturating_sub(metrics.collected_at.millis)
+            > crate::autoscale::SAMPLE_MAX_AGE_MS
+    {
+        return Err(io::Error::other(
+            "publication sample is stale or precedes this observer",
+        ));
+    }
+    let route = Route::read(&directory(root, id).join("route.json"))?;
+    if !route.valid()
+        || route.generation != snapshot.generation
+        || route.targets != snapshot.targets
+    {
+        return Err(io::Error::other(
+            "publisher has not acknowledged the current route",
+        ));
+    }
+    Ok(ConnectionSample {
+        process: snapshot.process,
+        route_generation: snapshot.generation,
+        targets: snapshot.targets,
+        connections: snapshot.connections,
+        collected_at: metrics.collected_at,
+    })
+}
 
 /// Conservative host memory reservation for one service publisher.
 pub(crate) const RESERVATION_MIB: u64 = 32;
@@ -534,6 +589,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     host::detach_supervisor_session()?;
     crate::fault::publisher_checkpoint(&root, "publisher_claimed", id)?;
     let mut snapshot = Snapshot {
+        metrics: None,
         ingress_version: Some(crate::cluster::ingress::VERSION),
         route_set_version: Some(ROUTE_SET_VERSION),
         route_fencing_version: Some(FENCING_VERSION),
@@ -550,6 +606,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     host::atomic_json(&dir.join("status.json"), &snapshot)?;
     let routing: Routing = Arc::new(RwLock::new(Backends::default()));
     let client = crate::cluster::ingress::Client::new()?;
+    let mut last_sample = Instant::now();
     let mut last_resolution = Instant::now();
     let mut publications = None;
     let mut last_bind = None;
@@ -638,7 +695,19 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         }
         if let Some(ports) = publications.as_mut() {
             ports.check()?;
-            snapshot.connections = ports.connections()?;
+            let connections = ports.connections()?;
+            if connections != snapshot.connections
+                || snapshot.generation != previous.generation
+                || snapshot.metrics.is_none()
+                || last_sample.elapsed() >= Duration::from_secs(1)
+            {
+                snapshot.connections = connections;
+                snapshot.metrics = Some(wire::ConnectionMetrics {
+                    version: METRICS_VERSION,
+                    collected_at: host::boot_time()?,
+                });
+                last_sample = Instant::now();
+            }
         }
         if snapshot != previous {
             host::atomic_json(&dir.join("status.json"), &snapshot)?;
@@ -651,6 +720,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     snapshot.bound = false;
     snapshot.targets.clear();
     snapshot.connections.clear();
+    snapshot.metrics = None;
     snapshot.error = None;
     host::atomic_json(&dir.join("status.json"), &snapshot)?;
     drop(lock);
@@ -755,6 +825,64 @@ mod tests {
     }
 
     #[test]
+    fn test_connection_samples_require_fresh_complete_current_route_accounting() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let id = WorkloadId::new();
+        supervisor::private_directory(&directory(root.path(), id))?;
+        desired_route(root.path(), id, vec![target()], true)?;
+        let route = Route::read(&directory(root.path(), id).join("route.json"))?;
+        let now = crate::restart::BootTime {
+            boot_id: host::boot_id()?,
+            millis: 1_000,
+        };
+        let mut snapshot = Snapshot {
+            metrics: Some(wire::ConnectionMetrics {
+                version: METRICS_VERSION,
+                collected_at: now.clone(),
+            }),
+            ingress_version: None,
+            route_set_version: Some(ROUTE_SET_VERSION),
+            route_fencing_version: Some(FENCING_VERSION),
+            version: SNAPSHOT_VERSION,
+            workload: id,
+            host_boot_id: now.boot_id.clone(),
+            process: host::process_identity(std::process::id())?,
+            generation: route.generation,
+            bound: true,
+            targets: route.targets,
+            connections: BTreeMap::new(),
+            error: None,
+        };
+        let path = directory(root.path(), id).join("status.json");
+        host::atomic_json(&path, &snapshot)?;
+        assert!(
+            connection_sample(root.path(), id, &now, &now)?
+                .connections
+                .is_empty()
+        );
+        assert!(
+            connection_sample(
+                root.path(),
+                id,
+                &now,
+                &now.after(crate::autoscale::SAMPLE_MAX_AGE_MS + 1)
+            )
+            .is_err()
+        );
+        snapshot.metrics = None;
+        host::atomic_json(&path, &snapshot)?;
+        assert!(connection_sample(root.path(), id, &now, &now).is_err());
+        snapshot.metrics = Some(wire::ConnectionMetrics {
+            version: METRICS_VERSION,
+            collected_at: now.clone(),
+        });
+        host::atomic_json(&path, &snapshot)?;
+        desired_route(root.path(), id, Vec::new(), true)?;
+        assert!(connection_sample(root.path(), id, &now, &now).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn acknowledgement_requires_current_generation_complete_membership_and_no_error()
     -> io::Result<()> {
         let root = tempfile::tempdir()?;
@@ -763,6 +891,7 @@ mod tests {
         desired_route(root.path(), id, vec![target(), target()], true)?;
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let snapshot = Snapshot {
+            metrics: None,
             ingress_version: None,
             version: SNAPSHOT_VERSION,
             route_set_version: Some(ROUTE_SET_VERSION),
@@ -834,6 +963,7 @@ mod tests {
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let path = directory(root.path(), id).join("status.json");
         let snapshot = Snapshot {
+            metrics: None,
             ingress_version: None,
             version: SNAPSHOT_VERSION,
             route_set_version: Some(ROUTE_SET_VERSION),

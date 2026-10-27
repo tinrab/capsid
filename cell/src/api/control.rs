@@ -82,6 +82,7 @@ pub(super) fn dispatch(
         Action::WorkloadRemove(_, value) => Some(value.request_id),
         Action::WorkloadRollback(_, value) => Some(value.request_id),
         Action::WorkloadScale(_, value) => Some(value.request_id),
+        Action::Autoscale(_, value) => Some(value.request_id),
         Action::JobRetry(_, value) => Some(value.request_id),
         Action::VolumeCreate(value) => Some(value.request_id),
         Action::VolumeRemove(_, value) | Action::CancelRun(value) => Some(*value),
@@ -414,6 +415,10 @@ pub(super) fn dispatch(
             let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
             inspection.submission = store.workload_selection(request.request_id)?;
             encode(inspection)
+        }
+        Action::Autoscale(target, request) => {
+            let workload = store.mutate_autoscale(&target, &request)?;
+            encode(crate::workload::runtime::inspect(root, store, workload)?)
         }
         Action::Workloads => encode(store.workloads()?),
         Action::Workload(target) => encode(crate::workload::runtime::inspect(
