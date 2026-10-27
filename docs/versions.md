@@ -6,6 +6,7 @@ reports retain the versions and executable hashes they actually exercised.
 
 | Contract | Version | Source |
 | --- | ---: | --- |
+| Standalone reverse tunnels | 1 | [`VERSION`](../cell/src/tunnel.rs) |
 | Managed secret environments | 1 | [`ENVIRONMENT_VERSION`](../cell/src/secrets.rs) |
 | Managed secret service configuration | 1 | [`MANAGEMENT_VERSION`](../cell/src/secrets.rs) |
 | Offline recovery inventory | 3 | [`INVENTORY_VERSION`](../cell/src/recovery.rs) |

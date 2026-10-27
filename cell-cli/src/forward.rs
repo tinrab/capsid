@@ -32,6 +32,11 @@ impl FromStr for Ports {
 }
 
 pub async fn run(client: Client, target: &str, ports: Ports) -> io::Result<()> {
+    let instance = resolve(&client, target, ports.guest).await?;
+    listen(client, instance, ports).await
+}
+
+pub async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> io::Result<Instance> {
     if target.is_empty()
         || target.len() > 63
         || !target
@@ -67,12 +72,16 @@ pub async fn run(client: Client, target: &str, ports: Ports) -> io::Result<()> {
         .spec
         .published_ports
         .iter()
-        .any(|declared| declared.guest_port == ports.guest)
+        .any(|declared| declared.guest_port == guest)
     {
         return Err(io::Error::other(
             "guest port is not declared for this instance; declare a TCP publication when creating it",
         ));
     }
+    Ok(instance)
+}
+
+async fn listen(client: Client, instance: Instance, ports: Ports) -> io::Result<()> {
     let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, ports.local)).await?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

@@ -1,191 +1,157 @@
-# Completed milestone: one useful local parent/child workflow
+# Standalone reverse tunnels — implemented
 
-Run an OCI analysis job in a child VM, publish a JSON result to a shared
-workspace, and let a running parent validate it. Retain the result after child
-removal, then run another child without overlapping writer ownership.
+Expose a local HTTP application or a declared Cell instance port through an
+owned relay. The connector opens an authenticated outbound connection, so the
+application can stay behind NAT without enrolling its machine as a worker.
 
-Finish this workflow with the existing CLI, job groups, workspace service, and
-outbound worker connections. Work through the priorities below in order. Keep
-packaging, distribution, and separate documentation work outside this milestone.
+Build HTTP and WebSocket forwarding with private access by default. Keep the
+relay and connector usable without KVM, guest images, or a cluster controller.
+Focus this milestone on the feature and its CLI workflow.
 
-## Keep development within this machine's budget
+The previous shared-workspace milestone is complete. Its
+[summary](.artifacts/workspaces/final-summary.json) retains the implementation
+and verification evidence. The broader tunnel direction is in
+[plan.md](plan.md#reverse-tunnels-through-an-owned-server).
 
-Measured on 2026-10-27 with `lscpu`, `free -h`, `df -h`, and `/dev/kvm` inspection:
+## Keep the development setup small
 
-- Intel Core Ultra 7 255HX with 20 logical CPUs and usable KVM.
-- About 31 GiB of RAM, with 24 GiB available during inspection.
-- About 28 GiB free on the filesystem shared by the checkout, `/var/tmp`, and
-  `/nix/store`. Existing `.artifacts` and `target` directories occupy about
-  20 GiB and 26 GiB respectively.
+Use ordinary host processes for the relay, connector, and upstream application.
+Add one VM when implementing Cell instance targets. Reuse prepared guest assets.
+Builders and stopping VMs count toward the existing three-VMM ceiling.
 
-Disk space is the immediate constraint. Use these conservative limits for this
-milestone, and recheck available resources before each build or native run.
+Use four Cargo jobs inside `nix develop` and run Python tools through `uv`.
+Keep at least 20 GiB of disk headroom and preserve unrelated artifacts. External
+servers, DNS provisioning, packaging, and distribution are outside this local
+development milestone.
 
-| Resource | Development limit |
-| --- | --- |
-| Live VMMs | Three total, including builders, helpers, and stopping VMs |
-| Normal topology | One storage VM, one parent, one child |
-| Guest CPU | One vCPU per VM |
-| Guest memory | Start with 512 MiB for storage and 256 MiB per client; at most 3 GiB configured total |
-| Observed process memory | At most 8 GiB attributable RSS across the complete test setup |
-| Workspace backing volume | Reuse the 128 MiB fixture and small workspace quotas |
-| Disk headroom | Start with at least 23 GiB free; stop admitting new work below 20 GiB |
-| Build parallelism | Four Cargo jobs; do not overlap large builds with VM suites |
-| Additional retained artifacts | At most 4 GiB for the next candidate, subject to the disk floor |
+## 1. Forward a local HTTP application through a standalone relay
 
-Two simulated workers still share this machine's limits. Prepare images before
-starting the three application VMs. Reserve a slot if image preparation or file
-management needs another VM. Count each VMM until its process is confirmed dead.
+Complete one usable path first: a browser reaches a private relay endpoint,
+and the connector forwards the request to an explicitly selected local service.
 
-Reuse matching assets and keep compact reports. After a run ends, remove only
-its owned disposable scratch, with process death confirmed first. Preserve the
-existing evidence and unrelated files. Do not clear the Nix store to fit a run.
+- [x] Add a standalone serving mode under `cell proxy` with its own state directory, connector identities, and durable route registry.
+- [x] Add `cell tunnel http` to connect to the relay and register a local HTTP destination.
+- [x] Reuse the existing TLS, authenticated stream, connection-limit, and multiplexing code where it fits. Give standalone connectors identities independent of worker enrollment.
+- [x] Separate the application-facing listener from connector registration and administrative operations.
+- [x] Route requests by a configured hostname and preserve application paths and query strings. Use operator-provided names and certificates.
+- [x] Stream request and response bodies with backpressure. Support uploads, streaming responses, and ordinary application headers without buffering entire bodies.
+- [x] Print the endpoint URL and current connection state when the tunnel starts. Keep the connector in the foreground by default.
 
-## Start from the verified recovery work
+The existing relay in
+[cell/src/cluster/proxy/relay](cell/src/cluster/proxy/relay.rs) uses controller
+route snapshots and enrolled workers. Standalone mode must own its route and
+connector state independently. Share suitable transport code from
+[cell/src/cluster/outbound](cell/src/cluster/outbound/multiplex.rs).
 
-The current implementation already provides workspace creation, quotas,
-authenticated grants, fencing, dynamic mounts, required startup mounts,
-retention, and explicit deletion. These capabilities do not need another design
-or backend before the local workflow is useful.
+## 2. Make access private by default
 
-The retained [recovery checkpoint](.artifacts/workspaces/recovery-checkpoint-4.json)
-identifies a tested candidate:
+Connector authentication grants permission to register a destination. Visitor
+authentication grants permission to use an endpoint. Keep those credentials
+and permissions separate.
 
-- The [local workflow](.artifacts/workspaces/recovery-local-9/report.json) passes
-  21 checks with three VMs and clean teardown. It covers lost replies, controller
-  recovery, helper and data-session failures, storage restarts, quotas, atomic
-  publication, and 20 attachment cycles.
-- The [guest-mount fixture](.artifacts/workspaces/recovery-mounts-2/report.json)
-  passes six checks, including stale generations and descriptor cleanup. Its
-  fixed routes have a narrower scope than the CLI workflow.
-- The [controlled interruption](.artifacts/workspaces/recovery-interrupt-1/qualification.json)
-  confirms cleanup of two live outbound guests before namespace teardown. The
-  interrupted driver fails intentionally; this is teardown evidence.
+- [x] Issue revocable connector credentials scoped to their owner and permitted routes. Keep credential creation under relay-operator control.
+- [x] Require visitor authentication for every new route. Start with per-route access credentials and a browser login that issues a short-lived session cookie.
+- [x] Make the same visitor session work for HTTP requests and WebSocket handshakes. Keep credentials out of URLs, logs, and forwarded application requests.
+- [x] Add an explicit `--public` option for intentionally anonymous endpoints. Public visitor access must still require an authenticated connector.
+- [x] Bind each route to a stable owner, connector, and registered destination. Reject route takeover and conflicting registrations.
+- [x] Resolve and connect to the upstream on the connector machine. Visitors must never choose an upstream address through headers, URLs, or request bodies.
+- [x] Use TLS for connector traffic and externally reachable visitor endpoints. Allow explicit loopback-only HTTP for local development.
 
-These reports qualify their recorded inputs. Later working-tree changes need
-fresh evidence. Check off new steps only after their native checks and teardown pass.
+Reuse the project's authorization and credential primitives. Keep the daemon
+socket, administrative API, and host SSH outside automatically available tunnel
+targets. The relay terminates visitor TLS and can read application traffic.
 
-## 1. Finish the outbound writer-control failure case
+## 3. Expose a declared Cell instance port
 
-The [outbound workflow](.artifacts/workspaces/recovery-outbound-5/report.json)
-passes 29 checks with three VMs, 1 GiB of configured guest memory, and all
-52 recorded processes dead. Its [checkpoint](.artifacts/workspaces/outbound-checkpoint-1.json)
-records the tested inputs. Control loss preserves data, storage fences the old
-writer, and reconnection waits for the relay to acknowledge its routes.
+Add the Cell destination after local HTTP forwarding works. Keep local-address
+and instance selection explicit in the CLI.
 
-- [x] Complete the partition helper and the resource observer integration. Ensure cleanup closes the observer even when network teardown fails.
-- [x] Use one remote storage VM, one remote writer, and one local parent reader. Keep the complete setup within three live VMMs.
-- [x] Start a bounded writer before the fault. Block new writer-worker connections to the controller while preserving the established workspace data stream.
-- [x] Confirm the worker becomes offline while the parent still observes new file generations. Record the exact traffic cut and packet counters.
-- [x] Reject a replacement writer while the old grant remains active. Revoke the old grant and require storage-confirmed fencing before admitting the replacement.
-- [x] Restore connectivity. Reject the old grant, clean up the old mount, and recover with a fresh grant without changing surviving VM attempts.
-- [x] Pass the full outbound workspace workflow with complete resource accounting and clean teardown.
+- [x] Add mutually exclusive `--local` and `--instance` destinations. Require a declared guest port for an instance target.
+- [x] Reuse [declared-port forwarding](cell-cli/src/forward.rs) and the existing authorized attachment path for Cell instances.
+- [x] Bind each active stream to its selected instance and attempt. Close the stream when that attempt ends.
+- [x] Resolve the current authorized instance attempt for new connections. Report unavailable instances and undeclared ports clearly.
+- [x] Keep `--local` tied to the invoking machine. Resolve an instance's Cell context when creating its route, independently of the relay address.
 
-Heartbeat requests and workspace data use separate TCP connections to the same
-controller endpoint. A blanket port block cuts both and cannot establish this
-case. Worker unavailability alone does not prove that its writer has stopped.
-
-Completion requires evidence of continued data access during control loss and
-safe replacement after fencing. A namespace test remains a single-host test.
-
-## 2. Run a real job that publishes a useful result
-
-Use a small, fixed source fixture and tools already available in the prepared
-OCI application where possible. A file and line-count analysis is sufficient.
-Keep input and output small enough to validate exactly.
-
-- [x] Run the analysis through the normal OCI job and job-group paths. Declare its writable workspace before launch and write output on the first execution.
-- [x] Publish a JSON result containing the input identity, file count, line count, and job outcome. Retain bounded application logs with the result.
-- [x] Keep the parent running with a read-only mount. Have it validate the JSON and expected values while the child is still alive.
-- [x] Publish complete files with flush and rename. For several output files, publish a manifest last and validate the referenced generation.
-- [x] Use an explicit completion acknowledgement to coordinate the child and parent. Do not insert an application sleep to conceal a startup race.
-- [x] Remove the child and read the result again. After fencing its writer, run a replacement child and validate its new publication.
-- [x] Confirm that the parent cannot read the child's private files. Retain results until explicit workspace deletion.
-
-Completion means a repeatable job that produces validated output, uses the
-existing APIs, and leaves no VM or mount resources behind. Fix concrete CLI or
-lifecycle friction found here before adding another orchestration layer.
-
-## 3. Prove queued jobs reuse one child slot
-
-Keep storage and parent running. Queue three small jobs with group concurrency
-one, using small result workspaces. Run them sequentially through the remaining
-VM slot.
-
-- [x] Remove each completed job's VM resources before starting the next. Verify physical process death and preserve its result workspace.
-- [x] Record that live VMM count never exceeds three, including during cleanup and replacement.
-- [x] Occupy the child worker's capacity, then retry a completed or failed member assigned to that worker. Keep the retry queued without consuming an application attempt on admission failure.
-- [x] Release the occupied capacity and verify that the retry starts once, completes, and releases its resources.
-- [x] Record scheduling reasons, attempt identities, and retained results through the CLI. Keep group admission and worker CPU and memory admission distinct.
-
-The outbound workflow now includes the bounded three-job case and an admitted
-retry blocked by actual worker CPU capacity. Four publications analyse three
-repository files, totalling 61 lines and 1,198 bytes. The original job-group
-driver still defaults to four concurrent VMs and a 40-job batch. Those larger
-cases remain excluded by the local budget, as recorded in the checkpoint.
-
-## 4. Keep control operations responsive during file traffic
-
-The [local recovery workflow](.artifacts/workspaces/recovery-local-10/report.json)
-passes 22 checks, including a bounded producer and concurrent reader. Inspect,
-detach, revoke, and termination-confirmed stop all finish within the declared
-30-second deadline. All 39 recorded processes are dead.
-
-- [x] Exercise inspect, stop, detach, and revoke while filesystem traffic is active. Require completion within declared driver deadlines and record timings.
-- [x] Verify failed I/O stays an error until cleanup. Keep the mount target from becoming a writable ordinary directory after connection or helper loss.
-- [x] Confirm fencing and cleanup work under quota pressure without blocking unrelated workspace operations.
-
-The recorded 20-cycle attachment check already has stable live session and
-descriptor counts. Repeat it if changes affect those paths. Increase the cycle
-count only to investigate a specific leak, and account separately for retained
-receipts and live resources.
-
-## 5. Verify one final candidate
-
-The [final summary](.artifacts/workspaces/final-summary.json) and
-[checkpoint](.artifacts/workspaces/recovery-checkpoint-6.json) record 93 positive
-native checks and one controlled SIGINT qualification. The final regressions
-pass 17 lifecycle, 11 volume, and eight worker-intent checks. All recorded
-processes are dead, and the source, asset, and driver hashes identify the tested
-candidate. Larger tests and future capabilities remain explicitly excluded.
-
-- [x] Run formatting, strict linting, and complete source verification after implementation changes settle. See `.artifacts/workspaces/final-source-1.log`, `.artifacts/workspaces/final-lint-1.log`, and `.artifacts/workspaces/final-format-1.log`.
-- [x] Pass the local workflow with recovery cases and the completed outbound workspace workflow using matching host and guest assets. See `recovery-local-10` and `recovery-outbound-5`.
-- [x] Run the affected guest-mount, bounded job-group, volume, lifecycle, and worker-intent checks sequentially. Identify any case that cannot fit the budget rather than silently skipping it.
-- [x] Retain one compact summary with source and asset hashes, topology, configured memory, observed RSS, peak VMM count, minimum disk headroom, timings, and excluded cases.
-- [x] Confirm all owned processes are dead and all owned namespaces are gone before deleting disposable scratch. Include observer and teardown results in the final outcome.
-
-A functional pass with observer errors, unexplained surviving processes, or
-forced cleanup remains a failed run. Inspect a failed operation and its original
-state before starting another attempt.
-
-Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and use the
-[justfile](justfile) recipes. Run host Rust inside `nix develop` and Python tools
-through `uv`.
+The hostname is reserved by the relay operator. The connector uses the issued
+credential file; the relay address selects the connector listener:
 
 ```sh
-CARGO_BUILD_JOBS=4 nix develop --command just format-check
-CARGO_BUILD_JOBS=4 nix develop --command just lint
-CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 nix develop --command just verify
+cell tunnel http --relay https://relay.example.com --credential connector.json --local 127.0.0.1:3000
+cell --context dev tunnel http --relay https://relay.example.com --credential connector.json --instance web --port 80
+cell tunnel http --relay https://relay.example.com --credential connector.json --local 127.0.0.1:3000 --public
 ```
 
-For native checks, inspect the relevant recipe and driver arguments first. Use
-an explicitly selected executable, matching prepared assets, and a fresh report
-directory. The relevant recipes include `test-workspace-workflow` with
-`--fault-cases`, `test-workspace-mounts`, `test-outbound` with
-`--workspace-workflow`, `test-job-groups`, and `test-worker-intent`. Check their
-VM counts before launching broader qualification recipes.
+## 4. Forward WebSockets and handle long-lived connections
 
-## Revisit after this workflow works
+- [x] Forward WebSocket upgrades after route and visitor authorization. Relay frames in both directions without interpreting application messages.
+- [x] Propagate cancellation, connection closure, and upstream failure to both sides. Release each stream's resources when forwarding ends.
+- [x] Set finite handshake, upstream-connect, and idle deadlines. Bound concurrent streams and per-stream buffers, and apply configurable bandwidth limits.
+- [x] Reserve capacity for control traffic so active application streams cannot prevent tunnel stop or credential revocation.
+- [x] Return a clear unavailable response when the connector is offline. Fail interrupted streams visibly and leave application-request retry decisions to clients.
 
-Use the broader direction in [docs/idea.md](docs/idea.md) and [plan.md](plan.md)
-when a real local workload exposes the next limitation.
+Keep the current transport. HTTP and WebSocket forwarding do not require a new
+peer-discovery system, VPN, or guest-network backend.
 
-Defer libp2p, new transports, public reverse tunnels, autoscaling, snapshots,
-alternative runtimes, replicated storage, and independent-host availability.
-Keep the existing outbound transport while completing this milestone.
+## 5. Manage tunnel ownership and reconnect
 
-Also defer six-VM tests, 32 simultaneous mounts or reader VMs, 1,000-cycle soaks,
-and throughput benchmarks. This machine can support useful development without
-making those targets routine. Reconsider them when a specific workload needs
-them and storage headroom permits the experiment.
+- [x] Give tunnels stable IDs and optional names. Persist route ownership and desired state while keeping live streams ephemeral.
+- [x] Add `cell tunnel ls`, `inspect`, and `stop` with JSON output for scripts.
+- [x] Show the endpoint, destination, access mode, connector state, active streams, transferred bytes, and a useful last error.
+- [x] Reconnect with bounded backoff after connection loss. Fence superseded connector sessions and require the relay to acknowledge registration before reporting the route ready.
+- [x] Preserve route ownership across relay restart. Admit new streams only after authenticated re-registration, and never replay interrupted requests automatically.
+- [x] Revoke access and close active streams when a route stops or its connector credentials are revoked. Keep the application running independently.
+- [x] Report rejected credentials, route conflicts, offline connectors, unavailable upstreams, and resource limits distinctly. Keep access credentials and application payloads out of diagnostics.
+
+The milestone is complete when the CLI can expose a local web application and a
+Cell instance, authorize browser access, carry WebSockets, recover new
+connections after a disconnect, and stop a tunnel without stopping its
+application. Use the normal development commands in [justfile](justfile) and
+follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) while implementing it.
+
+## Local workflow
+
+Reserve a hostname and write separate connector and visitor credentials:
+
+```sh
+cell proxy tunnel-issue --state-dir /tmp/cell-tunnel-relay --owner dev \
+  --hostname app.localhost --credential connector.json --visitor visitor.json
+cell proxy tunnel-serve --state-dir /tmp/cell-tunnel-relay \
+  --applications 127.0.0.1:8080 --connectors 127.0.0.1:8443 --insecure-loopback
+```
+
+In another terminal, publish the application:
+
+```sh
+cell tunnel http --relay http://127.0.0.1:8443 --insecure-loopback \
+  --credential connector.json --local 127.0.0.1:3000
+```
+
+Open the printed application URL and sign in with the `access` value from
+`visitor.json`. Programmatic clients can use `X-Cell-Tunnel-Access`. The relay
+removes that header and its session cookie before forwarding. Browser sessions
+last one hour. TLS listeners use `--certificate` and `--key`; connectors accept
+`--ca` for operator-provided trust roots and otherwise use system roots.
+
+Use `cell tunnel ls`, `inspect`, or `stop` with the same connection options;
+add `--json` for scripts. Stopping disables the retained route. Interrupting the
+connector leaves the route available for a later authenticated reconnect.
+Use `cell proxy tunnel-revoke --state-dir DIR --id ID` to revoke its credential.
+
+Verification covered local HTTP, TLS, browser sessions, WebSockets, streamed
+uploads and responses, bandwidth pacing, idle and stalled-client cleanup,
+full-capacity control operations, reconnect, superseded sessions, stop, and
+revocation. One 128 MiB VM covered declared-port validation, attempt closure,
+and forwarding after instance restart. The implementation and current-run
+evidence are recorded in [the tunnel summary](.artifacts/tunnels/summary.json).
+Strict workspace lint, workspace tests, and the normal CLI build pass.
+
+## Keep later work separate
+
+Defer managed relay hosting, automatic DNS and certificate provisioning,
+arbitrary TCP and UDP publication, relay high availability, and fleet-wide
+routing. The first implementation uses one explicitly selected owned relay.
+
+After this milestone, revisit session checkpoint and restore, workload
+autoscaling, and alternative runtimes according to actual usage. Keep libp2p,
+replicated storage, controller HA, large concurrency targets, and long soaks
+outside this plan.

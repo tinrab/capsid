@@ -17,6 +17,11 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Commands {
+    /// Expose a local HTTP application or declared Cell port through an owned relay.
+    Tunnel {
+        #[command(subcommand)]
+        command: tunnel::Commands,
+    },
     /// Manage encrypted application values without returning plaintext.
     Secret {
         #[command(subcommand)]
@@ -506,6 +511,13 @@ pub(super) enum NodeCommands {
 impl Cli {
     pub(super) fn validate_target(&self) -> io::Result<()> {
         let (context, socket) = match &self.command {
+            Commands::Tunnel {
+                command:
+                    tunnel::Commands::Http {
+                        instance: Some(_), ..
+                    },
+            } => (true, true),
+            Commands::Tunnel { .. } => (false, false),
             Commands::Daemon { .. } | Commands::Transport { .. } | Commands::Up { .. } => {
                 (false, true)
             }

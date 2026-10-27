@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CONTRACTS = [
+    ("Standalone reverse tunnels", "cell/src/tunnel.rs", "VERSION"),
     ("Managed secret environments", "cell/src/secrets.rs", "ENVIRONMENT_VERSION"),
     (
         "Managed secret service configuration",

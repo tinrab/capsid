@@ -206,7 +206,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn private_read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+pub(crate) fn private_read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
     let fd = rustix::fs::open(
         path,
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK,
@@ -220,12 +220,12 @@ fn private_read<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
         || metadata.len() > 64 * 1024
     {
         return Err(io::Error::other(
-            "cluster credential must be an owned private bounded regular file",
+            "credential must be an owned private bounded regular file",
         ));
     }
     let mut bytes = Vec::new();
     file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
-    serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid cluster credential file"))
+    serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid credential file"))
 }
 
 fn present(path: &Path) -> io::Result<bool> {

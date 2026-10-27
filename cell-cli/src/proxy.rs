@@ -8,6 +8,28 @@ use std::{
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Run an independent HTTP/WebSocket relay with operator-owned routes.
+    TunnelServe(crate::tunnel::RelayArgs),
+    /// Reserve a hostname and write separate connector and visitor credentials.
+    TunnelIssue {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        hostname: String,
+        #[arg(long)]
+        credential: PathBuf,
+        #[arg(long)]
+        visitor: PathBuf,
+    },
+    /// Revoke a standalone connector and close its route's active streams.
+    TunnelRevoke {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: String,
+    },
     /// Relay encrypted terminal and file traffic to enrolled workers.
     Relay {
         #[arg(long)]
@@ -80,6 +102,28 @@ pub enum Commands {
 
 pub async fn run(command: Commands) -> io::Result<()> {
     let member = match command {
+        Commands::TunnelServe(args) => return crate::tunnel::serve(args).await,
+        Commands::TunnelIssue {
+            state_dir,
+            owner,
+            hostname,
+            credential,
+            visitor,
+        } => {
+            let connector_file = crate::output::JsonFile::create(&credential)?;
+            let visitor_file = crate::output::JsonFile::create(&visitor)?;
+            let (connector, access) = cell::tunnel::issue(&state_dir, &owner, &hostname)?;
+            connector_file.publish(&connector)?;
+            visitor_file.publish(&access)?;
+            return crate::print_json(
+                &serde_json::json!({"id":connector.id,"hostname":connector.hostname,"owner":connector.owner,"credential":credential,"visitor":visitor}),
+            );
+        }
+        Commands::TunnelRevoke { state_dir, id } => {
+            let id = id.parse().map_err(io::Error::other)?;
+            cell::tunnel::revoke(&state_dir, id)?;
+            return crate::print_json(&serde_json::json!({"id":id,"revoked":true}));
+        }
         Commands::Relay {
             state_dir,
             listen,

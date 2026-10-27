@@ -12,8 +12,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt as _, TokioAsyncReadCompatExt as _};
 
-pub(in crate::cluster) const MAX_STREAMS: usize = 32;
-pub(in crate::cluster) struct Stream {
+pub(crate) const MAX_STREAMS: usize = 32;
+pub(crate) struct Stream {
     inner: Compat<yamux::Stream>,
     _permit: OwnedSemaphorePermit,
 }
@@ -59,46 +59,64 @@ enum Event {
 }
 
 #[derive(Clone)]
-pub(in crate::cluster) struct Handle {
+pub(crate) struct Handle {
     requests: mpsc::Sender<Request>,
     capacity: Arc<Semaphore>,
 }
 
 impl Handle {
-    pub(in crate::cluster) async fn open(&self) -> io::Result<Stream> {
-        let (send, receive) = oneshot::channel();
+    pub(crate) async fn open(&self) -> io::Result<Stream> {
         tokio::time::timeout(Duration::from_secs(3), async {
             let permit = Arc::clone(&self.capacity)
                 .acquire_owned()
                 .await
                 .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?;
-            self.requests
-                .send(Request {
-                    response: send,
-                    permit,
-                })
-                .await
-                .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?;
-            receive
-                .await
-                .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?
+            self.open_with_permit(permit).await
         })
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
     }
 
-    pub(in crate::cluster) fn closed(&self) -> bool {
+    pub(crate) async fn try_open(&self) -> io::Result<Stream> {
+        let permit = Arc::clone(&self.capacity)
+            .try_acquire_owned()
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "multiplex stream capacity reached",
+                )
+            })?;
+        tokio::time::timeout(Duration::from_secs(3), self.open_with_permit(permit))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    }
+
+    async fn open_with_permit(&self, permit: OwnedSemaphorePermit) -> io::Result<Stream> {
+        let (send, receive) = oneshot::channel();
+        self.requests
+            .send(Request {
+                response: send,
+                permit,
+            })
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?;
+        receive
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::NotConnected))?
+    }
+
+    pub(crate) fn closed(&self) -> bool {
         self.requests.is_closed()
     }
 }
 
-pub(in crate::cluster) struct Driver {
+pub(crate) struct Driver {
     requests: mpsc::Receiver<Request>,
     incoming: mpsc::Sender<Stream>,
     capacity: Arc<Semaphore>,
 }
 
-pub(in crate::cluster) fn channel() -> (Handle, mpsc::Receiver<Stream>, Driver) {
+pub(crate) fn channel() -> (Handle, mpsc::Receiver<Stream>, Driver) {
     let (open, requests) = mpsc::channel(MAX_STREAMS);
     let (incoming, streams) = mpsc::channel(MAX_STREAMS);
     let capacity = Arc::new(Semaphore::new(MAX_STREAMS));
@@ -117,7 +135,7 @@ pub(in crate::cluster) fn channel() -> (Handle, mpsc::Receiver<Stream>, Driver) 
 }
 
 impl Driver {
-    pub(in crate::cluster) async fn run<T>(mut self, socket: T, mode: yamux::Mode) -> io::Result<()>
+    pub(crate) async fn run<T>(mut self, socket: T, mode: yamux::Mode) -> io::Result<()>
     where
         T: AsyncRead + AsyncWrite + Unpin,
     {

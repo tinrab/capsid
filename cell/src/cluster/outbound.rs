@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{Endpoint, registry::Registry, sessions::Session};
 use crate::domain::{AgentTag, NodeId};
 
-pub(in crate::cluster) mod multiplex;
+pub(crate) mod multiplex;
 mod relay;
 mod worker;
 pub(super) use relay::accept;

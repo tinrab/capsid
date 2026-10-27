@@ -47,6 +47,7 @@ mod output;
 mod proxy;
 mod secret;
 mod terminal;
+mod tunnel;
 mod workload;
 
 fn main() -> ExitCode {
@@ -178,6 +179,10 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> io::Result<ExitCode> {
     match cli.command {
+        Commands::Tunnel { command } => {
+            tunnel::run(command, cli.context.as_deref(), cli.socket.as_deref()).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Commands::Proxy { command } => {
             proxy::run(command).await?;
             return Ok(ExitCode::SUCCESS);
@@ -470,6 +475,7 @@ async fn run_selected(
             return workload::scale(&client, &target, replicas, detach, request_id, json).await;
         }
         Commands::Version { .. }
+        | Commands::Tunnel { .. }
         | Commands::Up { .. }
         | Commands::Proxy { .. }
         | Commands::Worker { .. }
