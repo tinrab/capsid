@@ -318,6 +318,14 @@ pub async fn serve(
         .route("/v1/workloads/{target}/rollback", post(workload_rollback))
         .route("/v1/workloads/{target}/scale", post(workload_scale))
         .route("/v1/workloads/{target}/autoscale", post(workload_autoscale))
+        .route(
+            "/v1/workloads/{target}/autoscale/queue",
+            get(autoscale_queue).post(autoscale_queue_mutation),
+        )
+        .route(
+            "/v1/workloads/{target}/autoscale/queue/report",
+            post(autoscale_queue_report),
+        )
         .route("/v1/workloads/{target}/remove", post(workload_remove))
         .route("/v1/volumes", get(volume_list).post(volume_create))
         .route(

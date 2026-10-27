@@ -1,22 +1,26 @@
-//! Controller-owned local service scaling from complete publication connection samples.
+//! Controller-owned local service scaling from connections or application queue demand.
+
+use std::io;
+
+use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{ProcessIdentity, RequestId, WorkloadId},
     restart::BootTime,
     workload::{Kind, MAX_REPLICAS, Placement, Template},
 };
-use serde::{Deserialize, Serialize};
-use std::io;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
+pub mod queue;
+
 /// Explicit policy and controller API capability.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Samples older than this cannot authorize a scaling decision.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
-/// Opt-in connection thresholds per ready serving replica.
+/// Opt-in demand policy for a local service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
@@ -24,10 +28,8 @@ pub struct Policy {
     pub min_replicas: u16,
     /// Largest automatically selected replica count.
     pub max_replicas: u16,
-    /// Demand strictly above this per-replica count starts the scale-up window.
-    pub upper_connections: u32,
-    /// Demand strictly below this per-replica count starts the scale-down window.
-    pub lower_connections: u32,
+    /// Exactly one source of demand and its source-specific limits.
+    pub source: Source,
     /// Sustained high-demand observation window.
     pub scale_up_window_ms: u64,
     /// Sustained low-demand window, longer than the scale-up window.
@@ -40,8 +42,7 @@ impl Default for Policy {
         Self {
             min_replicas: 1,
             max_replicas: 2,
-            upper_connections: 8,
-            lower_connections: 2,
+            source: Source::default(),
             scale_up_window_ms: 5_000,
             scale_down_window_ms: 60_000,
             cooldown_ms: 15_000,
@@ -59,11 +60,7 @@ impl Policy {
                 "autoscale replica bounds must satisfy 1 <= min_replicas <= max_replicas <= 16",
             ));
         }
-        if self.lower_connections >= self.upper_connections {
-            return Err(io::Error::other(
-                "autoscale lower_connections must be below upper_connections",
-            ));
-        }
+        self.source.validate()?;
         if [
             self.scale_up_window_ms,
             self.scale_down_window_ms,
@@ -79,14 +76,67 @@ impl Policy {
         }
         if template.kind != Kind::Service
             || !matches!(template.placement, Placement::Local)
-            || template.publish.is_empty()
+            || matches!(self.source, Source::Connections { .. }) && template.publish.is_empty()
             || template.has_exclusive_storage()
         {
             return Err(io::Error::other(
-                "autoscaling requires a local service with managed TCP publications and no exclusive storage",
+                "autoscaling requires a local service without exclusive storage; connection policies also require managed TCP publications",
             ));
         }
         Ok(())
+    }
+}
+
+/// Demand units and source-specific safety limits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    /// Active connections per ready serving replica.
+    Connections {
+        /// Strict upper threshold for scale-up.
+        upper_connections: u32,
+        /// Strict lower threshold for scale-down.
+        lower_connections: u32,
+    },
+    /// One application's authoritative queue, with cooperative idle retirement.
+    Queue {
+        /// Maximum simultaneous tasks each worker can execute.
+        capacity_per_replica: u32,
+        /// Maximum age of an accepted report in controller time.
+        report_ttl_ms: u64,
+        /// Maximum wait for an idle acknowledgement before cancellation.
+        idle_timeout_ms: u64,
+    },
+}
+impl Default for Source {
+    fn default() -> Self {
+        Self::Connections {
+            upper_connections: 8,
+            lower_connections: 2,
+        }
+    }
+}
+impl Source {
+    fn validate(&self) -> io::Result<()> {
+        match self {
+            Self::Connections {
+                upper_connections,
+                lower_connections,
+            } if lower_connections < upper_connections => Ok(()),
+            Self::Queue {
+                capacity_per_replica,
+                report_ttl_ms,
+                idle_timeout_ms,
+            } if (1..=1_000_000).contains(capacity_per_replica)
+                && (1..=86_400_000).contains(report_ttl_ms)
+                && (1..=86_400_000).contains(idle_timeout_ms) =>
+            {
+                Ok(())
+            }
+            _ => Err(io::Error::other(
+                "invalid autoscale demand thresholds, capacity, or deadlines",
+            )),
+        }
     }
 }
 
@@ -116,7 +166,7 @@ pub enum Direction {
 /// Complete sample tied to the publisher and current acknowledged route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Demand {
+pub struct ConnectionDemand {
     /// Exact process that observed every managed listener.
     pub publisher: ProcessIdentity,
     /// Acknowledged route generation.
@@ -131,6 +181,24 @@ pub struct Demand {
     pub ready_replicas: u16,
     /// Exact serving instance and attempt identities included in this sample.
     pub targets: Vec<crate::workload::PublicationTarget>,
+}
+
+/// A complete observation in the units of the selected demand source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Demand {
+    /// Publisher-owned connection sample.
+    Connections(ConnectionDemand),
+    /// Application-owned queue report accepted by the controller.
+    Queue(queue::Observation),
+}
+impl Demand {
+    pub(crate) fn collected_at(&self) -> &BootTime {
+        match self {
+            Self::Connections(sample) => &sample.collected_at,
+            Self::Queue(sample) => &sample.received_at,
+        }
+    }
 }
 
 /// Consecutive samples supporting one direction. Daemon restart resets this window.
@@ -187,6 +255,8 @@ pub struct Decision {
     pub desired_replicas: u16,
     /// Complete demand used to select the count.
     pub demand: Demand,
+    /// Human-readable explanation in the demand source's units.
+    pub reason: String,
 }
 
 /// Durable policy ownership and bounded observation state, separate from template revisions.
@@ -197,7 +267,7 @@ pub struct Control {
     pub workload: WorkloadId,
     /// Generation changed by operator ownership and configuration mutations.
     pub generation: u64,
-    /// Current configured connection policy.
+    /// Current configured demand policy.
     pub policy: Policy,
     /// Owner of automatic count decisions.
     pub mode: Mode,
@@ -227,19 +297,33 @@ pub struct Inspection {
     pub sample_age_ms: Option<u64>,
     /// Largest age permitted to authorize a scaling decision.
     pub sample_max_age_ms: u64,
+    /// Reporter ownership and the current cooperative retirement operation.
+    pub queue: Option<queue::State>,
 }
 
 impl Inspection {
-    pub(crate) fn new(control: Control, now: &BootTime) -> Self {
+    pub(crate) fn new(control: Control, queue: Option<queue::State>, now: &BootTime) -> Self {
         let sample_age_ms = control
             .demand
             .as_ref()
-            .filter(|sample| sample.collected_at.reached_by(now))
-            .map(|sample| now.millis - sample.collected_at.millis);
+            .map(Demand::collected_at)
+            .or_else(|| {
+                queue
+                    .as_ref()
+                    .and_then(|state| state.observation.as_ref())
+                    .map(|sample| &sample.received_at)
+            })
+            .filter(|collected_at| collected_at.reached_by(now))
+            .map(|collected_at| now.millis - collected_at.millis);
+        let sample_max_age_ms = match control.policy.source {
+            Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
+            Source::Connections { .. } => SAMPLE_MAX_AGE_MS,
+        };
         Self {
             control,
             sample_age_ms,
-            sample_max_age_ms: SAMPLE_MAX_AGE_MS,
+            sample_max_age_ms,
+            queue,
         }
     }
 }
@@ -279,7 +363,7 @@ mod tests {
             serde_json::json!({"min_replicas":0}),
             serde_json::json!({"min_replicas":3}),
             serde_json::json!({"max_replicas":17}),
-            serde_json::json!({"lower_connections":8}),
+            serde_json::json!({"source":{"kind":"connections","lower_connections":8,"upper_connections":8}}),
             serde_json::json!({"scale_up_window_ms":0}),
             serde_json::json!({"cooldown_ms":86_400_001}),
             serde_json::json!({"scale_down_window_ms":5_000}),
@@ -298,6 +382,33 @@ mod tests {
         let mut unpublished = spec;
         unpublished.publish.clear();
         assert!(unpublished.validate().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_queue_policy_validates_capacity_deadlines_and_unpublished_workers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut value = serde_json::json!({"name":"workers","kind":"service","image":"fixture","egress":"none","autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}});
+        let spec: crate::workload::Spec = serde_json::from_value(value.clone())?;
+        spec.validate()?;
+        for (field, invalid) in [
+            ("capacity_per_replica", 0),
+            ("capacity_per_replica", 1_000_001),
+            ("report_ttl_ms", 0),
+            ("report_ttl_ms", 86_400_001),
+            ("idle_timeout_ms", 0),
+            ("idle_timeout_ms", 86_400_001),
+        ] {
+            let mut invalid_value = value.clone();
+            invalid_value["autoscale"]["source"][field] = invalid.into();
+            let invalid_spec: crate::workload::Spec = serde_json::from_value(invalid_value)?;
+            assert!(
+                invalid_spec.validate().is_err(),
+                "accepted {field}={invalid}"
+            );
+        }
+        value["autoscale"]["upper_connections"] = 5.into();
+        assert!(serde_json::from_value::<crate::workload::Spec>(value).is_err());
         Ok(())
     }
 }

@@ -21,7 +21,7 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Pause or resume a declaration's local connection autoscaling policy.
+    /// Control local autoscaling and report application queue demand.
     Autoscale {
         #[command(subcommand)]
         command: crate::autoscale::Commands,

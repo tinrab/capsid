@@ -2,7 +2,7 @@
 
 use super::{ControllerStore, StoreError, workloads};
 use crate::{
-    autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress},
+    autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
     domain::{RequestId, WorkloadId},
     restart::BootTime,
     workload::{DesiredSelection, Lifecycle, Workload},
@@ -11,10 +11,11 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS autoscale_policies(workload TEXT PRIMARY KEY REFERENCES workloads(id),record TEXT NOT NULL);")?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS autoscale_queues(workload TEXT PRIMARY KEY REFERENCES workloads(id),record TEXT NOT NULL);")?;
     Ok(())
 }
 
-fn read(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, StoreError> {
+pub(super) fn read(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, StoreError> {
     connection
         .query_row(
             "SELECT record FROM autoscale_policies WHERE workload=?1",
@@ -25,7 +26,7 @@ fn read(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, Stor
         .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
         .transpose()
 }
-fn save(connection: &Connection, value: &Control) -> Result<(), StoreError> {
+pub(super) fn save(connection: &Connection, value: &Control) -> Result<(), StoreError> {
     connection.execute("INSERT INTO autoscale_policies(workload,record) VALUES(?1,?2) ON CONFLICT(workload) DO UPDATE SET record=excluded.record", params![value.workload.to_string(), serde_json::to_string(value)?])?;
     Ok(())
 }
@@ -61,6 +62,7 @@ pub(super) fn configure(
     let old = read(connection, workload.id)?;
     let Some(policy) = policy else {
         if old.is_some() {
+            super::autoscale_queue::supersede(connection, workload.id, "policy removed")?;
             connection.execute(
                 "DELETE FROM autoscale_policies WHERE workload=?1",
                 [workload.id.to_string()],
@@ -69,7 +71,7 @@ pub(super) fn configure(
         }
         return Ok(false);
     };
-    if !workload.managed_publications {
+    if matches!(policy.source, Source::Connections { .. }) && !workload.managed_publications {
         return Err(StoreError::Conflict(
             "autoscaling requires service-owned publications".into(),
         ));
@@ -77,12 +79,13 @@ pub(super) fn configure(
     if old.as_ref().is_some_and(|old| old.policy == *policy) {
         return Ok(false);
     }
+    super::autoscale_queue::supersede(connection, workload.id, "policy replaced")?;
     let mode = old.as_ref().map_or(Mode::Active, |old| old.mode.clone());
     let progress = if matches!(mode, Mode::Paused { .. }) {
         Progress::Paused
     } else {
         Progress::Blocked {
-            reason: "waiting for fresh publication metrics".into(),
+            reason: "waiting for fresh demand observations".into(),
         }
     };
     let control = Control {
@@ -109,6 +112,7 @@ pub(super) fn pause(
     id: WorkloadId,
     reason: &str,
 ) -> Result<(), StoreError> {
+    super::autoscale_queue::supersede(connection, id, reason)?;
     if let Some(mut control) = read(connection, id)? {
         control.generation = increment(control.generation)?;
         control.mode = Mode::Paused {
@@ -186,7 +190,7 @@ impl ControllerStore {
                 control.demand = None;
                 control.observer = None;
                 control.progress = Progress::Blocked {
-                    reason: "waiting for fresh publication metrics".into(),
+                    reason: "waiting for fresh demand observations".into(),
                 };
                 save(&tx, &control)?;
             }
@@ -250,7 +254,16 @@ impl ControllerStore {
                 previous_replicas: workload.desired_replicas,
                 desired_replicas: target,
                 demand,
+                reason: match current.policy.source {
+                    Source::Connections { .. } => "sustained connection demand".into(),
+                    Source::Queue { .. } => "sustained queued and active task demand".into(),
+                },
             };
+            if target < workload.desired_replicas
+                && matches!(current.policy.source, Source::Queue { .. })
+            {
+                super::autoscale_queue::commit_retirement(&tx, &mut workload, &current, &decision)?;
+            }
             workloads::scale_in_transaction(&tx, &mut workload, target)?;
             let selection = DesiredSelection {
                 revision: workload.revision,
@@ -285,7 +298,7 @@ impl ControllerStore {
 mod tests {
     use super::*;
     use crate::{
-        autoscale::Demand,
+        autoscale::{ConnectionDemand, Demand},
         domain::ProcessIdentity,
         workload::{Spec, State},
     };
@@ -296,7 +309,7 @@ mod tests {
         )
     }
     fn demand() -> Demand {
-        Demand {
+        Demand::Connections(ConnectionDemand {
             publisher: ProcessIdentity {
                 pid: 1,
                 start_ticks: 1,
@@ -310,7 +323,7 @@ mod tests {
             draining_connections: 0,
             ready_replicas: 1,
             targets: Vec::new(),
-        }
+        })
     }
 
     #[test]
@@ -341,7 +354,7 @@ mod tests {
             original.generation,
             stale,
             Some(2),
-            &demand().collected_at
+            demand().collected_at()
         )?);
         assert_eq!(store.workload("web")?.desired_replicas, 1);
         drop(store);
@@ -367,7 +380,7 @@ mod tests {
             original.generation,
             observed,
             Some(2),
-            &demand().collected_at,
+            demand().collected_at(),
         )?;
         let selected = store.workload("web")?;
         assert_eq!(selected.desired_replicas, 2);

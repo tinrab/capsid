@@ -83,6 +83,7 @@ pub(super) fn dispatch(
         Action::WorkloadRollback(_, value) => Some(value.request_id),
         Action::WorkloadScale(_, value) => Some(value.request_id),
         Action::Autoscale(_, value) => Some(value.request_id),
+        Action::AutoscaleQueueMutation(_, value) => Some(value.request_id),
         Action::JobRetry(_, value) => Some(value.request_id),
         Action::VolumeCreate(value) => Some(value.request_id),
         Action::VolumeRemove(_, value) | Action::CancelRun(value) => Some(*value),
@@ -419,6 +420,16 @@ pub(super) fn dispatch(
         Action::Autoscale(target, request) => {
             let workload = store.mutate_autoscale(&target, &request)?;
             encode(crate::workload::runtime::inspect(root, store, workload)?)
+        }
+        Action::AutoscaleQueue(target) => {
+            let workload = store.workload(&target)?;
+            encode(store.autoscale_queue(workload.id)?)
+        }
+        Action::AutoscaleQueueMutation(target, request) => {
+            encode(store.mutate_autoscale_queue(&target, &request, &host::boot_time()?)?)
+        }
+        Action::AutoscaleQueueReport(target, report) => {
+            encode(store.report_autoscale_queue(&target, &report, &host::boot_time()?)?)
         }
         Action::Workloads => encode(store.workloads()?),
         Action::Workload(target) => encode(crate::workload::runtime::inspect(

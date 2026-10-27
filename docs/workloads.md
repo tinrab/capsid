@@ -209,11 +209,14 @@ and no exclusive storage, add this policy to its declaration. Keep the initial
 [autoscale]
 min_replicas = 1
 max_replicas = 2
-upper_connections = 8
-lower_connections = 2
 scale_up_window_ms = 5000
 scale_down_window_ms = 60000
 cooldown_ms = 15000
+
+[autoscale.source]
+kind = "connections"
+upper_connections = 8
+lower_connections = 2
 ```
 
 The controller adds one replica after connections per ready serving replica
@@ -256,6 +259,110 @@ Automatic scaling requires at least one replica and supports the existing
 service replica limit. Finite jobs, cluster placement, and exclusive storage
 are unsupported. Automatic scale-to-zero and machine provisioning remain
 separate work.
+
+## Autoscale application queue workers
+
+A local worker service can select application queue demand instead of TCP
+connections. Queue workers need no published application port. The application
+owns its queue, task delivery, retries, and task side effects.
+
+```toml
+[autoscale]
+min_replicas = 1
+max_replicas = 2
+scale_up_window_ms = 5000
+scale_down_window_ms = 60000
+cooldown_ms = 15000
+
+[autoscale.source]
+kind = "queue"
+capacity_per_replica = 1
+report_ttl_ms = 5000
+idle_timeout_ms = 30000
+```
+
+Cell calculates `ceil((queued + active) / capacity_per_replica)`, clamps the
+result to policy bounds, and changes the count by at most one per decision.
+Queued tasks are waiting work. Active tasks are claimed work and must equal
+the sum of per-worker activity. With capacity one, an empty queue and two busy
+workers still require two replicas. Oldest waiting task age is informational.
+
+Use one trusted coordinator as the authoritative reporter. These operations
+use the selected daemon's authenticated management access, including SSH
+contexts. Reporter identities are ownership fences, not separate credentials.
+
+```sh
+cell workload autoscale queue control workers registration.json
+cell workload autoscale queue report workers report.json
+cell workload autoscale queue inspect workers
+cell workload inspect workers
+```
+
+All queue commands emit JSON. A file argument of `-` reads standard input.
+Control files contain a stable `request_id` and an `operation`, for example:
+
+```json
+{
+  "request_id": "52b2d114-fbd1-45ca-b929-b007b870bdb0",
+  "operation": {
+    "kind": "register",
+    "reporter": "16ba37a6-2621-48ae-971c-6d9f51a2fdf8"
+  }
+}
+```
+
+Registration returns an `authority` containing the reporter, a controller-created
+epoch, and the policy generation. Include that authority in every report.
+Reports contain an increasing `sequence`, `queued`, `active`,
+`oldest_waiting_ms`, and `workers`. Set oldest age to `null` exactly when queued
+count is zero. Each worker contains a `target` with `revision`, `instance`, and
+`attempt`, plus its `active` count. Include every ready worker, even idle ones.
+Get these identities from workload inspection and pin dispatch to the attempt.
+
+Retry an identical report with the same sequence. The retry preserves its
+original receipt time. A higher sequence is a new observation. Conflicting or
+reordered reports, duplicate workers, stale attempts, inconsistent totals, and
+activity above per-worker capacity are rejected. Incomplete worker coverage
+holds scaling. Expired reports and reports from a previous daemon also hold
+the count until a new sequence supplies fresh data.
+
+For replacement, send `replace` with the exact `expected` authority and a new
+`reporter` UUID. For revocation, send `revoke` with the `expected` authority.
+Both require any outstanding retirement to finish or cancel first. Pause,
+resume, and policy replacement change policy ownership. Replace the reporter
+registration under the current generation before reporting again.
+
+### Cooperate with idle retirement
+
+Inspection exposes one retained `retirement` operation. When its phase becomes
+`quiescing`, stop dispatching or claiming new tasks for its exact target.
+Finish or return all work already held by that attempt, then send a control
+operation with `kind = "acknowledge_idle"`, its `authority`, the `retirement`
+ID, and the exact `target`. Keep reporting current activity while waiting.
+
+An idle acknowledgement promises that the attempt holds no work and cannot
+claim more. Cell also requires a fresh complete demand report before committing
+scale-down. It retires the acknowledged attempt, even when the normal scale
+operation would have selected another replica. TCP drain deadlines never
+authorize stopping a busy worker during the idle handshake.
+
+An idle-wait timeout, increased demand, or an operator change can move the
+operation to `cancelling`. Keep the claim barrier until the coordinator sends
+`acknowledge_cancellation` with the original authority, retirement ID, and
+target. Resume dispatch only if that exact attempt remains current, running,
+and ready. An operator can request cancellation explicitly with `cancel` and
+the retirement ID. Accepted termination cannot be cancelled.
+
+Daemon restart retains the operation and claim barrier. Recover that operation
+before choosing another worker. After policy removal, the queue inspection
+command still exposes retained cancellation state. Confirmed termination of
+the selected attempt also resolves its barrier. Manual scale and removal keep
+their ordinary operator-requested termination behavior.
+
+The coordinator must implement this contract. Cell cannot infer application
+completion from a zero activity metric or promise exactly-once effects on an
+external database. Run the small reference workflow with
+`just test-queue-autoscale --diagnostic-unjailed --report-dir REPORT_DIR`.
 
 ## Reapply and recovery
 

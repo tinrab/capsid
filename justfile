@@ -168,6 +168,11 @@ test-worker-intent *args:
 test-autoscale *args:
     {{ python }} scripts/test_autoscale.py "$@"
 
+# Exercise authoritative queue demand and idle retirement with two small local guests.
+[positional-arguments]
+test-queue-autoscale *args:
+    {{ python }} scripts/test_queue_autoscale.py "$@"
+
 # Check local CLI lifecycle, execution receipts, and recovery with real VMs.
 [positional-arguments]
 test-cli *args:

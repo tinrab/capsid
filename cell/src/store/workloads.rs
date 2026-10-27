@@ -50,6 +50,12 @@ fn template_mounts(
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Request {
+    Queue {
+        target: String,
+        workload: WorkloadId,
+        operation: Box<crate::autoscale::queue::Operation>,
+        result: Box<crate::autoscale::queue::State>,
+    },
     Deploy {
         spec: Box<Spec>,
         workload: WorkloadId,
@@ -461,6 +467,7 @@ pub(super) fn deploy_in_transaction(
                 return Err(StoreError::Conflict("legacy instance-owned publications require removal and redeployment before scaling".into()));
             }
             if current.spec != spec.template {
+                super::autoscale_queue::supersede(tx, old.id, "template updated")?;
                 validate_template_change(tx, &old, &current.spec, &spec.template, spec.replicas)?;
                 let next = Revision {
                     workspaces: super::workspaces::declarations::resolve(
@@ -552,6 +559,33 @@ pub(super) fn deploy_in_transaction(
         ],
     )?;
     Ok(workload)
+}
+
+pub(super) fn retire_selected(
+    connection: &rusqlite::Transaction<'_>,
+    workload: &mut Workload,
+    target: &crate::workload::PublicationTarget,
+) -> Result<(), StoreError> {
+    let replica = workload
+        .replicas
+        .iter_mut()
+        .find(|replica| {
+            replica.state
+                == State::Bound {
+                    instance: target.instance,
+                }
+                && replica.revision == target.revision
+        })
+        .ok_or_else(|| StoreError::Conflict("selected idle replica is no longer current".into()))?;
+    let instance = super::find_instance(connection, target.instance)?;
+    if instance.attempt != target.attempt
+        || instance.desired != crate::domain::DesiredState::Running
+    {
+        return Err(StoreError::Conflict(
+            "selected idle attempt is no longer current".into(),
+        ));
+    }
+    scaling::retire(connection, replica, workload.update.drain_timeout_ms)
 }
 
 /// Shared count mutation; callers own authorization, durable receipts, and policy ownership.

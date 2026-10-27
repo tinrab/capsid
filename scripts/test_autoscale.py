@@ -117,7 +117,7 @@ def definition(bad=False):
     path.write_text(
         f'name="web"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas=1\nentrypoint="/bin/sh"\ncommand=["-c",{json.dumps(program)}]\npublish=["{port}:8080"]\negress="none"\nrestart="never"\n[resources]\ncpu=1\nmemory="256MiB"\nwritable="64MiB"\n[update]\nready_timeout_ms=30000\ndrain_timeout_ms=20000\n[readiness]\nkind="file"\npath="'
         + ("/missing" if bad else "/tmp/www/data")
-        + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nupper_connections=2\nlower_connections=1\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n'
+        + '"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\nscale_up_window_ms=2000\nscale_down_window_ms=6000\ncooldown_ms=1000\n[autoscale.source]\nkind="connections"\nupper_connections=2\nlower_connections=1\n'
     )
     return path
 

@@ -6,7 +6,7 @@ reports retain the versions and executable hashes they actually exercised.
 
 | Contract | Version | Source |
 | --- | ---: | --- |
-| Local service autoscaling | 1 | [`VERSION`](../cell/src/autoscale.rs) |
+| Local service autoscaling | 2 | [`VERSION`](../cell/src/autoscale.rs) |
 | Publisher connection samples | 1 | [`METRICS_VERSION`](../cell/src/publication.rs) |
 | Session checkpoint manifests | 1 | [`VERSION`](../cell/src/checkpoint.rs) |
 | Guest session checkpoint | 1 | [`VERSION`](../cell-protocol/src/checkpoint.rs) |
@@ -19,7 +19,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
 | Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
-| Controller database | 43 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Controller database | 44 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker journal | 28 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker execution commands | 4 | [`VERSION`](../cell/src/execution.rs) |
 | Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |

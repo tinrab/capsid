@@ -8,8 +8,16 @@ For example, let's say the tool would be called "cell."\
 Config should be minimal. You'd be able to run "$ cell proxy", "$ cell node", "$ cell scaler", and so on, on a single server or multiple. Specifics how networking is done and stuff, is up to debate.\
 The use cases are similar to Kubernetes, isolation for AI agents (similar to https://github.com/perplexityai/SPACE), agents like opencrawl, and anything else you can think about.
 Maybe even have an option to use libp2p for networking and using this tool to build a cryptocurrency on top of it.
+Another example is AI agents swarm: an agent that spawn many other agents, each of which runs a chromium browser and visits websites, then all gather reports, the main agent then processes it and stores it.
 I imagine this tool being sort of a general porpose runnable primitive that you can build stuff on top of it.
 Other similar projects are obviously Kuberentes, Cloudflare's durable objects, or https://github.com/denoland/celld.
+
+Relevant projects to research:
+- thirdparty/nvx
+- thirdparty/flintlock
+- thirdparty/celld
+- thirdparty/kubernetes
+- thirdparty/SPACE
 
 I want Firecracker, at least initially, but in the future, we might also support Docker and also with gVisor and other stuff.
 

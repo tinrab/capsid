@@ -169,7 +169,7 @@ pub(super) fn retire_unavailable(
     Ok(())
 }
 
-fn retire(
+pub(super) fn retire(
     connection: &Transaction<'_>,
     replica: &mut Replica,
     drain_timeout_ms: u64,

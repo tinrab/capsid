@@ -1,155 +1,138 @@
-# Local service autoscaling
+# Queue-driven worker autoscaling
 
-Local stateless services can add a replica when connection demand stays high,
-then drain back to their minimum after demand subsides. The completed local
-workflow scales one service between one and two replicas.
+Extend Cell's local service autoscaler to run background workers from reported
+queue demand. Start with one worker, add a second when work accumulates, and
+return to one after a worker finishes its task. Preserve work in progress even
+when the queue is empty.
 
-Follow the workload-scaling direction in [the original idea](docs/idea.md#separate-workload-scaling-from-machine-provisioning).
-The controller owns desired replica counts. Existing reconciliation owns
-placement, readiness, resource admission, routing, and termination.
+This follows the [workload-scaling plan](docs/idea.md#separate-workload-scaling-from-machine-provisioning)
+and supports agent workloads that distribute tasks among isolated workers.
+Keep the first implementation to one queue and one local worker service.
 
-The workspace, tunnel, and session-checkpoint milestones are complete. Keep
-these reports as historical evidence:
+The local milestone is complete. The [completion summary](.artifacts/queue-autoscale/summary.json)
+maps all 38 items to implementation and verification evidence. The local VM
+runs use diagnostic execution on this host.
 
+## Reuse the existing service controller
+
+[Connection autoscaling](docs/workloads.md#autoscale-a-local-service) already
+provides policy ownership, observation windows, cooldowns, durable decisions,
+operator overrides, and restart recovery. Extend those contracts and reuse
+ordinary readiness, placement, resource admission, and termination handling.
+
+Finite job groups already dispatch queued jobs up to their concurrency limit.
+This milestone covers long-lived services that consume an application queue.
+
+Keep the completed milestone reports as historical evidence:
+
+- [Connection autoscaling](.artifacts/autoscale/summary.json).
 - [Shared workspaces](.artifacts/workspaces/final-summary.json).
 - [Standalone tunnels](.artifacts/tunnels/summary.json).
 - [Session checkpoint and resume](.artifacts/checkpoints/summary.json).
 
-## Completed local milestone
+## Fit the workflow to this dev machine
 
-The controller now owns opt-in connection policies, durable count decisions,
-and operator pause/resume. Timestamped publisher samples identify their current
-serving attempts. Inspection explains demand, sample age, thresholds, and waits.
+Use one standalone daemon, a small host-side queue coordinator, and one or two
+worker VMs. Start with one active task per worker, 256 MiB guests, and small
+private disks. Prepare images before running the workflow.
 
-The [completion summary](.artifacts/autoscale/summary.json) maps every checklist
-item to implementation and verification evidence. The final native runs cover
-scale-up, draining, manual suspension and overrides, stale metrics, daemon
-restart, capacity waits, and unresolved rollouts. They use diagnostic execution
-with at most two application VMMs. Separate-host and jailed qualification remain
-outside this milestone.
+Keep at most three VMM processes alive, including builders, rollout candidates,
+and VMs still stopping. Preserve at least 20 GiB of free disk space and retain
+unrelated artifacts. Use four Cargo jobs inside `nix develop` and run Python
+tools through `uv`.
 
-Configure a service through `[autoscale]` and use `cell workload autoscale pause`
-and `resume` for explicit ownership changes. See the
-[local autoscaling guide](docs/workloads.md#autoscale-a-local-service) for the
-policy fields, commands, and exact reapply behavior.
+Use an application fixture as the coordinator. It can dispatch tasks through
+existing authorized instance attachments. Keep queue storage, task delivery,
+retries, and application side effects under the application's ownership.
 
-## Keep development within this machine's limits
+## 1. Define queue policy and reporter ownership
 
-Use one standalone daemon and one stateless service with managed TCP
-publications. Reuse prepared images and start with 256 MiB guests and small
-private disks. Set the demonstration policy to a minimum of one replica and a
-maximum of two.
+Choose one demand source per service, either managed TCP connections or an
+application queue. Keep their units and retirement rules explicit.
 
-Keep the existing ceiling of three VMM processes, including builders,
-replacement candidates, and VMs still stopping. Run image preparation before
-the scaling workflow. Preserve at least 20 GiB of free disk space and retain
-unrelated artifacts.
+- [x] Add an opt-in queue policy with replica bounds, work capacity per replica, observation windows, a cooldown, report expiry, and an idle-wait deadline.
+- [x] Validate replica bounds and positive, bounded capacities and durations. Use a minimum of one and a maximum of two in the local workflow.
+- [x] Support local worker services without requiring a published application port. Retain existing restrictions on storage that cannot support multiple replicas.
+- [x] Register one authoritative reporter per queue policy through authenticated management operations. Support explicit replacement and revocation.
+- [x] Bind reporter authority to the immutable workload ID, policy generation, and reporter epoch. Preserve operation identities across retries and workload name reuse.
+- [x] Preserve manual scale, pause, resume, instance suspension, deployment, rollback, and removal ownership rules. Reject decisions superseded by an operator or policy change.
 
-Use four Cargo jobs inside `nix develop`. Run Python tools through `uv`.
-Keep verification focused on the feature and the normal project checks.
+## 2. Accept fresh, complete demand reports
 
-## 1. Define policy ownership and operator control
+Report queue-wide demand once. Define queued tasks as waiting work and active
+tasks as claimed work, with no overlap between those counts.
 
-Extend the existing service declaration and controller state. Run the first
-scaler inside the daemon's control loop. Give each enabled service one durable
-policy owner.
+- [x] Accept queued count, active count, and oldest waiting task age. Validate values and consistency before accepting a report.
+- [x] Record reporter identity, epoch, sequence, and controller receipt time. Deduplicate identical retries and reject conflicting retries, reordered reports, and stale authority.
+- [x] Distinguish a fresh empty queue from missing, expired, incomplete, or failed reporting. Hold the desired count when required observations are unavailable.
+- [x] Require fresh observations after reporter replacement or daemon restart. Restart observation windows conservatively.
+- [x] Bind worker activity to the current instance and execution attempt. Exclude stale attempts from available capacity.
+- [x] Keep bounded inspection state for the last useful report and decision. Use oldest-task age for inspection initially.
 
-- [x] Add an opt-in policy with minimum and maximum replicas, upper and lower connection thresholds, observation windows, and a cooldown.
-- [x] Validate bounds against existing service limits. Require a minimum of at least one, a lower threshold below the upper threshold, and finite positive timing values.
-- [x] Initially support standalone stateless services with managed publications. Reject finite jobs, standalone instances, cluster placement, and attachments that cannot safely support multiple replicas.
-- [x] Make a fresh manual `cell scale` operation pause autoscaling atomically with the count change, including a manual count of zero.
-- [x] Add explicit pause and resume operations. Make deployment reapply, policy replacement, rollback, and declaration removal preserve a clear owner for the desired count.
-- [x] Preserve manual instance suspension. Autoscaling must not replace a manually stopped replica merely to undo the operator's action.
+## 3. Scale up from queued and active work
 
-A replayed historical manual request must return its original receipt without
-pausing a policy that the operator subsequently resumed. A paused policy keeps
-its configuration but makes no automatic count changes.
+Calculate demand as `ceil((queued + active) / capacity_per_replica)`, then
+clamp the result to the policy bounds. An empty queue with two busy workers
+still represents demand for two workers when each handles one task.
 
-## 2. Turn publication counts into a usable demand signal
+- [x] Change the desired count by at most one replica after the observation window. Apply the existing cooldown behavior.
+- [x] Hold further decisions while startup, admission, rollout, or a previous retirement remains unresolved.
+- [x] Record each accepted decision with its request ID, policy and workload generations, source report, previous count, target count, and reason.
+- [x] Reuse pinned images, readiness, and resource admission. Leave capacity-blocked intent pending without repeatedly allocating execution attempts.
+- [x] Recover an accepted scale-up after daemon restart with the same operation identity and replica ownership.
 
-Start with active TCP connections through service-owned publications.
-[Publications::connections](cell/src/network.rs) already tracks connections by
-attempt, and [the publisher](cell/src/publication.rs) records those counts.
-Expose enough ownership and freshness information for a scaling decision.
+## 4. Retire the worker that acknowledged idle
 
-- [x] Bind samples to the workload, publisher identity, route generation, and current replica attempts. Record sample time and completeness.
-- [x] Aggregate connections across the service's managed listeners and calculate demand per ready serving replica.
-- [x] Report connections on draining attempts separately. Exclude stale attempts and avoid counting the same connection twice.
-- [x] Distinguish a fresh complete sample with zero connections from a missing, stale, partial, or failed sample.
-- [x] Keep the desired count unchanged when the required metrics are unavailable or no eligible replica is ready.
+An activity count of zero can race with a worker claiming another task.
+Define a cooperation protocol that stops new claims before the selected
+worker acknowledges idle. Use authenticated management paths for control and
+acknowledgement.
 
-Connection counts measure open TCP connections. Idle keep-alive connections
-and WebSockets count too. Do not label the metric as request rate, queue depth,
-CPU utilization, or application throughput. Direct instance attachments and
-other traffic that bypasses the managed publication are outside this signal.
+- [x] Select a specific current worker attempt and persist a retirement operation before requesting quiescence.
+- [x] Require idle acknowledgement to mean that the worker holds no application work and cannot claim more until cancellation or termination.
+- [x] Bind control messages and acknowledgements to the retirement ID, workload and policy generations, instance, and attempt. Reject delayed acknowledgements from earlier operations or attempts.
+- [x] Decrement the desired count and retire that acknowledged worker atomically. Prevent ordinary replica selection from substituting a different, busy worker.
+- [x] Retain resource ownership until actual termination is proven. Keep application completion separate from TCP connection draining.
+- [x] Bound the idle wait. On timeout or lost acknowledgement, preserve the worker, expose the uncertain state, and support fenced cancellation or retry.
+- [x] Recover the existing handshake after daemon restart before selecting another worker or allowing task claims to resume.
+- [x] Resolve pending retirement explicitly when an operator pauses, scales, updates, rolls back, or removes the service. Keep automatic idle retirement distinct from operator-requested termination.
 
-## 3. Reconcile bounded scaling decisions
+## 5. Expose reporting and control through the CLI
 
-Reuse the existing controller scaling operation and
-[service scaling behavior](docs/workloads.md#scale-a-service). Keep automatic
-and operator-originated decisions distinct so automatic changes do not pause
-their own policy.
+Keep policy configuration in the service declaration. Extend workload
+inspection and add a small reporting interface usable by the coordinator.
 
-- [x] Scale up by one replica when demand stays above the upper threshold for the configured observation window.
-- [x] Scale down by one only after demand stays below the lower threshold for the longer scale-down window.
-- [x] Enforce policy bounds and cooldowns. Hold further decisions while replicas are starting, admission is blocked, a rollout is unresolved, or a previous scale-down is draining.
-- [x] Give each automatic decision a durable idempotency identity. Record its sampled demand, prior count, target count, policy generation, and reason.
-- [x] Accept the decision only if the policy and workload generations still match. Discard proposals superseded by manual changes, updates, pause, or removal.
-- [x] Keep existing resource admission authoritative. Capacity pressure must leave useful pending intent without repeatedly allocating attempts or changing the desired count.
-- [x] Reuse readiness-gated routing for scale-up and withdrawal acknowledgement, connection draining, deadlines, and termination proof for scale-down.
-- [x] Recover accepted decisions after daemon restart. Require fresh observations before a new decision, and preserve or conservatively restart cooldown and stabilization windows.
+- [x] Add authenticated API and CLI operations for reporter ownership, reports, worker control, and acknowledgements. Provide JSON output and stable request IDs for mutations.
+- [x] Show the demand source, reporter epoch, sequence, report age, queued and active counts, and oldest waiting task age.
+- [x] Show desired and ready replicas, policy ownership, the last decision, and waits for reports, observation windows, cooldown, capacity, readiness, or rollout.
+- [x] Show the selected retirement attempt, quiescence, acknowledgement, timeout, cancellation, and recovery state.
+- [x] Keep task payloads and credentials out of inspection and logs. Preserve the existing connection-policy workflow.
 
-Treat scaling between one and two replicas as the first complete workflow. The policy can use
-the existing replica limit, but this milestone does not require a large local
-replica count or a new placement system.
+## 6. Complete one local worker workflow
 
-## 4. Explain and control the policy through the CLI
+Use short, controlled tasks so the result demonstrates useful processing
+within the machine's limits. Keep verification focused on this feature and
+the normal project checks.
 
-Configure the policy through the service declaration and provide explicit
-CLI and API operations to pause and resume it. Extend existing workload
-inspection and JSON output.
+- [x] Submit a batch to one ready worker and show a second worker processing queued tasks after scale-up.
+- [x] Empty the queue while both workers remain busy. Confirm that neither active attempt is automatically stopped.
+- [x] Finish one worker's task, quiesce and acknowledge that worker, then return to one replica while the other worker continues its task.
+- [x] Demonstrate stale, missing, reordered, and conflicting reports producing an inspectable hold or rejection.
+- [x] Demonstrate operator overrides, a capacity wait, and an idle-acknowledgement timeout without interrupting useful work.
+- [x] Restart the daemon around accepted scale-up and pending retirement. Recover the same operations without duplicate replicas or stopping a busy replacement.
+- [x] Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and run applicable checks through [justfile](justfile).
+- [x] Record task completion, source and binary identities, limitations, process cleanup, and disk usage in a small milestone summary.
 
-- [x] Show whether the policy is enabled, active, paused, or blocked, alongside its configured bounds and thresholds.
-- [x] Show observed connection demand, eligible ready replicas, sample freshness, desired count, and actual replica progress.
-- [x] Report the last decision and explain waits for a threshold, observation window, cooldown, readiness, rollout, drain, or capacity.
-- [x] Make policy mutations and pause and resume requests idempotent. Reject conflicting reuse of a request identity and preserve the target across name reuse.
-- [x] Keep ordinary `cell scale` behavior available when no policy is enabled. Leave template revisions and pinned image selection unchanged by automatic count changes.
+State the fixture's task delivery and retry semantics. Do not claim
+exactly-once effects for arbitrary external work.
 
-Keep inspection bounded. Store the last useful decision and recovery state
-without introducing an unbounded metrics history or a separate monitoring
-platform.
+## Defer broader scaling and infrastructure
 
-## 5. Deliver one useful local workflow
+Leave these features for later milestones:
 
-Use a small application that holds connections long enough to create
-controlled demand. Drive it through the managed service publication.
-
-- [x] Start at one ready replica, sustain enough connections to trigger scale-up, and show that the second replica becomes ready and receives new connections.
-- [x] Close the extra connections, wait through stabilization, and show that Cell drains back to one without interrupting a connection that finishes within the drain deadline.
-- [x] Show that stale or unavailable samples hold the desired count, while a fresh zero sample can eventually permit scale-down.
-- [x] Manually scale or pause the policy under load. Show that the automatic loop respects the operator's action until explicit resume.
-- [x] Restart the daemon around an accepted decision and confirm recovery without duplicate replicas or stale decisions overriding newer intent.
-- [x] Show that capacity pressure and an unresolved rollout produce an inspectable wait while the healthy serving replica remains available.
-- [x] Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and run the applicable normal checks from [justfile](justfile).
-- [x] Record the completed workflow, source identity, remaining limits, process cleanup, and disk usage in a small milestone summary.
-
-Focus on delivering this feature. Avoid a separate large qualification project,
-high-concurrency target, or long soak.
-
-## Keep later work separate
-
-Add application-reported queue depth and queue age after the connection-based
-policy is useful. Those signals can later support agent workers and job-group
-concurrency without pretending that open connections describe every workload.
-
-Defer automatic scale-to-zero, request buffering and wake-up, machine
-provisioning, multi-host autoscaling, CPU and memory metrics, generic metrics
-adapters, prepared-capacity pools, and a separately deployed `cell scaler` role.
-Checkpoint-based idle suspension and resume need a separate policy for session
-ownership and incoming work.
-
-Prepared-environment cloning and startup acceleration remain possible next
-features. Keep clone identity and credentials separate from resuming an
-existing session. Defer checkpoint integration, additional runtimes and
-architectures, replicated storage, controller HA, libp2p, hosted relay
-management, packaging, and distribution from this local development milestone.
+- Finite job-group autoscaling, multiple reporters, queue-service adapters, and generic metric expressions.
+- Scale-to-zero, request buffering, wake-up, prepared-capacity pools, and automatic idle-session checkpointing.
+- CPU and memory demand metrics, a separate scaler process, machine provisioning, and multi-host queue scaling.
+- Prepared-environment cloning and startup acceleration. Measure the complete startup path before choosing a mechanism, and keep clone identity separate from session resume.
+- Full browser-agent swarms, additional runtimes and architectures, replicated storage, controller HA, and libp2p.
+- Hosted relay management, packaging, distribution, large concurrency targets, and long qualification runs.

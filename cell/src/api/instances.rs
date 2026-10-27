@@ -134,6 +134,27 @@ pub(super) async fn workload_autoscale(
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Autoscale(target, request)).await
 }
+pub(super) async fn autoscale_queue(
+    State(s): State<ApiState>,
+    Path(target): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    s.call(Action::AutoscaleQueue(target)).await
+}
+pub(super) async fn autoscale_queue_mutation(
+    State(s): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<crate::autoscale::queue::Mutation>,
+) -> Result<Json<Value>, ApiError> {
+    s.call(Action::AutoscaleQueueMutation(target, request))
+        .await
+}
+pub(super) async fn autoscale_queue_report(
+    State(s): State<ApiState>,
+    Path(target): Path<String>,
+    Json(report): Json<crate::autoscale::queue::Report>,
+) -> Result<Json<Value>, ApiError> {
+    s.call(Action::AutoscaleQueueReport(target, report)).await
+}
 pub(super) async fn inspect(
     State(s): State<ApiState>,
     Path(v): Path<String>,

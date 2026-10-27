@@ -74,13 +74,24 @@ pub(crate) fn inspect(
     } else {
         None
     };
+    let autoscale = store
+        .autoscale(workload.id)?
+        .map(|control| {
+            let queue = if matches!(
+                control.policy.source,
+                crate::autoscale::Source::Queue { .. }
+            ) {
+                Some(store.autoscale_queue(workload.id)?)
+            } else {
+                None
+            };
+            let inspection =
+                crate::autoscale::Inspection::new(control, queue, &crate::host::boot_time()?);
+            Ok::<_, RunError>(inspection)
+        })
+        .transpose()?;
     Ok(Inspection {
-        autoscale: store
-            .autoscale(workload.id)?
-            .map(|control| {
-                crate::host::boot_time().map(|now| crate::autoscale::Inspection::new(control, &now))
-            })
-            .transpose()?,
+        autoscale,
         source: store.revision_source(workload.revision)?,
         replicas,
         job: workload
