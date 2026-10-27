@@ -100,6 +100,16 @@ build-template-fixture output:
 test-templates *args:
     {{ python }} scripts/test_templates.py "$@"
 
+# Execute queued finite jobs from a saved local template with two application guests.
+[positional-arguments]
+test-template-jobs *args:
+    {{ python }} scripts/test_template_jobs.py "$@"
+
+# Exercise ordinary finite jobs, including the focused controller-recovery case.
+[positional-arguments]
+test-jobs *args:
+    {{ python }} scripts/test_jobs.py "$@"
+
 # Build trusted guest assets with the current checkpoint-capable agent.
 [positional-arguments]
 build-checkpoint-fixture output:

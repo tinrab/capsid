@@ -28,6 +28,48 @@ fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError>
     Ok(())
 }
 
+/// Pin a template inside the same transaction that accepts the job and queue member.
+pub(super) fn accept_template(
+    connection: &Connection,
+    revision: &Revision,
+    selection: &RunSource,
+) -> Result<(), StoreError> {
+    let RunSource::Template {
+        template,
+        manifest,
+        spec,
+    } = selection
+    else {
+        return Err(StoreError::Conflict(
+            "job requires a resolved filesystem-template selection".into(),
+        ));
+    };
+    super::templates::admit_source(connection, selection)?;
+    if !matches!(revision.spec.source, crate::workload::Source::Template(_))
+        || revision.spec.kind != crate::workload::Kind::Job
+        || spec.mounts != revision.mounts
+        || spec.workspaces != revision.workspaces
+    {
+        return Err(StoreError::Conflict(
+            "template selection differs from the accepted job configuration".into(),
+        ));
+    }
+    let mut source = read(connection, revision.id)?;
+    if source.state != AcquisitionState::Deferred {
+        return Err(StoreError::Conflict(
+            "revision source was already selected".into(),
+        ));
+    }
+    let mut resolved = spec.clone();
+    resolved.name = revision.spec.run(revision.id).name;
+    source.state = AcquisitionState::Ready {
+        template: Some(*template),
+        manifest: manifest.clone(),
+        resolved,
+    };
+    save(connection, &source)
+}
+
 pub(super) fn insert(connection: &Connection, revision: RevisionId) -> Result<(), StoreError> {
     let source = Acquisition {
         revision,
@@ -61,6 +103,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
             let instance: Instance = serde_json::from_str(&instance)?;
             match instance.creation_input {
                 Some(input) => AcquisitionState::Ready {
+                    template: None,
                     manifest: input.manifest,
                     resolved: Box::new(instance.spec),
                 },
@@ -184,6 +227,7 @@ mod tests {
 
     fn ready(revision: &Revision) -> Result<AcquisitionState, Box<dyn std::error::Error>> {
         Ok(AcquisitionState::Ready {
+            template: None,
             manifest: cell_image::ContentDigest::read(b"pinned manifest".as_slice())?,
             resolved: Box::new(serde_json::from_value(
                 serde_json::json!({"name":revision.spec.run(revision.id).name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
@@ -238,7 +282,10 @@ mod tests {
         let pin = ready(&revision)?;
         store.observe_revision_source(&source, pin.clone())?;
         assert_eq!(store.revision_source(revision.id)?, source);
-        let AcquisitionState::Ready { manifest, resolved } = pin else {
+        let AcquisitionState::Ready {
+            manifest, resolved, ..
+        } = pin
+        else {
             unreachable!()
         };
         assert!(matches!(
@@ -335,7 +382,10 @@ mod tests {
         let mut store = ControllerStore::open(&path)?;
         let first = store.deploy_workload(RequestId::new(), definition()?)?;
         let revision = store.workload_revision(first.revision)?;
-        let AcquisitionState::Ready { manifest, resolved } = ready(&revision)? else {
+        let AcquisitionState::Ready {
+            manifest, resolved, ..
+        } = ready(&revision)?
+        else {
             unreachable!()
         };
         store.create_run(
@@ -372,7 +422,11 @@ mod tests {
         let migrated = store.revision_source(revision.id)?;
         assert_eq!(
             migrated.state,
-            AcquisitionState::Ready { manifest, resolved }
+            AcquisitionState::Ready {
+                template: None,
+                manifest,
+                resolved
+            }
         );
         assert_eq!(
             store.revision_source(second_revision.id)?.state,

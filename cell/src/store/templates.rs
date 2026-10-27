@@ -141,6 +141,9 @@ impl ControllerStore {
         let record = self.template(target)?;
         Ok(Inspection {
             consumers: consumers(&self.connection, record.id)?,
+            workload_consumers: self.connection.prepare("SELECT DISTINCT w.id FROM workload_sources s JOIN workload_revisions r ON r.id=s.revision JOIN workloads w ON w.id=r.workload WHERE json_extract(s.record,'$.state.template')=?1 AND (w.name IS NOT NULL OR EXISTS(SELECT 1 FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.revision=r.id AND json_extract(i.record,'$.observed.kind')<>'removed')) ORDER BY w.id")?
+                .query_map([record.id.to_string()], |row| row.get::<_,String>(0))?
+                .map(|row| row?.parse().map_err(|_| conflict("invalid template job consumer identity"))).collect::<Result<_,_>>()?,
             record,
             catalogue_reserved_bytes: reserved(&self.connection)?,
             storage_budget: STORAGE_BUDGET,
@@ -379,11 +382,30 @@ impl ControllerStore {
         let request = request
             .parse()
             .map_err(|_| conflict("invalid template instance creation identity"))?;
-        let Some(intent) = super::find_intent(&self.connection, request)? else {
+        if let Some(intent) = super::find_intent(&self.connection, request)? {
+            return Ok(match intent.source {
+                RunSource::Template { template, .. } => Some(template),
+                _ => None,
+            });
+        }
+        let revision: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT revision FROM workload_launches WHERE request=?1",
+                [request.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(revision) = revision else {
             return Ok(None);
         };
-        Ok(match intent.source {
-            RunSource::Template { template, .. } => Some(template),
+        let source = self.revision_source(
+            revision
+                .parse()
+                .map_err(|_| conflict("invalid template job revision identity"))?,
+        )?;
+        Ok(match source.state {
+            crate::workload::AcquisitionState::Ready { template, .. } => template,
             _ => None,
         })
     }
@@ -613,6 +635,229 @@ mod tests {
         assert_eq!(store.inspect_template("python")?.consumers, vec![request]);
         store.observe(clone.id, clone.attempt, ObservedState::Removed)?;
         assert!(store.inspect_template("python")?.consumers.is_empty());
+        Ok(())
+    }
+
+    fn job_source(
+        store: &ControllerStore,
+        record: &Record,
+        name: &str,
+    ) -> Result<(crate::workload::Spec, RunSource)> {
+        let definition = serde_json::from_value(serde_json::json!({
+            "name":name,"kind":"job","template":"python","egress":"none",
+            "command":["/bin/true"],"resources":{"cpu":1,"memory":"128MiB","writable":"32MiB"}
+        }))?;
+        let mut spec = store.get("source")?.spec;
+        spec.name = name.into();
+        spec.env.clear();
+        spec.argv = vec!["/bin/true".into()];
+        Ok((
+            definition,
+            RunSource::Template {
+                template: record.id,
+                manifest: cell_image::ContentDigest::read(b"pinned template manifest".as_slice())?,
+                spec: Box::new(spec),
+            },
+        ))
+    }
+
+    #[test]
+    fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> Result {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("controller.db");
+        let mut store = ControllerStore::open(&path)?;
+        let (_, record) = capture(&mut store)?;
+        let record = ready(&mut store, &record)?;
+        let group = store.create_job_group(
+            RequestId::new(),
+            crate::job_group::Spec {
+                name: "batch".into(),
+                concurrency: 1.try_into()?,
+            },
+        )?;
+        let request = RequestId::new();
+        let (definition, source) = job_source(&store, &record, "first")?;
+        let first = store.submit_group_job_with_source(
+            &group.id.to_string(),
+            request,
+            definition.clone(),
+            Some(source),
+        )?;
+        assert!(!store.group_launch_admitted(first.id)?);
+        assert!(
+            store
+                .creation(first.job_replica().ok_or("missing replica")?.run_request)?
+                .is_none()
+        );
+        assert_eq!(
+            store.inspect_template("python")?.workload_consumers,
+            vec![first.id]
+        );
+        let accepted = store.revision_source(first.revision)?;
+        assert!(
+            matches!(accepted.state,crate::workload::AcquisitionState::Ready { template:Some(id),.. } if id==record.id)
+        );
+        let deleting = store.remove_template("python", RequestId::new())?;
+        drop(store);
+        let mut store = ControllerStore::open(&path)?;
+        assert_eq!(store.revision_source(first.revision)?, accepted);
+        assert_eq!(
+            store.inspect_template("python")?.workload_consumers,
+            vec![first.id]
+        );
+        assert_eq!(
+            store
+                .submit_group_job_with_source(&group.id.to_string(), request, definition, None)?
+                .id,
+            first.id
+        );
+        let (definition, source) = job_source(&store, &record, "rejected")?;
+        assert!(matches!(
+            store.submit_group_job_with_source(
+                &group.id.to_string(),
+                RequestId::new(),
+                definition,
+                Some(source)
+            ),
+            Err(StoreError::Conflict(_))
+        ));
+        assert_eq!(store.workloads()?.len(), 1);
+        assert_eq!(store.template(&record.id.to_string())?, deleting);
+        Ok(())
+    }
+
+    #[test]
+    fn test_template_job_waits_for_worker_capacity_without_allocating_an_attempt() -> Result {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path().join("node");
+        let paths = crate::worker::DriverPaths {
+            cell: "/unused/cell".into(),
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        };
+        let mut worker = crate::worker::Worker::open(
+            root.clone(),
+            crate::supervisor::RuntimeMode::DiagnosticUnjailed,
+            paths,
+        )?;
+        let path = root.join("controller.db");
+        crate::storage::ArtifactCache::configure(&root, None)?;
+        let mut store = ControllerStore::open(&path)?;
+        let (_, record) = capture(&mut store)?;
+        let record = ready(&mut store, &record)?;
+        let (definition, selection) = job_source(&store, &record, "waiting")?;
+        let job =
+            store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
+        let metadata = root.join("images").join(&record.image);
+        std::fs::create_dir_all(&metadata)?;
+        let artifact =
+            serde_json::json!({"path":"unopened.ext4","sha256":"0".repeat(64),"size_bytes":1});
+        std::fs::write(
+            metadata.join("prepared.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version":2,"architecture":"x86_64","firecracker_version":"1.17.0",
+                "guest_protocol_version":cell_protocol::VERSION,"filesystem_template_version":cell_protocol::FILESYSTEM_TEMPLATE_VERSION,
+                "kernel":artifact,"runtime":artifact,"application":artifact,"argv":["/bin/true"],"env":{},"process":cell_protocol::ProcessSettings::default()
+            }))?,
+        )?;
+        worker.reserve_auxiliary(Some(crate::admission::Reservations {
+            memory_mib: crate::admission::host_memory()?.0,
+            disk_bytes: 0,
+        }));
+        let launch = job.job_replica().ok_or("missing replica")?.run_request;
+        for _ in 0..2 {
+            let revision = store.workload_revision(job.revision)?;
+            match crate::workload::sources::launch(
+                &root, &worker, &mut store, &revision, launch, false,
+            ) {
+                Err(crate::runs::RunError::Io(error)) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}")
+                }
+                Err(error) => return Err(error.into()),
+                Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
+            }
+            drop(store);
+            store = ControllerStore::open(&path)?;
+        }
+        assert!(store.creation(launch)?.is_none());
+        assert_eq!(
+            store
+                .job_run(&job.id.to_string(), job.job.ok_or("missing job run")?)?
+                .attempts,
+            0
+        );
+        assert_eq!(std::fs::read_dir(root.join("attempts"))?.count(), 0);
+        assert_eq!(
+            store.inspect_template("python")?.workload_consumers,
+            vec![job.id]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_job_template_reference_survives_stopping_and_releases_after_removal() -> Result {
+        let root = tempfile::tempdir()?;
+        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let (_, record) = capture(&mut store)?;
+        let record = ready(&mut store, &record)?;
+        let request = RequestId::new();
+        let (definition, selection) = job_source(&store, &record, "task")?;
+        let workload = store.deploy_workload_with_source(request, definition, Some(selection))?;
+        let revision = store.workload_revision(workload.revision)?;
+        let source = store.revision_source(revision.id)?;
+        let crate::workload::AcquisitionState::Ready {
+            manifest,
+            mut resolved,
+            ..
+        } = source.state
+        else {
+            return Err("source is not ready".into());
+        };
+        let request = workload.job_replica().ok_or("missing replica")?.run_request;
+        let mut run = revision.spec.run(revision.id);
+        run.name = format!("wl-{request}");
+        resolved.name = run.name.clone();
+        store.remove_template("python", RequestId::new())?;
+        let instance = store
+            .create_run(
+                request,
+                crate::domain::NamedCreation { run, manifest },
+                *resolved,
+            )?
+            .instance;
+        assert_eq!(store.template_launch_source(instance.id)?, Some(record.id));
+        store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+        store.observe(
+            instance.id,
+            instance.attempt,
+            ObservedState::Stopped { outcome: None },
+        )?;
+        assert_eq!(
+            store.inspect_template("python")?.workload_consumers,
+            vec![workload.id]
+        );
+        let deleting = store.remove_workload(&workload.id.to_string(), RequestId::new())?;
+        let replica = deleting.job_replica().ok_or("missing replica")?;
+        store.observe_replica(
+            deleting.id,
+            replica.id,
+            &replica.state,
+            crate::workload::State::Removed,
+        )?;
+        store.finish_workload_removal(deleting.id)?;
+        // A declaration tombstone cannot hide a retained execution's disk ownership.
+        assert_eq!(
+            store.inspect_template("python")?.workload_consumers,
+            vec![workload.id]
+        );
+        store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
+        store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
+        assert!(
+            store
+                .inspect_template("python")?
+                .workload_consumers
+                .is_empty()
+        );
         Ok(())
     }
 

@@ -308,6 +308,7 @@ fn bind(
     store.observe_revision_source(
         &source,
         crate::workload::AcquisitionState::Ready {
+            template: None,
             manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
             resolved: Box::new(resolved.clone()),
         },
@@ -733,7 +734,7 @@ fn changed_input_and_action_conflicts_preserve_the_original_definition()
     let id = RequestId::new();
     let first = store.deploy_workload(id, spec()?)?;
     let mut changed = spec()?;
-    changed.image = "other".into();
+    changed.source = crate::workload::Source::Image("other".into());
     assert!(matches!(
         store.deploy_workload(id, changed.clone()),
         Err(StoreError::Conflict(_))

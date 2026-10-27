@@ -193,7 +193,14 @@ pub(super) fn dispatch(
                         &request.spec.environment,
                     )?;
                 }
-                store.submit_group_job(&target, request.request_id, request.spec)?
+                let source =
+                    crate::workload::sources::select_template(root, worker, store, &request.spec)?;
+                store.submit_group_job_with_source(
+                    &target,
+                    request.request_id,
+                    request.spec,
+                    source,
+                )?
             };
             let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
@@ -375,7 +382,10 @@ pub(super) fn dispatch(
                     Err(error) => return Err(error.into()),
                 }
             }
-            let workload = store.deploy_workload(request.request_id, request.spec)?;
+            let source =
+                crate::workload::sources::select_template(root, worker, store, &request.spec)?;
+            let workload =
+                store.deploy_workload_with_source(request.request_id, request.spec, source)?;
             let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
             inspection.submission = store.workload_selection(request.request_id)?;
             inspection.job_submission = store

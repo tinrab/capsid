@@ -23,6 +23,26 @@ use crate::{
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
+/// Select immutable boot input and defaults without accepting a consumer yet.
+pub(crate) fn select(
+    root: &Path,
+    record: &Record,
+    run: &crate::domain::RunSpec,
+) -> io::Result<(cell_image::ContentDigest, crate::domain::InstanceSpec)> {
+    if record.state != super::State::Ready {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "template is not ready or is being deleted",
+        ));
+    }
+    let image = image(root, &record.image)?;
+    let spec = record.resolve(run, &image)?;
+    let manifest = cell_image::ContentDigest::read(open_file(
+        &directory(root, record.id).join("manifest.json"),
+    )?)?;
+    Ok((manifest, spec))
+}
+
 pub(crate) fn directory(root: &Path, id: Uuid) -> PathBuf {
     root.join("templates").join(id.to_string())
 }
@@ -31,6 +51,14 @@ pub(crate) fn directory(root: &Path, id: Uuid) -> PathBuf {
 pub(crate) struct Lock(File);
 impl Lock {
     pub(crate) fn acquire(root: &Path, id: Uuid) -> io::Result<Self> {
+        Self::open(root, id, false)
+    }
+
+    fn read(root: &Path, id: Uuid) -> io::Result<Self> {
+        Self::open(root, id, true)
+    }
+
+    fn open(root: &Path, id: Uuid, shared: bool) -> io::Result<Self> {
         let locks = root.join("template-locks");
         supervisor::private_directory(&locks)?;
         let file = OpenOptions::new()
@@ -41,7 +69,12 @@ impl Lock {
             .mode(0o600)
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(locks.join(format!("{id}.lock")))?;
-        file.try_lock().map_err(|error| match error {
+        let result = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        result.map_err(|error| match error {
             fs::TryLockError::WouldBlock => io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "template artifacts are owned by another operation",
@@ -220,7 +253,7 @@ pub(crate) fn instantiate(
     spec: &crate::domain::InstanceSpec,
     destination: &Path,
 ) -> io::Result<()> {
-    let _lock = Lock::acquire(root, id)?;
+    let _lock = Lock::read(root, id)?;
     let manifest: Manifest = host::read_json(&directory(root, id).join("manifest.json"))?;
     verify(root, id, &manifest)?;
     if manifest.image != spec.image
@@ -371,6 +404,13 @@ mod tests {
         let lock = Lock::acquire(root.path(), id)?;
         assert!(remove(root.path(), id).is_err());
         drop(lock);
+        let first_reader = Lock::read(root.path(), id)?;
+        let second_reader = Lock::read(root.path(), id)?;
+        assert!(Lock::acquire(root.path(), id).is_err());
+        assert!(remove(root.path(), id).is_err());
+        drop(first_reader);
+        assert!(remove(root.path(), id).is_err());
+        drop(second_reader);
         remove(root.path(), id)?;
         Ok(())
     }

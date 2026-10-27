@@ -101,6 +101,20 @@ pub(super) fn read_spec(path: &Path) -> io::Result<Spec> {
     Ok(spec)
 }
 
+pub(super) fn require_source(health: &serde_json::Value, spec: &Spec) -> io::Result<()> {
+    if matches!(spec.source, cell::workload::Source::Template(_))
+        && health
+            .get("template_job_version")
+            .and_then(serde_json::Value::as_u64)
+            != Some(u64::from(cell::workload::TEMPLATE_JOB_VERSION))
+    {
+        return Err(io::Error::other(
+            "selected daemon does not support template-backed finite jobs",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn deploy(
     client: &Client,
     file: &Path,
@@ -116,6 +130,7 @@ pub async fn deploy(
         crate::secret::require_environment_support(client).await?;
     }
     let health: serde_json::Value = client.get("/v1/health").await?;
+    require_source(&health, &spec)?;
     if spec.private_network.is_some()
         && health
             .get("private_network_version")
@@ -306,13 +321,13 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&values).map(|()| ExitCode::SUCCESS);
             }
-            writeln!(crate::output::stdout(), "REVISION\tIMAGE")?;
+            writeln!(crate::output::stdout(), "REVISION\tSOURCE")?;
             for value in values {
                 writeln!(
                     crate::output::stdout(),
                     "{}\t{}",
                     value.id,
-                    value.spec.image
+                    value.spec.source
                 )?;
             }
             Ok(())

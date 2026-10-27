@@ -137,6 +137,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             json,
         } => {
             let spec = crate::workload::read_spec(&file)?;
+            crate::workload::require_source(&health, &spec)?;
             if !spec.secret_environment.is_empty() {
                 crate::secret::require_environment_support(client).await?;
             }

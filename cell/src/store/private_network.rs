@@ -490,6 +490,7 @@ mod tests {
             store.observe_revision_source(
                 &source,
                 AcquisitionState::Ready {
+                    template: None,
                     manifest: manifest.clone(),
                     resolved: Box::new(resolved.clone()),
                 },

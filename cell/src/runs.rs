@@ -115,19 +115,10 @@ pub(crate) fn start(
             .into());
         }
         let record = store.template(template)?;
-        if record.state != crate::template::State::Ready {
-            return Err(
-                StoreError::Conflict("template is not ready or is being deleted".into()).into(),
-            );
-        }
-        let image = crate::template::files::image(root, &record.image)?;
-        let mut spec = record.resolve(&run, &image)?;
+        let (manifest, mut spec) = crate::template::files::select(root, &record, &run)?;
         spec.mounts = mounts;
         spec.workspaces = workspaces;
         worker.validate(&spec)?;
-        let manifest = cell_image::ContentDigest::read(crate::checkpoint::open_file(
-            &crate::template::files::directory(root, record.id).join("manifest.json"),
-        )?)?;
         let source = RunSource::Template {
             template: record.id,
             manifest,

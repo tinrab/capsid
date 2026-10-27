@@ -421,10 +421,11 @@ fn cleanup_request(
     )
 }
 
-pub(super) fn deploy_in_transaction(
+pub(super) fn deploy_with_source(
     tx: &rusqlite::Transaction<'_>,
     id: RequestId,
     spec: Spec,
+    source: Option<&crate::domain::RunSource>,
 ) -> Result<Workload, StoreError> {
     spec.validate()
         .map_err(|error| StoreError::Conflict(error.to_string()))?;
@@ -441,6 +442,11 @@ pub(super) fn deploy_in_transaction(
         };
     }
     let declared = spec.clone();
+    if matches!(spec.source, crate::workload::Source::Template(_)) && source.is_none() {
+        return Err(StoreError::Conflict(
+            "template jobs require source resolution before acceptance".into(),
+        ));
+    }
     let mut spec = spec;
     super::private_network::validate_attachment(tx, spec.private_network.as_ref())?;
     let mut workload = match find(tx, &spec.name) {
@@ -540,6 +546,13 @@ pub(super) fn deploy_in_transaction(
         }
         Err(error) => return Err(error),
     };
+    if let Some(source) = source {
+        let revision = revision(tx, workload.revision)?;
+        let current = super::workload_sources::read(tx, workload.revision)?;
+        if current.state == crate::workload::AcquisitionState::Deferred {
+            super::workload_sources::accept_template(tx, &revision, source)?;
+        }
+    }
     if super::autoscale::configure(tx, &workload, declared.autoscale.as_ref())? {
         workload.generation = increment(workload.generation)?;
     }
@@ -770,10 +783,20 @@ impl ControllerStore {
 
     /// Persist desired template, count, uniform launch identities, and receipt together.
     pub fn deploy_workload(&mut self, id: RequestId, spec: Spec) -> Result<Workload, StoreError> {
+        self.deploy_workload_with_source(id, spec, None)
+    }
+
+    /// Accept a preflighted immutable filesystem source with its declaration.
+    pub(crate) fn deploy_workload_with_source(
+        &mut self,
+        id: RequestId,
+        spec: Spec,
+        source: Option<crate::domain::RunSource>,
+    ) -> Result<Workload, StoreError> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let workload = deploy_in_transaction(&tx, id, spec)?;
+        let workload = deploy_with_source(&tx, id, spec, source.as_ref())?;
         tx.commit()?;
         Ok(workload)
     }

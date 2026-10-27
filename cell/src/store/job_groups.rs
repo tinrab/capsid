@@ -465,6 +465,17 @@ impl ControllerStore {
         id: RequestId,
         spec: crate::workload::Spec,
     ) -> Result<crate::workload::Workload, StoreError> {
+        self.submit_group_job_with_source(target, id, spec, None)
+    }
+
+    /// Pin a preflighted template before the member waits for its group slot.
+    pub(crate) fn submit_group_job_with_source(
+        &mut self,
+        target: &str,
+        id: RequestId,
+        spec: crate::workload::Spec,
+        source: Option<crate::domain::RunSource>,
+    ) -> Result<crate::workload::Workload, StoreError> {
         spec.validate()
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
         if spec.kind != crate::workload::Kind::Job {
@@ -512,7 +523,7 @@ impl ControllerStore {
                 "submission ID already belongs to an ordinary workload request".into(),
             ));
         }
-        let workload = workloads::deploy_in_transaction(&tx, id, spec.clone())?;
+        let workload = workloads::deploy_with_source(&tx, id, spec.clone(), source.as_ref())?;
         let order = next_order(&tx)?;
         tx.execute("INSERT INTO job_group_members(workload,group_id,submission,queue_order,cancel_request,remove_request) VALUES(?1,?2,?3,?4,?5,?6)",params![workload.id.to_string(),group.id.to_string(),id.to_string(),order,RequestId::internal().to_string(),RequestId::internal().to_string()])?;
         receipt(

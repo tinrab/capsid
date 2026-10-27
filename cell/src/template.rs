@@ -135,6 +135,8 @@ pub struct Inspection {
     pub record: Record,
     /// Pending run or retained-instance creation request identities.
     pub consumers: Vec<RequestId>,
+    /// Accepted finite-job declarations, including members still waiting for a slot.
+    pub workload_consumers: Vec<crate::domain::WorkloadId>,
     /// Aggregate reserved logical bytes for the local catalogue.
     pub catalogue_reserved_bytes: u64,
     /// Explicit logical storage limit.

@@ -16,6 +16,31 @@ use crate::{
 
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision};
 
+/// Preflight a reusable source before transactional declaration acceptance.
+pub(crate) fn select_template(
+    root: &Path,
+    worker: &Worker,
+    store: &ControllerStore,
+    definition: &super::Spec,
+) -> Result<Option<RunSource>, RunError> {
+    definition.validate()?;
+    let super::Source::Template(target) = &definition.source else {
+        return Ok(None);
+    };
+    let _cache = ArtifactCache::open(root).try_lock()?;
+    let record = store.template(target)?;
+    let run = definition.run(crate::domain::RevisionId::new());
+    let (manifest, mut spec) = crate::template::files::select(root, &record, &run)?;
+    spec.mounts = store.resolve_mounts(&run.mounts)?;
+    spec.workspaces = store.resolve_workspaces(&run.workspaces)?;
+    worker.validate(&spec)?;
+    Ok(Some(RunSource::Template {
+        template: record.id,
+        manifest,
+        spec: Box::new(spec),
+    }))
+}
+
 pub(crate) fn poll(
     root: &Path,
     store: &mut ControllerStore,
@@ -74,6 +99,7 @@ fn pin(
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {
+            template: None,
             manifest: image.manifest,
             resolved: Box::new(resolved),
         },
@@ -92,7 +118,13 @@ fn advance(
     let selected = match &source.state {
         AcquisitionState::Queued => {
             let _guard = ArtifactCache::open(root).try_lock()?;
-            let selection = match images.lookup(&revision.spec.image) {
+            let super::Source::Image(image) = &revision.spec.source else {
+                return Err(io::Error::other(
+                    "template job was accepted without its pinned source",
+                )
+                .into());
+            };
+            let selection = match images.lookup(image) {
                 Ok(entry) => match entry.preparation.state {
                     PreparationState::Ready { image, .. }
                         if entry.preparation.availability == Availability::Available =>
@@ -129,7 +161,7 @@ fn advance(
                     }
                     images.require_assets()?;
                     RunSource::Registry {
-                        reference: revision.spec.image.parse().map_err(io::Error::other)?,
+                        reference: image.parse().map_err(io::Error::other)?,
                         pull_request: source.request_id,
                     }
                 }
@@ -149,10 +181,9 @@ fn advance(
     };
     let preparation = match selected {
         RunSource::Template { .. } => {
-            return Err(io::Error::other(
-                "filesystem templates currently support standalone sandboxes only",
-            )
-            .into());
+            return Err(
+                io::Error::other("template job is missing its acceptance-time source pin").into(),
+            );
         }
         RunSource::Preparation { preparation } => *preparation,
         RunSource::Registry {
@@ -250,7 +281,12 @@ pub(crate) fn launch(
         return Ok(Some(creation));
     }
     let source = store.request_revision_source(revision.id)?;
-    let AcquisitionState::Ready { manifest, resolved } = source.state else {
+    let AcquisitionState::Ready {
+        template,
+        manifest,
+        resolved,
+    } = source.state
+    else {
         return match source.state {
             AcquisitionState::Failed { reason } => Err(io::Error::other(reason).into()),
             _ => Ok(None),
@@ -265,7 +301,7 @@ pub(crate) fn launch(
     match &revision.spec.placement {
         super::Placement::Local => {
             worker.validate(&spec)?;
-            if replacement {
+            if replacement || template.is_some() {
                 crate::fault::service_capacity(root, request)?;
                 worker.admit_replacement(
                     &spec.resources,
@@ -318,7 +354,7 @@ pub(crate) fn cache_roots(
         let preparation = match source {
             RunSource::Template { .. } => {
                 return Err(io::Error::other(
-                    "filesystem templates currently support standalone sandboxes only",
+                    "template job is missing its acceptance-time source pin",
                 ));
             }
             RunSource::Preparation { preparation } => Some(preparation),

@@ -1,125 +1,144 @@
-# Reusable sandbox templates
+# Template-backed finite jobs and job groups
 
-Finish reusable filesystem templates for local standalone sandboxes. Prepare a
-Python environment once, capture it, then start two independent sandboxes that
-can run the prepared task without installing dependencies again.
+Run finite tasks from a saved filesystem template through the existing job
+and job-group commands. Prepare a Python environment once, submit four tasks
+with different inputs, and collect their results with concurrency limited to two.
 
-This follows the [template direction in the original idea](docs/idea.md#7-snapshots-would-be-valuable-but-they-deserve-their-own-design).
-Each clone starts through the ordinary cold-boot path. Keep session checkpoints
-for resuming a particular instance and give templates their own lifecycle.
+Follow the [workload model in the original idea](docs/idea.md#four-main-user-facing-concepts).
+Keep this milestone local. Extend the existing job lifecycle, admission, and
+result handling to use reusable environments.
 
-## Completed local workflow
+## Completed local milestone
 
-The implementation supports capture, independent clones, inspection, deletion,
-and recovery through `cell template` and `cell run --template`. The synchronous
-capture command waits for confirmed cleanup after an explicit source stop.
-Capturing a running source returns a conflict.
+The [completion summary](.artifacts/template-jobs/summary.json) records evidence
+for all 32 checklist items. The [local batch workflow](.artifacts/template-jobs/final-normal/report.json)
+passed 18 checks, including retained-disk retries, an explicit rerun after deletion
+intent, output collection, and name reuse. The standalone-template regression
+passed 17 checks, and two focused image-job regression checks also passed.
 
-The [completion summary](.artifacts/templates/summary.json) records evidence for
-each checklist item. The [normal workflow](.artifacts/templates/final-normal/report.json)
-passed 17 checks, and the [fault workflow](.artifacts/templates/final-faults/report.json)
-passed 21. Both used at most two VMMs and finished without forced cleanup.
+The instrumented workflows used at most two VMMs and completed without forced
+cleanup. Earlier milestone reports remain unchanged.
 
-- [x] Make the preparation, stop, and capture sequence complete using observable lifecycle state. Preserve actionable rejection while a disk owner remains active.
-- [x] Finish one successful capture and clone before extending the command family or adding another workload source.
+## Build on the completed template milestone
 
-Reuse existing image preparation, disk leases, admission, exec, file copy,
-supervision, and controller recovery throughout the implementation.
+Standalone template capture and cloning already work through `cell template`
+and `cell run --template`. Reuse their immutable manifests, independent disks,
+guest identity initialization, storage budgets, and deletion rules.
 
-## Keep the work within this machine's limits
+Keep the [template completion summary](.artifacts/templates/summary.json),
+[normal workflow](.artifacts/templates/final-normal/report.json), and
+[fault workflow](.artifacts/templates/final-faults/report.json) unchanged.
+They qualify standalone cloning. Record evidence for job integration separately.
 
-Use one daemon and prepare the image before starting the source and clones.
-Start with 512 MiB guests and 128 MiB private disks for a small Python dependency.
-Keep at most three VMM processes alive, counting preparation guests, management
-guests, and VMs still stopping. Stop a clone before starting a replacement.
+Reuse ordinary finite jobs and durable job groups for submission, queue order,
+concurrency, timeouts, cancellation, retries, logs, and retained results.
 
-Preserve at least 20 GiB of free disk space. Count capture staging and retained
-boot dependencies against template storage. Keep clone disks under ordinary
-instance admission. Use four Cargo jobs inside `nix develop` and run Python
-tools through `uv`.
+## Fit the workflow to this dev machine
 
-## 1. Finish consistent capture and immutable publication
+Use one daemon, one saved template, and four short Python tasks. Limit the group
+to two concurrent jobs with 512 MiB guests and 128 MiB private disks. Prepare the
+image and template, then stop or remove the source before dispatching the batch.
 
-Use an opaque copy of the stopped source's private ext4 disk. Retain the pinned
-application image beneath its writable overlay. Preserve application files,
-overlay deletions, permissions, ownership, symlinks, and hard links.
+Keep at most three VMM processes alive, including builders, management guests,
+and VMs still stopping. Copy results after application VMs have stopped, and
+bound concurrent management guests. Preserve at least 20 GiB of free disk space
+and retain unrelated artifacts.
 
-- [x] Require a local standalone source with retained private storage. Reject managed secrets, external storage, workspace attachments, private-network membership, automatic restart, and automatic removal.
-- [x] Confirm that application, management, and formatter writers have terminated. Hold disk ownership against start, upload, deletion, and competing captures until capture finishes.
-- [x] Copy guest-modified disks without mounting or interpreting their filesystems on the host. Bound copy work and preserve the source on failure.
-- [x] Hash and sync artifacts before atomic publication. Recover an interrupted publication under the same template and source-attempt identities.
-- [x] Record the format version, immutable template ID, source provenance, hashes, sizes, and exact image, kernel, runtime, and layout requirements.
+Use four Cargo jobs inside `nix develop` and run Python tools through `uv`.
+Keep clone storage under ordinary worker admission and template storage under
+the existing aggregate budget.
 
-Capture trusted preparation environments before injecting tenant credentials.
-Rejecting managed secret references cannot detect secrets saved in arbitrary
-application files.
+## 1. Add template sources to local finite-job declarations
 
-## 2. Make every clone an independent sandbox
+Allow a job to select exactly one image or saved template. Use shared source
+selection and validation across ordinary jobs and group submissions.
 
-Resolve a template name once when accepting a run. Persist the immutable
-selection and effective configuration so retries cannot select a replacement
-template with the same name.
+- [x] Represent image and template selections explicitly. Reject missing, conflicting, and unsupported source combinations before accepting work.
+- [x] Support saved templates for local finite jobs submitted through the existing declaration and group APIs. Reject template sources for services and remote placement with actionable errors.
+- [x] Resolve a template name to its immutable ID when accepting the declaration or group submission, before any concurrency wait.
+- [x] Persist the selected manifest, compatible boot dependencies, captured process defaults, and effective job configuration. Preserve that selection across retries, daemon restart, deletion intent, and name reuse.
+- [x] Apply job commands, arguments, environment, credentials, readiness, and attachments through existing validation. Exclude the preparation sandbox's runtime environment overrides.
+- [x] Require the captured private-disk capacity and expose the required size when rejecting a mismatch.
 
-- [x] Give each clone fresh instance, attempt, operation, management, and network identities. Start with fresh logs, exec history, and readiness state.
-- [x] Reset generated guest machine identity and Cell copy and identity bookkeeping on the initial clone boot. Preserve the clone's own state on later starts.
-- [x] Copy the captured disk into independently owned writable storage. Keep template artifacts immutable and preserve changes across ordinary clone stop and start.
-- [x] Define captured command and process defaults. Exclude source environment overrides and require fresh credentials, attachments, publications, and readiness configuration through existing run validation.
-- [x] Require the captured private-disk capacity for this milestone. Report an explicit error for a different size and make the required size visible in inspection.
-- [x] Reuse normal admission and termination proofs. Keep capacity-blocked creation pending without repeatedly allocating attempts, and recover accepted runs without duplicate instances.
+Keep source selection reusable for later service integration. Leave service
+behavior unchanged during this milestone.
 
-Clones inherit deliberately saved application files. They start fresh processes
-and connections. External databases and previously issued side effects remain
-outside the capture.
+## 2. Dispatch through the ordinary job lifecycle
 
-## 3. Finish the template lifecycle and CLI
+Each new job starts with an independent copy of the template disk and fresh
+instance, attempt, operation, guest, and management identities.
 
-Complete `cell template create`, `ls`, `inspect`, and `rm`, together with
-`cell run --template`. Use the existing authenticated management API.
+- [x] Launch template-backed jobs through existing durable creation and supervision. Preserve image-backed jobs and standalone template runs.
+- [x] Reuse group admission and worker resource checks. A queued member or capacity wait must not allocate repeated instances or consume execution attempts.
+- [x] Preserve finite-job timeouts, known-failure retries, explicit reruns, cancellation, unknown outcomes, and retained results.
+- [x] Keep each job's disk and generated identity across its ordinary retries, following the existing retained-instance contract. Do not silently replace that disk with a fresh template copy.
+- [x] Require termination and disk-ownership proofs before retry or removal. Reacquire group and worker capacity before restarting a member that released its slot.
+- [x] Recover accepted submissions, queued members, active instances, and retry intent after daemon restart without duplicate execution or lost group membership.
 
-- [x] Support stable request IDs and JSON output for template mutations. Reject conflicting retries and preserve accepted targets after deletion or name reuse.
-- [x] Expose lifecycle state, blockers, source identity, compatibility requirements, sizes, storage reservations, and references that prevent collection.
-- [x] Enforce the bounded catalogue and aggregate storage budget, including staging and pinned dependencies. Retain ownership while publication or cleanup remains uncertain.
-- [x] Pin template dependencies through cache pruning. Keep pending runs and retained clone instances as explicit consumers.
-- [x] Persist deletion intent before blocking new consumers. Let already accepted consumers finish, then collect artifacts only after references and disk owners release them.
-- [x] Recover interrupted capture, clone preparation, and deletion. Keep credentials and application file contents out of catalogue metadata and logs.
+A separate submission creates a separate sandbox. A retry can observe writes
+from that job's earlier attempts. Preserve uncertainty about external effects
+and require the existing explicit acknowledgement before rerunning unknown work.
 
-## 4. Complete the Python workflow
+## 3. Keep templates pinned throughout queued and retained work
 
-Use one small dependency and a short task. Keep verification part of finishing
-this feature and use the normal project checks.
+A queued group member can own a template before a child run intent or
+instance exists. Track that ownership directly in the accepted job declaration.
 
-- [x] Install the dependency and project files in the source, stop it, and capture a ready template.
-- [x] Remove the source and prune unused image cache entries. Create two usable clones from the retained template and run the task without reinstalling dependencies.
-- [x] Verify preserved file metadata and a file deleted from the base image during preparation. Change and delete clone files without changing the sibling or template.
-- [x] Confirm that source credentials and Cell management bookkeeping do not carry into clones, and that clone machine identities differ.
-- [x] Exercise request replay, name reuse, daemon restart during accepted work, and a capacity wait without duplicate instances or attempts.
-- [x] Request template deletion while a consumer holds a reference. Show that new runs are rejected, accepted runs remain usable, and final removal releases the artifacts.
+- [x] Pin templates and immutable image dependencies for accepted declarations, queued members, pending creation, active attempts, and retained job instances.
+- [x] Carry references through dispatch, retry, cancellation, workload removal, and controller recovery without a collection gap.
+- [x] Block new submissions after template deletion is accepted. Allow already accepted jobs to dispatch from their pinned source when capacity becomes available.
+- [x] Retain references while a stopped job remains available for explicit retry. Release them after removal and confirmed cleanup permit collection.
+- [x] Preserve accepted submission and deletion targets across request replay and name reuse. Keep template dependencies available through cache pruning.
 
-## 5. Measure startup and close the milestone
+Use the existing template lifecycle and bounded catalogue. Avoid a second
+reference system that disagrees with ordinary run or instance ownership.
 
-Compare ordinary cached-image creation with template creation using the same
-application and resource limits. Record image acquisition, dependency
-installation, and template capture separately from subsequent starts.
+## 4. Expose source identity and useful job results
 
-- [x] Measure private-disk preparation, VMM startup, guest-management readiness, and request-to-first-successful-command using release builds.
-- [x] Report a few local starts, the observed costs, and remaining limitations. Choose later acceleration work from those measurements.
-- [x] Rebuild host binaries and guest assets from the final source. Run `just lint`, `just verify`, and the focused template workflow through `justfile` inside `nix develop`.
-- [x] Save a small completion summary under `.artifacts/templates/` with source, binary, and asset identities, storage use, peak VMM count, cleanup results, and remaining disk space.
+Keep the existing job commands as the operator workflow. Complete source
+selection through declarations, authenticated API requests, and JSON output.
 
-Retain the earlier milestone reports unchanged:
+- [x] Show the selected source, immutable template and manifest identities, effective command, resource limits, and compatibility blockers in job inspection.
+- [x] Show group members waiting for concurrency, worker capacity, or source preparation without hiding their ordinary job state.
+- [x] Preserve stable mutation request IDs, reject conflicting retries, and return the original accepted target after lost responses.
+- [x] Use existing exit results, logs, and file copy to collect per-job outputs. Retain the owning instance while an output copy or management guest needs its disk.
+- [x] Keep credentials and application file contents out of source metadata and inspection summaries. Update applicable format and capability versions with the implementation.
 
-- [Queue-driven autoscaling](.artifacts/queue-autoscale/summary.json).
-- [Connection autoscaling](.artifacts/autoscale/summary.json).
-- [Shared workspaces](.artifacts/workspaces/final-summary.json).
-- [Standalone tunnels](.artifacts/tunnels/summary.json).
-- [Session checkpoints](.artifacts/checkpoints/summary.json).
+## 5. Complete one useful local batch
 
-## Leave broader features for later
+Use the small Python dependency and prepared project from the standalone
+milestone. Give each task a distinct input through its command or environment.
+Have each task print a structured result and write a small output file.
 
-- Template sources for services, jobs, autoscaling, and prepared-capacity pools.
-- Memory snapshots, live forks, process-state cloning, and private-disk resizing.
+- [x] Prepare one template, remove its source sandbox, and submit four jobs to a group with concurrency two.
+- [x] Show every job importing the prepared dependency without installation. Collect all four results and output files through existing commands.
+- [x] Show independent job disks and fresh initial identities. A write in one job must leave the template and sibling jobs unchanged.
+- [x] Demonstrate a known-failure retry retaining its own disk changes and respecting attempt and capacity limits. Confirm that success and cancellation schedule no retry.
+- [x] Restart the daemon while accepted work is queued or active. Recover the original submissions, group membership, pinned source, and eventual results.
+- [x] Request template deletion with an accepted member still queued. Reject new submissions, let the accepted batch finish, and collect the template after retained jobs and management owners release it.
+- [x] Demonstrate request replay, template name reuse, and cache pruning without changing accepted source identities.
+
+Keep verification focused on completing the feature and normal project checks.
+Use short tasks and bounded fault cases within the machine limits above.
+
+## 6. Close the milestone with current evidence
+
+Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and use [justfile](justfile)
+recipes for formatting, linting, builds, and verification.
+
+- [x] Rebuild host binaries and any changed guest assets from the final source. Run `just lint`, `just verify`, and the focused local batch workflow.
+- [x] Save a completion summary under `.artifacts/template-jobs/` with source, binary, and asset identities, task results, retry outcomes, template references, storage use, peak VMM count, cleanup, and remaining disk space.
+- [x] Preserve earlier reports for [queue autoscaling](.artifacts/queue-autoscale/summary.json), [connection autoscaling](.artifacts/autoscale/summary.json), [shared workspaces](.artifacts/workspaces/final-summary.json), [tunnels](.artifacts/tunnels/summary.json), and [session checkpoints](.artifacts/checkpoints/summary.json).
+
+## Defer broader orchestration and acceleration
+
+Leave these features for later milestones:
+
+- Template-backed services and queue-driven autoscaling workers.
+- Warm sandbox pools, reusable worker leasing, and cross-job process reuse.
+- Memory-snapshot templates, live forks, startup acceleration, and private-disk resizing.
 - Automatic idle checkpointing, scale-to-zero, request buffering, and wake-up.
+- Remote template distribution, multi-host template scheduling, registries, and packaging.
 - Cloning shared workspaces, named volumes, private-network membership, or external application state.
-- Remote template distribution, cross-architecture cloning, registries, and packaging.
-- Full browser-agent swarms, new runtimes, replicated storage, controller HA, and libp2p.
-- Hosted relays, multi-host expansion, large concurrency targets, and long qualification campaigns.
+- New workflow engines, queue-service adapters, generic task protocols, and exactly-once external effects.
+- Full browser-agent swarms, new runtimes, replicated storage, controller HA, libp2p, and large concurrency targets.

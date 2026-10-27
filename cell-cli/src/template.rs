@@ -167,7 +167,7 @@ fn show(value: &Inspection, json: bool) -> io::Result<()> {
             State::Deleted => "deleted",
         },
         value.record.reserved_bytes,
-        value.consumers.len(),
+        value.consumers.len() + value.workload_consumers.len(),
         value
             .record
             .blocked

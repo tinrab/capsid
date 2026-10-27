@@ -15,7 +15,9 @@ use crate::{
 };
 
 /// Capability for deployment and uniform replica inspection.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
+/// Local finite jobs may pin a reusable filesystem template before queue admission.
+pub const TEMPLATE_JOB_VERSION: u32 = 1;
 /// Opt-in placement on enrolled workers with transactional resource promises.
 pub const PLACEMENT_VERSION: u32 = 1;
 /// Bound the local declarative reconciliation queue independently of run admission.
@@ -276,7 +278,6 @@ fn public_egress() -> EgressPolicy {
 
 /// A complete launch definition. It contains no caller-selected host paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Spec {
     /// Optional controller-owned connection scaling policy, independent of the template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,8 +302,47 @@ impl std::ops::DerefMut for Spec {
     }
 }
 
+/// Exactly one declared starting environment, resolved before template-backed work queues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// Local image name or registry reference.
+    Image(String),
+    /// Saved filesystem template name or immutable identity.
+    Template(String),
+}
+
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Read named fields so nested flattening consumes only the source keys.
+        #[derive(Deserialize)]
+        struct Fields {
+            image: Option<String>,
+            template: Option<String>,
+        }
+        let fields = Fields::deserialize(deserializer)?;
+        match (fields.image, fields.template) {
+            (Some(image), None) => Ok(Self::Image(image)),
+            (None, Some(template)) => Ok(Self::Template(template)),
+            _ => Err(serde::de::Error::custom(
+                "declare exactly one image or template source",
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Image(image) => write!(output, "image={image}"),
+            Self::Template(template) => write!(output, "template={template}"),
+        }
+    }
+}
+
 /// Immutable application configuration and placement policy, without replica count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Template {
     /// Shared workspaces required before the application's first execution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -329,8 +369,9 @@ pub struct Template {
     pub name: String,
     /// Services are the first supported kind.
     pub kind: Kind,
-    /// Local image name or registry reference, resolved once per revision.
-    pub image: String,
+    /// Exactly one image or reusable filesystem-template selection.
+    #[serde(flatten)]
+    pub source: Source,
     /// Explicit automatic instance restart policy; manual stops remain durable.
     #[serde(default)]
     pub restart: crate::restart::Policy,
@@ -444,11 +485,25 @@ impl Template {
                 "workload names cannot be UUIDs; UUID selectors identify workloads",
             ));
         }
-        if self.image.is_empty()
-            || self.image.len() > 4096
-            || self.image.contains(['\0', '\r', '\n'])
-        {
-            return Err(io::Error::other("invalid workload image reference"));
+        match &self.source {
+            Source::Image(image)
+                if image.is_empty() || image.len() > 4096 || image.contains(['\0', '\r', '\n']) =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid workload image reference",
+                ));
+            }
+            Source::Template(template) => {
+                crate::domain::validate_instance_selector(template)?;
+                if self.kind != Kind::Job || !matches!(self.placement, Placement::Local) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "filesystem templates support local finite jobs only; services and remote placement require an image",
+                    ));
+                }
+            }
+            Source::Image(_) => {}
         }
         self.run_for_name(self.name.clone()).validate()
     }
@@ -459,15 +514,19 @@ impl Template {
     }
 
     fn run_for_name(&self, name: String) -> RunSpec {
+        let (image, template) = match &self.source {
+            Source::Image(image) => (image.clone(), None),
+            Source::Template(template) => (String::new(), Some(template.clone())),
+        };
         RunSpec {
-            template: None,
+            template,
             workspaces: self.workspaces.clone(),
             private_network: self.private_network.clone(),
             secret_environment: self.secret_environment.clone(),
             readiness: self.readiness.clone(),
             restart: self.restart,
             name,
-            image: self.image.clone(),
+            image,
             pull_policy: self.pull,
             auto_remove: false,
             mounts: self.mounts.clone(),
@@ -732,6 +791,9 @@ pub enum AcquisitionState {
     },
     /// Resolved template shared by future replicas, including after scale-to-zero.
     Ready {
+        /// Reusable filesystem template pinned at submission, absent for image sources.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        template: Option<uuid::Uuid>,
         /// Immutable OCI manifest selection.
         manifest: cell_image::ContentDigest,
         /// Resolved process defaults and pinned storage; each launch changes its name.
@@ -919,6 +981,45 @@ mod publication_tests {
         assert!(wire["target"].is_null());
         assert_eq!(wire["targets"].as_array().map(Vec::len), Some(2));
         assert_eq!(serde_json::from_value::<Publication>(wire)?, publication);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    #[test]
+    fn test_declarations_accept_one_source_and_reject_unknown_or_conflicting_fields()
+    -> Result<(), serde_json::Error> {
+        for source in [
+            serde_json::json!({"image":"cached"}),
+            serde_json::json!({"template":"python"}),
+        ] {
+            let mut value =
+                serde_json::json!({"name":"job","kind":"job","egress":"none","replicas":1});
+            let fields = value.as_object_mut().ok_or_else(|| {
+                <serde_json::Error as serde::de::Error>::custom("expected object")
+            })?;
+            fields.extend(source.as_object().cloned().unwrap_or_default());
+            let spec: Spec = serde_json::from_value(value.clone())?;
+            assert!(spec.validate().is_ok());
+            assert_eq!(
+                serde_json::from_value::<Spec>(serde_json::to_value(&spec)?)?,
+                spec
+            );
+            value["typo"] = serde_json::json!(true);
+            assert!(serde_json::from_value::<Spec>(value).is_err());
+        }
+        for source in [
+            serde_json::json!({}),
+            serde_json::json!({"image":"cached","template":"python"}),
+        ] {
+            let mut fields = source.as_object().cloned().unwrap_or_default();
+            fields.insert("name".into(), serde_json::json!("job"));
+            fields.insert("kind".into(), serde_json::json!("job"));
+            assert!(serde_json::from_value::<Spec>(serde_json::Value::Object(fields)).is_err());
+        }
         Ok(())
     }
 }
