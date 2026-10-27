@@ -19,6 +19,7 @@ mod job_groups;
 mod private_network;
 mod secrets;
 mod tcp;
+mod workspaces;
 
 const UPLOAD_CONCURRENCY: u32 = 2;
 
@@ -221,6 +222,18 @@ struct ApiState {
 }
 
 enum Action {
+    WorkspaceData(crate::workspace::data::Source),
+    WorkspaceDataCheck(crate::workspace::data::Source),
+    WorkspaceCreate(crate::workspace::CreateRequest),
+    Workspaces,
+    Workspace(String),
+    WorkspaceAttach(String, crate::workspace::AttachRequest),
+    WorkspaceAttachment(crate::domain::WorkspaceAttachmentId),
+    WorkspaceDetach(
+        crate::domain::WorkspaceAttachmentId,
+        crate::workspace::DetachRequest,
+    ),
+    WorkspaceRemove(String, RequestId),
     GroupCreate(crate::job_group::CreateRequest),
     Groups,
     Group(String),
@@ -478,6 +491,7 @@ mod tests {
         let mut pulls = PullJobs::open(&root, Default::default())?;
         let request_id = RequestId::new();
         let spec = InstanceSpec {
+            workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
             restart: Default::default(),
@@ -557,6 +571,7 @@ mod tests {
 
         let request_id = RequestId::new();
         let run = RunSpec {
+            workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
             readiness: None,
@@ -583,6 +598,7 @@ mod tests {
                 manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
             },
             InstanceSpec {
+                workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
                 restart: Default::default(),

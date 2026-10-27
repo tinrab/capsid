@@ -170,7 +170,11 @@ impl WorkerJournal {
         // A retained v1 payload must keep its original receipt across upgrade.
         // Group ownership requires v2 and cannot be introduced by a v1 command.
         let supported = command.protocol == execution::VERSION
-            || command.protocol == 1 && command.instance.job_group.is_none();
+            || command.protocol == 3 && command.instance.spec.workspaces.is_empty()
+            || command.instance.spec.workspaces.is_empty()
+                && command.instance.startup_workspaces.is_empty()
+                && (command.protocol == 2
+                    || command.protocol == 1 && command.instance.job_group.is_none());
         if !supported
             || bytes.len() > execution::MAX_COMMAND_BYTES
             || command.sequence.get() > i64::MAX as u64
@@ -223,7 +227,7 @@ impl WorkerJournal {
         )?;
         incoming.spec.process.validate()?;
         crate::restart::validate(incoming.spec.restart, incoming.spec.auto_remove)?;
-        crate::volume::validate_targets(incoming.spec.mounts.iter().map(|m| m.target.as_str()))?;
+        incoming.spec.validate_storage()?;
         super::volumes::validate_mounts(&tx, incoming, delivery.node)?;
         crate::ports::validate(&incoming.spec.published_ports)?;
         if !crate::image::valid_content_id(&incoming.spec.image)
@@ -272,6 +276,8 @@ impl WorkerJournal {
                 || old.instance.spec != incoming.spec
                 || old.instance.publisher != incoming.publisher
                 || old.instance.creation_input != incoming.creation_input
+                || (old.instance.attempt == incoming.attempt
+                    && old.instance.startup_workspaces != incoming.startup_workspaces)
                 || matches!(old.instance.observed, ObservedState::Removed)
                     && (incoming.attempt != old.instance.attempt
                         || incoming.desired != crate::domain::DesiredState::Absent)

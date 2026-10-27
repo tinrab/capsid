@@ -128,6 +128,7 @@ impl From<crate::store::StoreError> for BoundaryError {
             | StoreError::RunNotFound(_)
             | StoreError::WorkloadNotFound(_)
             | StoreError::VolumeNotFound(_) => Category::NotFound,
+            StoreError::WorkspaceNotFound(_) => Category::NotFound,
             StoreError::Busy(_) => Category::Busy,
             StoreError::Conflict(_) => Category::Conflict,
             StoreError::Io(error) => Category::from_io(error),

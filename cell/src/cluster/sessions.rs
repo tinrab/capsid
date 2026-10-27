@@ -631,6 +631,8 @@ mod tests {
                     remote_volume_version: None,
                     management_version: None,
                     remote_copy_version: None,
+                    workspace_data_version: None,
+                    workspace_storage_version: None,
                     attachment_version: None,
                     scheduling: None,
                     private_network_version: None,

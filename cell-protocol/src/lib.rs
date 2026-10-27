@@ -17,6 +17,7 @@ pub mod forwarding;
 pub mod readiness;
 pub mod session;
 pub mod volume;
+pub mod workspace;
 
 /// Protocol version understood by this release.
 pub const VERSION: u32 = 2;
@@ -67,8 +68,28 @@ pub enum GuestAction {
         /// Immutable boot-time binding set.
         mounts: Vec<volume::Mount>,
     },
+    /// Install one execution-scoped workspace without restarting the application.
+    WorkspaceMount {
+        /// Immutable identity, access hint, and reserved target.
+        binding: workspace::Mount,
+    },
+    /// Inspect an existing mount, including a retained cleanup receipt.
+    WorkspaceMountStatus {
+        /// Immutable execution-scoped grant identity.
+        grant: String,
+    },
+    /// Clean up an owned client mount without changing storage authority.
+    WorkspaceUnmount {
+        /// Immutable execution-scoped grant identity.
+        grant: String,
+        /// Explicitly discard the guest mount after storage-side revocation.
+        force: bool,
+    },
     /// Launch the configured main process once.
     Launch {
+        /// Required logical mounts, checked before accepting the launch request.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workspaces: Vec<workspace::RequiredMount>,
         /// Argument array, including the executable.
         argv: Vec<String>,
         /// Environment supplied to the application.
@@ -209,6 +230,23 @@ pub enum GuestResult {
         /// HTTP readiness monitoring and publication-gating capability.
         #[serde(default)]
         readiness_version: Option<u32>,
+        /// Optional dynamic shared-workspace mounts from the trusted runtime.
+        #[serde(default)]
+        workspace_mount_version: Option<u32>,
+    },
+    /// Current guest observation for one immutable workspace mount.
+    WorkspaceMount {
+        /// Independent dynamic mount protocol version.
+        version: u32,
+        /// Identity, lifecycle, and diagnostic.
+        status: workspace::MountStatus,
+    },
+    /// Launch has not been accepted because a required mount is unavailable.
+    WorkspacesPending {
+        /// Dynamic workspace capability used for the startup check.
+        version: u32,
+        /// Bounded explanation for the first missing or unavailable attachment.
+        message: String,
     },
     /// A streaming command was created, or an identical creation was retried.
     ExecSession {

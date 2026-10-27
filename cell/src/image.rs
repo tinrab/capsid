@@ -346,6 +346,7 @@ pub fn resolve_run(
     environment.retain(|name, _| !input.secret_environment.contains_key(name));
     environment.extend(input.environment.clone());
     Ok(crate::domain::InstanceSpec {
+        workspaces: Vec::new(),
         private_network: input.private_network.clone(),
         secret_environment: input.secret_environment.clone(),
         restart: input.restart,

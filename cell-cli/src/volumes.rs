@@ -11,6 +11,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 size,
                 uid,
                 gid,
+                filesystem,
                 request_id,
                 json,
             } => {
@@ -21,6 +22,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     size_mib: size,
                     uid,
                     gid,
+                    filesystem,
                 };
                 spec.validate()?;
                 let volume: cell::volume::Volume = client

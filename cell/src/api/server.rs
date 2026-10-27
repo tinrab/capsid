@@ -44,6 +44,12 @@ pub async fn serve(
         store.check_secret_key(key).map_err(io::Error::other)?;
     }
     let mut worker = Worker::open(root.clone(), mode, paths.clone())?;
+    let workspace_gateway = crate::workspace::gateway::Service::start(
+        root.clone(),
+        mode,
+        crate::workspace::gateway::Endpoint::Local(socket.clone()),
+    );
+    worker.configure_workspace_gateway(workspace_gateway.handle());
     worker.bind_controller(&store)?;
     worker.configure_private_networks(store.private_networks().map_err(io::Error::other)?);
     worker.configure_private_api(if socket.is_absolute() {
@@ -102,6 +108,10 @@ pub async fn serve(
     let (sender, receiver) = mpsc::sync_channel::<Message>(128);
     let sender = Arc::new(sender);
     cluster.attach_execution(ExecutionHandle(Arc::downgrade(&sender)));
+    let mut workspaces = crate::workspace::runtime::Jobs::new(
+        tokio::runtime::Handle::current(),
+        Arc::clone(&cluster.attachments),
+    );
     let actor_root = root.clone();
     let actor = thread::spawn(move || {
         loop {
@@ -209,6 +219,9 @@ pub async fn serve(
             if let Err(error) = volumes.poll(&mut store) {
                 eprintln!("volume provisioning: {error}");
             }
+            if let Err(error) = workspaces.poll(&actor_root, &mut store, &worker) {
+                eprintln!("workspace storage reconciliation: {error}");
+            }
             if let Err(error) =
                 crate::job::runtime::poll_all(&actor_root, &worker, &mut store, &management)
             {
@@ -264,6 +277,7 @@ pub async fn serve(
         cache,
     };
     let app = Router::new()
+        .route("/v1/workspace-data", post(workspaces::data))
         .route("/v1/private/connect", post(private_network::connect))
         .route(
             "/v1/networks",
@@ -298,6 +312,21 @@ pub async fn serve(
         .route("/v1/workloads/{target}/scale", post(workload_scale))
         .route("/v1/workloads/{target}/remove", post(workload_remove))
         .route("/v1/volumes", get(volume_list).post(volume_create))
+        .route(
+            "/v1/workspaces",
+            get(workspaces::list).post(workspaces::create),
+        )
+        .route("/v1/workspaces/{target}", get(workspaces::inspect))
+        .route("/v1/workspaces/{target}/attach", post(workspaces::attach))
+        .route("/v1/workspaces/{target}/remove", post(workspaces::remove))
+        .route(
+            "/v1/workspace-attachments/{id}",
+            get(workspaces::attachment),
+        )
+        .route(
+            "/v1/workspace-attachments/{id}/detach",
+            post(workspaces::detach),
+        )
         .route("/v1/volumes/{target}", get(volume_inspect))
         .route("/v1/volumes/{target}/remove", post(volume_remove))
         .route("/v1/image-imports", post(import_image))
@@ -361,6 +390,7 @@ pub async fn serve(
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = async { if let Some(signal) = &mut terminate { signal.recv().await; } else { std::future::pending::<()>().await; } } => {} }
     }).await;
     cluster.shutdown().await;
+    workspace_gateway.shutdown().await;
     // A cancelled handler can leave a blocking cache reservation or fallocate
     // task running. Keep the daemon lock until those tasks relinquish their
     // permits, so a replacement daemon cannot forget their future disk budget.

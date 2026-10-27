@@ -68,6 +68,8 @@ impl Fixture {
                 remote_volume_version: None,
                 management_version: Some(crate::remote_management::VERSION),
                 remote_copy_version: Some(cell_protocol::copy::VERSION),
+                workspace_data_version: None,
+                workspace_storage_version: None,
                 attachment_version: Some(cluster::attachments::DIRECT_CAPABILITY),
                 scheduling: None,
                 private_network_version: None,

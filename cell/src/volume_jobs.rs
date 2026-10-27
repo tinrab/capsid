@@ -402,14 +402,19 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
             file.sync_all()?;
             crate::fault::checkpoint(root, "volume_allocated", config.attempt)?;
             let mut command = Command::new("mkfs.ext4");
+            let quota = match config.spec.filesystem {
+                crate::volume::Filesystem::Ext4 => "",
+                crate::volume::Filesystem::Ext4Quota => ",quotatype=usrquota",
+            };
             command
                 .args(["-q", "-F", "-U"])
                 .arg(id.to_string())
                 .arg("-E")
                 .arg(format!(
-                    "root_owner={}:{},lazy_itable_init=0,lazy_journal_init=0,nodiscard",
+                    "root_owner={}:{},lazy_itable_init=0,lazy_journal_init=0,nodiscard{quota}",
                     config.spec.uid, config.spec.gid
                 ))
+                .args(config.spec.filesystem.mkfs_options())
                 .arg(&stage)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -523,6 +528,7 @@ mod tests {
         let volume = store.create_volume_on(
             crate::domain::RequestId::new(),
             VolumeSpec {
+                filesystem: crate::volume::Filesystem::Ext4,
                 name: "remote".into(),
                 size_mib: 32,
                 uid: 0,
@@ -561,6 +567,7 @@ mod tests {
             attempt: AttemptId::new(),
             request_id: crate::domain::RequestId::new(),
             spec: VolumeSpec {
+                filesystem: crate::volume::Filesystem::Ext4,
                 name: "reservation".into(),
                 size_mib: 32,
                 uid: 0,

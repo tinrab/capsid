@@ -63,6 +63,10 @@ pub(super) fn dispatch(
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
+        Action::WorkspaceCreate(value) => Some(value.request_id),
+        Action::WorkspaceAttach(_, value) => Some(value.request_id),
+        Action::WorkspaceDetach(_, value) => Some(value.request_id),
+        Action::WorkspaceRemove(_, value) => Some(*value),
         Action::GroupCreate(value) => Some(value.request_id),
         Action::GroupSubmit(_, value) => Some(value.request_id),
         Action::GroupCancel(_, value) | Action::GroupRemove(_, value) => Some(value.request_id),
@@ -112,6 +116,24 @@ pub(super) fn dispatch(
         eprintln!("shared resource reservations: {error}");
     }
     match action {
+        Action::WorkspaceCreate(request) => encode(store.create_workspace(request)?),
+        Action::WorkspaceData(source) => {
+            encode(crate::workspace::data::select(root, store, source, None)?)
+        }
+        Action::WorkspaceDataCheck(source) => {
+            crate::workspace::data::authorize(store, source, None, false)?;
+            encode(())
+        }
+        Action::Workspaces => encode(store.workspaces()?),
+        Action::Workspace(target) => encode(store.inspect_workspace(&target)?),
+        Action::WorkspaceAttach(target, request) => {
+            encode(store.attach_workspace(&target, request)?)
+        }
+        Action::WorkspaceAttachment(id) => encode(store.workspace_attachment(id)?),
+        Action::WorkspaceDetach(id, request) => encode(store.detach_workspace(id, request)?),
+        Action::WorkspaceRemove(target, request) => {
+            encode(store.remove_workspace(&target, request)?)
+        }
         Action::GroupCreate(request) => {
             let group = store.create_job_group(request.request_id, request.spec)?;
             encode(store.inspect_job_group(&group.id.to_string())?)
@@ -421,6 +443,7 @@ pub(super) fn dispatch(
             let volume = store.volume(&target)?;
             let (instances, runs) = store.volume_references(volume.id)?;
             encode(crate::volume::Inspection {
+                workspaces: store.volume_workspaces(volume.id)?,
                 workloads: store.volume_workloads(volume.id)?,
                 ownership: match volume.worker {
                     Some(worker) => crate::volume::Ownership::RemoteUnknown { worker },

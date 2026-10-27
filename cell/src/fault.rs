@@ -4,6 +4,41 @@ use std::{io, path::Path};
 
 use crate::domain::{AttemptId, RequestId};
 
+/// Lose a parsed workspace response after its peer has applied the operation.
+/// The caller's operation deadline also bounds an explicitly held response.
+pub(crate) async fn workspace_reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
+    #[cfg(feature = "fault-injection")]
+    for selector in [name.to_owned(), format!("{name}-{binding}")] {
+        let flag = root.join("faults").join(selector);
+        if !tokio::fs::try_exists(&flag).await? {
+            continue;
+        }
+        let reached = flag.with_extension("reached");
+        if !tokio::fs::try_exists(&reached).await? {
+            let record = serde_json::json!({
+                "binding":binding,
+                "process":crate::host::process_identity(std::process::id())?,
+                "host_boot_id":crate::host::boot_id()?,
+            });
+            tokio::task::spawn_blocking(move || crate::host::atomic_json(&reached, &record))
+                .await
+                .map_err(io::Error::other)??;
+        }
+        if tokio::fs::try_exists(flag.with_extension("hold")).await? {
+            while tokio::fs::try_exists(&flag).await? {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "injected lost workspace response after peer side effect",
+        ));
+    }
+    #[cfg(not(feature = "fault-injection"))]
+    let _ = (root, name, binding);
+    Ok(())
+}
+
 pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
     #[cfg(feature = "fault-injection")]
     if root.join("faults/restart_fast_backoff").exists() {

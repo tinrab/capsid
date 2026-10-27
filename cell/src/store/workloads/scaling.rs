@@ -28,18 +28,15 @@ pub(super) fn increment(value: u64) -> Result<u64, StoreError> {
         .ok_or_else(|| StoreError::Conflict("workload generation exhausted".into()))
 }
 
-pub(super) fn validate_count(
-    count: u16,
-    mounts: &[crate::volume::Mount],
-) -> Result<(), StoreError> {
+pub(super) fn validate_count(count: u16, exclusive: bool) -> Result<(), StoreError> {
     if count > crate::workload::MAX_REPLICAS {
         return Err(StoreError::Conflict(
             "service replicas must be 0..16".into(),
         ));
     }
-    if count > 1 && !mounts.is_empty() {
+    if count > 1 && exclusive {
         return Err(StoreError::Conflict(
-            "exclusive volumes cannot be shared across replicas, including read-only mounts".into(),
+            "exclusive volumes and workspace writers permit at most one replica".into(),
         ));
     }
     Ok(())
@@ -67,9 +64,9 @@ pub(super) fn validate_template_change(
             "legacy service publications require removal and redeployment before updates".into(),
         ));
     }
-    if count > 1 && !next.mounts.is_empty() {
+    if count > 1 && next.has_exclusive_storage() {
         return Err(StoreError::Conflict(
-            "exclusive volumes cannot be shared across replicas".into(),
+            "exclusive volumes and workspace writers permit at most one replica".into(),
         ));
     }
     if workload.replicas.iter().any(|replica| {
@@ -95,11 +92,11 @@ pub(super) fn validate_template_change(
                     "service was manually stopped; explicitly start it before updating".into(),
                 ));
             }
-            if (!instance.spec.mounts.is_empty() || !next.mounts.is_empty())
+            if (instance.spec.has_exclusive_storage() || next.has_exclusive_storage())
                 && next.update.strategy != UpdateStrategy::StopBeforeStart
             {
                 return Err(StoreError::Conflict(
-                    "exclusive volumes require update.strategy = 'stop-before-start'".into(),
+                    "exclusive volumes and workspace writers require update.strategy = 'stop-before-start'".into(),
                 ));
             }
         }
@@ -130,6 +127,10 @@ pub(super) fn retire_unavailable(
         replica.failure = Some(cause);
         let blocked = if !instance.spec.mounts.is_empty() || !definition.mounts.is_empty() {
             Some("worker unavailable: local volumes remain pinned to their original node")
+        } else if instance.spec.has_exclusive_storage() || definition.spec.has_exclusive_storage() {
+            Some(
+                "worker unavailable: workspace writer requires confirmed fencing before replacement",
+            )
         } else if instance.desired != crate::domain::DesiredState::Running
             || manual_stop(connection, &instance)?
         {

@@ -70,6 +70,7 @@ fn pin(
         image::resolve_run(&revision.spec.run(revision.id), &image.id, &image.defaults)
             .map_err(io::Error::other)?;
     resolved.mounts = revision.mounts.clone();
+    resolved.workspaces = revision.workspaces.clone();
     store.observe_revision_source(
         source,
         AcquisitionState::Ready {

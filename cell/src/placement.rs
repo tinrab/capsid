@@ -112,6 +112,8 @@ fn select_for<'a>(
         };
         let capacity = &candidate.report.capacity;
         if capabilities.version != 1
+            || !spec.workspaces.is_empty()
+                && candidate.report.workspace_data_version != Some(crate::workspace::data::VERSION)
             || spec.private_network.is_some()
                 && !crate::cluster::private_services::capable(&candidate.report)
             || candidate.report.execution_version != Some(crate::execution::VERSION)

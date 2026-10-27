@@ -163,7 +163,10 @@ async fn direct_tickets_claim_once_bind_worker_session_and_release_the_scope_onl
     request.session.agent = agent;
     assert!(broker.direct_apply(&request, false).is_err());
     assert!(broker.direct_apply(&request, true)?.ready);
-    assert_eq!(broker.poll(request.session, true, true)?, b"[]");
+    assert_eq!(
+        broker.poll(request.session, true, true, false, true)?,
+        b"[]"
+    );
     let usage = serde_json::to_value(broker.usage()?)?;
     assert_eq!(usage["delegated_streams"], 1);
     assert_eq!(usage["controller_streams"], 0);

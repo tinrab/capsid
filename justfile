@@ -90,6 +90,54 @@ run *args:
 verify:
     {{ python }} scripts/dev.py --tier source
 
+# Inspect shared-filesystem support inside the pinned real-KVM guest.
+[positional-arguments]
+probe-workspace-kernel *args:
+    {{ python }} scripts/probe_workspace_backend.py "$@"
+
+# Build trusted assets for the shared-workspace backend experiment.
+[positional-arguments]
+build-workspace-fixture output *args:
+    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-agent --jobs 4
+    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-agent --example workspace-sftp-probe --jobs 4
+    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-workspace --jobs 4
+    {{ python }} scripts/build_workspace_fixture.py --output "$@"
+
+# Exercise live sharing and server grants using three local diagnostic VMs.
+[positional-arguments]
+test-workspace-backend *args:
+    {{ python }} scripts/test_workspace_backend.py "$@"
+
+# Check accepted workspace intent and quota-volume provisioning with real KVM.
+[positional-arguments]
+test-workspace-catalogue *args:
+    {{ python }} scripts/test_workspace_catalogue.py "$@"
+
+# Qualify the guest storage service, quotas, fencing, and restart recovery.
+[positional-arguments]
+test-workspace-service *args:
+    {{ python }} scripts/test_workspace_service.py "$@"
+
+# Check CLI-driven storage creation, controller recovery, and explicit deletion.
+[positional-arguments]
+test-workspace-control *args:
+    {{ python }} scripts/test_workspace_control.py "$@"
+
+# Check controller grant admission, fencing, and client execution renewal in real VMs.
+[positional-arguments]
+test-workspace-grants *args:
+    {{ python }} scripts/test_workspace_grants.py "$@"
+
+# Check init-owned dynamic mounts in three real VMs with fixed fixture routes.
+[positional-arguments]
+test-workspace-mounts *args:
+    {{ python }} scripts/test_workspace_mounts.py "$@"
+
+# Qualify CLI-owned mounts and data routes with three real local VMs.
+[positional-arguments]
+test-workspace-workflow *args:
+    {{ python }} scripts/test_workspace_workflow.py "$@"
+
 # Qualify local and two-worker networking, faults, egress, SSH, and ingress.
 [positional-arguments]
 test-network archive report_dir:
@@ -109,6 +157,16 @@ test-outbound-private *args:
 [positional-arguments]
 test-worker-intent *args:
     {{ python }} scripts/test_worker_intent.py "$@"
+
+# Check local CLI lifecycle, execution receipts, and recovery with real VMs.
+[positional-arguments]
+test-cli *args:
+    {{ python }} scripts/test_cli.py "$@"
+
+# Check named-volume ownership, retention, management copy, and cleanup.
+[positional-arguments]
+test-volumes *args:
+    {{ python }} scripts/test_volumes.py "$@"
 
 # Qualify durable grouped jobs through two outbound-only workers and real VMs.
 [positional-arguments]

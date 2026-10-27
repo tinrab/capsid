@@ -1,115 +1,191 @@
-# Local job groups qualified
+# Completed milestone: one useful local parent/child workflow
 
-Qualify durable groups of independent jobs on two outbound-only workers using
-real KVM. The acceptance target is 40 jobs with at most four application VMs
-alive at once, including attempts that are starting, stopping, or uncertain.
+Run an OCI analysis job in a child VM, publish a JSON result to a shared
+workspace, and let a running parent validate it. Retain the result after child
+removal, then run another child without overlapping writer ownership.
 
-Each member remains an ordinary Cell job with its own retry policy, private
-files, attempts, and retained result. The group owns the queue, concurrency
-limit, cancellation, and removal.
+Finish this workflow with the existing CLI, job groups, workspace service, and
+outbound worker connections. Work through the priorities below in order. Keep
+packaging, distribution, and separate documentation work outside this milestone.
 
-## Current status
+## Keep development within this machine's budget
 
-The [combined qualification](.artifacts/job-groups/qualification-4/report.json)
-passed with fresh executables and guest assets built from frozen source. The
-[requirement audit](.artifacts/job-groups/qualification-4/audit.json) maps all
-38 checklist items to source tests, reviewed guards, and runtime evidence.
+Measured on 2026-10-27 with `lscpu`, `free -h`, `df -h`, and `/dev/kvm` inspection:
 
-The later [review fixes](.artifacts/review-fixes/report.json) cover forwarding
-lifetimes, retained v1 deliveries, retry capacity, and the worker-intent driver.
-Full source checks and targeted real-VM regressions passed for those changes.
-The combined qualification above applies to its recorded candidate.
+- Intel Core Ultra 7 255HX with 20 logical CPUs and usable KVM.
+- About 31 GiB of RAM, with 24 GiB available during inspection.
+- About 28 GiB free on the filesystem shared by the checkout, `/var/tmp`, and
+  `/nix/store`. Existing `.artifacts` and `target` directories occupy about
+  20 GiB and 26 GiB respectively.
 
-All 40 jobs completed once with the expected outputs on both outbound-only
-workers. The observer recorded a peak of four application VMs. Controller and
-worker restarts, partitions, cancellation, retries, retained-file retrieval,
-competing groups, repeated batches, and receipt limits passed. All 14 group
-checks ran without skips.
+Disk space is the immediate constraint. Use these conservative limits for this
+milestone, and recheck available resources before each build or native run.
 
-Formatting, strict linting, the complete source tier, eight networking suites,
-standalone jobs, scaling, and node drain passed. The injected driver failure
-reached the expected exception with four live VMs and 36 queued jobs. Both
-group runs cleaned up without observer errors, cleanup errors, or forced kills.
-The audit confirmed that all 243 recorded cleanup process identities had ended.
+| Resource | Development limit |
+| --- | --- |
+| Live VMMs | Three total, including builders, helpers, and stopping VMs |
+| Normal topology | One storage VM, one parent, one child |
+| Guest CPU | One vCPU per VM |
+| Guest memory | Start with 512 MiB for storage and 256 MiB per client; at most 3 GiB configured total |
+| Observed process memory | At most 8 GiB attributable RSS across the complete test setup |
+| Workspace backing volume | Reuse the 128 MiB fixture and small workspace quotas |
+| Disk headroom | Start with at least 23 GiB free; stop admitting new work below 20 GiB |
+| Build parallelism | Four Cargo jobs; do not overlap large builds with VM suites |
+| Additional retained artifacts | At most 4 GiB for the next candidate, subject to the disk floor |
 
-The debug host build completed the 40-job batch in 185.55 seconds, about
-0.216 jobs per second including queueing and output validation. Startup latency
-was sampled for 35 attempts, with five missing observations. Detailed queue
-latencies, resource samples from three batches, and retained-record counts are
-in the audit. This is local diagnostic evidence from one Linux kernel.
+Two simulated workers still share this machine's limits. Prepare images before
+starting the three application VMs. Reserve a slot if image preparation or file
+management needs another VM. Count each VMM until its process is confirmed dead.
 
-## 1. Verify cancellation and result retention
+Reuse matching assets and keep compact reports. After a run ends, remove only
+its owned disposable scratch, with process death confirmed first. Preserve the
+existing evidence and unrelated files. Do not clear the Nix store to fit a run.
 
-- [x] Trace the failed member from the pre-cancellation snapshot through slot reservation, instance creation, cancellation acceptance, and termination.
-- [x] Determine whether launch crossed accepted cancellation or occurred between the earlier snapshot and acceptance. Preserve the raw evidence before changing the test or runtime.
-- [x] Fix the cause and add a focused regression. Prove that cancellation prevents new admission after acceptance and terminates work admitted earlier.
-- [x] Keep completed results and private files available until explicit removal.
-- [x] Rerun the recovery and cancellation case with real VMs, then run the complete group suite on the corrected candidate.
+## Start from the verified recovery work
 
-## 2. Audit persistence and admission
+The current implementation already provides workspace creation, quotas,
+authenticated grants, fencing, dynamic mounts, required startup mounts,
+retention, and explicit deletion. These capabilities do not need another design
+or backend before the local workflow is useful.
 
-- [x] Check every launch path, including direct starts, automatic retries, explicit reruns, and recovery. Enforce group ownership before launch side effects.
-- [x] Prove that concurrent submissions and dispatch cannot duplicate membership or exceed the concurrency limit.
-- [x] Reject conflicting request reuse, excess members, and exhausted metadata quotas atomically.
-- [x] Bound retained runs and mutation receipts. Keep cancellation and removal possible when ordinary history reaches its limit.
-- [x] Release a slot only after confirmed termination or proof that launch never occurred. Reject stale observations after the run, attempt, or reservation changes.
-- [x] Preserve retry backoff and attempt budgets. Require another reservation before retry, and never automatically replace an uncertain attempt.
-- [x] Preserve resource admission, placement, node drain, private-network permissions, and volume ownership. Queued jobs reserve no application VM memory.
-- [x] Expose blocked-progress reasons and member job, run, instance, attempt, and worker identities in inspection.
+The retained [recovery checkpoint](.artifacts/workspaces/recovery-checkpoint-4.json)
+identifies a tested candidate:
 
-Use focused store and lifecycle tests for transaction rollback, concurrency,
-stale observations, and quota limits. Use real VMs to verify execution ownership.
+- The [local workflow](.artifacts/workspaces/recovery-local-9/report.json) passes
+  21 checks with three VMs and clean teardown. It covers lost replies, controller
+  recovery, helper and data-session failures, storage restarts, quotas, atomic
+  publication, and 20 attachment cycles.
+- The [guest-mount fixture](.artifacts/workspaces/recovery-mounts-2/report.json)
+  passes six checks, including stale generations and descriptor cleanup. Its
+  fixed routes have a narrower scope than the CLI workflow.
+- The [controlled interruption](.artifacts/workspaces/recovery-interrupt-1/qualification.json)
+  confirms cleanup of two live outbound guests before namespace teardown. The
+  interrupted driver fails intentionally; this is teardown evidence.
 
-## 3. Complete recovery and cancellation coverage
+These reports qualify their recorded inputs. Later working-tree changes need
+fresh evidence. Check off new steps only after their native checks and teardown pass.
 
-- [x] Restart the controller with active and queued work. Preserve identities, queue order, reservations, and live attempts.
-- [x] Restart a worker daemon while its VMs survive. Recover the original attempts without extra slots.
-- [x] Partition a worker with live VMs. Retain uncertain attempts and their slots while eligible work progresses on the healthy worker.
-- [x] Reconnect the worker and reconcile its original attempts. Reject delayed replies and stale observations.
-- [x] Lose replies after create, submit, dispatch, cancel, and remove. Replay the original request identities without extra members or attempts.
-- [x] Exercise known failure, timeout, explicit rerun, and unknown outcome through the CLI and API.
-- [x] Race cancellation against submission, reservation, launch, completion, and retry. Prove that queued work cannot start after accepted cancellation.
-- [x] Restart the controller after cancellation. Preserve cancellation intent and keep unreachable live VMs pending until termination is confirmed.
-- [x] Retrieve finished results and private files after cancellation and after execution slots are released.
-- [x] Refuse removal while execution or owned cleanup remains unresolved. Respect volume references during cleanup.
-- [x] Remove a group and reuse its name. Keep old receipts bound to the original group.
-- [x] Run competing groups alongside ungrouped work. Verify bounded dispatch and progress as capacity becomes available.
-- [x] Verify existing management authorization. Group membership must grant guests no additional access to other members or the controller.
+## 1. Finish the outbound writer-control failure case
 
-Request replay preserves accepted identities. It cannot guarantee exactly-once
-application side effects.
+The [outbound workflow](.artifacts/workspaces/recovery-outbound-5/report.json)
+passes 29 checks with three VMs, 1 GiB of configured guest memory, and all
+52 recorded processes dead. Its [checkpoint](.artifacts/workspaces/outbound-checkpoint-1.json)
+records the tested inputs. Control loss preserves data, storage fences the old
+writer, and reconnection waits for the relay to acknowledge its routes.
 
-## 4. Qualify one final candidate
+- [x] Complete the partition helper and the resource observer integration. Ensure cleanup closes the observer even when network teardown fails.
+- [x] Use one remote storage VM, one remote writer, and one local parent reader. Keep the complete setup within three live VMMs.
+- [x] Start a bounded writer before the fault. Block new writer-worker connections to the controller while preserving the established workspace data stream.
+- [x] Confirm the worker becomes offline while the parent still observes new file generations. Record the exact traffic cut and packet counters.
+- [x] Reject a replacement writer while the old grant remains active. Revoke the old grant and require storage-confirmed fencing before admitting the replacement.
+- [x] Restore connectivity. Reject the old grant, clean up the old mount, and recover with a fresh grant without changing surviving VM attempts.
+- [x] Pass the full outbound workspace workflow with complete resource accounting and clean teardown.
 
-- [x] Run formatting, linting, and the complete source checks after the implementation stabilizes.
-- [x] Build a fresh executable and matching guest assets. Use pinned OCI input, disposable state, and a new report directory.
-- [x] Submit 40 distinguishable jobs with concurrency four. Observe four active VMs and 36 queued jobs, with both outbound-only workers participating.
-- [x] Correlate reservations and attempts with actual VMM process identities throughout execution. Validate all 40 results and outputs.
-- [x] Validate management-VM classification against worker ownership records. Fail on unexplained live VMs, and preserve raw observations on failure.
-- [x] Run repeated batches. Check memory, descriptors, metadata growth, and leftover processes. Compare resource samples only for the same process identity.
-- [x] Record queue wait, VM startup latency, completion throughput, and controller and worker resource use. Record missing samples explicitly.
-- [x] Pass standalone-job, service-scaling, node-drain, private-network, and outbound-attachment regressions on the same candidate.
-- [x] Inject a driver failure with active and queued work. Verify cleanup before namespace teardown. Treat forced cleanup as a failure.
-- [x] Record source, executable, guest asset, OCI input, driver, observer, and topology identities. Report skips separately from passes.
-- [x] Keep source unchanged during qualification. Require no observer errors, cleanup errors, unexplained processes, or forced kills for a passing run.
-- [x] Audit every requirement above against source tests and runtime reports before marking this milestone complete.
+Heartbeat requests and workspace data use separate TCP connections to the same
+controller endpoint. A blanket port block cuts both and cannot establish this
+case. Worker unavailability alone does not prove that its writer has stopped.
+
+Completion requires evidence of continued data access during control loss and
+safe replacement after fencing. A namespace test remains a single-host test.
+
+## 2. Run a real job that publishes a useful result
+
+Use a small, fixed source fixture and tools already available in the prepared
+OCI application where possible. A file and line-count analysis is sufficient.
+Keep input and output small enough to validate exactly.
+
+- [x] Run the analysis through the normal OCI job and job-group paths. Declare its writable workspace before launch and write output on the first execution.
+- [x] Publish a JSON result containing the input identity, file count, line count, and job outcome. Retain bounded application logs with the result.
+- [x] Keep the parent running with a read-only mount. Have it validate the JSON and expected values while the child is still alive.
+- [x] Publish complete files with flush and rename. For several output files, publish a manifest last and validate the referenced generation.
+- [x] Use an explicit completion acknowledgement to coordinate the child and parent. Do not insert an application sleep to conceal a startup race.
+- [x] Remove the child and read the result again. After fencing its writer, run a replacement child and validate its new publication.
+- [x] Confirm that the parent cannot read the child's private files. Retain results until explicit workspace deletion.
+
+Completion means a repeatable job that produces validated output, uses the
+existing APIs, and leaves no VM or mount resources behind. Fix concrete CLI or
+lifecycle friction found here before adding another orchestration layer.
+
+## 3. Prove queued jobs reuse one child slot
+
+Keep storage and parent running. Queue three small jobs with group concurrency
+one, using small result workspaces. Run them sequentially through the remaining
+VM slot.
+
+- [x] Remove each completed job's VM resources before starting the next. Verify physical process death and preserve its result workspace.
+- [x] Record that live VMM count never exceeds three, including during cleanup and replacement.
+- [x] Occupy the child worker's capacity, then retry a completed or failed member assigned to that worker. Keep the retry queued without consuming an application attempt on admission failure.
+- [x] Release the occupied capacity and verify that the retry starts once, completes, and releases its resources.
+- [x] Record scheduling reasons, attempt identities, and retained results through the CLI. Keep group admission and worker CPU and memory admission distinct.
+
+The outbound workflow now includes the bounded three-job case and an admitted
+retry blocked by actual worker CPU capacity. Four publications analyse three
+repository files, totalling 61 lines and 1,198 bytes. The original job-group
+driver still defaults to four concurrent VMs and a 40-job batch. Those larger
+cases remain excluded by the local budget, as recorded in the checkpoint.
+
+## 4. Keep control operations responsive during file traffic
+
+The [local recovery workflow](.artifacts/workspaces/recovery-local-10/report.json)
+passes 22 checks, including a bounded producer and concurrent reader. Inspect,
+detach, revoke, and termination-confirmed stop all finish within the declared
+30-second deadline. All 39 recorded processes are dead.
+
+- [x] Exercise inspect, stop, detach, and revoke while filesystem traffic is active. Require completion within declared driver deadlines and record timings.
+- [x] Verify failed I/O stays an error until cleanup. Keep the mount target from becoming a writable ordinary directory after connection or helper loss.
+- [x] Confirm fencing and cleanup work under quota pressure without blocking unrelated workspace operations.
+
+The recorded 20-cycle attachment check already has stable live session and
+descriptor counts. Repeat it if changes affect those paths. Increase the cycle
+count only to investigate a specific leak, and account separately for retained
+receipts and live resources.
+
+## 5. Verify one final candidate
+
+The [final summary](.artifacts/workspaces/final-summary.json) and
+[checkpoint](.artifacts/workspaces/recovery-checkpoint-6.json) record 93 positive
+native checks and one controlled SIGINT qualification. The final regressions
+pass 17 lifecycle, 11 volume, and eight worker-intent checks. All recorded
+processes are dead, and the source, asset, and driver hashes identify the tested
+candidate. Larger tests and future capabilities remain explicitly excluded.
+
+- [x] Run formatting, strict linting, and complete source verification after implementation changes settle. See `.artifacts/workspaces/final-source-1.log`, `.artifacts/workspaces/final-lint-1.log`, and `.artifacts/workspaces/final-format-1.log`.
+- [x] Pass the local workflow with recovery cases and the completed outbound workspace workflow using matching host and guest assets. See `recovery-local-10` and `recovery-outbound-5`.
+- [x] Run the affected guest-mount, bounded job-group, volume, lifecycle, and worker-intent checks sequentially. Identify any case that cannot fit the budget rather than silently skipping it.
+- [x] Retain one compact summary with source and asset hashes, topology, configured memory, observed RSS, peak VMM count, minimum disk headroom, timings, and excluded cases.
+- [x] Confirm all owned processes are dead and all owned namespaces are gone before deleting disposable scratch. Include observer and teardown results in the final outcome.
+
+A functional pass with observer errors, unexplained surviving processes, or
+forced cleanup remains a failed run. Inspect a failed operation and its original
+state before starting another attempt.
 
 Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and use the
-[justfile](justfile) recipes. Run host Rust inside `nix develop` and Python
+[justfile](justfile) recipes. Run host Rust inside `nix develop` and Python tools
 through `uv`.
 
 ```sh
-nix develop --command just format
-nix develop --command just lint
-nix develop --command just verify
-nix develop --command just test-job-groups --help
-nix develop --command just qualify-job-groups <new-report-dir> <postgres-oci-layout>
+CARGO_BUILD_JOBS=4 nix develop --command just format-check
+CARGO_BUILD_JOBS=4 nix develop --command just lint
+CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4 nix develop --command just verify
 ```
 
-Completion requires one final candidate to pass the 40-job workflow, recovery,
-cancellation, replay, retention, cleanup, and affected regressions. Describe the
-evidence as local diagnostic testing on one Linux kernel.
+For native checks, inspect the relevant recipe and driver arguments first. Use
+an explicitly selected executable, matching prepared assets, and a fresh report
+directory. The relevant recipes include `test-workspace-workflow` with
+`--fault-cases`, `test-workspace-mounts`, `test-outbound` with
+`--workspace-workflow`, `test-job-groups`, and `test-worker-intent`. Check their
+VM counts before launching broader qualification recipes.
 
-Keep this milestone focused on local development. The broader roadmap remains
-in [plan.md](plan.md). Documentation, packaging, distribution, and physical-host
-qualification remain outside this milestone.
+## Revisit after this workflow works
+
+Use the broader direction in [docs/idea.md](docs/idea.md) and [plan.md](plan.md)
+when a real local workload exposes the next limitation.
+
+Defer libp2p, new transports, public reverse tunnels, autoscaling, snapshots,
+alternative runtimes, replicated storage, and independent-host availability.
+Keep the existing outbound transport while completing this milestone.
+
+Also defer six-VM tests, 32 simultaneous mounts or reader VMs, 1,000-cycle soaks,
+and throughput benchmarks. This machine can support useful development without
+making those targets routine. Reconsider them when a specific workload needs
+them and storage headroom permits the experiment.

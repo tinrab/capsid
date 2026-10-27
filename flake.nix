@@ -20,6 +20,68 @@
           hash = "sha256-wWKIhUx5je1GxFs8yrS8hbgEFVKrUPiZ/sutVQpkHpI=";
         };
         guestBusybox = pkgs.pkgsStatic.busybox;
+        workspaceKernelConfig =
+          pkgs.runCommand "cell-workspace-kernel.config"
+            {
+              nativeBuildInputs = [ pkgs.python3 ];
+            }
+            ''
+              python3 - "${guestKernel}" "$out" <<'PY'
+              import sys
+              import zlib
+              from pathlib import Path
+
+              data = Path(sys.argv[1]).read_bytes()
+              offset = data.index(b"IKCFG_ST") + 8
+              config = zlib.decompress(data[offset:], 31).decode()
+              assert "# CONFIG_QFMT_V2 is not set" in config
+              config = config.replace("# CONFIG_QFMT_V2 is not set", "CONFIG_QFMT_V2=y")
+              Path(sys.argv[2]).write_text(config)
+              PY
+            '';
+        workspaceKernel = pkgs.gcc14Stdenv.mkDerivation {
+          pname = "cell-workspace-kernel";
+          version = "6.1.188";
+          src = pkgs.fetchurl {
+            url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.188.tar.xz";
+            hash = "sha256-7U0KyxMHwjUjDInvwJTiEOYpBZP5Sn5hfyixABEBozo=";
+          };
+          nativeBuildInputs = with pkgs; [
+            bc
+            bison
+            flex
+            perl
+            openssl
+            elfutils
+            python3
+          ];
+          postPatch = "patchShebangs scripts";
+          configurePhase = ''
+            runHook preConfigure
+            cp ${workspaceKernelConfig} .config
+            chmod u+w .config
+            scripts/config --set-str LOCALVERSION "-cell-workspaces"
+            scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
+            scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
+            make olddefconfig
+            grep -qx CONFIG_QFMT_V2=y .config
+            runHook postConfigure
+          '';
+          buildPhase = ''
+            runHook preBuild
+            make -j"$NIX_BUILD_CORES" vmlinux \
+              KBUILD_BUILD_TIMESTAMP=@1700000000 \
+              KBUILD_BUILD_USER=cell KBUILD_BUILD_HOST=cell KBUILD_BUILD_VERSION=1
+            runHook postBuild
+          '';
+          installPhase = ''
+            mkdir -p "$out"
+            cp vmlinux "$out/vmlinux"
+            cp .config "$out/config"
+          '';
+          dontStrip = true;
+          dontFixup = true;
+        };
         guestUmoci = pkgs.pkgsStatic.umoci;
         # Keep mke2fs -d timestamps in the extended inode, including nanoseconds.
         guestE2fsprogs = pkgs.pkgsStatic.e2fsprogs.overrideAttrs (old: {
@@ -105,6 +167,12 @@
         packages.guest-busybox = guestBusybox;
         packages.guest-umoci = guestUmoci;
         packages.guest-e2fsprogs = guestE2fsprogs;
+        # Optional shared-workspace feasibility inputs; not part of every shell.
+        packages.workspace-sshfs = pkgs.sshfs;
+        packages.workspace-sftp = pkgs.pkgsStatic.openssh;
+        packages.workspace-nfs = pkgs.nfs-ganesha;
+        packages.workspace-transport = pkgs.socat;
+        packages.workspace-kernel = workspaceKernel;
 
         devShells.default = (pkgs.mkShell.override { stdenv = pkgs.gcc15Stdenv; }) {
           name = "dev";

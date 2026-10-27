@@ -55,6 +55,7 @@ class CliSession:
         self.daemon_args = tuple(daemon_args)
         self.daemon = None
         self.daemon_logs = []
+        self.daemon_startups = []
         self.bootstrap_retry = None
 
     def command(self, *argv, expected=0, timeout=60):
@@ -143,7 +144,15 @@ class CliSession:
                 stderr=subprocess.STDOUT,
                 env=self.environment,
             )
-        self.wait(self.health)
+        startup = {"pid": self.daemon.pid, "log": str(path), "ready": False}
+        self.daemon_startups.append(startup)
+        started = time.monotonic()
+        try:
+            # Debug builds verify large pinned guest assets before binding the API.
+            self.wait(self.health, timeout=30)
+            startup["ready"] = True
+        finally:
+            startup["seconds"] = time.monotonic() - started
 
     def stop_daemon(self):
         if self.daemon is not None and self.daemon.poll() is None:

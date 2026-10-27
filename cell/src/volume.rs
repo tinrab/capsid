@@ -1,6 +1,6 @@
 //! Named local storage identities, requests, and immutable attachment settings.
 
-use std::{collections::BTreeSet, io, str::FromStr};
+use std::{collections::BTreeSet, fmt, io, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,8 @@ pub struct Inspection {
     /// Declarative revisions that pin this disk, even before acquisition admission.
     #[serde(default)]
     pub workloads: Vec<crate::domain::WorkloadId>,
+    /// Shared workspaces that independently retain this backing disk.
+    pub workspaces: Vec<crate::domain::WorkspaceId>,
 }
 
 /// Current disk-owner observation, independent of allocation lifecycle.
@@ -124,6 +126,53 @@ pub struct VolumeSpec {
     pub uid: u32,
     /// Numeric guest GID owning that root.
     pub gid: u32,
+    /// Initial filesystem features. Quota storage remains exclusively attached.
+    #[serde(default)]
+    pub filesystem: Filesystem,
+}
+
+/// Filesystem features fixed when the initially empty disk is formatted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Filesystem {
+    /// Ordinary ext4 with caller-selected initial ownership.
+    #[default]
+    Ext4,
+    /// Ext4 user quotas with ten percent reserved for root-owned control metadata.
+    Ext4Quota,
+}
+
+impl Filesystem {
+    pub(crate) fn mkfs_options(self) -> &'static [&'static str] {
+        match self {
+            Self::Ext4 => &[],
+            Self::Ext4Quota => &["-O", "quota", "-m", "10", "-i", "16384"],
+        }
+    }
+}
+
+impl fmt::Display for Filesystem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Ext4 => "ext4",
+            Self::Ext4Quota => "ext4-quota",
+        })
+    }
+}
+
+impl FromStr for Filesystem {
+    type Err = io::Error;
+
+    fn from_str(value: &str) -> io::Result<Self> {
+        match value {
+            "ext4" => Ok(Self::Ext4),
+            "ext4-quota" => Ok(Self::Ext4Quota),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected ext4 or ext4-quota",
+            )),
+        }
+    }
 }
 
 /// Durable volume lifecycle, separate from its attachment owner.
@@ -168,6 +217,13 @@ impl VolumeSpec {
     /// Validate allocation limits and numeric ownership before side effects.
     pub fn validate(&self) -> io::Result<()> {
         validate_name(&self.name)?;
+        if self.filesystem == Filesystem::Ext4Quota
+            && (self.uid != 0 || self.gid != 0 || self.size_mib < 128)
+        {
+            return Err(io::Error::other(
+                "quota storage requires at least 128 MiB and root ownership",
+            ));
+        }
         if !(MIN_SIZE_MIB..=MAX_SIZE_MIB).contains(&self.size_mib)
             || self.uid == u32::MAX
             || self.gid == u32::MAX

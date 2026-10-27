@@ -887,6 +887,7 @@ mod tests {
         let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
         let network = store.create_private_network(RequestId::new(), spec()?)?;
         let mut instance = InstanceSpec {
+            workspaces: Vec::new(),
             private_network: Some(crate::private_network::Attachment {
                 network: network.id,
                 provide: vec!["db:5433".parse()?],

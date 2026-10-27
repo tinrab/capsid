@@ -131,6 +131,18 @@ identity!(
     "Identity of a named local disk, independent of instance lifetime."
 );
 identity!(
+    WorkspaceId,
+    "Identity of a retained shared workspace, independent of its name."
+);
+identity!(
+    WorkspaceAttachmentId,
+    "Identity of a logical workspace attachment across execution grants."
+);
+identity!(
+    WorkspaceGrantId,
+    "Identity of one execution-scoped workspace grant."
+);
+identity!(
     AttemptId,
     "Identity of one VM boot. Never reused for another execution."
 );
@@ -209,6 +221,8 @@ pub enum StartupStage {
     Preparation,
     /// The supervisor is starting Firecracker and the guest runtime.
     Boot,
+    /// Required logical workspaces are being restored before application launch.
+    Workspaces,
     /// The agent is ready and application creation is in progress.
     Application,
 }
@@ -219,6 +233,7 @@ impl fmt::Display for StartupStage {
             Self::Admission => "resource admission",
             Self::Preparation => "disk preparation",
             Self::Boot => "guest boot",
+            Self::Workspaces => "required workspace mounts",
             Self::Application => "application launch",
         })
     }
@@ -326,6 +341,9 @@ impl Default for ResourceLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceSpec {
+    /// Initial workspace identities, materialized atomically with instance creation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<crate::workspace::Mount>,
     /// Fixed private network and explicit service permissions, independent of egress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<crate::private_network::Attachment>,
@@ -363,6 +381,27 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
+    /// Validate guest mount paths before admitting host or worker side effects.
+    pub(crate) fn validate_storage(&self) -> io::Result<()> {
+        crate::volume::validate_targets(self.mounts.iter().map(|mount| mount.target.as_str()))?;
+        crate::workspace::Mount::validate_all(&self.workspaces)?;
+        if self.workspaces.iter().any(|workspace| {
+            self.mounts.iter().any(|block| {
+                cell_protocol::workspace::targets_overlap(&workspace.target, &block.target)
+            })
+        }) {
+            return Err(io::Error::other("workspace target overlaps a block volume"));
+        }
+        Ok(())
+    }
+    /// Storage requiring confirmed release before automatic replacement.
+    pub(crate) fn has_exclusive_storage(&self) -> bool {
+        !self.mounts.is_empty()
+            || self
+                .workspaces
+                .iter()
+                .any(|mount| mount.access == crate::workspace::Access::ReadWrite)
+    }
     /// Trusted union of private listening ports and host publications.
     pub(crate) fn tcp_ports(&self) -> io::Result<std::collections::BTreeSet<std::num::NonZeroU16>> {
         crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())
@@ -388,6 +427,9 @@ impl InstanceSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunSpec {
+    /// Original workspace selections, pinned before deferred acquisition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<crate::workspace::MountRequest>,
     /// Resolved private network identity and explicit service permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<crate::private_network::Attachment>,
@@ -524,6 +566,9 @@ pub enum RunState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunIntent {
+    /// Workspace identities pinned when this request was accepted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<crate::workspace::Mount>,
     /// Explicit enrolled execution target; absent means the local worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
@@ -556,6 +601,14 @@ impl RunSpec {
             probe.validate()?;
         }
         crate::volume::MountRequest::validate_all(&self.mounts)?;
+        crate::workspace::MountRequest::validate_all(&self.workspaces)?;
+        if self.workspaces.iter().any(|workspace| {
+            self.mounts.iter().any(|block| {
+                cell_protocol::workspace::targets_overlap(&workspace.target, &block.target)
+            })
+        }) {
+            return Err(io::Error::other("workspace target overlaps a block volume"));
+        }
         crate::ports::validate(&self.published_ports)?;
         crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())?;
         validate_launch_input(&self.name, &self.resources, &self.argv, &self.environment)?;
@@ -659,6 +712,10 @@ pub struct NamedCreation {
 /// Durable controller record for one instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Instance {
+    /// Logical mounts frozen when this attempt was created, before dispatch.
+    /// Dynamic attachments become required on the next application execution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
     /// Controller-owned group membership; callers cannot set this through launch input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_group: Option<JobGroupId>,

@@ -195,6 +195,7 @@ fn volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution() -> 
     let volume = store.create_volume_on(
         RequestId::new(),
         crate::volume::VolumeSpec {
+            filesystem: crate::volume::Filesystem::Ext4,
             name: "data".into(),
             size_mib: 32,
             uid: 0,

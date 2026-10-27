@@ -90,6 +90,7 @@ impl ControllerStore {
             return Err(StoreError::Busy("pending run queue is full"));
         }
         let intent = RunIntent {
+            workspaces: workspaces::declarations::resolve(&tx, &run.workspaces)?,
             worker,
             prepared: None,
             mounts: resolve_mounts(&tx, &run.mounts)?,
@@ -279,11 +280,13 @@ impl ControllerStore {
         }
         private_network::validate_attachment(&transaction, spec.private_network.as_ref())?;
         validate_mounts(&transaction, &spec.mounts, worker)?;
+        workspaces::declarations::validate(&transaction, &spec.workspaces, &spec.mounts)?;
         let intent = find_intent(&transaction, request)?;
-        if intent
-            .as_ref()
-            .is_some_and(|intent| intent.mounts != spec.mounts || intent.worker != worker)
-        {
+        if intent.as_ref().is_some_and(|intent| {
+            intent.mounts != spec.mounts
+                || intent.workspaces != spec.workspaces
+                || intent.worker != worker
+        }) {
             return Err(StoreError::Conflict(
                 "instance storage differs from its pinned run request".into(),
             ));
@@ -337,7 +340,8 @@ impl ControllerStore {
                 "request ID was already used for another action".to_owned(),
             ));
         }
-        let instance = Instance {
+        let mut instance = Instance {
+            startup_workspaces: Vec::new(),
             job_group: job_groups::group_for_launch(&transaction, request)?,
             worker,
             publisher: workloads::publisher(&transaction, request)?,
@@ -380,6 +384,11 @@ impl ControllerStore {
                 request.to_string(),
                 serde_json::to_string(&operation)?
             ],
+        )?;
+        workspaces::declarations::create(&transaction, &mut instance)?;
+        transaction.execute(
+            "UPDATE instances SET record=?1 WHERE id=?2",
+            params![serde_json::to_string(&instance)?, instance.id.to_string()],
         )?;
         if let Some(mut intent) = intent {
             intent.state = RunState::Created {

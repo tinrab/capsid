@@ -116,6 +116,11 @@ pub(super) enum Commands {
         #[command(subcommand)]
         command: job_group::Commands,
     },
+    /// Manage retained shared workspaces and execution-scoped attachments.
+    Workspace {
+        #[command(subcommand)]
+        command: workspace::Commands,
+    },
     /// Check this host and current execution identity without changing configuration.
     Doctor {
         #[arg(long, default_value = ".")]
@@ -385,6 +390,9 @@ pub(super) enum VolumeCommands {
         uid: u32,
         #[arg(long, default_value_t = 0)]
         gid: u32,
+        /// Use ext4-quota for the workspace storage service's backing disk.
+        #[arg(long, default_value = "ext4")]
+        filesystem: cell::volume::Filesystem,
         #[arg(long)]
         request_id: Option<RequestId>,
         #[arg(long)]
@@ -603,6 +611,9 @@ pub(super) struct RunArgs {
     /// Attach a named disk: volume=NAME,target=/directory,mode=rw or ro.
     #[arg(long = "mount")]
     pub(super) mounts: Vec<cell::volume::MountRequest>,
+    /// Require shared files before launch: workspace=NAME,target=/workspaces/path,mode=ro or rw.
+    #[arg(long = "workspace")]
+    pub(super) workspaces: Vec<cell::workspace::MountRequest>,
     /// Attach to a private network by name or immutable identity.
     #[arg(long)]
     pub(super) network: Option<String>,

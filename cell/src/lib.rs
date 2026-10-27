@@ -64,3 +64,4 @@ pub mod volume_jobs;
 #[cfg(target_os = "linux")]
 pub mod worker;
 pub mod workload;
+pub mod workspace;

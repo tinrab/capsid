@@ -598,6 +598,7 @@ mod tests {
         let created = store.create(
             RequestId::new(),
             InstanceSpec {
+                workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
                 restart: Default::default(),
@@ -673,6 +674,7 @@ mod tests {
         host::atomic_json(
             &directory.join("supervisor.json"),
             &SupervisorConfig {
+                startup_workspaces: Vec::new(),
                 private_context: None,
                 publisher: None,
                 require_existing_disk: false,

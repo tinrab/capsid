@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Capability for deployment and uniform replica inspection.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 /// Opt-in placement on enrolled workers with transactional resource promises.
 pub const PLACEMENT_VERSION: u32 = 1;
 /// Bound the local declarative reconciliation queue independently of run admission.
@@ -301,6 +301,9 @@ impl std::ops::DerefMut for Spec {
 /// Immutable application configuration and placement policy, without replica count.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Template {
+    /// Shared workspaces required before the application's first execution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<crate::workspace::MountRequest>,
     /// Fixed private network identity and declared service permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network: Option<crate::private_network::Attachment>,
@@ -372,9 +375,9 @@ impl Spec {
         if self.replicas > MAX_REPLICAS {
             return Err(io::Error::other("service replicas must be 0..16"));
         }
-        if self.replicas > 1 && !self.mounts.is_empty() {
+        if self.replicas > 1 && self.template.has_exclusive_storage() {
             return Err(io::Error::other(
-                "exclusive volumes cannot be shared across replicas, including read-only mounts",
+                "exclusive volumes and workspace writers permit at most one replica",
             ));
         }
         self.template.validate()
@@ -382,6 +385,14 @@ impl Spec {
 }
 
 impl Template {
+    /// Exclusive disks and workspace writers cannot overlap service attempts.
+    pub(crate) fn has_exclusive_storage(&self) -> bool {
+        !self.mounts.is_empty()
+            || self
+                .workspaces
+                .iter()
+                .any(|mount| mount.access == crate::workspace::Access::ReadWrite)
+    }
     /// Validate the declaration at the CLI and API boundaries before persistence.
     pub fn validate(&self) -> io::Result<()> {
         if let Placement::Cluster { labels } = &self.placement {
@@ -438,6 +449,7 @@ impl Template {
 
     fn run_for_name(&self, name: String) -> RunSpec {
         RunSpec {
+            workspaces: self.workspaces.clone(),
             private_network: self.private_network.clone(),
             secret_environment: self.secret_environment.clone(),
             readiness: self.readiness.clone(),
@@ -664,6 +676,9 @@ impl Workload {
 /// Immutable input and durable launch identity. Mutable image tags are never re-resolved on reapply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
+    /// Workspace identities pinned atomically with declaration acceptance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<crate::workspace::Mount>,
     /// Revision identity, distinct from image identities.
     pub id: RevisionId,
     /// Owning declaration.

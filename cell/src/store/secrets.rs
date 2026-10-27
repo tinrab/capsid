@@ -145,7 +145,7 @@ impl ControllerStore {
         settings: &cell_protocol::ProcessSettings,
     ) -> Result<crate::secrets::LaunchEnvironment, StoreError> {
         let environment = self.secret_values(key, bindings, ordinary)?;
-        environment.validate_launch(argv, settings)?;
+        environment.validate_launch(argv, settings, &[])?;
         Ok(environment)
     }
 

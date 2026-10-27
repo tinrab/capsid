@@ -483,6 +483,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cell-workspace"
+version = "0.1.0"
+dependencies = [
+ "cell-protocol",
+ "nix",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+ "vsock",
+]
+
+[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

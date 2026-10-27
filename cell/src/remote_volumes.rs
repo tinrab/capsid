@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.
 pub(crate) const CAPACITY: usize = 256;

@@ -21,6 +21,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 readiness_file,
                 published_ports,
                 mounts,
+                workspaces,
                 network,
                 private_services,
                 allowed_services,
@@ -35,6 +36,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 argv,
             } = *args;
             cell::volume::MountRequest::validate_all(&mounts)?;
+            cell::workspace::MountRequest::validate_all(&workspaces)?;
             let private_network =
                 private_network::attachment(&client, network, private_services, allowed_services)
                     .await?;
@@ -146,6 +148,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     env.retain(|name, _| !secret_environment.contains_key(name));
                     env.extend(environment);
                     let spec = InstanceSpec {
+                        workspaces: resolve_workspaces(&client, &workspaces).await?,
                         private_network: private_network.clone(),
                         secret_environment,
                         restart,
@@ -173,6 +176,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 }
                 (None, Some(image)) => {
                     let run = RunSpec {
+                        workspaces,
                         private_network,
                         secret_environment,
                         readiness,
@@ -618,6 +622,25 @@ pub(super) async fn resolve_mounts(
     Ok(selected)
 }
 
+async fn resolve_workspaces(
+    client: &Client,
+    mounts: &[cell::workspace::MountRequest],
+) -> io::Result<Vec<cell::workspace::Mount>> {
+    let mut selected = Vec::new();
+    for mount in mounts {
+        cell::volume::validate_selector(&mount.workspace)?;
+        let inspection: cell::workspace::Inspection = client
+            .get(&format!("/v1/workspaces/{}", mount.workspace))
+            .await?;
+        selected.push(cell::workspace::Mount {
+            workspace: inspection.workspace.id,
+            target: mount.target.clone(),
+            access: mount.access,
+        });
+    }
+    Ok(selected)
+}
+
 pub(super) fn instance_path(target: &str) -> io::Result<String> {
     cell::domain::validate_instance_selector(target)?;
     Ok(format!("/v1/instances/{target}"))
@@ -678,6 +701,7 @@ pub(super) async fn wait_operation(
                         StartupStage::Admission => "waiting for resources",
                         StartupStage::Preparation => "preparing instance disks",
                         StartupStage::Boot => "booting microVM",
+                        StartupStage::Workspaces => "restoring required workspaces",
                         StartupStage::Application => "starting application",
                     }
                 );

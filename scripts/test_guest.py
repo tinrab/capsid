@@ -22,8 +22,18 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 class Guest:
-    def __init__(self, work, manifest_path, unjailed, registry):
-        self.id = uuid.uuid4().hex
+    def __init__(
+        self,
+        work,
+        manifest_path,
+        unjailed,
+        registry,
+        *,
+        extra_drives=(),
+        memory_mib=256,
+        attempt_id=None,
+    ):
+        self.id = attempt_id or uuid.uuid4().hex
         self.unit = "cell-guest-test-" + self.id + ".service"
         self.unjailed = unjailed
         self.confirmed_stopped = False
@@ -61,7 +71,7 @@ class Guest:
                 "boot_args": "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt="
                 + self.id,
             },
-            "machine-config": {"vcpu_count": 1, "mem_size_mib": 256},
+            "machine-config": {"vcpu_count": 1, "mem_size_mib": memory_mib},
             "drives": [
                 {
                     "drive_id": "runtime",
@@ -85,6 +95,7 @@ class Guest:
             ],
             "vsock": {"guest_cid": 3, "uds_path": path("vsock.sock")},
         }
+        config["drives"].extend(extra_drives)
         (self.root / "config.json").write_text(json.dumps(config))
         self.before = {
             name: digest(self.root / name)

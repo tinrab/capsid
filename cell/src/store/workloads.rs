@@ -293,7 +293,7 @@ fn start_node_migration(
     if !matches!(
         definition.spec.placement,
         crate::workload::Placement::Cluster { .. }
-    ) || !definition.mounts.is_empty()
+    ) || definition.spec.has_exclusive_storage()
         || !workload.managed_publications && !definition.spec.publish.is_empty()
     {
         return Ok(());
@@ -321,7 +321,7 @@ fn start_node_migration(
         };
         if matches!(policy.mode,crate::drain::Mode::Draining{deadline_ms} if now>=deadline_ms)
             || instance.desired != crate::domain::DesiredState::Running
-            || !instance.spec.mounts.is_empty()
+            || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
         {
             continue;
@@ -446,6 +446,10 @@ pub(super) fn deploy_in_transaction(
             if current.spec != spec.template {
                 validate_template_change(tx, &old, &current.spec, &spec.template, spec.replicas)?;
                 let next = Revision {
+                    workspaces: super::workspaces::declarations::resolve(
+                        tx,
+                        &spec.template.workspaces,
+                    )?,
                     id: RevisionId::new(),
                     workload: old.id,
                     spec: spec.template.clone(),
@@ -496,6 +500,10 @@ pub(super) fn deploy_in_transaction(
             insert_revision(
                 tx,
                 &Revision {
+                    workspaces: super::workspaces::declarations::resolve(
+                        tx,
+                        &spec.template.workspaces,
+                    )?,
                     id: workload.revision,
                     workload: workload.id,
                     spec: spec.template.clone(),
@@ -723,7 +731,7 @@ impl ControllerStore {
         {
             return Err(StoreError::Conflict("legacy instance-owned publications require removal and redeployment before scaling".into()));
         }
-        validate_count(replicas, &template.mounts)?;
+        validate_count(replicas, template.spec.has_exclusive_storage())?;
         if workload.desired_replicas != replicas {
             workload.generation = increment(workload.generation)?;
         }

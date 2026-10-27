@@ -798,6 +798,7 @@ mod tests {
 
     fn spec(name: &str) -> InstanceSpec {
         InstanceSpec {
+            workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
             restart: Default::default(),

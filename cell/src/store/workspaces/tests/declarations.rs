@@ -1,0 +1,140 @@
+use super::*;
+
+fn requested(access: Access) -> workspace::MountRequest {
+    workspace::MountRequest {
+        workspace: "shared".into(),
+        target: "/workspaces/initial".into(),
+        access,
+    }
+}
+
+#[test]
+fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Result {
+    let mut f = Fixture::new()?;
+    let mut selected = spec("initial-writer");
+    selected.workspaces = f
+        .store
+        .resolve_workspaces(&[requested(Access::ReadWrite)])?;
+    let request = RequestId::new();
+    let first = f.store.create(request, selected.clone())?;
+    let replay = f.store.create(request, selected.clone())?;
+    assert_eq!(first.instance.id, replay.instance.id);
+    assert_eq!(
+        first.instance.startup_workspaces,
+        replay.instance.startup_workspaces
+    );
+    let inspection = f.store.inspect_workspace("shared")?;
+    assert_eq!(inspection.attachments.len(), 1);
+    assert_eq!(
+        first.instance.startup_workspaces[0].attachment,
+        inspection.attachments[0].id.to_string()
+    );
+    assert_eq!(inspection.attachments[0].execution.grant, Grant::Reserved);
+    selected.name = "conflicting-writer".into();
+    selected.workspaces.insert(
+        0,
+        workspace::Mount {
+            workspace: f.workspace.id,
+            target: "/workspaces/reader".into(),
+            access: Access::ReadOnly,
+        },
+    );
+    let rejected = RequestId::new();
+    assert!(matches!(
+        f.store.create(rejected, selected),
+        Err(StoreError::Busy(_))
+    ));
+    assert!(f.store.creation(rejected)?.is_none());
+    assert!(matches!(
+        f.store.get("conflicting-writer"),
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(f.store.inspect_workspace("shared")?.attachments.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
+    use crate::domain::{PreparationId, RunSource, RunSpec, RunState};
+
+    let mut f = Fixture::new()?;
+    let run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name":"queued-reader", "image":"fixture:latest", "resources":ResourceLimits::default(),
+        "workspaces":[requested(Access::ReadOnly)], "egress":"none"
+    }))?;
+    let id = RequestId::new();
+    let source = RunSource::Preparation {
+        preparation: PreparationId::new(),
+    };
+    let accepted = f.store.begin_run(id, run.clone(), source.clone())?;
+    assert_eq!(accepted.workspaces[0].workspace, f.workspace.id);
+    assert_eq!(f.store.inspect_workspace("shared")?.runs, vec![id]);
+    assert!(matches!(
+        f.store.remove_workspace("shared", RequestId::new()),
+        Err(StoreError::Busy(_))
+    ));
+    f.store.cancel_run(id)?;
+    assert!(f.store.inspect_workspace("shared")?.runs.is_empty());
+    let remove = RequestId::new();
+    f.store.remove_workspace("shared", remove)?;
+    assert!(
+        f.store
+            .observe_workspace_removed(f.workspace.id, remove, f.storage.attempt)?
+    );
+    let next = f.store.create_workspace(workspace::CreateRequest {
+        request_id: RequestId::new(),
+        name: "shared".into(),
+        storage: f.storage.id.to_string(),
+        quota: f.workspace.quota,
+    })?;
+    assert_ne!(next.id, f.workspace.id);
+    let replay = f.store.begin_run(id, run, source)?;
+    assert_eq!(replay.state, RunState::Cancelled);
+    assert_eq!(replay.workspaces, accepted.workspaces);
+    Ok(())
+}
+
+#[test]
+fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
+    let mut f = Fixture::new()?;
+    let group = f.store.create_job_group(
+        RequestId::new(),
+        crate::job_group::Spec {
+            name: "queue".into(),
+            concurrency: std::num::NonZeroU16::MIN,
+        },
+    )?;
+    let definition = serde_json::from_value(serde_json::json!({
+        "name":"waiting-job", "kind":"job", "image":"fixture:latest", "egress":"none",
+        "workspaces":[requested(Access::ReadWrite)]
+    }))?;
+    let workload = f
+        .store
+        .submit_group_job(&group.id.to_string(), RequestId::new(), definition)?;
+    let revision = f.store.workload_revision(workload.revision)?;
+    assert_eq!(revision.workspaces[0].workspace, f.workspace.id);
+    assert_eq!(
+        f.store.inspect_workspace("shared")?.workloads,
+        vec![workload.id]
+    );
+    assert!(f.store.inspect_workspace("shared")?.attachments.is_empty());
+    assert!(matches!(
+        f.store.remove_workspace("shared", RequestId::new()),
+        Err(StoreError::Busy(_))
+    ));
+    let removed = f
+        .store
+        .remove_workload(&workload.id.to_string(), RequestId::new())?;
+    for replica in removed.replicas {
+        f.store.observe_replica(
+            workload.id,
+            replica.id,
+            &replica.state,
+            crate::workload::State::Removed,
+        )?;
+    }
+    f.store.finish_workload_removal(workload.id)?;
+    assert!(f.store.inspect_workspace("shared")?.workloads.is_empty());
+    f.store.remove_workspace("shared", RequestId::new())?;
+    Ok(())
+}

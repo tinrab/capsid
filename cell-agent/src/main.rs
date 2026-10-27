@@ -34,6 +34,7 @@ mod identity;
 mod readiness;
 mod sessions;
 mod volumes;
+mod workspaces;
 use identity::{ApplicationRoot, Identity};
 
 const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
@@ -169,6 +170,7 @@ impl BootMode {
 }
 
 struct Agent {
+    workspaces: Option<workspaces::Mounts>,
     readiness: Option<readiness::Monitor>,
     volumes: Option<volumes::Mounted>,
     mount_failure: Option<String>,
@@ -256,6 +258,55 @@ impl Agent {
             return Ok(error("request_id must contain 1 to 128 bytes"));
         }
         match request.action {
+            GuestAction::WorkspaceMount { binding } => {
+                if self.boot.is_management()
+                    || self.stop_deadline.is_some()
+                    || !matches!(
+                        self.state()?,
+                        GuestState::Ready | GuestState::Running { .. }
+                    )
+                {
+                    return Ok(error("workspace mounts require an active application boot"));
+                }
+                let identity = match self.root.resolve(&binding.user) {
+                    Ok(identity) => identity,
+                    Err(error) => return Ok(error_result(error)),
+                };
+                let Some(mounts) = &mut self.workspaces else {
+                    return Ok(error("guest runtime has no workspace client"));
+                };
+                Ok(match mounts.mount(binding, &self.attempt, &identity) {
+                    Ok(status) => GuestResult::WorkspaceMount {
+                        version: cell_protocol::workspace::MOUNT_VERSION,
+                        status,
+                    },
+                    Err(error) => error_result(error),
+                })
+            }
+            GuestAction::WorkspaceMountStatus { grant } => {
+                let Some(mounts) = &self.workspaces else {
+                    return Ok(error("guest runtime has no workspace client"));
+                };
+                Ok(match mounts.status(&grant) {
+                    Ok(status) => GuestResult::WorkspaceMount {
+                        version: cell_protocol::workspace::MOUNT_VERSION,
+                        status,
+                    },
+                    Err(error) => error_result(error),
+                })
+            }
+            GuestAction::WorkspaceUnmount { grant, force } => {
+                let Some(mounts) = &mut self.workspaces else {
+                    return Ok(error("guest runtime has no workspace client"));
+                };
+                Ok(match mounts.unmount(&grant, force) {
+                    Ok(status) => GuestResult::WorkspaceMount {
+                        version: cell_protocol::workspace::MOUNT_VERSION,
+                        status,
+                    },
+                    Err(error) => error_result(error),
+                })
+            }
             GuestAction::Hello | GuestAction::Status => Ok(GuestResult::State {
                 state: self.state()?,
             }),
@@ -284,6 +335,15 @@ impl Agent {
                 })
             }
             GuestAction::MountVolumes { mounts } => {
+                if self.workspaces.is_some()
+                    && mounts.iter().any(|mount| {
+                        cell_protocol::workspace::targets_overlap(&mount.target, "/workspaces")
+                    })
+                {
+                    return Ok(error(
+                        "block volume target overlaps the reserved workspace tree",
+                    ));
+                }
                 if let Some(old) = &self.volumes {
                     return Ok(if old.bindings == mounts {
                         GuestResult::State {
@@ -343,6 +403,7 @@ impl Agent {
                     return Ok(error("application launch is forbidden after stop"));
                 }
                 let GuestAction::Launch {
+                    workspaces,
                     argv,
                     env,
                     settings,
@@ -355,6 +416,21 @@ impl Agent {
                 }
                 if let Err(error) = settings.validate() {
                     return Ok(error_result(error));
+                }
+                if !workspaces.is_empty() {
+                    let Some(mounts) = &self.workspaces else {
+                        return Ok(error("guest runtime has no workspace client"));
+                    };
+                    match mounts.required(workspaces, &settings.user) {
+                        Ok(Some(message)) => {
+                            return Ok(GuestResult::WorkspacesPending {
+                                version: cell_protocol::workspace::MOUNT_VERSION,
+                                message,
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(failure) => return Ok(error_result(failure)),
+                    }
                 }
                 self.boot = BootMode::Application {
                     launch: Some(AcceptedLaunch {
@@ -393,6 +469,10 @@ impl Agent {
                 file_management_version: Some(1),
                 volume_mount_version: Some(cell_protocol::volume::VERSION),
                 readiness_version: Some(cell_protocol::readiness::VERSION),
+                workspace_mount_version: self
+                    .workspaces
+                    .as_ref()
+                    .map(|_| cell_protocol::workspace::MOUNT_VERSION),
             }),
             GuestAction::ExecSession {
                 argv,
@@ -561,6 +641,9 @@ impl Agent {
                 Err(e) => return Err(e.into()),
             }
         }
+        if let Some(mounts) = &mut self.workspaces {
+            mounts.tick()?;
+        }
         for record in self.sessions.values_mut() {
             let session = &mut record.session;
             session.tick()?;
@@ -582,6 +665,13 @@ impl Agent {
     }
 
     fn record_exit(&mut self, pid: Pid, outcome: ExitOutcome) {
+        if self
+            .workspaces
+            .as_mut()
+            .is_some_and(|mounts| mounts.exited(pid, outcome))
+        {
+            return;
+        }
         if let MainProcess::Started { process, .. } = &mut self.main
             && process.pid == pid
         {
@@ -812,6 +902,11 @@ fn run() -> io::Result<()> {
     let mut copy_service = copy::Service::start(attempt.clone())?;
     listener.set_nonblocking(true)?;
     let mut agent = Agent {
+        workspaces: if workspaces::available() {
+            Some(workspaces::Mounts::prepare()?)
+        } else {
+            None
+        },
         readiness: None,
         volumes: None,
         mount_failure: None,
@@ -888,6 +983,25 @@ fn run() -> io::Result<()> {
 }
 
 fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "workspace-cleanup") {
+        if let Err(error) = workspaces::run_cleanup(&args[2..]) {
+            eprintln!("workspace cleanup failed: {error}");
+            std::process::exit(if error.raw_os_error() == Some(16) {
+                16
+            } else {
+                1
+            });
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "workspace-client") {
+        if let Err(error) = workspaces::run_client(&args[2..]) {
+            eprintln!("workspace client failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = run() {
         eprintln!("CELL_AGENT_FAILED: {e}");
         // A failed PID-1 init must fail the boot rather than claim readiness.

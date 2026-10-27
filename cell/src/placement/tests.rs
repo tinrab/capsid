@@ -313,6 +313,7 @@ fn volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Res
     let mut store = ControllerStore::open(&path)?;
     let workers = [candidate(2), candidate(8)];
     let volume_spec = VolumeSpec {
+        filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,
         uid: 0,
@@ -432,6 +433,8 @@ fn candidate(cpu: usize) -> Candidate {
             remote_volume_version: Some(crate::remote_volumes::VERSION),
             management_version: None,
             remote_copy_version: None,
+            workspace_data_version: None,
+            workspace_storage_version: None,
             attachment_version: None,
             id: node,
             private_network_version: None,

@@ -56,6 +56,7 @@ fn fingerprint(
         instance.id,
         instance.attempt,
         instance.previous_attempt,
+        &instance.startup_workspaces,
         &instance.spec,
         instance.desired,
         instance.operation,
@@ -427,6 +428,9 @@ impl ControllerStore {
                 ));
             }
             self.observe(id, current.attempt, observation.instance.observed.clone())?;
+            if terminal && proof {
+                self.observe_workspace_termination(id, current.attempt)?;
+            }
             if let Some(completion) = &observation.completion {
                 completion.application.validate()?;
                 completion.serial.validate()?;

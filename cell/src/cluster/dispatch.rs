@@ -72,6 +72,16 @@ pub(super) struct Asset {
     pub offset: u64,
 }
 pub(crate) enum Request {
+    WorkspaceData {
+        peer: String,
+        epoch: NonZeroU64,
+        body: Vec<u8>,
+    },
+    WorkspaceDataCheck {
+        peer: String,
+        source: crate::workspace::data::Source,
+        node: NodeId,
+    },
     PrivateServices {
         peer: String,
         epoch: NonZeroU64,
@@ -246,6 +256,21 @@ pub(crate) fn execute(
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
     match request {
+        Request::WorkspaceData { peer, epoch, body } => {
+            let (plan, _, _) =
+                super::workspaces::execute(root, store, &mut registry, &peer, epoch, &body)?;
+            Ok(plan)
+        }
+        Request::WorkspaceDataCheck { peer, source, node } => {
+            if registry.authenticate(&peer, super::now()?)?.node != node {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "workspace source credential changed its node",
+                ));
+            }
+            crate::workspace::data::authorize(store, source, Some(node), false)?;
+            Ok(Vec::new())
+        }
         Request::PrivateServices { peer, epoch, body } => {
             super::private_services::execute(root, store, &mut registry, &peer, epoch, &body)
         }

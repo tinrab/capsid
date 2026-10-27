@@ -1,0 +1,129 @@
+use super::*;
+use crate::{
+    domain::{Instance, InstanceSpec, RequestId},
+    volume::{Filesystem, Mount, VolumeSpec, VolumeState},
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let volume = store.create_volume(
+        RequestId::new(),
+        VolumeSpec {
+            name: "data".into(),
+            size_mib: 128,
+            uid: 0,
+            gid: 0,
+            filesystem: Filesystem::Ext4Quota,
+        },
+    )?;
+    store.observe_volume(volume.id, VolumeState::Ready)?;
+    let instance = store
+        .create(
+            RequestId::new(),
+            InstanceSpec {
+                workspaces: Vec::new(),
+                name: "storage".into(),
+                image: "image".into(),
+                argv: vec!["/bin/cell-workspace".into()],
+                env: Default::default(),
+                process: Default::default(),
+                resources: Default::default(),
+                private_network: None,
+                secret_environment: Default::default(),
+                restart: Default::default(),
+                auto_remove: false,
+                mounts: vec![Mount {
+                    volume: volume.id,
+                    target: super::super::STORAGE_TARGET.into(),
+                    read_only: false,
+                }],
+                egress: Default::default(),
+                published_ports: Vec::new(),
+            },
+        )?
+        .instance;
+    let workspace = store.create_workspace(super::super::CreateRequest {
+        request_id: RequestId::new(),
+        name: "shared".into(),
+        storage: instance.id.to_string(),
+        quota: super::super::Quota {
+            bytes: 65536,
+            inodes: 16,
+        },
+    })?;
+    let work = Work {
+        workspace,
+        attempt: instance.attempt,
+        route: Route::Local(PathBuf::new()),
+    };
+    Ok((root, store, work, instance))
+}
+
+fn receipt(work: &Work, state: StorageState) -> StorageResult {
+    StorageResult::Workspace {
+        workspace: work.workspace.id.to_string(),
+        uid: work.workspace.uid,
+        quota: work.workspace.quota,
+        state,
+        bytes: 4096,
+        inodes: 1,
+    }
+}
+
+#[test]
+fn test_receipt_must_match_allocation_before_readiness() -> Result {
+    let (_root, mut store, work, _instance) = fixture()?;
+    let mut incorrect = receipt(&work, StorageState::Ready);
+    if let StorageResult::Workspace { uid, .. } = &mut incorrect {
+        *uid += 1;
+    }
+    assert!(apply(&mut store, &work, incorrect).is_err());
+    assert_eq!(store.workspace("shared")?.state, State::Creating);
+    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    assert_eq!(store.workspace("shared")?.state, State::Ready);
+    Ok(())
+}
+
+#[test]
+fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
+    let (_root, mut store, work, _instance) = fixture()?;
+    let request = RequestId::new();
+    store.remove_workspace("shared", request)?;
+    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    assert_eq!(
+        store.workspace("shared")?.state,
+        State::Deleting { request }
+    );
+    let deleting = Work {
+        workspace: store.workspace("shared")?,
+        ..work
+    };
+    apply(
+        &mut store,
+        &deleting,
+        receipt(&deleting, StorageState::Removed),
+    )?;
+    assert_eq!(
+        store.workspace(&deleting.workspace.id.to_string())?.state,
+        State::Removed { request }
+    );
+    Ok(())
+}
+
+#[test]
+fn test_stale_storage_boot_cannot_publish_success_or_diagnostic() -> Result {
+    let (_root, mut store, mut work, _instance) = fixture()?;
+    work.attempt = AttemptId::new();
+    apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
+    store.block_workspace(
+        work.workspace.id,
+        &State::Creating,
+        work.attempt,
+        "stale error".into(),
+    )?;
+    assert_eq!(store.workspace("shared")?, work.workspace);
+    Ok(())
+}

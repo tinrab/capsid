@@ -25,6 +25,9 @@ pub(super) fn remote_candidates(
 ) -> Result<Vec<AttemptId>, StoreError> {
     let mut query=connection.prepare("SELECT h.id FROM attempt_history h WHERE h.instance=?1
         AND h.id<>?2 AND h.id IS NOT ?3
+        AND NOT EXISTS(SELECT 1 FROM workspace_attachments w WHERE
+            (json_extract(w.record,'$.execution.attempt')=h.id AND json_extract(w.record,'$.execution.mount.kind')!='detached')
+            OR json_extract(w.record,'$.execution.grant.storage_attempt')=h.id)
         AND (SELECT count(*) FROM attempt_history newer WHERE newer.instance=h.instance AND newer.rowid>h.rowid)>=?4
         ORDER BY h.rowid LIMIT ?5")?;
     query
@@ -61,6 +64,9 @@ impl ControllerStore {
              WHERE json_extract(i.record,'$.desired') != 'absent'
              AND h.id != json_extract(i.record,'$.attempt')
              AND h.id IS NOT json_extract(i.record,'$.previous_attempt')
+             AND NOT EXISTS(SELECT 1 FROM workspace_attachments w WHERE
+                 (json_extract(w.record,'$.execution.attempt')=h.id AND json_extract(w.record,'$.execution.mount.kind')!='detached')
+                 OR json_extract(w.record,'$.execution.grant.storage_attempt')=h.id)
              AND (SELECT COUNT(*) FROM attempt_history newer
                   WHERE newer.instance=h.instance AND newer.rowid>h.rowid) >= ?1
              ORDER BY h.instance<=?3, h.instance, h.rowid LIMIT ?2",
@@ -80,12 +86,13 @@ impl ControllerStore {
 
     /// Whether a worker record remains referenced by a current or retained attempt.
     pub(crate) fn retains_attempt(&self, id: AttemptId) -> Result<bool, StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM attempt_history WHERE id=?1)
+        Ok(super::workspaces::references_attempt(&self.connection, id)?
+            || self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempt_history WHERE id=?1)
              OR EXISTS(SELECT 1 FROM instances WHERE json_extract(record,'$.attempt')=?1)",
-            [id.to_string()],
-            |row| row.get(0),
-        )?)
+                [id.to_string()],
+                |row| row.get(0),
+            )?)
     }
 
     /// Forget an old history only after its worker cleanup is durably complete.
@@ -97,6 +104,11 @@ impl ControllerStore {
         if instance.attempt == attempt.id || instance.previous_attempt == Some(attempt.id) {
             return Err(StoreError::Conflict(
                 "attempt is still a current predecessor".into(),
+            ));
+        }
+        if super::workspaces::references_attempt(&tx, attempt.id)? {
+            return Err(StoreError::Busy(
+                "workspace endpoint cleanup still requires this attempt",
             ));
         }
         let removed = tx.execute(

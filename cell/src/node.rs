@@ -7,6 +7,12 @@ use crate::domain::NodeId;
 /// The selected standalone node. Capacity is an observation, not a reservation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inspection {
+    /// Authenticated execution-scoped workspace streams with reserved control capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_data_version: Option<u32>,
+    /// Attempt-bound control RPCs to a guest workspace storage service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_storage_version: Option<u32>,
     /// Private services supported by this configured local worker, absent when unavailable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_network_version: Option<u32>,

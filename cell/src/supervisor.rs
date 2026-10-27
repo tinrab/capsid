@@ -71,6 +71,9 @@ pub(crate) struct ManagementRuntime {
 /// Trusted host configuration, written before launching the independent service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupervisorConfig {
+    /// Frozen logical mounts required before this application's launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
     /// Trusted local private networking context, absent for legacy instances.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_context: Option<crate::private_network::Context>,
@@ -993,6 +996,8 @@ fn supervise(
     let mut stop_sent = false;
     let mut application_attempted = false;
     let mut launched = false;
+    let mut workspace_capable = config.startup_workspaces.is_empty();
+    let mut workspace_blocked = None;
     let mut terminal_deadline = None;
     let mut logs = RetainedLog::default();
     let socket = root.join("vsock.sock");
@@ -1081,7 +1086,11 @@ fn supervise(
                         return Ok(());
                     }
                     snapshot.observed = ObservedState::Pending {
-                        stage: StartupStage::Application,
+                        stage: if config.startup_workspaces.is_empty() {
+                            StartupStage::Application
+                        } else {
+                            StartupStage::Workspaces
+                        },
                     };
                     publish_observation(&status_path, snapshot, publications)?;
                     persisted_snapshot.clone_from(snapshot);
@@ -1131,6 +1140,25 @@ fn supervise(
                 && matches!(snapshot.observed, ObservedState::Pending { .. })
                 && stop_deadline.is_none()
             {
+                if !workspace_capable {
+                    workspace_capable = matches!(
+                        request("workspace-capabilities", GuestAction::Capabilities),
+                        Ok(GuestResult::Capabilities {
+                            workspace_mount_version: Some(cell_protocol::workspace::MOUNT_VERSION),
+                            ..
+                        })
+                    );
+                    if !workspace_capable {
+                        snapshot.observed = ObservedState::Failed {
+                            stage: StartupStage::Workspaces,
+                            reason: "guest does not support required workspace startup mounts"
+                                .into(),
+                        };
+                        child.kill()?;
+                        child.wait()?;
+                        return Ok(());
+                    }
+                }
                 if config.spec.process.readiness.as_ref().is_some_and(|probe| {
                     matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
                         || !config.spec.published_ports.is_empty()
@@ -1160,6 +1188,7 @@ fn supervise(
                 let result = request(
                     "main-launch",
                     GuestAction::Launch {
+                        workspaces: config.startup_workspaces.clone(),
                         argv: config.spec.argv.clone(),
                         env: launch_environment
                             .as_ref()
@@ -1169,6 +1198,14 @@ fn supervise(
                     },
                 );
                 match result {
+                    Ok(GuestResult::WorkspacesPending { version, message })
+                        if version == cell_protocol::workspace::MOUNT_VERSION =>
+                    {
+                        workspace_blocked = Some(message);
+                        snapshot.observed = ObservedState::Pending {
+                            stage: StartupStage::Workspaces,
+                        };
+                    }
                     Ok(GuestResult::State {
                         state:
                             GuestState::Running {
@@ -1250,7 +1287,12 @@ fn supervise(
         if !launched && Instant::now() >= deadline && terminal_deadline.is_none() {
             child.kill()?;
             child.wait()?;
-            snapshot.observed = if application_attempted {
+            snapshot.observed = if let Some(reason) = workspace_blocked {
+                ObservedState::Failed {
+                    stage: StartupStage::Workspaces,
+                    reason: format!("required workspace startup deadline expired: {reason}"),
+                }
+            } else if application_attempted {
                 ObservedState::Unknown {
                     reason: "application launch response was not confirmed before startup deadline"
                         .to_owned(),
@@ -1362,6 +1404,7 @@ mod tests {
         let directory = temporary.path().join("attempts").join(attempt.to_string());
         private_directory(&directory)?;
         let config = SupervisorConfig {
+            startup_workspaces: Vec::new(),
             private_context: None,
             publisher: None,
             require_existing_disk: false,
@@ -1370,6 +1413,7 @@ mod tests {
             instance: InstanceId::new(),
             attempt,
             spec: InstanceSpec {
+                workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
                 restart: Default::default(),

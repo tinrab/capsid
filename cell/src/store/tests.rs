@@ -9,6 +9,7 @@ fn volume_location_binds_replays_and_partitions_provisioning_capacity()
     let node = crate::domain::NodeId::new();
     let request = RequestId::new();
     let spec = VolumeSpec {
+        filesystem: crate::volume::Filesystem::Ext4,
         name: "remote".into(),
         size_mib: 32,
         uid: 0,
@@ -83,6 +84,7 @@ fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn s
     let volume = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
+            filesystem: crate::volume::Filesystem::Ext4,
             name: "data".into(),
             size_mib: 32,
             uid: 0,
@@ -106,6 +108,7 @@ fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn s
     let local = store.create_volume(
         RequestId::new(),
         VolumeSpec {
+            filesystem: crate::volume::Filesystem::Ext4,
             name: "local".into(),
             size_mib: 32,
             uid: 0,
@@ -428,6 +431,7 @@ fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),
         restart: Default::default(),
@@ -447,6 +451,7 @@ fn spec(name: &str) -> InstanceSpec {
 fn named(name: &str) -> Result<NamedCreation, Box<dyn std::error::Error>> {
     Ok(NamedCreation {
         run: RunSpec {
+            workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
             readiness: None,
@@ -621,6 +626,7 @@ fn volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reu
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let spec = VolumeSpec {
+        filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,
         uid: 1001,
@@ -693,6 +699,7 @@ fn pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
     let allocation = VolumeSpec {
+        filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,
         uid: 0,

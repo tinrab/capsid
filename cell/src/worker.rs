@@ -41,6 +41,7 @@ pub struct DriverPaths {
 
 /// One local worker with an independent durable execution journal.
 pub struct Worker {
+    workspace_gateway: Option<crate::workspace::gateway::Handle>,
     private_gateway_kind: crate::private_network::GatewayKind,
     private_api: Option<PathBuf>,
     private_catalog:
@@ -64,6 +65,12 @@ pub struct Worker {
 }
 
 impl Worker {
+    pub(crate) fn configure_workspace_gateway(
+        &mut self,
+        gateway: crate::workspace::gateway::Handle,
+    ) {
+        self.workspace_gateway = Some(gateway);
+    }
     pub(crate) fn configure_private_networks(
         &mut self,
         networks: Vec<crate::private_network::Network>,
@@ -84,6 +91,11 @@ impl Worker {
         let (memory_total_mib, memory_available_mib) = crate::admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(crate::node::Inspection {
+            workspace_data_version: self
+                .workspace_gateway
+                .as_ref()
+                .map(|_| crate::workspace::data::VERSION),
+            workspace_storage_version: Some(cell_protocol::workspace::VERSION),
             private_network_version: (self.private_api.is_some()
                 && crate::egress::preflight_private().is_ok())
             .then_some(crate::private_network::VERSION),
@@ -152,6 +164,7 @@ impl Worker {
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
         Ok(Self {
             private_api: None,
+            workspace_gateway: None,
             private_gateway_kind: Default::default(),
             private_catalog: Default::default(),
             remote_secret_source: None,
@@ -397,7 +410,7 @@ impl Worker {
             ));
         }
         crate::restart::validate(spec.restart, spec.auto_remove)?;
-        crate::volume::validate_targets(spec.mounts.iter().map(|mount| mount.target.as_str()))?;
+        spec.validate_storage()?;
         crate::domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
         crate::ports::validate(&spec.published_ports)?;
         let tcp_ports = spec.tcp_ports()?;
@@ -449,6 +462,7 @@ impl Worker {
             attempt_id: "00000000-0000-0000-0000-000000000000".to_owned(),
             request_id: "main-launch".to_owned(),
             action: cell_protocol::GuestAction::Launch {
+                workspaces: Vec::new(),
                 argv: spec.argv.clone(),
                 env: spec.env.clone(),
                 settings: spec.process.clone(),
@@ -475,6 +489,12 @@ impl Worker {
             }
         });
         let instances = store.instances()?;
+        if let Some(gateway) = &self.workspace_gateway {
+            gateway.update(
+                &instances,
+                self.journal.node_id().map_err(io::Error::other)?,
+            );
+        }
         self.bootstrap_retries.retain(|attempt, _| {
             instances
                 .iter()
@@ -1087,7 +1107,11 @@ impl Worker {
             .journal
             .get(instance.attempt)
             .map_err(io::Error::other)?
-            .is_some_and(|record| record.cleanup != CleanupState::Pending))
+            .is_some_and(|record| {
+                record.instance == instance.id
+                    && record.attempt == instance.attempt
+                    && record.cleanup != CleanupState::Pending
+            }))
     }
 
     /// Shared preconditions for explicit and policy-driven retained-instance starts.
@@ -1192,6 +1216,18 @@ impl Worker {
         // Resolve before the durable external-spawn authorization. A missing
         // key or value cannot make a never-launched attempt look uncertain.
         let environment = self.launch_environment(instance, store)?;
+        match &environment {
+            Some(environment) => environment.validate_launch(
+                &instance.spec.argv,
+                &instance.spec.process,
+                &instance.startup_workspaces,
+            )?,
+            None => crate::secrets::LaunchEnvironment::new(&instance.spec.env).validate_launch(
+                &instance.spec.argv,
+                &instance.spec.process,
+                &instance.startup_workspaces,
+            )?,
+        }
         let directory = self
             .root
             .join("attempts")
@@ -1226,6 +1262,7 @@ impl Worker {
             })
             .transpose()?;
         let config = SupervisorConfig {
+            startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,
             require_existing_disk: instance.previous_attempt.is_some(),
@@ -1557,6 +1594,7 @@ mod tests {
             .create(
                 RequestId::new(),
                 InstanceSpec {
+                    workspaces: Vec::new(),
                     private_network: None,
                     secret_environment: Default::default(),
                     restart: Default::default(),
@@ -1777,6 +1815,7 @@ mod tests {
             .create(
                 RequestId::new(),
                 InstanceSpec {
+                    workspaces: Vec::new(),
                     private_network: None,
                     secret_environment: Default::default(),
                     restart: Default::default(),
@@ -1930,6 +1969,7 @@ mod tests {
             .create(
                 RequestId::new(),
                 InstanceSpec {
+                    workspaces: Vec::new(),
                     private_network: None,
                     secret_environment: Default::default(),
                     restart: Default::default(),

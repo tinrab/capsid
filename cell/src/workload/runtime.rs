@@ -152,7 +152,7 @@ fn poll_replica(
                 )?;
                 return Ok(());
             }
-            if !revision.mounts.is_empty()
+            if revision.spec.has_exclusive_storage()
                 && workload.replicas.iter().any(|other| {
                     other.id != replica.id
                         && matches!(other.state, State::Retiring { .. } | State::Deleting { .. })

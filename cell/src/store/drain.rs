@@ -199,9 +199,9 @@ impl ControllerStore {
                     let revision = self.workload_revision(workload.revision)?;
                     let mut progressing = workload.state == Lifecycle::Active
                         && matches!(revision.spec.placement, Placement::Cluster { .. })
-                        && revision.mounts.is_empty()
+                        && !revision.spec.has_exclusive_storage()
                         && (workload.managed_publications || revision.spec.publish.is_empty())
-                        && instance.spec.mounts.is_empty()
+                        && !instance.spec.has_exclusive_storage()
                         && instance.desired == crate::domain::DesiredState::Running;
                     let mut reason = if progressing {
                         "waiting for service replacement".to_owned()

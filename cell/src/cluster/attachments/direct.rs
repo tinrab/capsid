@@ -259,12 +259,7 @@ impl Broker {
             .lock()
             .map_err(|_| io::Error::other("attachment broker lock unavailable"))?;
         if self.stop.is_cancelled()
-            || entries.len() >= super::GLOBAL_LIMIT
-            || entries
-                .values()
-                .filter(|e| e.ticket.target.node == plan.worker)
-                .count()
-                >= super::NODE_LIMIT
+            || super::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,

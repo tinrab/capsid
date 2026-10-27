@@ -66,6 +66,8 @@ impl Fixture {
             remote_volume_version: None,
             management_version: Some(protocol::VERSION),
             remote_copy_version: Some(1),
+            workspace_data_version: None,
+            workspace_storage_version: None,
             attachment_version: Some(1),
             private_network_version: None,
             secret_environment_version: None,

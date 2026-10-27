@@ -1,6 +1,7 @@
 //! Cluster HTTP routing with authorization beside each operation.
 
 use super::*;
+mod workspaces;
 
 pub(super) async fn handle(
     mut request: Request<Incoming>,
@@ -9,6 +10,21 @@ pub(super) async fn handle(
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    if path == "/worker/v1/workspace-data" {
+        return Ok(workspaces::open(request, peer, context)
+            .await
+            .unwrap_or_else(|error| {
+                let status = if error.kind() == io::ErrorKind::PermissionDenied {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                };
+                Response::builder()
+                    .status(status)
+                    .body(Full::new(Bytes::from(error.to_string())))
+                    .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())))
+            }));
+    }
     if path == "/worker/v1/attachments" || path == "/worker/v1/attachment" {
         let upgrade = hyper::upgrade::on(&mut request);
         return Ok(attachment(request, upgrade, peer, context)
@@ -294,6 +310,10 @@ async fn attachment(
                                 report.remote_copy_version == Some(cell_protocol::copy::VERSION),
                                 report.management_version
                                     == Some(crate::remote_management::VERSION),
+                                report.workspace_storage_version
+                                    == Some(cell_protocol::workspace::VERSION),
+                                report.workspace_data_version
+                                    == Some(crate::workspace::data::VERSION),
                             )?,
                             None,
                         ))

@@ -34,6 +34,7 @@ mod instances;
 mod local_service;
 mod private_network;
 mod volumes;
+mod workspace;
 use images::wait_run;
 use instances::*;
 use volumes::volume_path;
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
                     print_json(&serde_json::json!({
                         "schema_version": 1,
                         "version": env!("CARGO_PKG_VERSION"),
+                        "fault_injection": cfg!(feature = "fault-injection"),
                         "managed_secret_service_version": 1,
                         "state_versions": {
                             "controller": cell::store::CONTROLLER_SCHEMA_VERSION,
@@ -456,6 +458,7 @@ async fn run_selected(
         }
         Commands::Workload { command } => return workload::execute(&client, command).await,
         Commands::JobGroup { command } => return job_group::execute(&client, command).await,
+        Commands::Workspace { command } => return workspace::execute(&client, command).await,
         Commands::Secret { command } => return secret::execute(&client, command).await,
         Commands::Scale {
             target,

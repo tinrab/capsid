@@ -99,6 +99,7 @@ pub(crate) fn start(
         crate::cluster::private_services::require(root, node)?;
     }
     let mounts = store.resolve_mounts(&run.mounts)?;
+    let workspaces = store.resolve_workspaces(&run.workspaces)?;
     if target.is_none() {
         worker.validate_egress(run.egress)?;
         if run.private_network.is_some() {
@@ -113,6 +114,7 @@ pub(crate) fn start(
                 let mut spec = image::resolve_run(&run, &image.id, &image.defaults)
                     .map_err(io::Error::other)?;
                 spec.mounts = mounts;
+                spec.workspaces = workspaces;
                 if target.is_some() {
                     worker.validate_image(&spec)?;
                 } else {
@@ -280,6 +282,7 @@ fn advance(
     let mut spec =
         image::resolve_run(&intent.run, &image.id, &image.defaults).map_err(io::Error::other)?;
     spec.mounts = intent.mounts.clone();
+    spec.workspaces = intent.workspaces.clone();
     if intent.worker.is_some() {
         worker.validate_image(&spec)?;
     } else {

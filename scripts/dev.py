@@ -58,6 +58,7 @@ def main():
                 [
                     [sys.executable, "cell-oci-spec/tools/check.py"],
                     [sys.executable, "scripts/test_scratch.py"],
+                    [sys.executable, "scripts/test_acceptance_process.py"],
                     [sys.executable, "scripts/test_installer_bootstrap.py"],
                     [sys.executable, "scripts/test_qualification_resume.py"],
                     [

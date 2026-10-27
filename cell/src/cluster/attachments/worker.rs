@@ -5,7 +5,6 @@ use super::{Claim, Failure, Operation, Poll, Ticket};
 use crate::{domain::DesiredState, host, store::WorkerJournal, supervisor::SupervisorConfig};
 use axum::http::Method;
 use std::{
-    collections::BTreeSet,
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -23,7 +22,7 @@ impl Task {
         let (stop, mut stopping) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut channels = JoinSet::new();
-            let mut active = BTreeSet::new();
+            let mut active = std::collections::BTreeMap::new();
             let mut poll_error = None;
             loop {
                 while let Some(result) = channels.try_join_next() {
@@ -60,10 +59,16 @@ impl Task {
                     }
                     if let Ok(tickets) = result {
                         for ticket in tickets {
-                            if active.len() >= super::NODE_LIMIT {
-                                break;
+                            let data = ticket.operation.is_data();
+                            let limit = if data {
+                                crate::workspace::data::NODE_LIMIT
+                            } else {
+                                super::NODE_LIMIT
+                            };
+                            if active.values().filter(|value| **value == data).count() >= limit {
+                                continue;
                             }
-                            if !active.insert(ticket.id) {
+                            if active.insert(ticket.id, data).is_some() {
                                 continue;
                             }
                             let directory = root.clone();
@@ -128,11 +133,31 @@ pub(super) enum Prepared {
         id: crate::domain::AttemptId,
         staging: PathBuf,
     },
+    WorkspaceData(std::os::unix::net::UnixStream),
     Result(Vec<u8>),
     Stream(std::os::unix::net::UnixStream),
 }
 
+fn validate_workspace_action(action: &cell_protocol::GuestAction) -> io::Result<()> {
+    if !matches!(
+        action,
+        cell_protocol::GuestAction::Capabilities
+            | cell_protocol::GuestAction::WorkspaceMount { .. }
+            | cell_protocol::GuestAction::WorkspaceMountStatus { .. }
+            | cell_protocol::GuestAction::WorkspaceUnmount { .. }
+    ) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "workspace client channel rejects unrelated guest operations",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Result<Prepared> {
+    if let Operation::WorkspaceClient { action, .. } = &ticket.operation {
+        validate_workspace_action(action)?;
+    }
     let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     if journal.node_id().map_err(io::Error::other)? != ticket.target.node
         || ticket.target.node != session.node
@@ -221,6 +246,46 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
     match &ticket.operation {
+        Operation::WorkspaceClient { request_id, action } => {
+            let (socket, _) = crate::workspace::storage::execution_endpoint(root, &instance)?;
+            let result =
+                host::guest_request(&socket, ticket.target.attempt, request_id, action.clone())?;
+            let mut bytes = Vec::new();
+            cell_protocol::write_frame(&mut bytes, &result)?;
+            Ok(Prepared::Result(bytes))
+        }
+        Operation::WorkspaceData {
+            attachment,
+            id,
+            grant,
+        } => {
+            if grant.storage_attempt != ticket.target.attempt.to_string()
+                || grant.attachment != attachment.to_string()
+                || grant.id != id.to_string()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "workspace data ticket changed authority",
+                ));
+            }
+            let socket = crate::workspace::storage::endpoint(root, &instance)?;
+            Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
+                &socket, grant,
+            )?))
+        }
+        Operation::WorkspaceStorage { request } => {
+            if request.storage_attempt != ticket.target.attempt.to_string() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "workspace RPC differs from the authorized storage execution",
+                ));
+            }
+            let socket = crate::workspace::storage::endpoint(root, &instance)?;
+            let response = crate::workspace::storage::exchange(&socket, request)?;
+            let mut bytes = Vec::new();
+            cell_protocol::write_frame(&mut bytes, &response)?;
+            Ok(Prepared::Result(bytes))
+        }
         Operation::Tcp { port } => {
             use cell_protocol::forwarding;
             if !instance
@@ -396,6 +461,10 @@ pub(super) async fn transfer<
     management: crate::worker::ManagementHandle,
 ) -> io::Result<()> {
     match prepared {
+        Prepared::WorkspaceData(socket) => {
+            let mut guest = tokio::net::UnixStream::from_std(socket)?;
+            crate::workspace::data::relay(&mut channel, &mut guest).await?;
+        }
         Prepared::Tcp(socket) => {
             let mut guest = tokio::net::UnixStream::from_std(socket)?;
             super::tcp::relay(&mut channel, &mut guest).await?;
@@ -506,5 +575,27 @@ fn wait_management_image(
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn test_workspace_channel_cannot_execute_or_stop_an_application() {
+        for action in [
+            cell_protocol::GuestAction::Exec {
+                argv: vec!["/bin/sh".into()],
+                overrides: Default::default(),
+            },
+            cell_protocol::GuestAction::Stop { grace_ms: 0 },
+            cell_protocol::GuestAction::ManageFiles { user: "0".into() },
+        ] {
+            assert!(
+                matches!(validate_workspace_action(&action), Err(error) if error.kind() == io::ErrorKind::PermissionDenied)
+            );
+        }
+        assert!(validate_workspace_action(&cell_protocol::GuestAction::Capabilities).is_ok());
     }
 }

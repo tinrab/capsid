@@ -71,6 +71,7 @@ impl LaunchEnvironment {
         &self,
         argv: &[String],
         settings: &cell_protocol::ProcessSettings,
+        workspaces: &[cell_protocol::workspace::RequiredMount],
     ) -> io::Result<()> {
         crate::domain::validate_application_input(argv, &self.values)?;
         if argv.is_empty() || argv[0].is_empty() {
@@ -82,6 +83,7 @@ impl LaunchEnvironment {
             attempt_id: "00000000-0000-0000-0000-000000000000".to_owned(),
             request_id: "main-launch".to_owned(),
             action: cell_protocol::GuestAction::Launch {
+                workspaces: workspaces.to_vec(),
                 argv: argv.to_vec(),
                 env: self.values.clone(),
                 settings: settings.clone(),
@@ -242,6 +244,6 @@ fn validate_incoming(
     let environment = LaunchEnvironment {
         values: std::mem::take(&mut incoming.env),
     };
-    environment.validate_launch(&spec.argv, &spec.process)?;
+    environment.validate_launch(&spec.argv, &spec.process, &[])?;
     Ok(environment)
 }

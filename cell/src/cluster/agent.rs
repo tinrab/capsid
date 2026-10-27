@@ -391,10 +391,16 @@ pub async fn serve_with_connectivity(
     let status_path = root.join("agent-status.json");
     host::atomic_json(&status_path, &record)?;
     let secret_source = super::secret_environment::Source::new(root.clone())?;
+    let workspace_gateway = crate::workspace::gateway::Service::start(
+        root.clone(),
+        mode,
+        crate::workspace::gateway::Endpoint::Worker,
+    );
     let startup = (|| {
         let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
         drop(kvm.create_vm().map_err(io::Error::other)?);
         let mut worker = Worker::open(root.clone(), mode, paths)?;
+        worker.configure_workspace_gateway(workspace_gateway.handle());
         if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
@@ -474,6 +480,7 @@ pub async fn serve_with_connectivity(
         execution.update(result.as_ref().ok().map(|ack|(ack.session,ack.volume_version == Some(crate::remote_volumes::VERSION))));
         attachments.update(result.as_ref().ok().map(|ack|ack.session));
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
+        workspace_gateway.update(result.as_ref().ok().map(|ack|ack.session));
         if let Some(private)=&private { private.update(result.as_ref().ok().map(|ack|ack.session)); }
         match result {
             Ok(ack) => {
@@ -522,6 +529,7 @@ pub async fn serve_with_connectivity(
         None => Ok(()),
     };
     execution.shutdown().await;
+    workspace_gateway.shutdown().await;
     attachments.shutdown().await;
     if let Some(ingress) = ingress {
         ingress.shutdown().await;
@@ -591,6 +599,8 @@ mod tests {
             remote_volume_version: None,
             management_version: None,
             remote_copy_version: None,
+            workspace_data_version: None,
+            workspace_storage_version: None,
             attachment_version: None,
             scheduling: None,
             private_network_version: None,

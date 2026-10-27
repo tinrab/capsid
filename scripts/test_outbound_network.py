@@ -19,11 +19,12 @@ from types import SimpleNamespace
 
 import scratch
 from acceptance_network import command, ready, stop
-from acceptance_process import process, resources
+from acceptance_process import identity, process, resources, terminate_owned
 from cli_session import CliSession
 from guest_images import digest
 from node_observer import NodeObserver
 from outbound_network import OutboundNetwork
+from test_workspace_workflow import Budget
 
 REPO = Path(__file__).resolve().parent.parent
 PROBE = b"cell-outbound-return-traffic"
@@ -126,24 +127,8 @@ def cleanup_fixture(session, instances, processes, observers):
             errors.append(f"joining process observer: {error}")
     # A failing candidate must not leave its fixture VMs running. A pidfd pins
     # the process after a start-time check, so PID reuse cannot target another job.
-    forced = []
-    for record in identities:
-        if not process(record):
-            continue
-        try:
-            descriptor = os.pidfd_open(record["pid"])
-            try:
-                if process(record):
-                    signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-                    forced.append(record)
-            finally:
-                os.close(descriptor)
-        except ProcessLookupError:
-            pass
-    deadline = time.monotonic() + 10
-    while any(map(process, identities)) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if any(map(process, identities)):
+    forced, live = terminate_owned(identities)
+    if live:
         errors.append("owned processes survived fixture cleanup")
     return {"errors": errors, "forced_processes": forced, "processes": identities}
 
@@ -157,8 +142,14 @@ def lab(args):
         "topology_sha256": digest(REPO / "scripts/outbound_network.py"),
         "scope": "two outbound-only worker namespaces on one Linux kernel",
     }
+    if args.workspace_control:
+        report["workspace_control_sha256"] = digest(
+            REPO / "scripts/workspace_control_cases.py"
+        )
     processes, observers, owners = [], [], []
     root = Path(scratch.mkdtemp(prefix="cell-oc-", default_dir="/var/tmp"))
+    extra_identities = []
+    budget = Budget(observers, root, args.report_dir, extra_identities=extra_identities)
     session = None
     network = None
     instances = []
@@ -194,11 +185,15 @@ def lab(args):
             else subprocess.Popen(argv, **options)
         )
         processes.append(child)
+        extra_identities.append(identity(child.pid))
         ready(child)
         return child
 
     try:
         network = OutboundNetwork(19443, 19444)
+        extra_identities.extend(
+            identity(worker.process.pid) for worker in network.workers
+        )
         control = echo(None, network.controller, network.control_port)
         relay_echo = echo(None, network.relay, network.relay_port)
         worker_echoes = []
@@ -235,7 +230,20 @@ def lab(args):
         if not args.topology_only:
             state = root / "controller"
             state.mkdir(mode=0o700)
-            session = CliSession(args.cell, state, args.report_dir, True)
+            session = CliSession(
+                args.cell,
+                state,
+                args.report_dir,
+                True,
+                guest_assets=args.prepared.parent / "workspace-builder.json"
+                if args.workspace_workflow
+                else None,
+            )
+            if args.workspace_workflow:
+                report["guest_assets_sha256"] = digest(session.guest_assets)
+                report["job_layout_sha256"] = digest(
+                    args.prepared.parent / "application.oci.tar"
+                )
             owners.append(session)
             observers.append(NodeObserver(session))
             report["cell_sha256"] = digest(session.cell)
@@ -393,6 +401,9 @@ def lab(args):
                 report["prepared_manifest_sha256"] = digest(args.prepared)
             for index, node in enumerate([] if args.sessions_only else worker_ids):
                 name = f"outbound-{index}"
+                # Track intent before admission: a timed-out launch can still own
+                # a supervisor that must be stopped during fixture cleanup.
+                instances.append(name)
                 session.command(
                     "run",
                     "-d",
@@ -412,8 +423,8 @@ def lab(args):
                     "/bin/busybox",
                     "sleep",
                     "3600",
+                    timeout=300 if args.workspace_control else 60,
                 )
-                instances.append(name)
 
                 def running():
                     instance = session.inspect(name)
@@ -552,12 +563,110 @@ def lab(args):
                 )
             if args.fail_after_guests:
                 raise RuntimeError("injected fixture failure after both guests booted")
+            if args.interrupt_after_guests:
+                inspected = [session.inspect(name) for name in instances]
+                assert len(inspected) == 2 and all(
+                    value["observed"]["kind"] == "running" for value in inspected
+                )
+                report["interruption"] = {
+                    "signal": "SIGINT",
+                    "instances": [
+                        {
+                            "id": value["id"],
+                            "attempt": value["attempt"],
+                            "observed": value["observed"],
+                        }
+                        for value in inspected
+                    ],
+                }
+                os.kill(os.getpid(), signal.SIGINT)
+                raise AssertionError("fixture driver ignored its injected SIGINT")
             for name in instances:
                 session.command("stop", name)
                 session.command("rm", name)
             instances.clear()
             if not args.sessions_only:
                 checked("outbound_control_stops_and_removes_both_guest_attempts")
+            if args.workspace_control:
+                from workspace_control_cases import outbound_storage
+
+                def restart_workspace_worker():
+                    owner = owners[2]
+                    path = owner.root / "agent-status.json"
+                    previous_agent = json.loads(path.read_bytes())["agent"]
+                    previous = owner.daemon
+                    previous.kill()
+                    previous.wait(timeout=10)
+                    with (args.report_dir / "worker1-restart.log").open("wb") as log:
+                        owner.daemon = subprocess.Popen(
+                            previous.args,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            env=session.environment,
+                        )
+                    processes.append(owner.daemon)
+                    session.wait(
+                        lambda: (
+                            (status := json.loads(path.read_bytes()))["agent"]
+                            != previous_agent
+                            and status["state"]["kind"] == "connected"
+                        ),
+                        timeout=30,
+                    )
+                    session.wait(online, timeout=30)
+
+                def partition_workspace_writer(workspace, binding, client):
+                    from workspace_partition_case import writer_control_partition
+
+                    report["workspace_partition_sha256"] = digest(
+                        REPO / "scripts/workspace_partition_case.py"
+                    )
+                    return writer_control_partition(
+                        session,
+                        network,
+                        worker_ids[1],
+                        owners[2].root,
+                        owners[1].root,
+                        args.prepared,
+                        workspace,
+                        binding,
+                        client,
+                        instances,
+                        report,
+                        checked,
+                    )
+
+                def run_workspace_jobs(storage):
+                    from workspace_job_cases import outbound_jobs
+
+                    report["workspace_jobs_sha256"] = digest(
+                        REPO / "scripts/workspace_job_cases.py"
+                    )
+                    outbound_jobs(
+                        session,
+                        storage,
+                        worker_ids[1],
+                        args.prepared,
+                        owners[2].root,
+                        instances,
+                        report,
+                        checked,
+                    )
+
+                outbound_storage(
+                    session,
+                    worker_ids[0],
+                    args.prepared,
+                    owners[1].root,
+                    instances,
+                    checked,
+                    worker_ids[1],
+                    owners[2].root,
+                    mounts=args.workspace_workflow,
+                    restart_client_worker=restart_workspace_worker,
+                    partition_writer=partition_workspace_writer,
+                    run_jobs=run_workspace_jobs,
+                )
             if args.relay:
                 for owner in owners[1:]:
                     path = owner.root / "outbound-status.json"
@@ -578,16 +687,42 @@ def lab(args):
                 )
         report["topology"] = network.evidence()
         clean = True
+    except BaseException:
+        report["error"] = traceback.format_exc()
+        raise
     finally:
-        cleanup = cleanup_fixture(session, instances, processes, observers)
+        cleanup = {"errors": [], "forced_processes": [], "processes": []}
+        try:
+            cleanup = cleanup_fixture(session, instances, processes, observers)
+            if not cleanup["errors"] and not cleanup["forced_processes"]:
+                checked("owned_processes_end_before_namespace_teardown")
+        except Exception as error:
+            cleanup["errors"].append(f"fixture teardown: {error}")
+        finally:
+            try:
+                if network:
+                    network.close()
+                assert OutboundNetwork.links() == {"lo"}
+                checked("namespace_teardown_removes_owned_worker_links")
+            except Exception as error:
+                cleanup["errors"].append(f"network teardown: {error}")
+            finally:
+                report["resources"] = budget.close()
         report["cleanup"] = cleanup
-        if not cleanup["errors"] and not cleanup["forced_processes"]:
-            checked("owned_processes_end_before_namespace_teardown")
-        if network:
-            network.close()
-        assert OutboundNetwork.links() == {"lo"}
-        checked("namespace_teardown_removes_owned_worker_links")
-        success = clean and not cleanup["errors"] and not cleanup["forced_processes"]
+        cleanup["fixture_processes"] = extra_identities
+        if any(process(value) for value in extra_identities):
+            cleanup["errors"].append(
+                "fixture server or namespace owner survived teardown"
+            )
+        report["resource_scope"] = (
+            "driver, controller, worker, relay, supervisor, VMM, echo and namespace-owner processes; configured VMM memory observed separately"
+        )
+        success = (
+            clean
+            and not cleanup["errors"]
+            and not cleanup["forced_processes"]
+            and not report["resources"]["errors"]
+        )
         report["result"] = "pass" if success else "failed"
         report["state_root"] = None if success else str(root)
         (args.report_dir / "report.json").write_text(
@@ -612,6 +747,16 @@ def main():
     parser.add_argument("--report-dir", type=Path)
     parser.add_argument("--topology-only", action="store_true")
     parser.add_argument(
+        "--workspace-workflow",
+        action="store_true",
+        help="also qualify CLI mounts and data routes with the workspace runtime",
+    )
+    parser.add_argument(
+        "--workspace-control",
+        action="store_true",
+        help="also qualify storage service RPCs using the supplied workspace fixture",
+    )
+    parser.add_argument(
         "--sessions-only",
         action="store_true",
         help="verify enrolled relay sessions without starting guests",
@@ -624,8 +769,18 @@ def main():
     parser.add_argument(
         "--fail-after-guests", action="store_true", help=argparse.SUPPRESS
     )
+    parser.add_argument(
+        "--interrupt-after-guests", action="store_true", help=argparse.SUPPRESS
+    )
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.workspace_workflow:
+        args.workspace_control = True
+        for filename in ("workspace-builder.json", "application.oci.tar"):
+            if not (args.prepared.parent / filename).is_file():
+                parser.error(
+                    f"--workspace-workflow requires {filename} beside the prepared manifest"
+                )
     if args.serve:
         serve(args.serve[0], int(args.serve[1]))
         return 0
@@ -636,6 +791,16 @@ def main():
         parser.error("--report-dir is required")
     if args.sessions_only and (not args.relay or args.topology_only):
         parser.error("--sessions-only requires --relay and a real worker session")
+    if args.workspace_control and (
+        not args.relay or args.sessions_only or args.topology_only
+    ):
+        parser.error("--workspace-control requires --relay with real guests")
+    if args.interrupt_after_guests and (
+        args.sessions_only or args.topology_only or args.fail_after_guests
+    ):
+        parser.error(
+            "--interrupt-after-guests requires real guests and no other injected failure"
+        )
     args.report_dir = args.report_dir.resolve()
     if args.inside:
         lab(args)
@@ -660,6 +825,9 @@ def main():
             *(["--relay"] if args.relay else []),
             *(["--sessions-only"] if args.sessions_only else []),
             *(["--fail-after-guests"] if args.fail_after_guests else []),
+            *(["--interrupt-after-guests"] if args.interrupt_after_guests else []),
+            *(["--workspace-control"] if args.workspace_control else []),
+            *(["--workspace-workflow"] if args.workspace_workflow else []),
         ],
         env=dict(os.environ, CELL_OUTBOUND_HOST_NETNS=original),
         check=False,

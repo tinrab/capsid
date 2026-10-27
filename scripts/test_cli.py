@@ -207,7 +207,19 @@ def main():
             (root / "attempts" / crashed["attempt"] / "status.json").read_text()
         )
         assert crash_snapshot["vmm"]["kind"] == "running"
-        command("kill-vmm", "--state-dir", root, "--attempt", crashed["attempt"])
+        subprocess.run(
+            [
+                session.cell,
+                "kill-vmm",
+                "--state-dir",
+                root,
+                "--attempt",
+                crashed["attempt"],
+            ],
+            check=True,
+            timeout=15,
+            env=session.environment,
+        )
         unknown = wait(
             lambda: (
                 value

@@ -10,6 +10,26 @@ use crate::{
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {
+    let mut f = Fixture::new()?;
+    f.journal.accept_execution(&f.delivery)?;
+    let receipt = f.journal.execution_receipt()?;
+    f.delivery.command.sequence = NonZeroU64::new(2).ok_or("sequence")?;
+    f.delivery
+        .command
+        .instance
+        .startup_workspaces
+        .push(cell_protocol::workspace::RequiredMount {
+            attachment: crate::domain::WorkspaceAttachmentId::new().to_string(),
+            target: "/workspaces/required".into(),
+            access: cell_protocol::workspace::Access::ReadOnly,
+        });
+    assert!(f.journal.accept_execution(&f.delivery).is_err());
+    assert_eq!(f.journal.execution_receipt()?, receipt);
+    Ok(())
+}
+
 struct Fixture {
     root: tempfile::TempDir,
     journal: WorkerJournal,

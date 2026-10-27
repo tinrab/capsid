@@ -223,6 +223,9 @@ impl ControllerStore {
             return Ok(volume);
         }
         let mut volume = self.volume(target)?;
+        if !self.volume_workspaces(volume.id)?.is_empty() {
+            return Err(StoreError::Busy("volume retains shared workspaces"));
+        }
         if !self.volume_workloads(volume.id)?.is_empty() {
             return Err(StoreError::Conflict(
                 "volume is referenced by a declarative workload; remove that declaration first"

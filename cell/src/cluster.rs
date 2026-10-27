@@ -32,6 +32,7 @@ pub(crate) mod sessions;
 mod tests;
 mod transport;
 mod worker;
+pub(crate) mod workspaces;
 pub use sessions::{Availability, Node};
 
 pub(crate) use dispatch::placement_candidates;

@@ -6,6 +6,7 @@ members = [
     "cell-cli",
     "cell-protocol",
     "cell-agent",
+    "cell-workspace",
     "cell-image",
     "cell-builder",
     "cell-registry",
