@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod process;
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
 
+pub mod checkpoint;
 pub mod copy;
 pub mod digest;
 #[cfg(unix)]
@@ -54,6 +55,13 @@ pub struct GuestRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuestAction {
+    /// Quiesce a session or rebind a restored guest without restarting its application.
+    Checkpoint {
+        /// Independent checkpoint capability version.
+        version: u32,
+        /// Explicit barrier transition.
+        action: checkpoint::Action,
+    },
     /// Query optional guest services without creating a process.
     Capabilities,
     /// Negotiate readiness without launching the application.
@@ -216,6 +224,9 @@ pub struct GuestResponse {
 pub enum GuestResult {
     /// Optional services supported by this boot.
     Capabilities {
+        /// Optional full-session checkpoint barrier and attempt rebinding capability.
+        #[serde(default)]
+        checkpoint_version: Option<u32>,
         /// Streaming exec wire version.
         exec_session_version: u32,
         /// Optional file-copy service, absent in older management-v2 runtimes.
@@ -233,6 +244,11 @@ pub enum GuestResult {
         /// Optional dynamic shared-workspace mounts from the trusted runtime.
         #[serde(default)]
         workspace_mount_version: Option<u32>,
+    },
+    /// Acknowledgement of checkpoint quiescence, identity binding, or resume.
+    Checkpoint {
+        /// Actual guest barrier state.
+        status: checkpoint::Status,
     },
     /// Current guest observation for one immutable workspace mount.
     WorkspaceMount {

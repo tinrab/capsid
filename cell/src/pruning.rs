@@ -674,6 +674,7 @@ mod tests {
         host::atomic_json(
             &directory.join("supervisor.json"),
             &SupervisorConfig {
+                restore: None,
                 startup_workspaces: Vec::new(),
                 private_context: None,
                 publisher: None,

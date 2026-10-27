@@ -227,6 +227,9 @@ pub async fn serve(
             {
                 eprintln!("job reconciliation: {error}");
             }
+            if let Err(error) = crate::checkpoint::runtime::poll(&actor_root, &mut store, &worker) {
+                eprintln!("checkpoint reconciliation: {error}");
+            }
             if let Err(error) = worker.reconcile(&mut store) {
                 eprintln!("worker reconciliation: {error}");
             }
@@ -372,6 +375,16 @@ pub async fn serve(
         .route("/v1/instances/{target}/attempts", get(attempts))
         .route("/v1/instances/{target}/attempts/{attempt}", get(attempt))
         .route("/v1/instances/{target}/remove", post(remove))
+        .route(
+            "/v1/checkpoints",
+            get(checkpoints::list).post(checkpoints::create),
+        )
+        .route("/v1/checkpoints/{target}", get(checkpoints::inspect))
+        .route(
+            "/v1/checkpoints/{target}/restore",
+            post(checkpoints::restore),
+        )
+        .route("/v1/checkpoints/{target}/remove", post(checkpoints::remove))
         .route("/v1/instances/{target}/exec", post(exec))
         .route("/v1/instances/{target}/files", post(copy_files))
         .route("/v1/instances/{target}/tcp/{port}", get(tcp::attach))

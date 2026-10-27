@@ -23,6 +23,12 @@ impl Worker {
         {
             self.history_cursor = Some(attempt.instance);
             if store
+                .checkpoint_pins_attempt(attempt.id)
+                .map_err(io::Error::other)?
+            {
+                continue;
+            }
+            if store
                 .get(&attempt.instance.to_string())
                 .map_err(io::Error::other)?
                 .worker

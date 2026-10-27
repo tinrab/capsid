@@ -71,6 +71,9 @@ pub(crate) struct ManagementRuntime {
 /// Trusted host configuration, written before launching the independent service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupervisorConfig {
+    /// Accepted restore input, absent for ordinary cold boots.
+    #[serde(default)]
+    pub(crate) restore: Option<crate::checkpoint::restore::Intent>,
     /// Frozen logical mounts required before this application's launch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
@@ -375,11 +378,11 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     let mut command = match config.mode {
         RuntimeMode::DiagnosticUnjailed => {
             let mut command = Command::new(&config.firecracker);
-            command
-                .args(["--api-sock"])
-                .arg(root.join("api.sock"))
-                .arg("--config-file")
-                .arg(root.join("config.json"));
+            command.args(["--api-sock"]).arg(root.join("api.sock"));
+            if config.restore.is_none() {
+                command.arg("--config-file").arg(root.join("config.json"));
+            }
+            command.current_dir(&root);
             command
         }
         RuntimeMode::Jailed => {
@@ -401,13 +404,10 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 .arg(format!("system.slice/{}", attempt.unit_name()))
                 .arg("--chroot-base-dir")
                 .arg(state.join("jails"))
-                .args([
-                    "--",
-                    "--api-sock",
-                    "/api.sock",
-                    "--config-file",
-                    "/config.json",
-                ]);
+                .args(["--", "--api-sock", "/api.sock"]);
+            if config.restore.is_none() {
+                command.args(["--config-file", "/config.json"]);
+            }
             command
         }
     };
@@ -453,30 +453,38 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     if let Some(network) = &mut network {
         network.vmm_started();
     }
-    let result = publications
-        .start(root.join("vsock.sock"), attempt)
-        .and_then(|()| {
-            if let Purpose::Files { expires_ms, .. } = &config.purpose {
-                return supervise_files(
+    let result = (|| {
+        if config.restore.is_some() {
+            crate::checkpoint::restore::load(&config, &root)?;
+        }
+        Ok(())
+    })()
+    .and_then(|()| {
+        publications
+            .start(root.join("vsock.sock"), attempt)
+            .and_then(|()| {
+                if let Purpose::Files { expires_ms, .. } = &config.purpose {
+                    return supervise_files(
+                        &mut child,
+                        &config,
+                        &root,
+                        &directory,
+                        &mut snapshot,
+                        *expires_ms,
+                    );
+                }
+                supervise(
                     &mut child,
                     &config,
                     &root,
                     &directory,
                     &mut snapshot,
-                    *expires_ms,
-                );
-            }
-            supervise(
-                &mut child,
-                &config,
-                &root,
-                &directory,
-                &mut snapshot,
-                &mut publications,
-                network.as_mut(),
-                launch_environment,
-            )
-        });
+                    &mut publications,
+                    network.as_mut(),
+                    launch_environment,
+                )
+            })
+    });
     if child.try_wait()?.is_none() {
         child.kill()?;
     }
@@ -667,6 +675,9 @@ fn prepare(
     }
     let private = state.join("instances").join(config.instance.to_string());
     private_directory(&private)?;
+    if config.restore.is_some() {
+        crate::checkpoint::restore::prepare(state, config, &root)?;
+    }
     let disk = private.join("private.ext4");
     if (config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }))
         && !disk.try_exists()?
@@ -741,7 +752,9 @@ fn prepare(
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
         } else {
-            root.join(name).display().to_string()
+            // Relative device paths let snapshots open the matching files in a
+            // fresh attempt directory instead of reopening the source's disks.
+            name.to_owned()
         }
     };
     let extra = if matches!(config.purpose, Purpose::Files { .. }) {
@@ -994,7 +1007,7 @@ fn supervise(
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut stop_deadline = None;
     let mut stop_sent = false;
-    let mut application_attempted = false;
+    let mut application_attempted = config.restore.is_some();
     let mut launched = false;
     let mut workspace_capable = config.startup_workspaces.is_empty();
     let mut workspace_blocked = None;
@@ -1002,6 +1015,67 @@ fn supervise(
     let mut logs = RetainedLog::default();
     let socket = root.join("vsock.sock");
     loop {
+        let checkpoint_intent = directory.join("checkpoint.json");
+        if launched && stop_deadline.is_none() && checkpoint_intent.try_exists()? {
+            let intent: crate::checkpoint::CaptureIntent = host::read_json(&checkpoint_intent)?;
+            publications.close();
+            snapshot.observed = ObservedState::Running {
+                application_ready: false,
+                readiness: None,
+            };
+            host::atomic_json(&status_path, snapshot)?;
+            crate::fault::checkpoint(
+                state_root(directory)?,
+                "session_before_capture",
+                config.attempt,
+            )?;
+            match crate::checkpoint::capture(state_root(directory)?, config, root, &intent) {
+                Ok(_) => {
+                    crate::fault::checkpoint(
+                        state_root(directory)?,
+                        "session_after_publish",
+                        config.attempt,
+                    )?;
+                    child.kill()?;
+                    child.wait()?;
+                    crate::fault::checkpoint(
+                        state_root(directory)?,
+                        "session_after_vmm_exit",
+                        config.attempt,
+                    )?;
+                    snapshot.observed = ObservedState::Stopped { outcome: None };
+                    return Ok(());
+                }
+                Err(error) => {
+                    let published = crate::checkpoint::directory(state_root(directory)?, intent.id)
+                        .join("manifest.json")
+                        .try_exists()?;
+                    let resumed = !published
+                        && crate::checkpoint::cancel_capture(config, root, &intent).is_ok();
+                    host::atomic_json(
+                        &directory.join("checkpoint-error.json"),
+                        &serde_json::json!({"version":crate::checkpoint::VERSION,"checkpoint":intent.id,"source_resumed":resumed,"error":error.to_string()}),
+                    )?;
+                    fs::rename(
+                        &checkpoint_intent,
+                        directory.join("checkpoint-handled.json"),
+                    )?;
+                    if !resumed {
+                        return Err(error);
+                    }
+                    if root.join("checkpoint-stage").try_exists()? {
+                        fs::remove_dir_all(root.join("checkpoint-stage"))?;
+                    }
+                    let ports = if config.publisher.is_none() {
+                        config.spec.published_ports.as_slice()
+                    } else {
+                        &[]
+                    };
+                    *publications = crate::network::Publications::bind(ports)?;
+                    publications.start(root.join("vsock.sock"), config.attempt)?;
+                }
+            }
+        }
         if let Some(network) = &mut network {
             network.check()?;
         }
@@ -1312,6 +1386,13 @@ fn supervise(
     }
 }
 
+fn state_root(attempt: &Path) -> io::Result<&Path> {
+    attempt
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other("attempt directory has no state root"))
+}
+
 pub(crate) fn capture(
     stdout: impl Read + Send + 'static,
     stderr: impl Read + Send + 'static,
@@ -1404,6 +1485,7 @@ mod tests {
         let directory = temporary.path().join("attempts").join(attempt.to_string());
         private_directory(&directory)?;
         let config = SupervisorConfig {
+            restore: None,
             startup_workspaces: Vec::new(),
             private_context: None,
             publisher: None,

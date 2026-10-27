@@ -4,6 +4,8 @@
 mod admission;
 #[cfg(target_os = "linux")]
 pub mod api;
+#[cfg(target_os = "linux")]
+pub mod checkpoint;
 #[cfg(unix)]
 pub mod client;
 #[cfg(target_os = "linux")]

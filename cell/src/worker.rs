@@ -501,7 +501,9 @@ impl Worker {
                 .any(|instance| instance.attempt == *attempt)
         });
         for instance in &instances {
-            if store.management_busy(instance.id)? {
+            if store.management_busy(instance.id)?
+                || store.checkpoint_capture_pending(instance.id)?
+            {
                 continue;
             }
             if let Err(error) = self.reconcile_one(instance, &instances, store) {
@@ -987,6 +989,23 @@ impl Worker {
                 .join(instance.attempt.to_string()),
             instance.attempt,
         )?;
+        let config_path = self
+            .root
+            .join("attempts")
+            .join(instance.attempt.to_string())
+            .join("supervisor.json");
+        match host::read_json::<SupervisorConfig>(&config_path) {
+            Ok(config) if config.instance == instance.id && config.attempt == instance.attempt => {
+                crate::checkpoint::restore::release_inputs(&self.root, &config)?;
+            }
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "checkpoint cleanup changed its attempt owner",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         let mut record = self
             .journal
             .get(instance.attempt)
@@ -1262,6 +1281,7 @@ impl Worker {
             })
             .transpose()?;
         let config = SupervisorConfig {
+            restore: store.checkpoint_restore_source(instance.id, instance.attempt)?,
             startup_workspaces: instance.startup_workspaces.clone(),
             private_context,
             publisher: instance.publisher,

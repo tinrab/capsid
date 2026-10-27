@@ -79,6 +79,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     dispatch::initialize(connection)?;
     remote_logs::initialize(connection)?;
     management::initialize(connection)?;
+    checkpoints::initialize(connection)?;
     drain::initialize(connection)?;
     failure::initialize(connection)?;
     job_groups::initialize(connection)?;

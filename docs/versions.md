@@ -6,6 +6,8 @@ reports retain the versions and executable hashes they actually exercised.
 
 | Contract | Version | Source |
 | --- | ---: | --- |
+| Session checkpoint manifests | 1 | [`VERSION`](../cell/src/checkpoint.rs) |
+| Guest session checkpoint | 1 | [`VERSION`](../cell-protocol/src/checkpoint.rs) |
 | Standalone reverse tunnels | 1 | [`VERSION`](../cell/src/tunnel.rs) |
 | Managed secret environments | 1 | [`ENVIRONMENT_VERSION`](../cell/src/secrets.rs) |
 | Managed secret service configuration | 1 | [`MANAGEMENT_VERSION`](../cell/src/secrets.rs) |
@@ -15,7 +17,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
 | Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
-| Controller database | 41 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Controller database | 42 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker journal | 28 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker execution commands | 4 | [`VERSION`](../cell/src/execution.rs) |
 | Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |

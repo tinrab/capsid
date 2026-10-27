@@ -38,6 +38,7 @@ mod workspace;
 use images::wait_run;
 use instances::*;
 use volumes::volume_path;
+mod checkpoint;
 mod cluster;
 mod context;
 mod copy;
@@ -452,6 +453,18 @@ async fn run_selected(
             return forward::run(client, &target, ports)
                 .await
                 .map(|()| ExitCode::SUCCESS);
+        }
+        Commands::Checkpoint { command } => {
+            checkpoint::execute(&client, command).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Restore {
+            target,
+            request_id,
+            json,
+        } => {
+            checkpoint::restore(&client, &target, request_id, json).await?;
+            return Ok(ExitCode::SUCCESS);
         }
         Commands::Deploy {
             file,

@@ -1,6 +1,7 @@
 //! Dispatch accepted API requests on the single control-state owner.
 
 use super::*;
+use crate::worker::IntentStore as _;
 
 fn remote_attachment_guard(instance: &crate::domain::Instance) -> io::Result<()> {
     if instance.worker.is_some() {
@@ -63,6 +64,10 @@ pub(super) fn dispatch(
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
+        Action::CheckpointCreate(value) => Some(value.request_id),
+        Action::CheckpointRestore(_, value) | Action::CheckpointRemove(_, value) => {
+            Some(value.request_id)
+        }
         Action::WorkspaceCreate(value) => Some(value.request_id),
         Action::WorkspaceAttach(_, value) => Some(value.request_id),
         Action::WorkspaceDetach(_, value) => Some(value.request_id),
@@ -97,6 +102,25 @@ pub(super) fn dispatch(
             "request ID belongs to an automatic restart operation".into(),
         ));
     }
+    let checkpoint_target = match &action {
+        Action::Start(target, _)
+        | Action::Mutation(target, _, _)
+        | Action::Exec(target, _)
+        | Action::ExecSession(target, _)
+        | Action::CopyEndpoint(target, _)
+        | Action::TcpAttach(target, _) => Some(target.as_str()),
+        Action::WorkspaceAttach(_, request) => Some(request.instance.as_str()),
+        _ => None,
+    };
+    if let Some(target) = checkpoint_target {
+        let instance = store.get(target)?;
+        if store.checkpoint_busy(instance.id)? {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "instance is owned by an active checkpoint operation".into(),
+            ));
+        }
+    }
     if matches!(
         &action,
         Action::ReserveUpload(_, _)
@@ -108,6 +132,7 @@ pub(super) fn dispatch(
             | Action::Run(_)
             | Action::Create(_, _)
             | Action::Start(_, _)
+            | Action::CheckpointRestore(_, _)
             | Action::CopyEndpoint(_, _)
     ) && let Err(error) = refresh_admission(root, worker, store, images, management)
     {
@@ -558,6 +583,93 @@ pub(super) fn dispatch(
             Some(id) => encode(store.attempt(&target, id)?),
             None => encode(store.attempts(&target)?),
         },
+        Action::CheckpointCreate(request) => {
+            if let Some(record) = store.checkpoint_create_replay(&request)? {
+                return encode(record);
+            }
+            let instance = store.get(&request.instance)?;
+            if management.busy(instance.id) || store.management_busy(instance.id)? {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "instance is owned by a file-management operation".into(),
+                ));
+            }
+            encode(store.create_checkpoint(&request)?)
+        }
+        Action::Checkpoints => encode(
+            store
+                .checkpoints()?
+                .into_iter()
+                .filter(|record| !matches!(record.state, crate::checkpoint::State::Deleted))
+                .collect::<Vec<_>>(),
+        ),
+        Action::Checkpoint(target) => encode(store.checkpoint(&target)?),
+        Action::CheckpointRestore(target, request) => {
+            let checkpoint = store.checkpoint_restore_target(&target, request.request_id)?;
+            let instance = store.get(&checkpoint.instance.to_string())?;
+            if let Some(operation) = store.operation_for_request(
+                request.request_id,
+                instance.id,
+                OperationKind::Start,
+            )? {
+                let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
+                return encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}));
+            }
+            if management.busy(instance.id)
+                || store.management_busy(instance.id)?
+                || store.checkpoint_busy(instance.id)?
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "instance is owned by another lifecycle operation".into(),
+                ));
+            }
+            if instance.desired != crate::domain::DesiredState::Stopped
+                || !worker.restart_ready(&instance)?
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "restore requires a stopped instance with confirmed VMM termination".into(),
+                ));
+            }
+            let manifest = checkpoint.manifest.as_ref().ok_or_else(|| {
+                ApiError(
+                    StatusCode::CONFLICT,
+                    "checkpoint has no complete manifest".into(),
+                )
+            })?;
+            let config: SupervisorConfig = host::read_json(
+                &root
+                    .join("attempts")
+                    .join(checkpoint.source_attempt.to_string())
+                    .join("supervisor.json"),
+            )?;
+            manifest.verify(root, &config.firecracker)?;
+            crate::checkpoint::quota::reserve(root, manifest.stored_bytes())?;
+            worker.admit_restart(&instance, worker.reservations(&store.list()?, None)?)?;
+            let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
+            let operation = store
+                .operation_for_request(request.request_id, instance.id, OperationKind::Start)?
+                .ok_or_else(|| {
+                    io::Error::other("accepted restore is missing its lifecycle receipt")
+                })?;
+            encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}))
+        }
+        Action::CheckpointRemove(target, request) => {
+            let record = store.checkpoint_remove_target(&target, request.request_id)?;
+            if !matches!(record.state, crate::checkpoint::State::Deleted) {
+                let instance = store.get(&record.instance.to_string())?;
+                if record.restores.contains(&instance.attempt)
+                    && !worker.instance_terminated(&instance)?
+                {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "restored VM still owns checkpoint inputs".into(),
+                    ));
+                }
+            }
+            encode(store.remove_checkpoint(&target, request.request_id)?)
+        }
         Action::Start(target, request) => {
             let instance = store.get(&target)?;
             if let Some(operation) = store.operation_for_request(

@@ -10,6 +10,18 @@ use crate::{
 
 /// State required to reconcile a VM, without granting controller authority.
 pub trait IntentStore {
+    /// A source supervisor owns capture until files and VMM exit are observed.
+    fn checkpoint_capture_pending(&self, _instance: InstanceId) -> io::Result<bool> {
+        Ok(false)
+    }
+    /// Restore only an attempt allocated by the accepted controller transaction.
+    fn checkpoint_restore_source(
+        &self,
+        _instance: InstanceId,
+        _attempt: AttemptId,
+    ) -> io::Result<Option<crate::checkpoint::RestoreSource>> {
+        Ok(None)
+    }
     /// Resolve only an accepted current application attempt. Remote runtimes
     /// must supply their own authenticated controller delivery implementation.
     fn launch_environment(
@@ -55,6 +67,24 @@ pub trait IntentStore {
 }
 
 impl IntentStore for ControllerStore {
+    fn checkpoint_capture_pending(&self, instance: InstanceId) -> io::Result<bool> {
+        Ok(self
+            .checkpoints()
+            .map_err(io::Error::other)?
+            .iter()
+            .any(|record| {
+                record.instance == instance
+                    && matches!(record.state, crate::checkpoint::State::Creating)
+            }))
+    }
+    fn checkpoint_restore_source(
+        &self,
+        instance: InstanceId,
+        attempt: AttemptId,
+    ) -> io::Result<Option<crate::checkpoint::RestoreSource>> {
+        self.checkpoint_restore(instance, attempt)
+            .map_err(io::Error::other)
+    }
     fn launch_environment(
         &self,
         instance: &Instance,

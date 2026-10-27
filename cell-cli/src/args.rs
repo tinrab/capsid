@@ -17,6 +17,19 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Commands {
+    /// Save, inspect, and delete full local session checkpoints.
+    Checkpoint {
+        #[command(subcommand)]
+        command: checkpoint::Commands,
+    },
+    /// Resume a checkpoint's original instance under a new authorized attempt.
+    Restore {
+        target: String,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Expose a local HTTP application or declared Cell port through an owned relay.
     Tunnel {
         #[command(subcommand)]

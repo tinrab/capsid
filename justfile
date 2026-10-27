@@ -90,6 +90,11 @@ run *args:
 verify:
     {{ python }} scripts/dev.py --tier source
 
+# Build trusted guest assets with the current checkpoint-capable agent.
+[positional-arguments]
+build-checkpoint-fixture output:
+    {{ python }} scripts/build_fixture.py --output "$1"
+
 # Inspect shared-filesystem support inside the pinned real-KVM guest.
 [positional-arguments]
 probe-workspace-kernel *args:

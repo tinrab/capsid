@@ -2,6 +2,8 @@
 
 I have an idea for a project and I need you to tell me if it makes sense to pursue. I was thinking of building an orchestration tool similar to Kubernetes (or maybe Nomad) but on Firecracker KVM VMs using Rust. Nodes would be able to act as proxies, workers, etc. and connect to each other, or not. I have some other ideas, but basically it would be Kubernetes in Rust and Firecracker instead of Docker.
 
+I imagine this as being "the last work orchestration tool you'll ever need."
+
 For example, let's say the tool would be called "cell."\
 Config should be minimal. You'd be able to run "$ cell proxy", "$ cell node", "$ cell scaler", and so on, on a single server or multiple. Specifics how networking is done and stuff, is up to debate.\
 The use cases are similar to Kubernetes, isolation for AI agents (similar to https://github.com/perplexityai/SPACE), agents like opencrawl, and anything else you can think about.

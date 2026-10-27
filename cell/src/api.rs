@@ -1,6 +1,7 @@
 //! Versioned local HTTP API with a bounded queue to a single control-state owner.
 
 mod cache;
+mod checkpoints;
 mod cluster;
 mod control;
 mod images;
@@ -222,6 +223,11 @@ struct ApiState {
 }
 
 enum Action {
+    CheckpointCreate(crate::checkpoint::CreateRequest),
+    Checkpoints,
+    Checkpoint(String),
+    CheckpointRestore(String, crate::checkpoint::MutationRequest),
+    CheckpointRemove(String, crate::checkpoint::MutationRequest),
     WorkspaceData(crate::workspace::data::Source),
     WorkspaceDataCheck(crate::workspace::data::Source),
     WorkspaceCreate(crate::workspace::CreateRequest),

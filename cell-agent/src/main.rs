@@ -28,6 +28,7 @@ use nix::{
 };
 use vsock::{VMADDR_CID_ANY, VsockListener};
 
+mod checkpoint;
 mod copy;
 mod forwarding;
 mod identity;
@@ -170,6 +171,8 @@ impl BootMode {
 }
 
 struct Agent {
+    checkpoint: Option<checkpoint::Barrier>,
+    checkpoint_receipt: Option<cell_protocol::checkpoint::Status>,
     workspaces: Option<workspaces::Mounts>,
     readiness: Option<readiness::Monitor>,
     volumes: Option<volumes::Mounted>,
@@ -205,6 +208,7 @@ impl Agent {
     fn forwarding_active(&self) -> bool {
         matches!(&self.main, MainProcess::Started { process, .. } if process.outcome.is_none())
             && self.stop_deadline.is_none()
+            && self.checkpoint.is_none()
     }
     fn readiness_status(&self) -> Option<cell_protocol::readiness::Status> {
         let MainProcess::Started { context, .. } = &self.main else {
@@ -251,13 +255,33 @@ impl Agent {
     }
 
     fn handle(&mut self, request: GuestRequest) -> io::Result<GuestResult> {
-        if request.version != VERSION || request.attempt_id != self.attempt {
+        if request.version != VERSION {
             return Ok(error("protocol version or run attempt does not match"));
         }
         if request.request_id.is_empty() || request.request_id.len() > 128 {
             return Ok(error("request_id must contain 1 to 128 bytes"));
         }
+        if let GuestAction::Checkpoint { version, action } = request.action {
+            return Ok(checkpoint::handle(
+                self,
+                &request.attempt_id,
+                version,
+                action,
+            ));
+        }
+        if request.attempt_id != self.attempt {
+            return Ok(error("run attempt does not match"));
+        }
+        if self.checkpoint.is_some()
+            && !matches!(
+                request.action,
+                GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
+            )
+        {
+            return Ok(error("application is quiesced for checkpoint"));
+        }
         match request.action {
+            GuestAction::Checkpoint { .. } => Ok(error("checkpoint dispatch failed")),
             GuestAction::WorkspaceMount { binding } => {
                 if self.boot.is_management()
                     || self.stop_deadline.is_some()
@@ -464,6 +488,7 @@ impl Agent {
                 })
             }
             GuestAction::Capabilities => Ok(GuestResult::Capabilities {
+                checkpoint_version: Some(cell_protocol::checkpoint::VERSION),
                 exec_session_version: cell_protocol::session::VERSION,
                 file_copy_version: Some(cell_protocol::copy::VERSION),
                 file_management_version: Some(1),
@@ -629,6 +654,9 @@ impl Agent {
     }
 
     fn tick(&mut self) -> io::Result<bool> {
+        if self.checkpoint.is_some() {
+            return Ok(false);
+        }
         loop {
             match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
@@ -868,6 +896,34 @@ fn capture(
     });
 }
 
+struct Attachments {
+    forwarding: forwarding::Forwarding,
+    sessions: sessions::Service,
+    copy: copy::Service,
+}
+
+impl Attachments {
+    fn start(cmdline: &str, agent: &Agent) -> io::Result<Self> {
+        Ok(Self {
+            forwarding: forwarding::Forwarding::start(cmdline, agent.attempt.clone())?,
+            sessions: sessions::Service::start(
+                Arc::clone(&agent.session_registry),
+                agent.attempt.clone(),
+            )?,
+            copy: copy::Service::start(agent.attempt.clone())?,
+        })
+    }
+    fn update(&mut self, agent: &Agent) -> io::Result<()> {
+        self.forwarding.check()?;
+        self.sessions.check()?;
+        self.copy.check()?;
+        self.copy.set_owner(agent.copy_owner()?)?;
+        self.forwarding.set_ready(agent.publication_ready());
+        self.forwarding.set_active(agent.forwarding_active());
+        Ok(())
+    }
+}
+
 fn run() -> io::Result<()> {
     if std::process::id() != 1 {
         return Err(io::Error::other(
@@ -895,13 +951,11 @@ fn run() -> io::Result<()> {
         root.configure_dns(&attempt)?;
     }
     let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, GUEST_PORT)?;
-    let mut forwarding = forwarding::Forwarding::start(&cmdline, attempt.clone())?;
     let session_registry = sessions::Registry::default();
-    let mut session_service =
-        sessions::Service::start(Arc::clone(&session_registry), attempt.clone())?;
-    let mut copy_service = copy::Service::start(attempt.clone())?;
     listener.set_nonblocking(true)?;
     let mut agent = Agent {
+        checkpoint: None,
+        checkpoint_receipt: None,
         workspaces: if workspaces::available() {
             Some(workspaces::Mounts::prepare()?)
         } else {
@@ -929,27 +983,49 @@ fn run() -> io::Result<()> {
         exit_deadline: None,
         exit_acknowledged: false,
     };
+    let mut attachments = Some(Attachments::start(&cmdline, &agent)?);
     println!("CELL_AGENT_READY version={VERSION}");
     loop {
         if agent.tick()? {
             break;
         }
-        forwarding.check()?;
-        session_service.check()?;
-        copy_service.check()?;
-        copy_service.set_owner(agent.copy_owner()?)?;
-        forwarding.set_ready(agent.publication_ready());
-        forwarding.set_active(agent.forwarding_active());
+        if let Some(attachments) = &mut attachments {
+            attachments.update(&agent)?;
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
                 let result = (|| -> io::Result<()> {
-                    let request = read_frame(&mut stream)?;
+                    let request: GuestRequest = read_frame(&mut stream)?;
+                    if request.version == VERSION && request.attempt_id == agent.attempt {
+                        match &request.action {
+                            GuestAction::Checkpoint {
+                                action: cell_protocol::checkpoint::Action::Prepare { .. },
+                                ..
+                            } => {
+                                attachments.take();
+                            }
+                            GuestAction::Checkpoint {
+                                action:
+                                    cell_protocol::checkpoint::Action::Resume { .. }
+                                    | cell_protocol::checkpoint::Action::Cancel { .. },
+                                ..
+                            } if attachments.is_none() => {
+                                attachments = Some(Attachments::start(&cmdline, &agent)?);
+                            }
+                            _ => {}
+                        }
+                    }
                     let result = agent.handle(request)?;
-                    copy_service.set_owner(agent.copy_owner()?)?;
-                    forwarding.set_ready(agent.publication_ready());
-                    forwarding.set_active(agent.forwarding_active());
+                    if agent.checkpoint.is_some() {
+                        attachments.take();
+                    } else if attachments.is_none() {
+                        attachments = Some(Attachments::start(&cmdline, &agent)?);
+                    }
+                    if let Some(attachments) = &mut attachments {
+                        attachments.update(&agent)?;
+                    }
                     write_frame(
                         &mut stream,
                         &GuestResponse {
@@ -970,9 +1046,7 @@ fn run() -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    drop(forwarding);
-    drop(session_service);
-    drop(copy_service);
+    drop(attachments);
     let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
     let _ = Command::new("/bin/busybox").arg("sync").status();
     if let Some(volumes) = &mut agent.volumes {

@@ -26,6 +26,7 @@ mod authority;
 mod dispatch;
 pub(crate) use authority::check_recovery_projection;
 pub(crate) use dispatch::recovery_ownership;
+mod checkpoints;
 mod execution;
 pub(crate) mod job_groups;
 mod jobs;
@@ -68,6 +69,9 @@ pub enum StoreError {
     /// No named or immutable volume has this selector.
     #[error("volume not found: {0}")]
     VolumeNotFound(String),
+    /// No retained checkpoint has this name or identity.
+    #[error("checkpoint not found: {0}")]
+    CheckpointNotFound(String),
     /// No workspace or attachment has this immutable identity or reserved name.
     #[error("workspace not found: {0}")]
     WorkspaceNotFound(String),
@@ -115,7 +119,7 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 41;
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 42;
 /// Node journal 26 retains explicit filesystem features for named-volume provisioning.
 /// It retains controller-owned group identity for resource accounting.
 /// It fences supervisor-owned private network helpers and cleanup.
@@ -853,6 +857,16 @@ fn request_in_transaction(
         .optional()?
         .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
     let mut instance: Instance = serde_json::from_str(&record)?;
+    if checkpoints::operation_busy(transaction, id)? {
+        return Err(StoreError::Conflict(
+            "instance is owned by an active checkpoint operation".into(),
+        ));
+    }
+    if action == OperationKind::Remove && checkpoints::pins_instance(transaction, id)? {
+        return Err(StoreError::Conflict(
+            "remove retained checkpoints before removing their instance".into(),
+        ));
+    }
     if action == OperationKind::Remove {
         workspaces::instance_removing(transaction, id)?;
     }

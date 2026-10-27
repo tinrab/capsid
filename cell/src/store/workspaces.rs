@@ -128,6 +128,15 @@ fn accepts_attachment(value: &Instance) -> bool {
         )
 }
 
+pub(super) fn protects_instance(
+    connection: &Connection,
+    id: InstanceId,
+) -> Result<bool, StoreError> {
+    Ok(attachments(connection, None, Some(id))?
+        .iter()
+        .any(Attachment::protects_files))
+}
+
 pub(super) fn startup_mounts(
     connection: &Connection,
     id: InstanceId,

@@ -559,6 +559,43 @@ fn test_vm_termination_detaches_client_but_does_not_release_storage_authority() 
 }
 
 #[test]
+fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result {
+    let mut f = Fixture::new()?;
+    let value = f.mount()?;
+    f.store.observe(
+        f.client.id,
+        f.client.attempt,
+        crate::domain::ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    f.store.detach_workspace(
+        value.id,
+        workspace::DetachRequest {
+            request_id: RequestId::new(),
+            mode: workspace::DetachMode::Revoke,
+        },
+    )?;
+    f.store
+        .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
+    assert!(startup_mounts(&f.store.connection, f.client.id)?.is_empty());
+    let error = f
+        .store
+        .create_checkpoint(&crate::checkpoint::CreateRequest {
+            request_id: RequestId::new(),
+            instance: f.client.id.to_string(),
+            name: None,
+        })
+        .err()
+        .ok_or("unreleased mount must prevent checkpoint acceptance")?;
+    assert!(error.to_string().contains("cleanup"));
+    assert!(f.store.checkpoints()?.is_empty());
+    assert_eq!(f.store.get("parent")?.desired, DesiredState::Running);
+    Ok(())
+}
+
+#[test]
 fn test_storage_termination_revokes_grant_without_claiming_live_guest_unmount() -> Result {
     let mut f = Fixture::new()?;
     let value = f.mount()?;

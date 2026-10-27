@@ -8,6 +8,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CONTRACTS = [
+    ("Session checkpoint manifests", "cell/src/checkpoint.rs", "VERSION"),
+    ("Guest session checkpoint", "cell-protocol/src/checkpoint.rs", "VERSION"),
     ("Standalone reverse tunnels", "cell/src/tunnel.rs", "VERSION"),
     ("Managed secret environments", "cell/src/secrets.rs", "ENVIRONMENT_VERSION"),
     (
