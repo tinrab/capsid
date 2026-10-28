@@ -6,6 +6,7 @@ mod cluster;
 mod control;
 mod images;
 mod instances;
+mod pools;
 mod server;
 mod templates;
 use cache::*;
@@ -224,6 +225,14 @@ struct ApiState {
 }
 
 enum Action {
+    PoolCreate(crate::pool::CreateRequest),
+    Pools,
+    Pool(String),
+    PoolMutate(String, crate::pool::MutationRequest),
+    PoolClaim(String, crate::pool::ClaimRequest),
+    PoolClaimLookup(String),
+    PoolClaimCancel(String),
+    PoolRelease(String, AttemptId),
     TemplateCreate(crate::template::CreateRequest),
     Templates,
     Template(String),

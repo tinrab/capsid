@@ -490,7 +490,7 @@ pub(super) fn deploy_with_source(
                 old.revision = next.id;
                 old.template_generation = increment(old.template_generation)?;
                 old.generation = increment(old.generation)?;
-                old.update = spec.update.clone();
+                old.update = spec.effective_update();
             } else if old.desired_replicas != spec.replicas {
                 old.generation = increment(old.generation)?;
             }
@@ -509,7 +509,7 @@ pub(super) fn deploy_with_source(
             let workload = Workload {
                 generation: 1,
                 template_generation: 1,
-                update: spec.update.clone(),
+                update: spec.effective_update(),
                 id: WorkloadId::new(),
                 name: spec.name.clone(),
                 revision: RevisionId::new(),
@@ -658,7 +658,17 @@ impl ControllerStore {
     /// Memory reserved until every declared service publisher has terminated.
     pub(crate) fn publication_memory_mib(&self) -> Result<u64, StoreError> {
         let count: u32 = self.connection.query_row("SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.managed_publications')=1 AND json_array_length(json_extract(r.record,'$.spec.publish'))>0", [], |row| row.get(0))?;
-        Ok(u64::from(count) * crate::publication::RESERVATION_MIB)
+        let mut query = self.connection.prepare("SELECT r.record FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.managed_publications')=1 AND json_array_length(json_extract(r.record,'$.spec.publish'))>0")?;
+        let mut additional = 0;
+        for record in query.query_map([], |row| row.get::<_, String>(0))? {
+            let revision: Revision = serde_json::from_str(&record?)?;
+            additional += revision
+                .spec
+                .http
+                .as_ref()
+                .map_or(0, crate::workload::Http::memory_mib);
+        }
+        Ok(u64::from(count) * crate::publication::RESERVATION_MIB + additional)
     }
 
     /// Resolve an accepted deployment before resource admission, including removed receipts.
@@ -919,7 +929,7 @@ impl ControllerStore {
         workload.template_generation = increment(workload.template_generation)?;
         super::autoscale::pause(&tx, workload.id, "manual rollback")?;
         workload.revision = selected;
-        workload.update = template.update;
+        workload.update = template.effective_update();
         reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload)?;
         save(&tx, &workload)?;

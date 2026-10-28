@@ -11,7 +11,7 @@ use crate::{
 use std::{io, path::Path};
 
 /// Cleanup uses stable child requests and waits for instance-owned resource removal.
-pub(super) fn remove_launch(
+pub(crate) fn remove_launch(
     root: &Path,
     worker: &Worker,
     store: &mut ControllerStore,

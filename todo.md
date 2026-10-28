@@ -1,134 +1,173 @@
-# Queue-driven scale-to-zero and automatic wake-up
+# Local warm sandbox pools and exclusive leases
 
-Let a local queue service release every worker VM when idle, then wake when new
-work arrives. Keep the application coordinator running on the host so it can
-report demand while the service has no workers.
+Keep a prepared sandbox running so a caller can claim it and execute useful work
+without waiting for another VM boot. After release, destroy that sandbox and
+replenish the pool with a fresh clone of its filesystem template.
 
-Demonstrate two batches with worker counts of zero, one, two, one, zero, and one.
-Use the existing service controller and queue protocol throughout.
+Deliver pool management, exclusive claims, bounded lifetimes, recovery, and one
+complete application workflow as a single local feature batch. This develops the
+[prepared-environment use case](docs/idea.md#9-scaling-and-rust-useful-choices-kept-in-proportion)
+alongside Cell's existing services and jobs.
 
 ## Completed local milestone
 
-The [completion summary](.artifacts/queue-scale-zero/summary.json) records
-evidence for all 35 acceptance criteria. The normal and fault workflows pass
-40 checks, with another 35 checks for template jobs and standalone templates.
-All runs use diagnostic unjailed VMs and peak at two actual live VMMs.
-These results qualify local application behavior. Jailer containment and
-multi-host operation remain outside this milestone.
+The [completion summary](.artifacts/warm-sandbox-pools/summary.json) records
+all 35 criteria, 41 native checks, final source gates, and confirmed cleanup.
+The normal and injected-fault workflows peak at two actual live VMMs.
+These diagnostic unjailed runs qualify local application behavior.
 
-Build on the [workload model](docs/idea.md#four-main-user-facing-concepts),
-[workload scaling](docs/idea.md#separate-workload-scaling-from-machine-provisioning),
-and [application queue protocol](docs/workloads.md#autoscale-application-queue-workers).
-Keep task delivery, results, retries, and external side effects in the application.
+## Build on the current runtime
 
-## Stay within this dev machine's limits
+Reuse immutable filesystem templates, ordinary instance execution, worker
+admission, durable launch identities, and confirmed resource cleanup. Use the
+existing exec, copy, logs, and inspection paths after a caller claims a sandbox.
+Keep scheduling and lifecycle authority in the controller.
 
-Use one daemon, a prepared Python filesystem template, and a host-side queue
-coordinator. Remove the preparation sandbox before starting service workers.
-Use 512 MiB guests and 128 MiB private disks matching the template.
+The HTTP activation implementation already holds requests, wakes services,
+scales with demand, and drains responses. Its normal and fault workflow reports
+are under `.artifacts/http-activation/`. Finish its outstanding shared-behavior
+checks and evidence audit before changing those shared paths. Preserve the
+reports under `.artifacts/queue-scale-zero/` and
+`.artifacts/template-services/`.
 
-Keep the service between zero and two replicas. Allow at most three actual live
-VMM processes across the workflow, including builders, replacements, and VMs
-still stopping. Wait for termination before reusing capacity. Serialize operations
-that would exceed this limit.
+Filesystem templates prepare dependencies ahead of time but still require a
+cold boot for each clone. This batch moves that boot before the claim. Keep
+memory snapshots and restoration out of the pool implementation.
 
-Preserve at least 20 GiB of free disk space and retain unrelated artifacts.
-Keep replica disks under worker admission and templates under the storage budget.
+## Fit the workflow to this dev machine
+
+Use one daemon and one local pool. Prepare a small Python environment with a
+locally available dependency, capture its filesystem template, and remove the
+preparation sandbox before filling the pool.
+
+Use 512 MiB guests and 128 MiB private disks matching the template. Start with
+one ready sandbox and a pool limit of two total sandboxes. Count starting,
+ready, leased, and retiring members against that limit until their resources
+are confirmed released.
+
+Allow at most three actual live VMM processes across preparation, pool members,
+management operations, and interrupted cleanup. Serialize operations when
+necessary. Preserve unrelated artifacts and at least 20 GiB of free disk space.
 Use four Cargo jobs inside `nix develop` and run Python tools through `uv`.
 
-## 1. Make automatic zero an explicit queue policy
+## 1. Define a pool with a pinned source and bounded capacity
 
-- [x] Accept `min_replicas = 0` for local queue services through declarations, authenticated APIs, and the CLI. Preserve the default minimum of one, replica bounds, and initial-count validation.
-- [x] Support ordinary image sources and saved filesystem templates through the existing service lifecycle. Leave finite jobs, cluster placement, and exclusive storage outside automatic scaling.
-- [x] Reject a zero minimum for connection-based policies with an actionable input error. Preserve their current scaling behavior.
-- [x] Distinguish automatic sleep from manual scale-to-zero and pause. Require explicit resume after a manual override and preserve reporter-generation rules.
+A pool owns a fixed template selection and sandbox configuration. Its ready
+target describes unclaimed sandboxes. Its total limit includes sandboxes
+currently leased to callers.
 
-## 2. Observe demand without a worker VM
+- [x] Add local pool declarations, authenticated APIs, and CLI commands for create, list, inspect, pause, resume, and removal. Validate names, ready targets, total limits, resource settings, and lease limits before side effects.
+- [x] Resolve a template name to its immutable identity when accepting the pool. Retain that source through template deletion intent and image pruning until all pool ownership ends.
+- [x] Give every member a durable pool, instance, launch, and attempt identity. Expose starting, ready, leased, retiring, failed, and uncertain execution states without treating an unreachable process as terminated.
+- [x] Make the template and sandbox configuration immutable for this batch. Require a new pool for a different environment. Allow changes to the ready target and total limit without interrupting existing leases.
 
-The application coordinator owns reporter authority. Each worker report still
-identifies the current instance and execution attempt.
+Support existing isolated and public egress settings with their normal admission
+costs. Initially reject published ports, private-network attachments, managed
+secret bindings, named volumes, and shared workspaces. Keep pool preparation
+free of caller-specific credentials and data.
 
-- [x] Allow reporter registration, inspection, and fresh demand reports at zero replicas. Accept an empty worker list when active tasks are zero.
-- [x] Require complete coverage of eligible workers as replicas start or retire. Reject inconsistent activity, stale attempts, conflicting sequences, and reordered reports.
-- [x] Hold the current intent when reports are missing, expired, incomplete, or from an earlier daemon or reporter. An identical retry must not refresh receipt time.
-- [x] Keep queued demand independent of worker lifetime. Require fresh observations after daemon restart before accepting another scaling decision.
+## 2. Fill and replenish through ordinary admission
 
-## 3. Retire the final worker through the idle handshake
+Use a long-lived idle application that keeps the sandbox available for exec.
+Mark a member ready only after guest management and the configured application
+readiness check succeed.
 
-Collect task results before acknowledging idle retirement. Retirement removes
-the replica's disk, and the next activation creates a fresh disk.
+- [x] Reconcile the ready target through stable durable launches. Coalesce repeated reconciliation and leave launches pending when host capacity is unavailable.
+- [x] Charge guest RAM, supervisor overhead, networking, private disks, and concurrent preparation through the existing worker admission rules. Include every live or uncertain member in pool capacity accounting.
+- [x] Replenish after a successful claim when the total limit permits. Wait for confirmed termination and disk cleanup before replacing a released or failed member that still consumes capacity.
+- [x] Bound repeated boot and readiness failures with backoff and an inspectable failure state. Keep unrelated workloads responsive and allow the operator to pause a failing pool.
 
-- [x] Stop the selected worker from claiming tasks. Require an acknowledgement that its exact attempt holds no work before committing the final scale-down.
-- [x] Require a fresh, complete report showing that demand permits zero. Preserve busy workers when the queue is empty but tasks remain active.
-- [x] Cancel quiescence when new demand arrives through the existing cancellation handshake. Keep the claim barrier until cancellation is acknowledged or retirement completes.
-- [x] Recover the same retirement identity after daemon restart. Reject stale acknowledgements after attempt replacement, policy changes, or operation completion.
-- [x] Confirm VMM termination and disk cleanup before reporting the service asleep or releasing its resource reservations.
+An idle member remains private to the pool. Reject ordinary user exec, copy,
+start, and mutation operations against unclaimed members. Pool inspection can
+show their identities without making them ordinary available sandboxes.
 
-## 4. Activate through durable service reconciliation
+## 3. Claim one sandbox exclusively
 
-Reuse observation windows and cooldowns. Keep image acquisition deferred for a
-never-started image revision, then retain its resolved source for later wakes.
-Template revisions pin their source when the declaration is accepted.
+A successful claim transfers one ready member to a lease. Return the lease ID,
+instance ID, exact attempt, and expiry so the caller can use existing commands.
+The lease identifies ownership within the existing administrative API. It does
+not introduce tenant authentication or grant access to the control socket.
 
-- [x] Activate one replica when fresh authoritative reports show queued work. Use the existing queue policy and maximum count for subsequent scale-out.
-- [x] Commit the decision and stable launch identity before creating a VM. Coalesce repeated reports and recover the accepted launch after a lost response or daemon restart.
-- [x] Leave activation pending when worker capacity is unavailable. Avoid duplicate instances and execution attempts consumed by capacity waits.
-- [x] Use the accepted revision's immutable source and effective configuration. Retain image and template references while asleep, waking, or waiting for capacity.
-- [x] Let accepted services wake after template deletion intent and cache pruning. Reject new consumers of a deleting template and retain historical rollback references.
-- [x] Preserve queued work when demand arrives during final termination. Finish cleanup before starting a fresh attempt, and respect the actual VMM ceiling.
+- [x] Atomically assign a ready member to one lease. Never return the same member to two callers, including concurrent requests and retries after a lost response.
+- [x] Accept a stable request ID. Repeating the same claim returns the same result, while conflicting reuse fails. A retried request must not silently allocate a replacement after its original lease ends.
+- [x] Support an immediate claim and an optional bounded wait for readiness. Bound waiter count and deadlines, expose exhaustion clearly, and remove cancelled waiters without undoing a committed lease.
+- [x] Define the claim commit as the ownership boundary. Cancellation before commit removes the wait. Disconnection after commit leaves a retrievable lease that expires normally.
+- [x] Fence pool management against leased members. Permit ordinary exec, copy, and logs for the claimed instance, while preserving its captured attempt and preventing automatic replacement under the same lease.
 
-## 5. Preserve operator control and show actual progress
+Use a finite default lease duration and a configured maximum. Claim-time
+customization is limited to the lease duration. Callers run their commands and
+upload task data after the claim.
 
-Use existing workload and autoscale commands. Derive lifecycle inspection from
-durable intent, replica state, and cleanup rather than adding another controller.
+## 4. Release and expire leases without reusing caller state
 
-- [x] Distinguish asleep, waking, capacity waits, demand waits, final retirement, and operator pause. Do not equate a desired count of zero with completed cleanup.
-- [x] Expose report freshness, the accepted decision, launch identity, pinned source, and actionable blocked reasons through inspection and JSON output.
-- [x] Preserve manual scale, pause, resume, update, rollback, and removal at zero and during activation. Fence reports after removal and prevent automatic demand from overriding manual zero.
-- [x] Let an update accepted while asleep select the next activation's revision. Preserve the desired count and existing policy ownership rules.
-- [x] Retain publication listeners at zero with the existing no-ready-target behavior. Incoming connections must not wake workers or buffer requests.
-- [x] Update applicable capability and persisted-format versions. Keep secrets out of inspection and captured templates, and keep reporter authority with the coordinator.
+Release always retires the claimed sandbox. A replacement boots from the pinned
+template with a fresh writable disk and fresh execution identity.
 
-## 6. Demonstrate two useful batches locally
+- [x] Make release idempotent and fence it by lease and attempt. A delayed release cannot terminate another lease or a replacement member.
+- [x] Enforce lease expiry locally while the controller is unavailable. Persist the accepted deadline, recover it conservatively after restart, and never extend a lease because the controller restarted.
+- [x] On release, expiry, application exit, or confirmed member failure, close attachments and use ordinary stop and removal. Retain reservations while termination or cleanup remains uncertain.
+- [x] Never return a previously leased sandbox to the ready set. Confirm that files, processes, command receipts, and caller data from one lease are absent in its replacement.
+- [x] Preserve the actual outcome when an application exits early or a VM disappears. Report the lease as ended or uncertain instead of transparently attaching it to a new attempt.
 
-Reuse the prepared Python worker and coordinator from the service milestone.
-Use short tasks with identifiable results and an optimized host binary.
+Keep lease renewal outside this batch. A caller that needs more time chooses a
+longer permitted duration when claiming.
 
-- [x] Deploy a template service with zero initial replicas, minimum zero, and maximum two. Register and report demand without an application VMM.
-- [x] Submit a batch that activates one worker and scales to two. Collect distinct results from both workers using the prepared dependency without installation.
-- [x] Keep a task active after the queue empties. Collect every result before acknowledging the final idle worker.
-- [x] Confirm zero actual worker VMMs between batches. Wake a fresh replica from the same immutable source and record the full zero, one, two, one, zero, one sequence.
-- [x] Restart the daemon during accepted activation or final retirement. Recover the original decision and operation identities without duplicate task execution.
-- [x] Exercise a capacity wait, demand during retirement, and stale reports without losing queued work or creating extra launches. Show that manual zero requires explicit resume.
-- [x] Request template deletion while asleep, prune unused images, and wake from the retained source. Release the source after workload removal and confirmed cleanup.
+## 5. Recover ownership and honor operator controls
 
-Measure demand-to-readiness and demand-to-first-result for wake-up. Record actual
-process counts alongside desired replicas. Label diagnostic unjailed runs as local
-application evidence without claiming jailer containment.
+- [x] Recover pool members and committed leases after controller restart without duplicate VMs, duplicate claims, or lost source references. Revalidate member readiness before accepting new claims.
+- [x] Pause new claims and replenishment while preserving existing leases until release or expiry. Resume explicitly through the operator API.
+- [x] When reducing the ready target or total limit, retire excess unclaimed members first. If leases keep the pool above its new limit, report that condition and block new claims and launches until capacity permits.
+- [x] Fence claims and replenishment during pool removal. Fail uncommitted waiters, stop unclaimed members, and let existing leases finish within their deadlines. Offer explicit forced removal to terminate them immediately.
+- [x] Release the pool name and template reference only after all members, launches, and instance resources are collected. A new pool with the same name receives a fresh identity.
 
-## 7. Review the final source and record completion
+Existing leased commands can continue during a controller outage within their
+locally enforced lifetime. New claims wait for controller recovery. A dead
+worker or host does not imply that its execution stopped.
 
-Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and use the
-[justfile recipes](justfile). Keep verification focused on this feature and the
-normal project checks.
+## 6. Make the workflow usable through the CLI
 
-- [x] Build the final host binaries and any changed guest assets. Run `just lint`, `just verify`, and `just test-queue-scale-zero` with the required normal and fault cases.
-- [x] Write `.artifacts/queue-scale-zero/summary.json` with source, binary, and guest-asset identities. Include task results, transitions, wake-up timings, retained references, peak actual VMM count, cleanup, free disk space, and evidence for each acceptance criterion.
-- [x] Verify shared image-service, template-job, and standalone-template behavior. Preserve earlier reports and store all new results under `.artifacts/queue-scale-zero/`.
+- [x] Show the pinned template, ready target, total limit, member counts, capacity waits, readiness failures, and pending cleanup in pool inspection and JSON output.
+- [x] Show claim status, instance and attempt IDs, accepted deadline, and terminal outcome. Support looking up a claim by its request ID after a lost response.
+- [x] Provide claim output that scripts can consume directly with existing exec, copy, and logs commands. Keep pool configuration separate from task inputs.
+- [x] Add bounded diagnostics and applicable API capability and persisted-format versions. Keep task contents, credentials, and command output out of pool lifecycle records.
 
-Retain the [template-service summary](.artifacts/template-services/summary.json),
-[service workflow](.artifacts/template-services/final-normal-5/report.json),
-[template-job report](.artifacts/template-services/job-regression/report.json),
-and [standalone-template report](.artifacts/template-services/standalone-regression/report.json)
-unchanged. Mark this checklist complete only after reviewing the final evidence.
+## 7. Complete one useful application workflow
 
-## Defer to later milestones
+Use a prepared Python sandbox that can import its dependency immediately. Run a
+small task through exec, copy a result out, release the lease, and claim another
+fresh sandbox. No model API, browser download, or external registry is required
+for the demonstration.
 
-- HTTP request buffering, connection-triggered activation, and public wake-up gateways.
-- Automatic session checkpointing, stateful hibernation, and restoration of retired worker disks.
-- Warm sandbox pools, worker leasing, and cross-job process reuse.
-- Memory-snapshot templates, live forks, startup acceleration, and private-disk resizing.
-- Remote template distribution, multi-host scheduling, registries, and packaging.
-- Cloning shared workspaces, named volumes, private-network membership, or external application state.
-- New queue adapters, workflow engines, generic task protocols, and exactly-once external effects.
-- Browser-agent swarms, new runtimes, replicated storage, controller HA, libp2p, and large concurrency targets.
+- [x] Fill the pool to one ready member, then claim it and run a successful command without creating or booting another VM for that claim.
+- [x] Claim two distinct members concurrently within the total limit. Show bounded exhaustion for another caller, then release one lease and satisfy a waiting claim only after cleanup and replenishment.
+- [x] Write caller-specific state in one lease and prove the next lease starts from the template. Record distinct instance, attempt, and application identities.
+- [x] Exercise a lost claim response, controller restart with active leases, a capacity wait, local lease expiry during an outage, and interrupted cleanup. Confirm exclusive ownership and no excess VMMs.
+- [x] Pause and resume the pool, request template deletion, prune unused images, and replenish from the retained source. Remove the pool and confirm zero owned VMMs, disks, waiters, and retained template references.
+
+Measure pool creation to readiness, ready claim to successful command, and
+replenishment to readiness. Compare the ready claim with a fresh cold clone of
+the same template. Record actual process counts and admission reservations.
+Make no startup-speed promise before those measurements exist.
+
+## 8. Close the batch with focused evidence
+
+Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and the
+[justfile](justfile) recipes. Keep validation tied to this workflow and the
+shared lifecycle paths it changes.
+
+- [x] Finish the HTTP activation evidence closeout, including its outstanding shared TCP, queue, image-service, and template-service checks. Preserve the earlier reports separately. The [HTTP summary](.artifacts/http-activation/summary.json) records 38 verified criteria and 83 native checks.
+- [x] Build final host binaries and any changed guest assets. Run `just lint`, `just verify`, and the local pool workflow through a justfile recipe.
+- [x] Record source and artifact identities, claim receipts, timing results, capacity bounds, and confirmed cleanup under `.artifacts/warm-sandbox-pools/`. Update only the existing command references needed to use the feature.
+
+Label diagnostic unjailed runs as local application evidence. Retain the existing
+qualification boundaries for jailer containment and independent physical hosts.
+
+## Defer broader work
+
+- Memory-snapshot templates, live forks, automatic session checkpointing, and snapshot-based pool replenishment.
+- Returning used sandboxes to the pool, in-place reset, cross-caller reuse, and transparent replacement of leased attempts.
+- Lease renewal, tenant credentials, per-tenant quotas, and multi-user authorization.
+- Remote pools, cross-host placement, shared pool capacity, libp2p, and controller HA.
+- Managed-secret injection at claim time, shared workspaces, named volumes, and private-network attachment for pool members.
+- Using warm members for service replicas, HTTP activation, or durable job retries.
+- Public gateways, TLS automation, registries, packaging, and distribution.

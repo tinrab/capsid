@@ -10,6 +10,11 @@ their VM supervisor for publication.
 Their application traffic crosses direct mTLS connections to private worker
 listeners. The controller daemon carries route authority and metadata.
 
+Explicit local [HTTP publications](workloads.md#serve-http-with-automatic-activation)
+use the same independent publisher and attempt ownership. HTTP mode adds bounded
+request admission and per-request routing, including activation at zero replicas.
+The TCP behavior described below remains the default.
+
 These listeners remain bound during [service updates and rollback](updates.md).
 The publisher supports route sets with up to 16 targets. Service declarations
 accept 0..16 desired replicas through `deploy` and `cell scale`. Scale-down
@@ -86,6 +91,8 @@ published ports:
 | `target` | Derived compatibility field containing the sole target, or `null` for zero or multiple targets |
 | `connections` | Active connections keyed by attempt UUID, including handshakes |
 | `error` | Bind, routing, or recovery diagnostic, or `null` |
+| `http` | HTTP limits, policy generation, waiting requests, active requests per attempt, and bounded failure counters, or absent for TCP |
+| `sampled_at` | Boot-relative time of the live publisher's last accounting sample, or absent while recovering |
 | `route_fencing_version` | Safe acknowledgement of captured handshakes; absent in older publishers |
 | `route_set_version` | Route-set capability of the actual live publisher; absent in older publishers |
 
@@ -105,12 +112,17 @@ must exclude them and no unpublished bootstrap may own its lock. Draining counts
 connections on retiring attempts. Connections to other serving attempts do not
 delay their cleanup.
 
-The existing limits apply: 16 publications, 16 active forwarding workers, a
+For TCP mode, the existing limits apply: 16 publications, 16 active forwarding workers, a
 two-second handshake deadline, bounded relay buffers, and a five-minute idle
 deadline. Each published service reserves 32 MiB of host memory in application,
 builder, volume, and management admission. Deleting declarations retain that
 reservation until their publisher terminates. The node accepts at most 128
 active declarations.
+
+HTTP mode reserves additional host memory for its configured aggregate body
+budget, parser buffers, and bounded connection tasks. Its `connections` field
+counts dispatched requests through the response body rather than idle HTTP
+connections, so ordinary withdrawal and drain preserve active responses.
 
 ## Upgrade behavior
 

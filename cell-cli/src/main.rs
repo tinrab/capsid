@@ -46,6 +46,7 @@ mod copy;
 mod forward;
 mod job_group;
 mod output;
+mod pool;
 mod proxy;
 mod secret;
 mod template;
@@ -462,6 +463,10 @@ async fn run_selected(
         }
         Commands::Template { command } => {
             template::execute(&client, command).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Pool { command } => {
+            pool::execute(&client, command).await?;
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Restore {

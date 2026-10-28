@@ -71,7 +71,11 @@ pub(super) fn configure(
         }
         return Ok(false);
     };
-    if matches!(policy.source, Source::Connections { .. }) && !workload.managed_publications {
+    if matches!(
+        policy.source,
+        Source::Connections { .. } | Source::Http { .. }
+    ) && !workload.managed_publications
+    {
         return Err(StoreError::Conflict(
             "autoscaling requires service-owned publications".into(),
         ));
@@ -256,6 +260,10 @@ impl ControllerStore {
                 demand,
                 reason: match current.policy.source {
                     Source::Connections { .. } => "sustained connection demand".into(),
+                    Source::Http { .. } if workload.desired_replicas == 0 => {
+                        "HTTP activation from zero".into()
+                    }
+                    Source::Http { .. } => "sustained waiting and active HTTP requests".into(),
                     Source::Queue { .. } if workload.desired_replicas == 0 => {
                         "queue activation from zero".into()
                     }

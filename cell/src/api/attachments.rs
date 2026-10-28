@@ -31,6 +31,7 @@ pub(super) fn select(
     logs: Option<(u64, bool)>,
 ) -> Result<Selection, ApiError> {
     let instance = store.get(target)?;
+    store.pool_access(instance.id, false)?;
     if let Some((offset, serial)) = logs {
         let attempt = expected.unwrap_or(instance.attempt);
         if instance.worker.is_some()

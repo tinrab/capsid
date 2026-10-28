@@ -137,6 +137,8 @@ pub struct Inspection {
     pub consumers: Vec<RequestId>,
     /// Accepted workloads, including queued jobs and services with retained revisions.
     pub workload_consumers: Vec<crate::domain::WorkloadId>,
+    /// Pools retain their source even when every member is leased or removed.
+    pub pool_consumers: Vec<Uuid>,
     /// Retained revisions and their instances that prevent template collection.
     pub revision_consumers: Vec<RevisionConsumer>,
     /// Aggregate reserved logical bytes for the local catalogue.

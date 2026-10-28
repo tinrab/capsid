@@ -17,6 +17,11 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Commands {
+    /// Manage local warm sandbox pools and disposable exclusive leases.
+    Pool {
+        #[command(subcommand)]
+        command: pool::Commands,
+    },
     /// Create, inspect, and delete reusable filesystem templates.
     Template {
         #[command(subcommand)]

@@ -66,6 +66,9 @@ pub(super) fn dispatch(
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
+        Action::PoolCreate(value) => Some(value.request_id),
+        Action::PoolMutate(_, value) => Some(value.request_id),
+        Action::PoolClaim(_, value) => Some(value.request_id),
         Action::TemplateCreate(value) => Some(value.request_id),
         Action::TemplateRemove(_, value) => Some(value.request_id),
         Action::CheckpointCreate(value) => Some(value.request_id),
@@ -120,6 +123,11 @@ pub(super) fn dispatch(
     };
     if let Some(target) = checkpoint_target {
         let instance = store.get(target)?;
+        let lifecycle = matches!(
+            action,
+            Action::Start(..) | Action::Mutation(..) | Action::WorkspaceAttach(..)
+        );
+        store.pool_access(instance.id, lifecycle)?;
         if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -148,6 +156,39 @@ pub(super) fn dispatch(
         eprintln!("shared resource reservations: {error}");
     }
     match action {
+        Action::PoolCreate(request) => {
+            if let Some(record) = store.pool_create_replay(&request)? {
+                return encode(store.inspect_pool(&record.id.to_string())?);
+            }
+            request.spec.validate()?;
+            let run = request.spec.run();
+            let template = store.template(&request.spec.template)?;
+            let (manifest, sandbox) = crate::template::files::select(root, &template, &run)?;
+            worker.validate(&sandbox)?;
+            let record = store.create_pool(request, template.id, manifest, sandbox)?;
+            encode(store.inspect_pool(&record.id.to_string())?)
+        }
+        Action::Pools => encode(
+            store
+                .pools()?
+                .into_iter()
+                .filter(|record| record.state != crate::pool::State::Removed)
+                .collect::<Vec<_>>(),
+        ),
+        Action::Pool(target) => encode(store.inspect_pool(&target)?),
+        Action::PoolMutate(target, request) => encode(store.mutate_pool(&target, request)?),
+        Action::PoolClaim(target, request) => {
+            let claim =
+                store.claim_pool(&target, request, &host::boot_time()?, host::unix_millis()?)?;
+            encode(crate::pool::runtime::commit_claim(root, store, claim)?)
+        }
+        Action::PoolClaimLookup(target) => encode(store.pool_claim(&target)?),
+        Action::PoolClaimCancel(target) => {
+            encode(store.end_pool_claim(&target, crate::pool::End::Cancelled, None)?)
+        }
+        Action::PoolRelease(target, expected) => {
+            encode(store.end_pool_claim(&target, crate::pool::End::Released, Some(expected))?)
+        }
         Action::WorkspaceCreate(request) => encode(store.create_workspace(request)?),
         Action::WorkspaceData(source) => {
             encode(crate::workspace::data::select(root, store, source, None)?)
@@ -377,7 +418,14 @@ pub(super) fn dispatch(
                     )?,
                     Err(StoreError::WorkloadNotFound(_)) => {
                         worker.reserve_publications(store.publication_memory_mib()?);
-                        worker.admit_publication(&store.list()?)?;
+                        worker.admit_publication(
+                            &store.list()?,
+                            request
+                                .spec
+                                .http
+                                .as_ref()
+                                .map_or(0, crate::workload::Http::memory_mib),
+                        )?;
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -631,6 +679,7 @@ pub(super) fn dispatch(
                 return encode(store.inspect_template(&record.id.to_string())?);
             }
             let instance = store.get(&request.instance)?;
+            store.pool_access(instance.id, true)?;
             if instance.worker.is_some()
                 || instance.desired != crate::domain::DesiredState::Stopped
                 || !matches!(instance.observed, ObservedState::Stopped { .. })
@@ -682,6 +731,7 @@ pub(super) fn dispatch(
                 return encode(record);
             }
             let instance = store.get(&request.instance)?;
+            store.pool_access(instance.id, true)?;
             if management.busy(instance.id) || store.management_busy(instance.id)? {
                 return Err(ApiError(
                     StatusCode::CONFLICT,

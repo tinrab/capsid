@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod http;
 mod queue;
 #[cfg(test)]
 mod zero;
@@ -77,13 +78,19 @@ impl Runtime {
             control.progress = Progress::Paused;
             None
         } else {
-            let floor = control.observer_started.as_ref().ok_or_else(|| {
-                io::Error::other("autoscale observation owner has no sample boundary")
-            })?;
+            let floor = control
+                .observer_started
+                .as_ref()
+                .ok_or_else(|| {
+                    io::Error::other("autoscale observation owner has no sample boundary")
+                })?
+                .clone();
             let result = if matches!(control.policy.source, Source::Queue { .. }) {
                 queue::observe(store, &workload, &mut control, now)
+            } else if matches!(control.policy.source, Source::Http { .. }) {
+                http::observe(root, store, &workload, &mut control, floor.clone(), now)
             } else {
-                connection_demand(root, store, &workload, floor, now)
+                connection_demand(root, store, &workload, &floor, now)
                     .map(|sample| evaluate(&mut control, workload.desired_replicas, sample, now))
             };
             match result {

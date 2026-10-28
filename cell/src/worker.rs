@@ -281,9 +281,13 @@ impl Worker {
         .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))
     }
 
-    pub(crate) fn admit_publication(&self, all: &[Instance]) -> io::Result<()> {
+    pub(crate) fn admit_publication(
+        &self,
+        all: &[Instance],
+        additional_mib: u64,
+    ) -> io::Result<()> {
         self.admit_capacity(
-            crate::publication::RESERVATION_MIB,
+            crate::publication::RESERVATION_MIB + additional_mib,
             self.reservations(all, None)?,
             0,
         )

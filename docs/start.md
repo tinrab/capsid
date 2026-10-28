@@ -120,3 +120,64 @@ older supervisor stays on its original attempt. Older daemons reject the upgrade
 state. See [restart verification](../verification/start.md) for evidence and commands.
 
 Current controller and worker schema versions are listed in [protocol versions](versions.md).
+
+## Claim a warm sandbox
+
+A local pool keeps fresh filesystem-template clones running for later claims.
+Create a [filesystem template](../cell-cli/src/template.rs) first, with the
+dependencies and long-lived idle application you want in every sandbox.
+Save a pool declaration as `pool.toml`:
+
+```toml
+name = "agents"
+template = "python"
+ready = 1
+max_total = 2
+lease_ms = 900000
+max_lease_ms = 3600000
+egress = "none"
+argv = ["/bin/sleep", "infinity"]
+
+[resources]
+vcpus = 1
+memory_mib = 512
+writable_mib = 128
+```
+
+The private disk capacity must match the template. The total limit includes
+starting, ready, leased, and retiring members until cleanup finishes.
+
+```sh
+cell pool create pool.toml
+cell pool inspect agents
+cell pool claim agents --lease-seconds 900 --wait-seconds 20 --json
+cell exec INSTANCE_ID -- python task.py
+cell cp INSTANCE_ID:/work/result.json ./result.json
+cell pool release LEASE_ID --expected-attempt ATTEMPT_ID
+cell pool pause agents
+cell pool resume agents
+cell pool rm agents
+```
+
+Claim output includes the lease, instance, attempt, and accepted deadline.
+Without `--json`, claim prints the instance ID. Use `--request-id` to retry a
+claim after a lost response, or retrieve it with `cell pool lease REQUEST_ID`.
+Waiting is bounded to 20 seconds. `cell pool cancel REQUEST_ID` cancels an
+uncommitted claim. Cancellation does not release an active lease.
+
+Release destroys the used sandbox. Replenishment creates a fresh writable disk
+from the pool's pinned template. The supervisor enforces lease expiry during
+controller outages. Controller restart preserves committed leases and cancels
+uncommitted claims. There is no lease renewal or automatic attempt replacement.
+An unknown execution outcome fences the lease and retains its attempt for
+confirmed termination and cleanup.
+
+Pause blocks claims and replenishment while existing leases continue. Removal
+waits for those leases to end. `cell pool rm agents --force` terminates them.
+Use `cell pool resize agents --ready 1 --max-total 2` to change capacity.
+The template and application configuration require a new pool to change.
+
+Pools support local filesystem templates and existing egress settings. Published
+ports, private networking, managed secrets, external storage, and memory-snapshot
+restoration are outside this pool contract. Access uses the existing
+administrative socket permissions. A lease is not a separate tenant credential.

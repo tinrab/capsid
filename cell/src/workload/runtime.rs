@@ -89,7 +89,7 @@ pub(crate) fn inspect(
             let lifecycle = queue
                 .as_ref()
                 .map(|queue| {
-                    Ok::<_, StoreError>(crate::autoscale::QueueLifecycle::observe(
+                    Ok::<_, StoreError>(crate::autoscale::ExecutionLifecycle::observe(
                         &control,
                         queue,
                         &workload,
@@ -97,12 +97,23 @@ pub(crate) fn inspect(
                     ))
                 })
                 .transpose()?;
-            let inspection = crate::autoscale::Inspection::new(
+            let http_lifecycle =
+                if matches!(control.policy.source, crate::autoscale::Source::Http { .. }) {
+                    Some(crate::autoscale::ExecutionLifecycle::execution(
+                        &control,
+                        &workload,
+                        &store.workload_instances(workload.id)?,
+                    ))
+                } else {
+                    None
+                };
+            let mut inspection = crate::autoscale::Inspection::new(
                 control,
                 queue,
                 &crate::host::boot_time()?,
                 lifecycle,
             );
+            inspection.http_lifecycle = http_lifecycle;
             Ok::<_, RunError>(inspection)
         })
         .transpose()?;

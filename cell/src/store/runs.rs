@@ -61,7 +61,15 @@ impl ControllerStore {
             }
             return Ok(old);
         }
-        templates::admit_source(&tx, &source)?;
+        if let Some((accepted_run, accepted_source)) = pools::launch_source(&tx, request)? {
+            if run != accepted_run || source != accepted_source {
+                return Err(StoreError::Conflict(
+                    "pool launch does not match its pinned environment".into(),
+                ));
+            }
+        } else {
+            templates::admit_source(&tx, &source)?;
+        }
         if let Some(node) = worker {
             drain::admit(&tx, node)?;
             failure::admit(&tx, node)?;

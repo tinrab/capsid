@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Control, Mode, Progress, queue};
 
-/// Observable queue service lifecycle, without treating a desired zero as termination proof.
+/// Observable queue and HTTP service execution lifecycle, without treating a desired zero as termination proof.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum QueueLifecycle {
+pub enum ExecutionLifecycle {
     /// The operator owns the count until an explicit resume.
     Paused,
     /// Declaration removal is waiting for owned cleanup.
@@ -24,6 +24,8 @@ pub enum QueueLifecycle {
     Cancelling,
     /// Retained launches or replica cleanup still prevent sleep or another activation.
     Retiring,
+    /// A withdrawn HTTP attempt is finishing its captured requests.
+    Draining,
     /// No replica or historical launch retains execution or disk resources.
     Asleep,
     /// Accepted replicas have not yet provided a ready worker.
@@ -35,7 +37,7 @@ pub enum QueueLifecycle {
     Running,
 }
 
-impl QueueLifecycle {
+impl ExecutionLifecycle {
     pub(crate) fn observe(
         control: &Control,
         queue: &queue::State,
@@ -57,6 +59,29 @@ impl QueueLifecycle {
                 queue::Phase::Retiring { .. } => return Self::Retiring,
                 queue::Phase::Cancelled | queue::Phase::Completed => {}
             }
+        }
+        Self::execution(control, workload, instances)
+    }
+
+    pub(crate) fn execution(
+        control: &Control,
+        workload: &Workload,
+        instances: &[Instance],
+    ) -> Self {
+        match workload.state {
+            Lifecycle::Removed => return Self::Removed,
+            Lifecycle::Deleting => return Self::Removing,
+            Lifecycle::Active => {}
+        }
+        if matches!(control.mode, Mode::Paused { .. }) {
+            return Self::Paused;
+        }
+        if workload
+            .replicas
+            .iter()
+            .any(|replica| matches!(replica.state, State::Retiring { .. }))
+        {
+            return Self::Draining;
         }
         if workload.desired_replicas == 0 {
             return if instances.is_empty()

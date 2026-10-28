@@ -108,7 +108,10 @@ impl Jobs {
                         .inspect_template(&record.id.to_string())
                         .map_err(io::Error::other)?;
                     let mut next = record.clone();
-                    if inspection.consumers.is_empty() && inspection.workload_consumers.is_empty() {
+                    if inspection.consumers.is_empty()
+                        && inspection.workload_consumers.is_empty()
+                        && inspection.pool_consumers.is_empty()
+                    {
                         match files::remove(root, record.id) {
                             Ok(()) => {
                                 next.state = State::Deleted;

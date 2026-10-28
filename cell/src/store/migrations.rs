@@ -81,6 +81,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     management::initialize(connection)?;
     checkpoints::initialize(connection)?;
     templates::initialize(connection)?;
+    pools::initialize(connection)?;
     autoscale::initialize(connection)?;
     drain::initialize(connection)?;
     failure::initialize(connection)?;

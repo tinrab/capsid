@@ -167,6 +167,7 @@ impl ControllerStore {
         workload_consumers.sort_unstable();
         workload_consumers.dedup();
         Ok(Inspection {
+            pool_consumers: super::pools::template_consumers(&self.connection, record.id)?,
             consumers: consumers(&self.connection, record.id)?,
             workload_consumers,
             revision_consumers,

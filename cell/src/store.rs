@@ -14,6 +14,7 @@ use crate::volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState};
 
 mod controller_volumes;
 mod migrations;
+mod pools;
 mod private_network;
 mod runs;
 mod workspaces;
@@ -125,7 +126,7 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 48;
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 50;
 /// Node journal 26 retains explicit filesystem features for named-volume provisioning.
 /// It retains controller-owned group identity for resource accounting.
 /// It fences supervisor-owned private network helpers and cleanup.
@@ -821,6 +822,9 @@ fn request_in_transaction(
         return Err(StoreError::Conflict(
             "use create with an instance specification".to_owned(),
         ));
+    }
+    if matches!(origin, crate::restart::Origin::Operator) {
+        pools::access(transaction, id, true)?;
     }
     if matches!(origin, crate::restart::Origin::Operator) && request.is_internal() {
         return Err(StoreError::Conflict(

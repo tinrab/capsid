@@ -15,10 +15,10 @@ pub(crate) mod runtime;
 
 mod inspection;
 pub mod queue;
-pub use inspection::QueueLifecycle;
+pub use inspection::ExecutionLifecycle;
 
 /// Explicit policy and controller API capability.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 /// Samples older than this cannot authorize a scaling decision.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
@@ -26,7 +26,7 @@ pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
-    /// Smallest automatically selected count; queue policies may select zero.
+    /// Smallest automatically selected count; queue and HTTP policies may select zero.
     pub min_replicas: u16,
     /// Largest automatically selected replica count.
     pub max_replicas: u16,
@@ -64,10 +64,16 @@ impl Policy {
             ));
         }
         self.source.validate()?;
+        if matches!(self.source, Source::Http { .. }) != template.http.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "HTTP autoscaling requires HTTP publications; HTTP publications cannot use TCP or application queue demand",
+            ));
+        }
         if self.min_replicas == 0 && matches!(self.source, Source::Connections { .. }) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "connection policies require min_replicas >= 1; scale-to-zero requires an independent application queue reporter",
+                "connection policies require min_replicas >= 1; scale-to-zero requires an independent queue reporter or HTTP publications",
             ));
         }
         if [
@@ -109,6 +115,11 @@ pub enum Source {
         /// Strict lower threshold for scale-down.
         lower_connections: u32,
     },
+    /// Publisher-owned concurrent HTTP requests, including waiting clients.
+    Http {
+        /// Target simultaneous requests per ready replica.
+        concurrency_per_replica: u32,
+    },
     /// One application's authoritative queue, with cooperative idle retirement.
     Queue {
         /// Maximum simultaneous tasks each worker can execute.
@@ -130,6 +141,9 @@ impl Default for Source {
 impl Source {
     fn validate(&self) -> io::Result<()> {
         match self {
+            Self::Http {
+                concurrency_per_replica,
+            } if (1..=1024).contains(concurrency_per_replica) => Ok(()),
             Self::Connections {
                 upper_connections,
                 lower_connections,
@@ -195,12 +209,32 @@ pub struct ConnectionDemand {
     pub targets: Vec<crate::workload::PublicationTarget>,
 }
 
+/// Complete HTTP observation fenced to the current publisher and policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpDemand {
+    /// Exact observing publisher process.
+    pub publisher: ProcessIdentity,
+    /// Route whose membership the publisher acknowledged.
+    pub route_generation: u64,
+    /// Policy generation acknowledged by this publisher.
+    pub policy_generation: u64,
+    /// Fresh sample time on the current host boot.
+    pub collected_at: BootTime,
+    /// Admitted requests not dispatched yet.
+    pub waiting: u32,
+    /// Requests dispatched on serving or draining attempts.
+    pub active: u32,
+}
+
 /// A complete observation in the units of the selected demand source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Demand {
     /// Publisher-owned connection sample.
     Connections(ConnectionDemand),
+    /// Publisher-owned request observation, including zero-worker demand.
+    Http(HttpDemand),
     /// Application-owned queue report accepted by the controller.
     Queue(queue::Observation),
 }
@@ -208,6 +242,7 @@ impl Demand {
     pub(crate) fn collected_at(&self) -> &BootTime {
         match self {
             Self::Connections(sample) => &sample.collected_at,
+            Self::Http(sample) => &sample.collected_at,
             Self::Queue(sample) => &sample.received_at,
         }
     }
@@ -312,7 +347,9 @@ pub struct Inspection {
     /// Reporter ownership and the current cooperative retirement operation.
     pub queue: Option<queue::State>,
     /// Queue service execution and cleanup, independent of desired count alone.
-    pub queue_lifecycle: Option<QueueLifecycle>,
+    pub queue_lifecycle: Option<ExecutionLifecycle>,
+    /// HTTP execution and cleanup lifecycle, independent of desired count.
+    pub http_lifecycle: Option<ExecutionLifecycle>,
 }
 
 impl Inspection {
@@ -320,7 +357,7 @@ impl Inspection {
         control: Control,
         queue: Option<queue::State>,
         now: &BootTime,
-        queue_lifecycle: Option<QueueLifecycle>,
+        queue_lifecycle: Option<ExecutionLifecycle>,
     ) -> Self {
         let sample_age_ms = control
             .demand
@@ -336,7 +373,7 @@ impl Inspection {
             .map(|collected_at| now.millis - collected_at.millis);
         let sample_max_age_ms = match control.policy.source {
             Source::Queue { report_ttl_ms, .. } => report_ttl_ms,
-            Source::Connections { .. } => SAMPLE_MAX_AGE_MS,
+            Source::Connections { .. } | Source::Http { .. } => SAMPLE_MAX_AGE_MS,
         };
         Self {
             control,
@@ -344,6 +381,7 @@ impl Inspection {
             sample_max_age_ms,
             queue,
             queue_lifecycle,
+            http_lifecycle: None,
         }
     }
 }

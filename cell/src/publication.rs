@@ -34,12 +34,16 @@ pub const ROUTE_SET_VERSION: u32 = 2;
 /// Complete, timestamped connection accounting for local autoscaling.
 pub const METRICS_VERSION: u32 = 1;
 /// Publisher snapshots contain the complete acknowledged route set.
-pub(crate) const SNAPSHOT_VERSION: u32 = 2;
+pub(crate) const SNAPSHOT_VERSION: u32 = 3;
+/// Local HTTP request accounting and bounded activation.
+pub const HTTP_VERSION: u32 = 1;
 
+mod http;
 pub(crate) mod wire;
 use wire::{Route, Snapshot};
 
 pub(crate) struct ConnectionSample {
+    pub http: Option<crate::workload::HttpInspection>,
     pub process: crate::domain::ProcessIdentity,
     pub route_generation: u64,
     pub targets: Vec<PublicationTarget>,
@@ -84,6 +88,7 @@ pub(crate) fn connection_sample(
         ));
     }
     Ok(ConnectionSample {
+        http: snapshot.http,
         process: snapshot.process,
         route_generation: snapshot.generation,
         targets: snapshot.targets,
@@ -101,6 +106,8 @@ struct Config {
     version: u32,
     workload: WorkloadId,
     ports: Vec<PublishedPort>,
+    #[serde(default)]
+    http: Option<crate::workload::Http>,
 }
 
 fn directory(root: &Path, id: WorkloadId) -> PathBuf {
@@ -132,6 +139,8 @@ fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
         && alive(&snapshot)?
     {
         return Ok(Publication {
+            sampled_at: snapshot.metrics.map(|metrics| metrics.collected_at),
+            http: snapshot.http,
             route_set_version: snapshot.route_set_version,
             generation: Some(snapshot.generation),
             targets: snapshot.targets,
@@ -143,6 +152,8 @@ fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
         });
     }
     Ok(Publication {
+        sampled_at: None,
+        http: None,
         route_set_version: None,
         generation: None,
         targets: Vec::new(),
@@ -373,11 +384,13 @@ impl Jobs {
             version: VERSION,
             workload: workload.id,
             ports: revision.spec.publish.clone(),
+            http: revision.spec.http.clone(),
         };
         match host::read_json::<Config>(&dir.join("config.json")) {
             Ok(old)
                 if old.version == VERSION
                     && old.workload == workload.id
+                    && old.http == config.http
                     && crate::workload::same_bindings(&old.ports, &config.ports) => {}
             Ok(_) => {
                 return Err(io::Error::other(
@@ -388,6 +401,25 @@ impl Jobs {
                 host::atomic_json(&dir.join("config.json"), &config)?
             }
             Err(e) => return Err(e),
+        }
+        if config.http.is_some() {
+            let control = store.autoscale(workload.id).map_err(io::Error::other)?;
+            let policy = http::Policy {
+                generation: control.as_ref().map_or(0, |control| control.generation),
+                accepting: workload.desired_replicas > 0
+                    || control.as_ref().is_some_and(|control| {
+                        matches!(control.mode, crate::autoscale::Mode::Active)
+                    }),
+            };
+            let path = dir.join("http-policy.json");
+            let current = match host::read_json::<http::Policy>(&path) {
+                Ok(policy) => Some(policy),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            if current.as_ref() != Some(&policy) {
+                host::atomic_json(&path, &policy)?;
+            }
         }
         let nodes = if matches!(
             revision.spec.placement,
@@ -561,6 +593,42 @@ fn endpoint(
     })
 }
 
+enum Listeners {
+    Tcp(Publications),
+    Http(http::Publications),
+}
+
+impl Listeners {
+    fn bind(config: &Config, routing: Routing) -> io::Result<Self> {
+        if let Some(limits) = &config.http {
+            return http::Publications::bind(&config.ports, limits, routing).map(Self::Http);
+        }
+        let mut ports = Publications::bind(&config.ports)?;
+        ports.start_routed(routing)?;
+        Ok(Self::Tcp(ports))
+    }
+    fn sample(
+        &mut self,
+        policy_path: &Path,
+    ) -> io::Result<(
+        BTreeMap<crate::domain::AttemptId, u32>,
+        Option<crate::workload::HttpInspection>,
+    )> {
+        match self {
+            Self::Tcp(ports) => {
+                ports.check()?;
+                Ok((ports.connections()?, None))
+            }
+            Self::Http(ports) => {
+                ports.check()?;
+                ports.policy(&host::read_json(policy_path)?)?;
+                let sample = ports.snapshot()?;
+                Ok((sample.active.clone(), Some(sample)))
+            }
+        }
+    }
+}
+
 /// Run one independent publisher from host-owned typed configuration.
 pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     let root = fs::canonicalize(root)?;
@@ -589,6 +657,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     host::detach_supervisor_session()?;
     crate::fault::publisher_checkpoint(&root, "publisher_claimed", id)?;
     let mut snapshot = Snapshot {
+        http: None,
         metrics: None,
         ingress_version: Some(crate::cluster::ingress::VERSION),
         route_set_version: Some(ROUTE_SET_VERSION),
@@ -622,10 +691,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
             && last_bind.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
         {
             last_bind = Some(Instant::now());
-            match Publications::bind(&config.ports).and_then(|mut ports| {
-                ports.start_routed(Arc::clone(&routing))?;
-                Ok(ports)
-            }) {
+            match Listeners::bind(&config, Arc::clone(&routing)) {
                 Ok(ports) => {
                     publications = Some(ports);
                     snapshot.bound = true;
@@ -694,13 +760,14 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
             }
         }
         if let Some(ports) = publications.as_mut() {
-            ports.check()?;
-            let connections = ports.connections()?;
-            if connections != snapshot.connections
+            let (connections, http) = ports.sample(&dir.join("http-policy.json"))?;
+            if http != snapshot.http
+                || connections != snapshot.connections
                 || snapshot.generation != previous.generation
                 || snapshot.metrics.is_none()
                 || last_sample.elapsed() >= Duration::from_secs(1)
             {
+                snapshot.http = http;
                 snapshot.connections = connections;
                 snapshot.metrics = Some(wire::ConnectionMetrics {
                     version: METRICS_VERSION,
@@ -717,6 +784,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     }
     crate::fault::publisher_checkpoint(&root, "publisher_stopping", id)?;
     drop(publications);
+    snapshot.http = None;
     snapshot.bound = false;
     snapshot.targets.clear();
     snapshot.connections.clear();
@@ -836,6 +904,7 @@ mod tests {
             millis: 1_000,
         };
         let mut snapshot = Snapshot {
+            http: None,
             metrics: Some(wire::ConnectionMetrics {
                 version: METRICS_VERSION,
                 collected_at: now.clone(),
@@ -891,6 +960,7 @@ mod tests {
         desired_route(root.path(), id, vec![target(), target()], true)?;
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let snapshot = Snapshot {
+            http: None,
             metrics: None,
             ingress_version: None,
             version: SNAPSHOT_VERSION,
@@ -963,6 +1033,7 @@ mod tests {
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let path = directory(root.path(), id).join("status.json");
         let snapshot = Snapshot {
+            http: None,
             metrics: None,
             ingress_version: None,
             version: SNAPSHOT_VERSION,

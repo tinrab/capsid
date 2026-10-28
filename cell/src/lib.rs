@@ -36,6 +36,7 @@ pub(crate) mod management;
 pub mod network;
 pub mod node;
 mod placement;
+pub mod pool;
 pub mod ports;
 #[cfg(target_os = "linux")]
 pub mod preparation;

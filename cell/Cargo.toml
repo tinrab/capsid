@@ -21,7 +21,7 @@ rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hook
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal", "process", "io-std"] }
 url.workspace = true
 axum = "0.8"
-hyper = { workspace = true, features = ["client", "http1"] }
+hyper = { workspace = true, features = ["client", "server", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 http-body-util.workspace = true
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }

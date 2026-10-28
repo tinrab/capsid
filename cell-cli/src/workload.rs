@@ -127,6 +127,18 @@ pub async fn deploy(
     json: bool,
 ) -> io::Result<ExitCode> {
     let spec = read_spec(file)?;
+    if spec.http.is_some() {
+        let health: serde_json::Value = client.get("/v1/health").await?;
+        if health
+            .get("http_publication_version")
+            .and_then(serde_json::Value::as_u64)
+            != Some(1)
+        {
+            return Err(io::Error::other(
+                "selected daemon does not support local HTTP publications",
+            ));
+        }
+    }
     if spec.autoscale.is_some() {
         crate::autoscale::require(client).await?;
     }
@@ -677,6 +689,34 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
         inspection.workload.id,
         workload_state_name(&inspection.workload)
     )?;
+    if let Some(http) = inspection
+        .publication
+        .as_ref()
+        .and_then(|publication| publication.http.as_ref())
+    {
+        writeln!(
+            crate::output::stdout(),
+            "http\twaiting={}\tactive={}\taccepting={}\tpolicy_generation={}",
+            http.waiting,
+            http.active.values().sum::<u32>(),
+            http.accepting,
+            http.policy_generation
+        )?;
+    }
+    if let Some(autoscale) = &inspection.autoscale {
+        if let Some(lifecycle) = &autoscale.http_lifecycle {
+            writeln!(
+                crate::output::stdout(),
+                "http_lifecycle\t{}",
+                serde_json::to_string(lifecycle).map_err(io::Error::other)?
+            )?;
+        }
+        writeln!(
+            crate::output::stdout(),
+            "autoscale\t{}",
+            serde_json::to_string(&autoscale.control.progress).map_err(io::Error::other)?
+        )?;
+    }
     for entry in &inspection.replicas {
         writeln!(
             crate::output::stdout(),

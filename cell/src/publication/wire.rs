@@ -106,6 +106,8 @@ pub(super) struct ConnectionMetrics {
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<crate::workload::HttpInspection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<ConnectionMetrics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress_version: Option<u32>,
@@ -156,6 +158,7 @@ impl Snapshot {
                 value
             }
             StoredSnapshot::Legacy(value) if value.version == VERSION => Snapshot {
+                http: None,
                 metrics: None,
                 ingress_version: None,
                 route_set_version: None,

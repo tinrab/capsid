@@ -15,7 +15,10 @@ use crate::{
 };
 
 /// Capability for deployment and uniform replica inspection.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
+
+mod http;
+pub use http::{Http, HttpInspection};
 /// Local finite jobs may pin a reusable filesystem template before queue admission.
 pub const TEMPLATE_JOB_VERSION: u32 = 1;
 /// Local services pin filesystem templates across scaling, updates, and rollback.
@@ -346,6 +349,9 @@ impl std::fmt::Display for Source {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Template {
+    /// All service publications use bounded local HTTP/1.1 when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<Http>,
     /// Shared workspaces required before the application's first execution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<crate::workspace::MountRequest>,
@@ -418,7 +424,8 @@ impl Spec {
         if let Some(policy) = &self.autoscale {
             policy.validate(&self.template)?;
             if self.replicas < policy.min_replicas || self.replicas > policy.max_replicas {
-                return Err(io::Error::other(
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
                     "initial replicas must lie within autoscale bounds",
                 ));
             }
@@ -439,6 +446,16 @@ impl Spec {
 }
 
 impl Template {
+    /// HTTP drains allow every dispatched request to reach its bounded response deadline.
+    pub(crate) fn effective_update(&self) -> UpdateSettings {
+        let mut settings = self.update.clone();
+        if let Some(http) = &self.http {
+            settings.drain_timeout_ms = settings
+                .drain_timeout_ms
+                .max(http.upstream_timeout_ms + http.response_timeout_ms + 1000);
+        }
+        settings
+    }
     /// Exclusive disks and workspace writers cannot overlap service attempts.
     pub(crate) fn has_exclusive_storage(&self) -> bool {
         !self.mounts.is_empty()
@@ -449,6 +466,22 @@ impl Template {
     }
     /// Validate the declaration at the CLI and API boundaries before persistence.
     pub fn validate(&self) -> io::Result<()> {
+        if let Some(http) = &self.http {
+            http.validate()?;
+            if self.kind != Kind::Service
+                || !self.placement.is_local()
+                || self.publish.is_empty()
+                || self
+                    .publish
+                    .iter()
+                    .any(|port| !port.bind_address.is_loopback())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "HTTP publications require a local service with loopback bindings",
+                ));
+            }
+        }
         if let Placement::Cluster { labels } = &self.placement {
             crate::node::validate_labels(labels)?;
             if !self.restart.is_never() {
@@ -837,6 +870,10 @@ pub struct PublicationTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "PublicationWire", into = "PublicationWire")]
 pub struct Publication {
+    /// Boot-relative collection time from the live publisher, absent while recovering.
+    pub sampled_at: Option<crate::restart::BootTime>,
+    /// HTTP request accounting when this publisher uses explicit HTTP mode.
+    pub http: Option<HttpInspection>,
     /// Multi-target route protocol supported by the actual live publisher.
     pub route_set_version: Option<u32>,
     /// Last acknowledged generation; an error can invalidate its target set.
@@ -859,6 +896,10 @@ pub struct Publication {
 #[derive(Serialize, Deserialize)]
 struct PublicationWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    sampled_at: Option<crate::restart::BootTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    http: Option<HttpInspection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     route_set_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation: Option<u64>,
@@ -876,6 +917,8 @@ struct PublicationWire {
 impl From<PublicationWire> for Publication {
     fn from(wire: PublicationWire) -> Self {
         Self {
+            sampled_at: wire.sampled_at,
+            http: wire.http,
             targets: wire
                 .targets
                 .unwrap_or_else(|| wire.target.into_iter().collect()),
@@ -897,6 +940,8 @@ impl From<Publication> for PublicationWire {
             _ => None,
         };
         Self {
+            sampled_at: value.sampled_at,
+            http: value.http,
             target,
             targets: Some(value.targets),
             route_set_version: value.route_set_version,
@@ -965,7 +1010,7 @@ pub(crate) mod runtime;
 #[cfg(target_os = "linux")]
 pub(crate) mod sources;
 #[cfg(target_os = "linux")]
-mod updates;
+pub(crate) mod updates;
 
 #[cfg(test)]
 mod publication_tests {

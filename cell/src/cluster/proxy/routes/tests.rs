@@ -102,6 +102,8 @@ impl Fixture {
     }
     fn publication(&self) -> io::Result<Publication> {
         let mut publication = Publication {
+            sampled_at: None,
+            http: None,
             route_set_version: Some(crate::publication::ROUTE_SET_VERSION),
             generation: Some(self.route.generation),
             targets: self.route.targets.clone(),

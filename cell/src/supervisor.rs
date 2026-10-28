@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Snapshot 3 distinguishes unclaimed disks from missing ownership receipts.
-pub const SNAPSHOT_VERSION: u32 = 3;
+pub const SNAPSHOT_VERSION: u32 = 4;
 
 /// Whether preparation could have authorized a host disk writer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1034,7 +1034,41 @@ fn supervise(
     let mut terminal_deadline = None;
     let mut logs = RetainedLog::default();
     let socket = root.join("vsock.sock");
+    let mut pool_deadline: Option<crate::pool::Deadline> = None;
     loop {
+        if pool_deadline.is_none() {
+            let path = directory.join(crate::pool::runtime::DEADLINE_FILE);
+            if path.try_exists()? {
+                let accepted: crate::pool::Deadline = host::read_json(&path)?;
+                if accepted.version != crate::pool::VERSION
+                    || accepted.selection.attempt != config.attempt
+                    || accepted.selection.instance != config.instance
+                {
+                    return Err(io::Error::other("invalid pool lease deadline owner"));
+                }
+                pool_deadline = Some(accepted);
+            }
+        }
+        let mut lease_limit = None;
+        if let Some(accepted) = &pool_deadline {
+            let now = host::boot_time()?;
+            let remaining = if accepted.selection.deadline.boot_id == now.boot_id {
+                accepted
+                    .selection
+                    .deadline
+                    .millis
+                    .saturating_sub(now.millis)
+            } else {
+                0
+            };
+            lease_limit = Some(Instant::now() + Duration::from_millis(remaining));
+            if accepted.selection.deadline.boot_id != now.boot_id
+                || accepted.selection.deadline.reached_by(&now)
+            {
+                publications.disable();
+                stop_deadline.get_or_insert_with(Instant::now);
+            }
+        }
         let checkpoint_intent = directory.join("checkpoint.json");
         if launched && stop_deadline.is_none() && checkpoint_intent.try_exists()? {
             let intent: crate::checkpoint::CaptureIntent = host::read_json(&checkpoint_intent)?;
@@ -1149,6 +1183,7 @@ fn supervise(
             return Ok(());
         }
         let lifecycle_limit = [
+            lease_limit,
             stop_deadline,
             terminal_deadline,
             (!launched).then_some(deadline),

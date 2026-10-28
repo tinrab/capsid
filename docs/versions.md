@@ -8,9 +8,11 @@ reports retain the versions and executable hashes they actually exercised.
 | --- | ---: | --- |
 | Template-backed local services | 1 | [`TEMPLATE_SERVICE_VERSION`](../cell/src/workload.rs) |
 | Template-backed local finite jobs | 1 | [`TEMPLATE_JOB_VERSION`](../cell/src/workload.rs) |
+| Local warm sandbox pools | 1 | [`VERSION`](../cell/src/pool.rs) |
 | Filesystem sandbox templates | 1 | [`VERSION`](../cell/src/template.rs) |
 | Fresh template guest initialization | 1 | [`FILESYSTEM_TEMPLATE_VERSION`](../cell-protocol/src/lib.rs) |
-| Local service autoscaling | 3 | [`VERSION`](../cell/src/autoscale.rs) |
+| Local service autoscaling | 4 | [`VERSION`](../cell/src/autoscale.rs) |
+| Local HTTP publications | 1 | [`HTTP_VERSION`](../cell/src/publication.rs) |
 | Publisher connection samples | 1 | [`METRICS_VERSION`](../cell/src/publication.rs) |
 | Session checkpoint manifests | 1 | [`VERSION`](../cell/src/checkpoint.rs) |
 | Guest session checkpoint | 1 | [`VERSION`](../cell-protocol/src/checkpoint.rs) |
@@ -23,13 +25,13 @@ reports retain the versions and executable hashes they actually exercised.
 | Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
 | Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
-| Controller database | 48 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
+| Controller database | 50 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker journal | 28 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker execution commands | 4 | [`VERSION`](../cell/src/execution.rs) |
 | Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
 | Direct service ingress | 1 | [`VERSION`](../cell/src/cluster/ingress.rs) |
 | Remote local volumes | 2 | [`VERSION`](../cell/src/remote_volumes.rs) |
-| Supervisor snapshot | 3 | [`SNAPSHOT_VERSION`](../cell/src/supervisor.rs) |
+| Supervisor snapshot | 4 | [`SNAPSHOT_VERSION`](../cell/src/supervisor.rs) |
 | Disk ownership group | 2 | [`GROUP_VERSION`](../cell/src/disk.rs) |
 | Application guest protocol | 2 | [`VERSION`](../cell-protocol/src/lib.rs) |
 | Builder bundle | 9 | [`BUNDLE_SCHEMA_VERSION`](../cell-image/src/builder.rs) |
@@ -47,11 +49,11 @@ reports retain the versions and executable hashes they actually exercised.
 | Dynamic workspace mounts | 2 | [`MOUNT_VERSION`](../cell-protocol/src/workspace.rs) |
 | Workspace data routes | 1 | [`VERSION`](../cell/src/workspace/data.rs) |
 | Automatic removal | 1 | [`AUTO_REMOVE_VERSION`](../cell/src/domain.rs) |
-| Declarative workloads | 7 | [`VERSION`](../cell/src/workload.rs) |
+| Declarative workloads | 8 | [`VERSION`](../cell/src/workload.rs) |
 | Service publication | 1 | [`VERSION`](../cell/src/publication.rs) |
 | Service route fencing | 1 | [`FENCING_VERSION`](../cell/src/publication.rs) |
 | Service route sets | 2 | [`ROUTE_SET_VERSION`](../cell/src/publication.rs) |
-| Service publisher snapshot | 2 | [`SNAPSHOT_VERSION`](../cell/src/publication.rs) |
+| Service publisher snapshot | 3 | [`SNAPSHOT_VERSION`](../cell/src/publication.rs) |
 | Service updates | 4 | [`UPDATE_VERSION`](../cell/src/workload.rs) |
 | Finite jobs | 1 | [`VERSION`](../cell/src/job.rs) |
 | Finite job groups | 1 | [`VERSION`](../cell/src/job_group.rs) |

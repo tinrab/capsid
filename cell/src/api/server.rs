@@ -40,6 +40,7 @@ pub async fn serve(
     // Preserve the existing formatter upgrade fence before either DB migrates.
     crate::disk::check_application_upgrade(&root)?;
     let mut store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
+    store.recover_pool_waiters().map_err(io::Error::other)?;
     if let Some(key) = &secret_key {
         store.check_secret_key(key).map_err(io::Error::other)?;
     }
@@ -116,6 +117,7 @@ pub async fn serve(
     let actor = thread::spawn(move || {
         let mut autoscale = crate::autoscale::runtime::Runtime::new();
         let mut templates = crate::template::runtime::Jobs::new();
+        let mut pool_claims = pools::Pending::default();
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
                 Ok(Message::Attachment {
@@ -139,19 +141,44 @@ pub async fn serve(
                     let _ = reply.send(management.close(id, release).map_err(ApiError::from));
                 }
                 Ok(Message::Api { action, reply }) => {
-                    let result = dispatch(
-                        *action,
-                        &actor_root,
-                        &mut worker,
-                        &mut store,
-                        &mut images,
-                        &mut pruner,
-                        &mut pulls,
-                        &mut management,
-                        secret_key.as_deref(),
-                    );
-                    // A disconnected CLI never cancels a persisted mutation.
-                    let _ = reply.send(result);
+                    let claim = match action.as_ref() {
+                        Action::PoolClaim(_, request) => Some(request.request_id),
+                        _ => None,
+                    };
+                    if claim.is_some() && reply.is_closed() {
+                        // No claim was accepted before this connection disappeared.
+                    } else if claim.is_some() && pool_claims.full() {
+                        let _ = reply.send(Err(ApiError(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "pool reply queue is full".into(),
+                        )));
+                    } else {
+                        let result = dispatch(
+                            *action,
+                            &actor_root,
+                            &mut worker,
+                            &mut store,
+                            &mut images,
+                            &mut pruner,
+                            &mut pulls,
+                            &mut management,
+                            secret_key.as_deref(),
+                        );
+                        if let (Some(request), Ok(value)) = (claim, &result)
+                            && matches!(
+                                value
+                                    .get("state")
+                                    .and_then(|state| state.get("kind"))
+                                    .and_then(Value::as_str),
+                                Some("waiting" | "reserved")
+                            )
+                        {
+                            pool_claims.hold(request, reply);
+                        } else {
+                            // Accepted mutations and committed claims remain replayable.
+                            let _ = reply.send(result);
+                        }
+                    }
                 }
                 Ok(Message::Worker { request, reply }) => {
                     let _ = reply.send(crate::cluster::execute_control(
@@ -237,6 +264,17 @@ pub async fn serve(
             }
             if let Err(error) = worker.reconcile(&mut store) {
                 eprintln!("worker reconciliation: {error}");
+            }
+            if let Err(error) = pool_claims.cancel_disconnected(&mut store) {
+                // Failed cancellation must not allow an unowned waiter to dispatch.
+                eprintln!("sandbox pool cancellation: {error}");
+            } else {
+                if let Err(error) = crate::pool::runtime::poll(&actor_root, &worker, &mut store) {
+                    eprintln!("sandbox pool reconciliation: {error}");
+                }
+                if let Err(error) = pool_claims.finish(&store) {
+                    eprintln!("sandbox pool replies: {error}");
+                }
             }
             if let Err(error) = publishers.poll(&store) {
                 eprintln!("service publications: {error}");
@@ -408,6 +446,13 @@ pub async fn serve(
         )
         .route("/v1/templates/{target}", get(templates::inspect))
         .route("/v1/templates/{target}/remove", post(templates::remove))
+        .route("/v1/pools", get(pools::list).post(pools::create))
+        .route("/v1/pools/{target}", get(pools::inspect))
+        .route("/v1/pools/{target}/mutate", post(pools::mutate))
+        .route("/v1/pools/{target}/claim", post(pools::claim))
+        .route("/v1/pool-claims/{target}", get(pools::inspect_claim))
+        .route("/v1/pool-claims/{target}/cancel", post(pools::cancel_claim))
+        .route("/v1/pool-claims/{target}/release", post(pools::release))
         .route("/v1/instances/{target}/exec", post(exec))
         .route("/v1/instances/{target}/files", post(copy_files))
         .route("/v1/instances/{target}/tcp/{port}", get(tcp::attach))

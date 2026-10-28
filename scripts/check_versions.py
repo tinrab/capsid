@@ -18,6 +18,7 @@ CONTRACTS = [
         "cell/src/workload.rs",
         "TEMPLATE_JOB_VERSION",
     ),
+    ("Local warm sandbox pools", "cell/src/pool.rs", "VERSION"),
     ("Filesystem sandbox templates", "cell/src/template.rs", "VERSION"),
     (
         "Fresh template guest initialization",
@@ -25,6 +26,7 @@ CONTRACTS = [
         "FILESYSTEM_TEMPLATE_VERSION",
     ),
     ("Local service autoscaling", "cell/src/autoscale.rs", "VERSION"),
+    ("Local HTTP publications", "cell/src/publication.rs", "HTTP_VERSION"),
     ("Publisher connection samples", "cell/src/publication.rs", "METRICS_VERSION"),
     ("Session checkpoint manifests", "cell/src/checkpoint.rs", "VERSION"),
     ("Guest session checkpoint", "cell-protocol/src/checkpoint.rs", "VERSION"),

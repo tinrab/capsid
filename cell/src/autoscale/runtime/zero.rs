@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     autoscale::{
-        Action, Mutation, QueueLifecycle,
+        Action, ExecutionLifecycle, Mutation,
         queue::{Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report},
     },
     domain::{Instance, InstanceSpec, NamedCreation, OperationKind, RequestId},
@@ -80,9 +80,9 @@ fn submit(store: &mut ControllerStore, value: &Report, millis: u64) -> Result {
     Ok(())
 }
 
-fn lifecycle(store: &ControllerStore) -> Result<QueueLifecycle> {
+fn lifecycle(store: &ControllerStore) -> Result<ExecutionLifecycle> {
     let workload = store.workload("workers")?;
-    Ok(QueueLifecycle::observe(
+    Ok(ExecutionLifecycle::observe(
         &store.autoscale(workload.id)?.ok_or("missing policy")?,
         &store.autoscale_queue(workload.id)?,
         &workload,
@@ -93,7 +93,7 @@ fn lifecycle(store: &ControllerStore) -> Result<QueueLifecycle> {
 #[test]
 fn test_zero_activation_requires_fresh_reports_and_replays_one_durable_launch() -> Result {
     let (root, mut store, runtime, authority) = setup(0)?;
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Asleep);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Asleep);
     let old = report(&authority, 1, 2, &[]);
     submit(&mut store, &old, 10)?;
     observe(&runtime, root.path(), &mut store, 10)?;
@@ -105,7 +105,10 @@ fn test_zero_activation_requires_fresh_reports_and_replays_one_durable_launch() 
     let accepted = store.workload("workers")?;
     let launch = accepted.replicas[0].run_request;
     assert_eq!(accepted.desired_replicas, 1);
-    assert!(matches!(lifecycle(&store)?, QueueLifecycle::Waking { .. }));
+    assert!(matches!(
+        lifecycle(&store)?,
+        ExecutionLifecycle::Waking { .. }
+    ));
     let decision = store
         .autoscale(accepted.id)?
         .ok_or("missing policy")?
@@ -239,14 +242,14 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
         .autoscale_queue(store.workload("workers")?.id)?
         .retirement
         .ok_or("missing retirement")?;
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Quiescing);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Quiescing);
     submit(
         &mut store,
         &report(&authority, 3, 1, std::slice::from_ref(&worker)),
         2012,
     )?;
     observe(&runtime, root.path(), &mut store, 2012)?;
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Cancelling);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Cancelling);
     acknowledge(&mut store, &retiring, false, 2013)?;
     for (sequence, millis) in [(4, 3000), (5, 5001)] {
         submit(
@@ -269,7 +272,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     observe(&runtime, root.path(), &mut store, 5002)?;
     let workload = store.workload("workers")?;
     assert_eq!(workload.desired_replicas, 0);
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Retiring);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
     submit(&mut store, &report(&authority, 7, 1, &[]), 5003)?;
     observe(&runtime, root.path(), &mut store, 5003)?;
     assert_eq!(store.workload("workers")?.desired_replicas, 0);
@@ -289,20 +292,23 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     )?;
     store.service_request(instance.id, RequestId::new(), OperationKind::Remove)?;
     store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Retiring);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
     let current = store.workload("workers")?;
     for replica in current.replicas {
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
     store.reconcile_workload(workload.id)?;
     store.reconcile_queue_retirements(&time(5004))?;
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Asleep);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Asleep);
     for (sequence, millis) in [(8, 6004), (9, 7005)] {
         submit(&mut store, &report(&authority, sequence, 1, &[]), millis)?;
         observe(&runtime, root.path(), &mut store, millis)?;
     }
     assert_eq!(store.workload("workers")?.desired_replicas, 1);
-    assert!(matches!(lifecycle(&store)?, QueueLifecycle::Waking { .. }));
+    assert!(matches!(
+        lifecycle(&store)?,
+        ExecutionLifecycle::Waking { .. }
+    ));
     assert!(acknowledge(&mut store, &retiring, true, 7006).is_err());
     Ok(())
 }
@@ -312,7 +318,7 @@ fn test_manual_zero_requires_resume_and_new_reporter_before_activation() -> Resu
     let (root, mut store, runtime, authority) = setup(0)?;
     submit(&mut store, &report(&authority, 1, 1, &[]), 1)?;
     store.scale_workload("workers", RequestId::new(), 0)?;
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Paused);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Paused);
     assert!(submit(&mut store, &report(&authority, 2, 1, &[]), 2000).is_err());
     observe(&runtime, root.path(), &mut store, 2000)?;
     assert_eq!(store.workload("workers")?.desired_replicas, 0);
@@ -358,7 +364,7 @@ fn test_empty_replica_set_cannot_hide_an_owned_historical_vmm() -> Result {
     }
     assert!(store.workload("workers")?.replicas.is_empty());
     assert_eq!(store.workload("workers")?.desired_replicas, 0);
-    assert_eq!(lifecycle(&store)?, QueueLifecycle::Retiring);
+    assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Retiring);
     store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
     store.observe(
         instance.id,

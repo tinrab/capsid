@@ -77,7 +77,7 @@ pub(super) fn observe(
                     .saturating_sub(old.received_at.millis)
                     > report_ttl_ms
         }
-        Demand::Connections(_) => true,
+        Demand::Connections(_) | Demand::Http(_) => true,
     });
     if changed {
         control.window = None;

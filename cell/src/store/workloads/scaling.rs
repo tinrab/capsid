@@ -56,6 +56,12 @@ pub(super) fn validate_template_change(
     {
         return Err(StoreError::Conflict("finite job definitions are immutable; retry the pinned job or deploy a new declaration".into()));
     }
+    if current.http != next.http {
+        return Err(StoreError::Conflict(
+            "HTTP publication mode and limits are immutable; remove and redeploy to change them"
+                .into(),
+        ));
+    }
     if !crate::workload::same_bindings(&current.publish, &next.publish) {
         return Err(StoreError::Conflict("service host bindings cannot change during an update; remove and redeploy to select new bindings".into()));
     }

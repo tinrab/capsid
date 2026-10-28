@@ -272,9 +272,110 @@ After daemon restart, accepted decisions recover and new decisions require
 fresh observations and a new stabilization window.
 
 Connection-based scaling requires at least one replica. Queue-based scaling can
-select zero when an independent coordinator reports demand. Both use the existing
+select zero when an independent coordinator reports demand. HTTP publications can
+also report demand at zero. All sources use the existing
 service replica limit. Finite jobs, cluster placement, and exclusive storage
 are unsupported. Machine provisioning remains separate work.
+
+## Serve HTTP with automatic activation
+
+To hold incoming requests while a local service wakes, add an explicit `http`
+table and select the `http` autoscale source. Set the declaration's initial
+`replicas = 0`. Keep its ordinary source, command, readiness, and `publish` fields.
+
+```toml
+[http]
+max_connections = 64
+max_waiting = 32
+max_active = 16
+header_bytes = 16384
+body_bytes = 1048576
+buffer_bytes = 8388608
+header_timeout_ms = 10000
+body_timeout_ms = 30000
+activation_timeout_ms = 60000
+upstream_timeout_ms = 30000
+response_timeout_ms = 300000
+
+[autoscale]
+min_replicas = 0
+max_replicas = 2
+scale_up_window_ms = 1000
+scale_down_window_ms = 60000
+cooldown_ms = 15000
+
+[autoscale.source]
+kind = "http"
+concurrency_per_replica = 4
+```
+
+These HTTP values are the defaults. Declaring `[http]` applies HTTP/1.1 to every
+publication of this service. Bindings must use loopback, and placement must be
+local. Image and filesystem-template sources use the same lifecycle. Omit the
+autoscale policy to serve a fixed replica count through HTTP. HTTP mode and its
+limits remain fixed for the declaration's lifetime. Remove and redeploy to change
+them. Application revisions and request-concurrency policy can still change.
+
+Use automatic retirement only when useful application work ends with its HTTP
+requests. Background work needs its own lifecycle and demand source.
+
+The independent publisher admits requests and reports waiting and active counts.
+The controller records scaling decisions and launches workers. A first request
+waits for readiness, then dispatches once. Further requests can scale the service
+toward its concurrency target. Idle keep-alive connections and internal readiness
+probes do not count as requests. Missing or stale publisher observations hold the
+desired count. A controller restart requires fresh observations before another
+automatic decision, while the publisher can continue forwarding ready traffic.
+
+Waiting requests select a ready revision at dispatch. An update accepted while
+asleep therefore supplies the next request's revision. After dispatch, a request
+keeps its selected attempt through updates, rollback, and withdrawal. Responses
+stream with backpressure and remain active until their body finishes or their
+deadline expires. HTTP drain time allows at least the configured upstream and
+response deadlines, even when the ordinary update drain setting is shorter.
+Final retirement confirms process termination and disk cleanup before sleep.
+
+Each admitted request reserves `body_bytes` from the aggregate `buffer_bytes`
+budget until its response ends. Request trailers retain their declared fields.
+Response trailers forward when the client negotiates `TE: trailers`.
+Request trailers have a header-size limit
+and reject fields that would change routing or framing. The memory budget can limit admission before
+`max_waiting` is reached. Bodies, including chunked uploads, must fit their limit
+before dispatch. Header buffers, bounded connection tasks, and body reservations
+contribute to host admission. Active upstreams have a separate `max_active` limit.
+
+HTTP admission returns 429 when its waiting queue or body reservation budget is
+full. Oversized bodies return 413, body receipt timeout returns 408, and waiting
+or upstream-header timeout returns 504. Paused zero returns 503. An upstream
+failure before response headers returns 502.
+After response headers, a failure or response deadline closes the stream.
+Exhausting the connection limit closes the new connection. Malformed framing and
+oversized headers follow the HTTP parser's rejection rules.
+
+Manual scale-to-zero pauses automatic activation and makes new requests
+unavailable. Resume explicitly with `cell workload autoscale resume NAME --json`
+and wait for inspection to acknowledge `publication.http.accepting = true`.
+Template deletion and cache pruning preserve accepted revision sources until
+their owners release them. Removal fences activation and closes outstanding
+clients before releasing the publisher and its listener.
+
+Inspection exposes `publication.http` limits, policy generation, waiting count,
+active requests per attempt, bounded failure counters, and the failed stage's I/O
+category. The publisher sample time is available as `publication.sampled_at`. Autoscale inspection
+includes sample age, the last accepted decision, and `http_lifecycle` for sleep,
+wake, drain, and operator pause. Request bodies and credentials are not recorded
+in these diagnostics.
+
+Waiting requests live in publisher memory. Publisher death closes clients and
+loses that queue. Its replacement retains ordinary workload intent and can serve
+new requests without restarting a ready worker. Cell never automatically replays
+a request after forwarding begins. A lost response leaves the application's
+outcome uncertain, so applications own idempotency for external side effects.
+
+HTTP/1.0, HTTP/2, HTTP/3, CONNECT, and protocol upgrades are unsupported. TLS,
+WebSockets, public gateways, remote activation, and durable HTTP queues remain
+separate features. Existing TCP and application queue publications retain their
+own contracts.
 
 ## Autoscale application queue workers
 

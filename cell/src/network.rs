@@ -69,7 +69,7 @@ impl Backends {
         Ok(Self { endpoints })
     }
 
-    fn select(
+    pub(crate) fn select(
         &self,
         binding: &PublishedPort,
         cursor: &mut usize,
