@@ -38,6 +38,16 @@ pub(super) fn observe(
         ));
     }
     let targets = ready_targets(store, workload)?;
+    if workload.desired_replicas == 0
+        && !store
+            .workload_instances(workload.id)
+            .map_err(io::Error::other)?
+            .is_empty()
+    {
+        return Err(io::Error::other(
+            "waiting for owned launch termination and disk cleanup before activation",
+        ));
+    }
     if sample.report.workers.len() != targets.len()
         || !sample
             .report
@@ -178,6 +188,9 @@ mod tests {
 
     #[test]
     fn test_busy_workers_remain_demand_when_queue_is_empty() {
+        assert_eq!(desired(0, 0, 1, 0, 2), 0);
+        assert_eq!(desired(0, 1, 1, 0, 2), 1);
+        assert_eq!(desired(10, 0, 1, 0, 2), 2);
         assert_eq!(desired(0, 2, 1, 1, 2), 2);
         assert_eq!(desired(0, 1, 1, 1, 2), 1);
         assert_eq!(desired(1, 1, 1, 1, 2), 2);

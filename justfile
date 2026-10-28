@@ -110,6 +110,11 @@ test-template-jobs *args:
 test-template-services *args:
     {{ python }} scripts/test_template_services.py "$@"
 
+# Exercise queue-only zero activation and final-worker retirement on the local host.
+[positional-arguments]
+test-queue-scale-zero *args:
+    {{ python }} scripts/test_queue_scale_zero.py "$@"
+
 # Exercise ordinary finite jobs, including the focused controller-recovery case.
 [positional-arguments]
 test-jobs *args:

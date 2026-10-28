@@ -13,10 +13,12 @@ use crate::{
 #[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
+mod inspection;
 pub mod queue;
+pub use inspection::QueueLifecycle;
 
 /// Explicit policy and controller API capability.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Samples older than this cannot authorize a scaling decision.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
@@ -24,7 +26,7 @@ pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
-    /// Smallest automatically selected replica count, at least one.
+    /// Smallest automatically selected count; queue policies may select zero.
     pub min_replicas: u16,
     /// Largest automatically selected replica count.
     pub max_replicas: u16,
@@ -52,15 +54,22 @@ impl Default for Policy {
 impl Policy {
     /// Reject unsupported services and invalid bounds before accepting a declaration.
     pub fn validate(&self, template: &Template) -> io::Result<()> {
-        if self.min_replicas == 0
+        if self.max_replicas == 0
             || self.min_replicas > self.max_replicas
             || self.max_replicas > MAX_REPLICAS
         {
-            return Err(io::Error::other(
-                "autoscale replica bounds must satisfy 1 <= min_replicas <= max_replicas <= 16",
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "autoscale replica bounds require 0 <= min_replicas <= max_replicas and 1 <= max_replicas <= 16",
             ));
         }
         self.source.validate()?;
+        if self.min_replicas == 0 && matches!(self.source, Source::Connections { .. }) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "connection policies require min_replicas >= 1; scale-to-zero requires an independent application queue reporter",
+            ));
+        }
         if [
             self.scale_up_window_ms,
             self.scale_down_window_ms,
@@ -70,7 +79,8 @@ impl Policy {
         .any(|value| *value == 0 || *value > 86_400_000)
             || self.scale_down_window_ms <= self.scale_up_window_ms
         {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "autoscale timings must be 1..86400000 milliseconds with a longer scale-down window",
             ));
         }
@@ -79,7 +89,8 @@ impl Policy {
             || matches!(self.source, Source::Connections { .. }) && template.publish.is_empty()
             || template.has_exclusive_storage()
         {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "autoscaling requires a local service without exclusive storage; connection policies also require managed TCP publications",
             ));
         }
@@ -133,7 +144,8 @@ impl Source {
             {
                 Ok(())
             }
-            _ => Err(io::Error::other(
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "invalid autoscale demand thresholds, capacity, or deadlines",
             )),
         }
@@ -299,10 +311,17 @@ pub struct Inspection {
     pub sample_max_age_ms: u64,
     /// Reporter ownership and the current cooperative retirement operation.
     pub queue: Option<queue::State>,
+    /// Queue service execution and cleanup, independent of desired count alone.
+    pub queue_lifecycle: Option<QueueLifecycle>,
 }
 
 impl Inspection {
-    pub(crate) fn new(control: Control, queue: Option<queue::State>, now: &BootTime) -> Self {
+    pub(crate) fn new(
+        control: Control,
+        queue: Option<queue::State>,
+        now: &BootTime,
+        queue_lifecycle: Option<QueueLifecycle>,
+    ) -> Self {
         let sample_age_ms = control
             .demand
             .as_ref()
@@ -324,6 +343,7 @@ impl Inspection {
             sample_age_ms,
             sample_max_age_ms,
             queue,
+            queue_lifecycle,
         }
     }
 }
@@ -353,6 +373,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(Policy::default().min_replicas, 1);
+        for source in ["image", "template"] {
+            let mut value = serde_json::json!({
+                "name":"workers", "kind":"service", "replicas":0, "egress":"none",
+                "autoscale":{"min_replicas":0,"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
+            });
+            value[source] = "prepared".into();
+            let mut spec: crate::workload::Spec = serde_json::from_value(value)?;
+            spec.validate()?;
+            let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
+            policy.max_replicas = 0;
+            assert!(spec.validate().is_err());
+            let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
+            policy.max_replicas = 2;
+            policy.source = Source::default();
+            spec.template.publish = vec!["8080:80".parse()?];
+            assert!(spec.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn test_policy_rejects_invalid_bounds_timing_and_unsupported_services()
     -> Result<(), Box<dyn std::error::Error>> {
         let spec: crate::workload::Spec = serde_json::from_value(
@@ -369,7 +413,11 @@ mod tests {
             serde_json::json!({"scale_down_window_ms":5_000}),
         ] {
             let policy: Policy = serde_json::from_value(patch.clone())?;
-            assert!(policy.validate(&spec.template).is_err(), "accepted {patch}");
+            let error = policy
+                .validate(&spec.template)
+                .err()
+                .ok_or("accepted invalid policy")?;
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{patch}");
         }
         let mut job = spec.clone();
         job.kind = Kind::Job;

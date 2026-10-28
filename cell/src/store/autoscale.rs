@@ -256,6 +256,9 @@ impl ControllerStore {
                 demand,
                 reason: match current.policy.source {
                     Source::Connections { .. } => "sustained connection demand".into(),
+                    Source::Queue { .. } if workload.desired_replicas == 0 => {
+                        "queue activation from zero".into()
+                    }
                     Source::Queue { .. } => "sustained queued and active task demand".into(),
                 },
             };

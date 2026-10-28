@@ -86,8 +86,23 @@ pub(crate) fn inspect(
             } else {
                 None
             };
-            let inspection =
-                crate::autoscale::Inspection::new(control, queue, &crate::host::boot_time()?);
+            let lifecycle = queue
+                .as_ref()
+                .map(|queue| {
+                    Ok::<_, StoreError>(crate::autoscale::QueueLifecycle::observe(
+                        &control,
+                        queue,
+                        &workload,
+                        &store.workload_instances(workload.id)?,
+                    ))
+                })
+                .transpose()?;
+            let inspection = crate::autoscale::Inspection::new(
+                control,
+                queue,
+                &crate::host::boot_time()?,
+                lifecycle,
+            );
             Ok::<_, RunError>(inspection)
         })
         .transpose()?;

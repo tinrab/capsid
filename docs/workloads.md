@@ -271,10 +271,10 @@ Count changes preserve the application's revision and pinned image selection.
 After daemon restart, accepted decisions recover and new decisions require
 fresh observations and a new stabilization window.
 
-Automatic scaling requires at least one replica and supports the existing
+Connection-based scaling requires at least one replica. Queue-based scaling can
+select zero when an independent coordinator reports demand. Both use the existing
 service replica limit. Finite jobs, cluster placement, and exclusive storage
-are unsupported. Automatic scale-to-zero and machine provisioning remain
-separate work.
+are unsupported. Machine provisioning remains separate work.
 
 ## Autoscale application queue workers
 
@@ -296,6 +296,47 @@ capacity_per_replica = 1
 report_ttl_ms = 5000
 idle_timeout_ms = 30000
 ```
+
+### Sleep and wake queue workers
+
+Set `min_replicas = 0` in a queue policy to enable automatic sleep. Set the root
+`replicas = 0` to deploy without a worker. The default minimum remains one.
+Connection policies require a positive minimum.
+
+Keep the application coordinator outside the worker service. While no workers
+exist, report an empty `workers` list, zero `active` tasks, and the actual queued
+count. Fresh queued demand activates one replica through the usual observation
+window and cooldown. Further demand can scale the service up to its policy limit.
+Missing, expired, or incomplete reports hold the current intent.
+
+The final worker must stop claiming work, acknowledge idle, and appear idle in a
+fresh report before automatic retirement. New demand during quiescence cancels
+retirement through the existing acknowledgement protocol. Demand arriving during
+termination waits for cleanup before another activation. Collect results before
+acknowledging idle because ordinary service retirement removes the replica disk.
+
+Inspection's `autoscale.queue_lifecycle.kind` distinguishes `asleep`, `waking`,
+`running`, `quiescing`, `cancelling`, `retiring`, `paused`, `removing`, and `removed`.
+`asleep` requires completed replica and historical-launch cleanup. A desired zero
+alone does not prove sleep. Observation waits remain in `autoscale.progress`,
+sample age and cooldown fields, and per-replica `blocked` reasons. Activation
+decisions retain their request ID, accepted count, and original launch identity.
+
+Sleeping services retain their accepted source and rollback history. Updates
+accepted at zero select the next activation's revision. A template's deletion
+intent blocks new consumers while accepted revisions can still wake from their
+pin. Image acquisition stays deferred for a never-started image revision, then
+later activations reuse its resolved selection. A new replica receives a fresh
+disk and identity rather than restoring a retired worker's state.
+
+A manual `cell scale workers --replicas 0` pauses automatic scaling. Queue reports
+cannot override that choice. Resume explicitly, then renew reporter registration
+under the current policy generation before reporting again. Rollback also retains
+its existing manual ownership semantics. Removal permanently fences activation.
+Publications retain their listeners at zero with the existing empty-route behavior.
+Incoming connections do not wake workers or enter a request buffer.
+
+### Report queue demand
 
 Cell calculates `ceil((queued + active) / capacity_per_replica)`, clamps the
 result to policy bounds, and changes the count by at most one per decision.

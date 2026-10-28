@@ -15,6 +15,8 @@ use std::{
 };
 
 mod queue;
+#[cfg(test)]
+mod zero;
 
 pub(crate) struct Runtime {
     observer: uuid::Uuid,
@@ -118,6 +120,11 @@ fn connection_demand(
     now: &BootTime,
 ) -> io::Result<ConnectionDemand> {
     let targets = ready_targets(store, workload)?;
+    if targets.is_empty() {
+        return Err(io::Error::other(
+            "connection metrics require at least one ready replica",
+        ));
+    }
     let sample = crate::publication::connection_sample(root, workload.id, floor, now)?;
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
@@ -203,7 +210,7 @@ fn ready_targets(
             attempt: instance.attempt,
         });
     }
-    if targets.is_empty() || targets.len() != usize::from(workload.desired_replicas) {
+    if targets.len() != usize::from(workload.desired_replicas) {
         return Err(io::Error::other(
             "no complete set of ready serving replicas",
         ));

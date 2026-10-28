@@ -734,6 +734,16 @@ impl ControllerStore {
             .collect()
     }
 
+    /// Include historical launches whose execution or disk cleanup still owns resources.
+    pub(crate) fn workload_instances(
+        &self,
+        id: WorkloadId,
+    ) -> Result<Vec<crate::domain::Instance>, StoreError> {
+        self.connection.prepare("SELECT i.record FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.workload=?1 AND json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id")?
+            .query_map([id.to_string()], |row| row.get::<_, String>(0))?
+            .map(|record| Ok(serde_json::from_str(&record?)?)).collect()
+    }
+
     /// Prepared images retained by revisions eligible for pinned rollback.
     pub(crate) fn workload_images(&self) -> Result<Vec<String>, StoreError> {
         let mut query = self.connection.prepare("SELECT DISTINCT json_extract(i.record,'$.spec.image') FROM instances i JOIN workload_launches l ON l.request=i.creation_request JOIN workloads w ON w.id=l.workload WHERE w.name IS NOT NULL")?;
