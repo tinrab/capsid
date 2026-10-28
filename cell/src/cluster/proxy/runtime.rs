@@ -92,14 +92,16 @@ pub async fn release(root: &Path) -> io::Result<()> {
         agent: status.agent,
         workload: status.workload,
     };
-    let _: serde_json::Value = transport::request(
+    let network = crate::cluster::p2p::Network::client(root, &member.cluster).await?;
+    let closed: io::Result<serde_json::Value> = transport::request(
         &member.cluster,
         Some((&member.certificate.certificate, &member.key)),
         Method::POST,
         "/proxy/v1/close",
         &close,
     )
-    .await?;
+    .await;
+    crate::cluster::p2p::Network::finish(network, closed).await?;
     status.bound = false;
     status.connected = false;
     status.connections.clear();
@@ -159,7 +161,6 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
         ));
     }
     let _lock = worker::lock(root)?;
-    let mut member = worker::load_membership_as(root, Role::Proxy)?;
     if super::super::present(&root.join("recovery.pending.json"))? {
         return Err(io::Error::other(
             "finish pending proxy credential recovery before serving",
@@ -170,6 +171,36 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
             "attachment relay state cannot become a service proxy; enroll a separate identity",
         ));
     }
+    let mut member = worker::load_membership_as(root, Role::Proxy)?;
+    let control = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let mut network =
+        control.block_on(async { crate::cluster::p2p::Network::start(root, &member.cluster) })?;
+    if let Some(network) = &mut network {
+        network.reject_incoming();
+    }
+    let result = (|| {
+        if super::super::present(&root.join("renewal.pending.json"))? {
+            control.block_on(worker::renew_as_locked(root, Role::Proxy))?;
+            member = worker::load_membership_as(root, Role::Proxy)?;
+        }
+        if network.is_some() {
+            control.block_on(crate::cluster::peers::bind_locked(root, Role::Proxy))?;
+        }
+        serve_running(root, service, ports, &control, &mut member)
+    })();
+    control.block_on(crate::cluster::p2p::Network::finish(network, result))
+}
+
+fn serve_running(
+    root: &Path,
+    service: String,
+    ports: Vec<PublishedPort>,
+    control: &tokio::runtime::Runtime,
+    member: &mut worker::Membership,
+) -> io::Result<()> {
     let definition = Definition { service, ports };
     let file = root.join("proxy-definition.json");
     if file.exists() {
@@ -184,9 +215,6 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
     }
     let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
-    let control = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let client = super::super::ingress::Client::new()?;
     let stopping = Arc::new(AtomicBool::new(false));
     let signal_stop = Arc::clone(&stopping);
@@ -209,7 +237,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
         Err(error) => return Err(error),
     };
     if let Some(cached) = &previous {
-        validate(cached, &member, None, &definition.ports)?;
+        validate(cached, member, None, &definition.ports)?;
         if cached.epoch.get() > epoch {
             return Err(io::Error::other(
                 "proxy cache is newer than its accepted controller history",
@@ -239,7 +267,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
         while !stopping.load(Ordering::Acquire) {
             if member.certificate.member.expires_at <= now()? + 3600 {
                 match control.block_on(worker::renew_as_locked(root, Role::Proxy)) {
-                    Ok(_) => member = worker::load_membership_as(root, Role::Proxy)?,
+                    Ok(_) => *member = worker::load_membership_as(root, Role::Proxy)?,
                     Err(error)
                         if error.kind() == io::ErrorKind::PermissionDenied
                             || member.certificate.member.expires_at <= now()? =>
@@ -272,7 +300,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
             ));
             match result {
                 Ok(snapshot) => {
-                    validate(&snapshot, &member, previous.as_ref(), &definition.ports)?;
+                    validate(&snapshot, member, previous.as_ref(), &definition.ports)?;
                     journal
                         .accept_controller_epoch(snapshot.epoch)
                         .map_err(io::Error::other)?;

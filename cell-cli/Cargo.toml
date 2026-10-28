@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 cell = { path = "../cell" }
+cell-p2p = { path = "../cell-p2p" }
 cell-registry = { path = "../cell-registry" }
 clap.workspace = true
 serde_json.workspace = true

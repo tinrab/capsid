@@ -111,6 +111,20 @@ fn select_for<'a>(
             continue;
         };
         let capacity = &candidate.report.capacity;
+        let peer_memory = match candidate.report.peer_network {
+            Some(reservation) if reservation.validate(capacity.memory_total_mib) => {
+                reservation.memory_mib
+            }
+            Some(_) => continue,
+            None if matches!(
+                candidate.report.ingress,
+                Some(crate::node::Ingress::Libp2p { .. })
+            ) =>
+            {
+                continue;
+            }
+            None => 0,
+        };
         if capabilities.version != 1
             || !spec.workspaces.is_empty()
                 && candidate.report.workspace_data_version != Some(crate::workspace::data::VERSION)
@@ -149,6 +163,7 @@ fn select_for<'a>(
         let volumes = crate::store::volumes::reservations(connection, candidate.node)?;
         let mut cpu = u64::from(spec.resources.vcpus);
         let mut ram = memory(spec)
+            .saturating_add(peer_memory)
             .saturating_add(management.0)
             .saturating_add(volumes.0);
         let mut disk = (if restarting.is_none() {

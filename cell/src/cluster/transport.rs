@@ -13,7 +13,10 @@ use std::{
     io,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -32,11 +35,37 @@ use super::{
 use crate::domain::NodeId;
 
 mod client;
+mod control;
 mod routes;
 pub(super) use client::{attachment_connect, request, request_bytes};
 use routes::handle;
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Select exactly the controller transport captured in the enrollment trust record.
+pub(super) async fn connect(info: &Info) -> io::Result<crate::client::Attachment> {
+    connect_protocol(info, super::peers::CONTROL_PROTOCOL).await
+}
+
+pub(super) async fn connect_bulk(info: &Info) -> io::Result<crate::client::Attachment> {
+    connect_protocol(info, super::peers::BULK_PROTOCOL).await
+}
+
+async fn connect_protocol(info: &Info, protocol: &str) -> io::Result<crate::client::Attachment> {
+    let peer = match info.control_destination()? {
+        crate::node::Destination::Tcp { endpoint } => {
+            return Ok(Box::new(TcpStream::connect(endpoint).await?));
+        }
+        crate::node::Destination::Libp2p { peer } => peer,
+    };
+    let directory = info.peer_directory.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "selected libp2p transport has no local peer runtime",
+        )
+    })?;
+    super::p2p::connect(directory, peer, protocol).await
+}
 
 struct Task(JoinHandle<()>);
 impl Drop for Task {
@@ -64,6 +93,8 @@ pub struct Service {
     listener: Mutex<Option<Listener>>,
     operations: Operations,
     execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+    peer_streams: Mutex<JoinSet<io::Result<()>>>,
+    peer_stop: tokio_util::sync::CancellationToken,
 }
 
 #[derive(Clone)]
@@ -76,6 +107,8 @@ impl Default for Service {
             listener: Mutex::new(None),
             operations: Operations(Arc::new(Semaphore::new(32))),
             execution: Arc::new(OnceLock::new()),
+            peer_streams: Mutex::new(JoinSet::new()),
+            peer_stop: tokio_util::sync::CancellationToken::new(),
         }
     }
 }
@@ -104,6 +137,111 @@ impl Operations {
 }
 
 impl Service {
+    pub(crate) async fn peer_data(
+        &self,
+        root: PathBuf,
+        proxy: NodeId,
+        peer: cell_p2p::PeerId,
+        upgrade: hyper::upgrade::OnUpgrade,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> io::Result<()> {
+        let lookup = move |root: PathBuf| {
+            move || {
+                let identity = identity(&root)?;
+                let registry = Registry::open(&root.join("cluster"), &identity)?;
+                let binding = registry.binding_for_peer(peer, now()?)?;
+                if binding.role != Role::Proxy || binding.node != proxy {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "peer attachment destination is not an enrolled proxy",
+                    ));
+                }
+                let actor = super::proxy::relay::peer_actor(&registry.connection, proxy, peer)?;
+                Ok((binding, actor))
+            }
+        };
+        let binding = self.operations.run(lookup(root.clone())).await?;
+        let mut remote = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            super::p2p::connect_destination(&root, crate::node::Destination::Libp2p { peer }),
+        )
+        .await
+        .map_err(io::Error::other)??;
+        let mut tasks = self.peer_streams.lock().await;
+        while let Some(result) = tasks.try_join_next() {
+            if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
+                eprintln!(
+                    "peer attachment: {}",
+                    error.to_string().chars().take(512).collect::<String>()
+                );
+            }
+        }
+        if self.peer_stop.is_cancelled() || tasks.len() >= 32 {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "peer attachment bridge unavailable",
+            ));
+        }
+        let stop = self.peer_stop.clone();
+        let operations = self.operations.clone();
+        tasks.spawn(async move {
+            let _permit=permit;
+            let transfer=async {
+                let upgraded=tokio::time::timeout(Duration::from_secs(5),upgrade).await.map_err(io::Error::other)?.map_err(io::Error::other)?;
+                let mut local=TokioIo::new(upgraded);
+                tokio::io::copy_bidirectional(&mut local,&mut remote).await.map(|_|())
+            };
+            let checking=async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let current=operations.run(lookup(root.clone())).await?;
+                    if current.0.generation!=binding.0.generation || current.1!=binding.1 {return Err(io::Error::new(io::ErrorKind::PermissionDenied,"proxy peer binding or process changed"));}
+                }
+            };
+            tokio::select! {_=stop.cancelled()=>Ok(()),result=transfer=>result,result=checking=>result}
+        });
+        Ok(())
+    }
+
+    /// Explicitly initialize an optional persistent peer profile before cluster bootstrap.
+    pub async fn configure_peer(&self, root: PathBuf, config: cell_p2p::Config) -> io::Result<()> {
+        let owner = self.execution.get().cloned();
+        self.operations
+            .run(move || match owner {
+                Some(owner) => owner.configure_peer(config),
+                None => super::p2p::configure(&root, &config),
+            })
+            .await
+    }
+    /// Inspect enrolled peer bindings through the protected local administrator API.
+    pub async fn peer_bindings(&self, root: PathBuf) -> io::Result<Vec<super::peers::Binding>> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                Registry::open(&root.join("cluster"), &identity)?.peer_bindings()
+            })
+            .await
+    }
+
+    /// Explicitly replace a retained peer identity after administrator review of its new proof.
+    pub async fn replace_peer(
+        &self,
+        root: PathBuf,
+        expected: cell_p2p::PeerId,
+        request: super::peers::BindRequest,
+    ) -> io::Result<super::peers::Binding> {
+        self.operations
+            .run(move || {
+                let identity = identity(&root)?;
+                Registry::open(&root.join("cluster"), &identity)?.replace_peer(
+                    expected,
+                    &request,
+                    now()?,
+                )
+            })
+            .await
+    }
+
     /// Issue replacement credentials for an existing worker through administrator access.
     pub async fn recover_credentials(
         &self,
@@ -123,11 +261,18 @@ impl Service {
     }
     /// Stop the listener and its bounded connection tasks before daemon exit.
     pub async fn shutdown(&self) {
+        self.peer_stop.cancel();
+        self.peer_streams.lock().await.shutdown().await;
         if let Some(mut listener) = self.listener.lock().await.take() {
             if let Some(stop) = listener.stop.take() {
                 let _ = stop.send(());
             }
-            let _ = (&mut listener.task.0).await;
+            if let Err(error) = (&mut listener.task.0).await {
+                eprintln!(
+                    "cluster listener shutdown: {}",
+                    error.to_string().chars().take(512).collect::<String>()
+                );
+            }
         }
         self.attachments.shutdown().await;
         self.operations.drain().await;
@@ -138,12 +283,13 @@ impl Service {
         root: &Path,
         node: NodeId,
         endpoint: Endpoint,
+        control_transport: super::ControlTransport,
     ) -> io::Result<Info> {
         let mut guard = self.listener.lock().await;
         let directory = root.to_owned();
         let identity = self
             .operations
-            .run(move || initialize(&directory, node, endpoint))
+            .run(move || initialize(&directory, node, endpoint, control_transport))
             .await?;
         let info = identity.info.clone();
         if guard.is_none() {
@@ -167,7 +313,13 @@ impl Service {
         for name in ["identity.json", "bootstrap.json"] {
             if present(&directory.join(name))? {
                 let identity: Identity = private_read(&directory.join(name))?;
-                self.initialize(root, node, identity.info.endpoint).await?;
+                self.initialize(
+                    root,
+                    node,
+                    identity.info.endpoint,
+                    identity.info.control_transport,
+                )
+                .await?;
                 return Ok(());
             }
         }
@@ -182,6 +334,7 @@ impl Service {
 
 pub(super) fn identity(root: &Path) -> io::Result<Identity> {
     let value: Identity = private_read(&root.join("cluster/identity.json"))?;
+    value.info.validate()?;
     Registry::open(&root.join("cluster"), &value)?;
     Ok(value)
 }
@@ -317,6 +470,8 @@ struct Context {
     epoch: NonZeroU64,
     execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
     attachments: Arc<super::attachments::Broker>,
+    transport_peer: Option<control::Peer>,
+    transport_protocol: Option<&'static str>,
 }
 
 async fn start(
@@ -326,8 +481,20 @@ async fn start(
     execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
     attachments: Arc<super::attachments::Broker>,
 ) -> io::Result<Listener> {
+    if let Some(expected) = identity.info.libp2p
+        && cell_p2p::Identity::load(&root.join("peer"))?.peer_id() != expected
+    {
+        return Err(io::Error::other(
+            "controller peer key differs from its retained cluster identity",
+        ));
+    }
+    let mut network = super::p2p::Network::start(&root, &identity.info)?;
     let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity)?));
-    let listener = TcpListener::bind(identity.info.endpoint.0).await?;
+    let listener = if identity.info.control_transport == super::ControlTransport::Libp2p {
+        None
+    } else {
+        Some(TcpListener::bind(identity.info.endpoint.0).await?)
+    };
     let identity = Arc::new(identity);
     let root = Arc::new(root);
     let epoch_identity = Arc::clone(&identity);
@@ -344,6 +511,8 @@ async fn start(
         epoch,
         execution,
         attachments,
+        transport_peer: None,
+        transport_protocol: None,
     };
     let permits = Arc::new(Semaphore::new(32));
     let (stop, mut stopping) = oneshot::channel();
@@ -352,19 +521,31 @@ async fn start(
         loop {
             tokio::select! {
                 _=&mut stopping=>break,
-                result=listener.accept()=>{
+                result=accept_tcp(&listener)=>{
                     let Ok((stream,_))=result else { break };
                     let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else { continue };
                     let (acceptor,context)=(acceptor.clone(),context.clone());
                     clients.spawn(async move {
                         let _permit=permit;
-                        let _=tokio::time::timeout(REQUEST_TIMEOUT,async move {
-                            let stream=acceptor.accept(stream).await?;
-                            let peer=stream.get_ref().1.peer_certificates().and_then(|values|values.first()).map(|v|digest(v));
-                            hyper::server::conn::http1::Builder::new().keep_alive(false).serve_connection(
-                                TokioIo::new(stream),service_fn(move|request|handle(request,peer.clone(),context.clone())),
-                            ).with_upgrades().await.map_err(io::Error::other)
-                        }).await;
+                        let _=control::serve(stream,acceptor,context).await;
+                    });
+                }
+                incoming=super::p2p::incoming(&mut network)=>{
+                    let Some(incoming)=incoming else {break;};
+                    if !incoming.management {continue;}
+                    let protocol=match incoming.protocol.as_str() {
+                        super::peers::CONTROL_PROTOCOL=>super::peers::CONTROL_PROTOCOL,
+                        super::peers::BULK_PROTOCOL=>super::peers::BULK_PROTOCOL,
+                        _=>continue,
+                    };
+                    let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else {continue;};
+                    let acceptor=acceptor.clone();
+                    let mut context=context.clone();
+                    context.transport_peer=Some(control::Peer::new(incoming.peer));
+                    context.transport_protocol=Some(protocol);
+                    clients.spawn(async move {
+                        let _permit=permit;
+                        let _=control::serve(incoming.stream,acceptor,context).await;
                     });
                 }
                 _=clients.join_next(),if !clients.is_empty()=>{}
@@ -372,12 +553,66 @@ async fn start(
         }
         clients.abort_all();
         while clients.join_next().await.is_some() {}
+        if let Some(network) = network
+            && let Err(error) = network.shutdown().await
+        {
+            eprintln!(
+                "controller peer runtime cleanup: {}",
+                error.to_string().chars().take(512).collect::<String>()
+            );
+        }
     }));
     Ok(Listener {
         epoch,
         stop: Some(stop),
         task,
     })
+}
+
+async fn serve_connection<T: crate::client::Stream + 'static>(
+    stream: T,
+    acceptor: TlsAcceptor,
+    context: Context,
+) -> io::Result<bool> {
+    let stream = acceptor.accept(stream).await?;
+    let peer = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|values| values.first())
+        .map(|value| digest(value));
+    let upgraded = Arc::new(AtomicBool::new(false));
+    let switched = Arc::clone(&upgraded);
+    hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .serve_connection(
+            TokioIo::new(stream),
+            service_fn(move |request| {
+                let peer = peer.clone();
+                let context = context.clone();
+                let switched = Arc::clone(&switched);
+                async move {
+                    let response = handle(request, peer, context).await?;
+                    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+                        switched.store(true, Ordering::Release);
+                    }
+                    Ok::<_, Infallible>(response)
+                }
+            }),
+        )
+        .with_upgrades()
+        .await
+        .map_err(io::Error::other)?;
+    Ok(upgraded.load(Ordering::Acquire))
+}
+
+async fn accept_tcp(
+    listener: &Option<TcpListener>,
+) -> io::Result<(TcpStream, std::net::SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]
@@ -393,7 +628,12 @@ mod shutdown_tests {
         drop(socket);
         let service = Arc::new(Service::default());
         service
-            .initialize(root.path(), NodeId::new(), endpoint)
+            .initialize(
+                root.path(),
+                NodeId::new(),
+                endpoint,
+                crate::cluster::ControlTransport::Tcp,
+            )
             .await?;
         let path = root.path().join("cluster/registry.db");
         let connection = rusqlite::Connection::open(&path).map_err(io::Error::other)?;

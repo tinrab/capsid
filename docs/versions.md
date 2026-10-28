@@ -6,6 +6,12 @@ reports retain the versions and executable hashes they actually exercised.
 
 | Contract | Version | Source |
 | --- | ---: | --- |
+| Optional host peer networking | 2 | [`VERSION`](../cell-p2p/src/lib.rs) |
+| Persistent peer identity | 1 | [`IDENTITY_VERSION`](../cell-p2p/src/lib.rs) |
+| Private peer API | 3 | [`LOCAL_API_VERSION`](../cell-p2p/src/lib.rs) |
+| Peer memory reservations | 2 | [`MEMORY_RESERVATION_VERSION`](../cell-p2p/src/lib.rs) |
+| Enrolled peer bindings | 1 | [`VERSION`](../cell/src/cluster/peers.rs) |
+| Local peer key activation | 1 | [`ACTIVATION_VERSION`](../cell/src/cluster/peers.rs) |
 | Template-backed local services | 1 | [`TEMPLATE_SERVICE_VERSION`](../cell/src/workload.rs) |
 | Template-backed local finite jobs | 1 | [`TEMPLATE_JOB_VERSION`](../cell/src/workload.rs) |
 | Local warm sandbox pools | 1 | [`VERSION`](../cell/src/pool.rs) |
@@ -20,16 +26,17 @@ reports retain the versions and executable hashes they actually exercised.
 | Managed secret environments | 1 | [`ENVIRONMENT_VERSION`](../cell/src/secrets.rs) |
 | Managed secret service configuration | 1 | [`MANAGEMENT_VERSION`](../cell/src/secrets.rs) |
 | Offline recovery inventory | 3 | [`INVENTORY_VERSION`](../cell/src/recovery.rs) |
-| Attachment relay metadata | 2 | [`VERSION`](../cell/src/cluster/proxy/relay.rs) |
+| Attachment relay metadata | 3 | [`VERSION`](../cell/src/cluster/proxy/relay.rs) |
 | Outbound worker registration | 1 | [`VERSION`](../cell/src/cluster/outbound.rs) |
-| Direct attachment grants | 2 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
-| Worker delegated attachments | 3 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
+| Direct attachment grants | 3 | [`VERSION`](../cell/src/cluster/attachments/direct.rs) |
+| Worker delegated attachments | 4 | [`DIRECT_CAPABILITY`](../cell/src/cluster/attachments.rs) |
 | Enrolled proxy routes | 1 | [`VERSION`](../cell/src/cluster/proxy/routes.rs) |
 | Controller database | 50 | [`CONTROLLER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker journal | 28 | [`WORKER_SCHEMA_VERSION`](../cell/src/store.rs) |
 | Worker execution commands | 4 | [`VERSION`](../cell/src/execution.rs) |
-| Cluster registry | 7 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
-| Direct service ingress | 1 | [`VERSION`](../cell/src/cluster/ingress.rs) |
+| Cluster registry | 8 | [`REGISTRY_SCHEMA_VERSION`](../cell/src/cluster.rs) |
+| Cluster trust record | 1 | [`TRUST_VERSION`](../cell/src/cluster.rs) |
+| Direct service ingress | 2 | [`VERSION`](../cell/src/cluster/ingress.rs) |
 | Remote local volumes | 2 | [`VERSION`](../cell/src/remote_volumes.rs) |
 | Supervisor snapshot | 4 | [`SNAPSHOT_VERSION`](../cell/src/supervisor.rs) |
 | Disk ownership group | 2 | [`GROUP_VERSION`](../cell/src/disk.rs) |
@@ -38,6 +45,7 @@ reports retain the versions and executable hashes they actually exercised.
 | Builder control protocol | 2 | [`BUILDER_PROTOCOL_VERSION`](../cell-image/src/builder.rs) |
 | TCP forwarding | 1 | [`VERSION`](../cell-protocol/src/forwarding.rs) |
 | TCP attachment | 2 | [`TCP_ATTACHMENT_VERSION`](../cell/src/client.rs) |
+| Private peer data attachment | 1 | [`PEER_DATA_VERSION`](../cell/src/client.rs) |
 | SSH transport | 1 | [`VERSION`](../cell/src/client/ssh/framing.rs) |
 | Guest egress | 1 | [`EGRESS_VERSION`](../cell-protocol/src/lib.rs) |
 | Private networking | 1 | [`PRIVATE_NETWORK_VERSION`](../cell-protocol/src/lib.rs) |

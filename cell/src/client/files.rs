@@ -217,7 +217,7 @@ impl Client {
             CopyResponse::Local(connection) => Ok(connection),
             CopyResponse::Proxy(bytes) => match tokio::time::timeout(
                 Duration::from_secs(45),
-                super::direct::copy(&bytes, request),
+                super::direct::copy(self, &bytes, request),
             )
             .await
             .map_err(io::Error::other)??

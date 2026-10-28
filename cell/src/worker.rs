@@ -59,6 +59,7 @@ pub struct Worker {
     reserved_auxiliary: Option<Reservations>,
     reserved_volumes: Option<Reservations>,
     reserved_publication_memory_mib: u64,
+    peer_network: Option<cell_p2p::MemoryReservation>,
     network: crate::egress::NetworkOptions,
     uploads: UploadBudget,
     reserved_acquisitions: Reservations,
@@ -91,6 +92,7 @@ impl Worker {
         let (memory_total_mib, memory_available_mib) = crate::admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(crate::node::Inspection {
+            peer_network: self.peer_network,
             workspace_data_version: self
                 .workspace_gateway
                 .as_ref()
@@ -162,7 +164,8 @@ impl Worker {
         }
         crate::disk::check_application_upgrade(&root)?;
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
-        Ok(Self {
+        let peer_network = crate::cluster::peer_memory_reservation(&root)?;
+        let mut worker = Self {
             private_api: None,
             workspace_gateway: None,
             private_gateway_kind: Default::default(),
@@ -180,10 +183,13 @@ impl Worker {
             reserved_auxiliary: Some(Reservations::default()),
             reserved_volumes: Some(Reservations::default()),
             reserved_publication_memory_mib: 0,
+            peer_network: None,
             network: Default::default(),
             uploads: UploadBudget::default(),
             reserved_acquisitions: Reservations::default(),
-        })
+        };
+        worker.reserve_peer_network(peer_network)?;
+        Ok(worker)
     }
 
     /// Configure a host-selected key without placing it in any retained configuration.
@@ -225,7 +231,65 @@ impl Worker {
     }
 
     pub(crate) fn auxiliary(&self) -> Option<Reservations> {
-        Some(self.reserved_auxiliary? + self.reserved_volumes?)
+        Some(
+            self.reserved_auxiliary?
+                + self.reserved_volumes?
+                + Reservations {
+                    memory_mib: self
+                        .peer_network
+                        .map_or(0, |reservation| reservation.memory_mib),
+                    disk_bytes: 0,
+                },
+        )
+    }
+
+    /// Retain the peer runtime's admission promise for this worker's lifetime.
+    pub(crate) fn reserve_peer_network(
+        &mut self,
+        reservation: Option<cell_p2p::MemoryReservation>,
+    ) -> io::Result<()> {
+        if let Some(reservation) = reservation {
+            let (total, available) = crate::admission::host_memory()?;
+            if !reservation.validate(total) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid peer networking memory reservation",
+                ));
+            }
+            let extra = reservation
+                .memory_mib
+                .saturating_sub(self.peer_network.map_or(0, |old| old.memory_mib));
+            if !Reservations::default().fits_memory(available, extra) {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "insufficient host memory for peer networking",
+                ));
+            }
+        }
+        self.peer_network = reservation;
+        Ok(())
+    }
+
+    /// Configure networking on the same actor that admits local work.
+    pub(crate) fn configure_peer_profile(
+        &mut self,
+        config: &cell_p2p::Config,
+        all: &[Instance],
+    ) -> io::Result<()> {
+        let config = crate::cluster::normalize_peer_profile(config)?;
+        let reservation = config.memory_reservation().map_err(io::Error::other)?;
+        let previous = self.peer_network;
+        let extra = reservation
+            .memory_mib
+            .saturating_sub(previous.map_or(0, |old| old.memory_mib));
+        self.admit_capacity(extra, self.reservations(all, None)?, 0)
+            .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))?;
+        self.reserve_peer_network(Some(reservation))?;
+        if let Err(error) = crate::cluster::install_peer_profile(&self.root, &config) {
+            self.peer_network = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn reserve_acquisitions(&mut self, resources: Reservations) {
@@ -1441,6 +1505,100 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeSet;
+        let (_root, mut worker, _spec, _path) = admission_fixture()?;
+        let store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        let all = store.list()?;
+        let mut full = all.clone();
+        let total = crate::admission::host_memory()?.0;
+        full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
+        let mut config = cell_p2p::Config {
+            network: "controller-memory".into(),
+            listen: vec!["/ip4/127.0.0.1/tcp/0".parse()?],
+            advertise: vec![],
+            peers: vec![],
+            protocols: BTreeSet::new(),
+            management: Some(cell_p2p::Management {
+                priority_protocols: BTreeSet::new(),
+                domain: "auto".into(),
+                protocols: BTreeSet::from([
+                    crate::cluster::peers::CONTROL_PROTOCOL.into(),
+                    crate::cluster::peers::BULK_PROTOCOL.into(),
+                ]),
+            }),
+            topics: BTreeSet::new(),
+            relays: vec![],
+            relay_server: None,
+            limits: cell_p2p::Limits::default(),
+        };
+        assert_eq!(
+            worker
+                .configure_peer_profile(&config, &full)
+                .err()
+                .map(|error| error.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(worker.peer_network, None);
+        assert!(!worker.root.join("peer").exists());
+        worker.configure_peer_profile(&config, &all)?;
+        let expected = config.memory_reservation()?;
+        let retained = fs::read(worker.root.join("peer/config.json"))?;
+        worker.configure_peer_profile(&config, &all)?;
+        config.limits.connections += 1;
+        assert!(worker.configure_peer_profile(&config, &all).is_err());
+        assert_eq!(worker.peer_network, Some(expected));
+        assert_eq!(fs::read(worker.root.join("peer/config.json"))?, retained);
+        let root = worker.root.clone();
+        let paths = worker.paths.clone();
+        drop(worker);
+        let reopened = Worker::open(root, RuntimeMode::DiagnosticUnjailed, paths)?;
+        assert_eq!(reopened.inspect_node()?.peer_network, Some(expected));
+        assert_eq!(
+            reopened
+                .auxiliary()
+                .ok_or("missing shared reservations")?
+                .memory_mib,
+            expected.memory_mib
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_reservation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, mut worker, _spec, _path) = admission_fixture()?;
+        let total = crate::admission::host_memory()?.0;
+        let full = Reservations {
+            memory_mib: total.saturating_sub(512),
+            disk_bytes: 0,
+        };
+        worker.admit_capacity(0, full, 0)?;
+        let reservation = cell_p2p::MemoryReservation {
+            version: cell_p2p::MEMORY_RESERVATION_VERSION,
+            memory_mib: 64,
+        };
+        worker.reserve_peer_network(Some(reservation))?;
+        assert!(worker.admit_capacity(0, full, 0).is_err());
+        assert_eq!(worker.inspect_node()?.peer_network, Some(reservation));
+        assert_eq!(
+            worker.auxiliary().ok_or("missing reservation")?.memory_mib,
+            64
+        );
+        let invalid = cell_p2p::MemoryReservation {
+            version: 0,
+            ..reservation
+        };
+        assert!(worker.reserve_peer_network(Some(invalid)).is_err());
+        assert_eq!(worker.inspect_node()?.peer_network, Some(reservation));
+        worker.reserve_peer_network(None)?;
+        worker.admit_capacity(0, full, 0)?;
+        assert_eq!(worker.inspect_node()?.peer_network, None);
+        Ok(())
+    }
 
     #[test]
     fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawning()

@@ -129,3 +129,317 @@ After confirming termination, cleanup validates the node table's owner and decla
 A separate [network-policy proof](../network/README.md) covers spoofed packets and a reproduced host-DNAT bypass. `scripts/test_egress.py` drives the integrated CLI, managed DNS including TCP, daemon restart, concurrent public instances, isolated execution, forced supervisor loss, and collection. Both use real VMs and disposable networks. See [verification](../verification/networking.md) for exact artifacts and remaining qualification work.
 
 Current controller and worker schema versions are listed in [protocol versions](versions.md).
+
+## Optional host libp2p networking
+
+`cell peer` runs application networking without a Cell daemon, enrollment,
+Firecracker, or guest assets. It uses TCP, Noise, and Yamux with persistent peer
+keys. Existing Cell networking remains the default.
+
+Initialize each peer's private state directory explicitly:
+
+```sh
+cell peer init --state-dir ./peer-a
+cell peer init --state-dir ./peer-b
+```
+
+Each command prints its public PeerId. Create a JSON configuration for each
+peer, replacing `PEER_B` below with the other peer's identity:
+
+```json
+{
+  "network": "local-objects",
+  "listen": ["/ip4/127.0.0.1/tcp/19001"],
+  "advertise": [],
+  "peers": [{
+    "id": "PEER_B",
+    "addresses": ["/ip4/127.0.0.1/tcp/19002/p2p/PEER_B"],
+    "protocols": ["echo-v1", "objects-v1"],
+    "gossip": true
+  }],
+  "protocols": ["echo-v1", "objects-v1"],
+  "topics": ["objects"],
+  "relays": [],
+  "relay_server": null,
+  "limits": {}
+}
+```
+
+For peer B, use port `19002`, authorize peer A, and use peer A's address at port
+`19001`. Both peers need the same network identifier and explicit permissions.
+The network identifier is public and grants no authority by itself.
+
+```sh
+cell peer run --state-dir ./peer-a --config ./peer-a.json --echo --validate-announcements
+cell peer run --state-dir ./peer-b --config ./peer-b.json --echo --validate-announcements --object ./object.bin
+```
+
+Run those peers in separate terminals. In another terminal, inspect the actual
+connections and exchange a binary request:
+
+```sh
+cell peer inspect --state-dir ./peer-a
+cell peer request --state-dir ./peer-a PEER_B echo-v1 --input ./request.bin --output ./response.bin
+cell peer subscribe --state-dir ./peer-a objects
+```
+
+Subscribe peer B to `objects` as well before publishing. Its inspection output
+lists the SHA-256 digests of locally served objects. Announce one digest and
+fetch the object through peer A:
+
+```sh
+cell peer announce --state-dir ./peer-b objects SHA256
+cell peer fetch --state-dir ./peer-a PEER_B SHA256 --output ./received.bin
+```
+
+`fetch` verifies the bytes before writing them. `--validate-announcements`
+accepts only the shape of a lowercase SHA-256 announcement. Applications remain
+responsible for application signatures, object meaning, and any ledger rules.
+Without a validator, the runtime rejects incoming gossip.
+
+For an explicit relay, run a peer with `relay_server` set to `{}`, an advertised
+TCP address, and an allowlist containing both participants. Configure that relay
+as a known peer on each participant. Add its full address ending in `/p2p/RELAY`
+to `relays` to request a reservation. A destination address through it has the
+form `/ip4/IP/tcp/PORT/p2p/RELAY/p2p-circuit/p2p/DESTINATION`. Inspection reports
+whether each established connection is direct or relayed.
+
+The relay server defaults to 16 reservations, 16 circuits, a 600-second
+reservation lifetime, a 600-second circuit lifetime, and 512 MiB per circuit.
+Set `relay_server.bytes_per_second` to bound aggregate relay I/O. Its default
+is 64 MiB per second. A forwarded byte consumes allowance when the relay reads
+one leg and writes the other. Negotiation and the relay host's other substreams
+share this allowance. Active I/O directions receive fair shares, with a 20 ms
+refill interval and no accumulated idle burst. Configure headroom for control
+and handshakes alongside bulk transfers.
+
+`relay_server.idle_seconds` defaults to 60. A successful read or write extends
+that substream's idle deadline. A stalled circuit closes when either leg reaches
+the deadline. Protocol keepalives count as wire activity. The absolute circuit
+lifetime still bounds a circuit that remains active. These limits run below
+the upstream relay forwarding handler and apply to encrypted transit bytes.
+The allowance measures multiplexed substream I/O. Outer TCP, Noise, and Yamux
+framing overhead is outside that byte count.
+
+Relay inspection includes `status.relay_server` with the accepted limits,
+current reservation peers, active circuits, denied and failed circuit counts,
+and transit bytes, rate waits, and idle timeouts. Runtime `status.failures`
+contains saturating counters for fixed diagnostic categories. Failure events
+include the category and a bounded reason. Counters retain no payloads or
+unbounded history indexed by peers. They reset with the runtime incarnation.
+
+The private API socket belongs to the invoking user inside the identity
+directory. It is separate from Cell administration and remote application
+protocols. `cell peer stream` exposes a configured raw application protocol
+through stdin and stdout. `request` uses length-prefixed frames instead.
+Neither interface replays a dispatched operation after transport failure.
+
+Default streams have a 300-second absolute deadline and a shared read/write
+budget of 256 MiB. Frames are limited to 1 MiB. Configure tighter budgets through
+`limits`; `inspect` reports the accepted settings. `Ctrl-C` collects the peer's
+owned network tasks and removes its private socket. Restart requires the
+existing private identity file. It never creates a replacement implicitly.
+
+`limits.bulk_bytes_per_second` bounds aggregate reads and writes on application
+and bulk management streams. Its default is 8 MiB per second, with a 20 ms
+allowance and no accumulated idle burst. Protected control streams bypass this
+allowance. Gossip has separate message and validation limits.
+
+An embedding application can set `management.priority_protocols` to protect
+selected management protocols. `limits.management_reserved` leaves two of the
+eight management stream permits available to those protocols by default.
+Bulk management traffic uses the remaining permits. Protected outgoing opens
+can wait within a bounded queue and their absolute operation deadline.
+Inspection reports `active_streams` and `waiting_control_opens`.
+
+With priority enabled, the runtime also reserves connection capacity for peers
+authorized for those protocols and their configured relays. Global connection
+and handshake limits still apply. Application-only peers cannot use that
+reserved capacity. This reservation does not grant operation authority.
+
+The private application API uses `peer.sock`. Priority profiles additionally
+bind `control.sock` with an independent client limit. The control interface
+accepts protected protocol opens, inspection, and revocation. Application
+subscribers and incomplete application requests cannot occupy its client pool.
+Cell profiles protect `cell-control-v1` automatically and require at least two
+reserved permits. Artifact chunks and attachment or workspace upgrades use the
+separate, non-priority `cell-bulk-v1` protocol; the receiver rejects either
+traffic class on the other's protocol. The host connector uses the private
+control interface only for protected requests. Shutdown collects both client
+pools and removes both sockets.
+
+Inspection also reports `memory_reservation`, the host memory promised to the
+peer runtime. The calculation includes capped Yamux receive windows, pending
+connections, local API clients, frame buffers, queues, and gossip caches.
+Connection, stream, and command limits affect this reservation. The total byte
+budget of a transfer does not reserve the entire transfer in memory.
+
+An enrolled worker includes this reservation in its capacity report. Controller
+placement and local admission retain it alongside workload and helper budgets.
+The controller's local worker reserves the same memory before accepting its
+peer profile. Rejected profile changes preserve the previous reservation, and
+daemon restart restores the reservation from the retained profile.
+Controller, worker, and proxy startup requires enough available memory for the
+peer reservation and host headroom. Peer networking runs inside the existing
+role process and starts no helper process or VM. A profile with no application
+topics disables Gossipsub. Profiles that enable gossip also reserve its per-peer
+control and data queues.
+
+### Select libp2p for an enrolled worker
+
+Create the controller and worker peer identities before writing their profiles:
+
+```sh
+cell peer init --state-dir ./controller/peer
+cell peer init --state-dir ./worker/peer
+```
+
+Use the configuration format above with each node's own listener and explicit
+permissions for the other PeerId. Add the following management configuration
+to both profiles:
+
+```json
+"management": {
+  "domain": "auto",
+  "protocols": ["cell-control-v1", "cell-bulk-v1", "cell-data-v1"]
+}
+```
+
+Include those protocol names in the other peer's `protocols` permissions.
+`auto` selects the enrolled cluster identity as the management domain. Keep
+application protocols and topics empty when the role only carries Cell traffic.
+
+Start the controller daemon, then use its private administrator socket:
+
+```sh
+cell --socket ./controller/api.sock cluster init --endpoint 127.0.0.1:19000 --peer-config ./controller-peer.json
+cell --socket ./controller/api.sock cluster token --output ./worker-enrollment.json
+cell node join --state-dir ./worker --enrollment-file ./worker-enrollment.json --peer-config ./worker-peer.json
+cell worker --state-dir ./worker --libp2p-ingress --diagnostic-unjailed
+```
+
+The endpoint remains part of the cluster record. A controller that selects
+libp2p does not open its TCP management listener. Worker peer ingress similarly
+uses no worker TCP listener or outbound relay registration. Keep the diagnostic
+flag limited to local development where jailed execution is unavailable.
+
+Worker data streams retain TLS and existing operation authorization inside the
+peer transport. The worker checks current enrollment bindings before admitting
+a stream and throughout its lifetime. Revocation, expiry, or a changed binding
+ends the stream. Peer data requires at least three management stream permits,
+including two reserved by the worker handler for control work. The default
+profile supplies eight. Full deployment and relay qualification remains tracked
+in [todo.md](../todo.md).
+
+Controller management connections retain the binding accepted by their first
+authorized request. The controller rechecks that authority every two seconds,
+with a two-second lookup deadline. Revocation, expiry, replacement, or an
+unavailable authority check closes the connection, including an active HTTP
+upgrade. Application protocols on the same peer connection remain independent.
+Enrollment and binding bootstrap can finish their replies before this lease is
+armed.
+
+Worker and proxy credential recovery starts or reuses the role's peer runtime,
+binds the recovered certificate, and verifies its identity before publishing
+local membership. An interrupted installation retains its recovery request and
+key for retry. The PeerId and execution journal remain unchanged.
+
+### Inspect an enrolled role's networking
+
+```sh
+cell cluster networking
+cell node networking --state-dir ./worker --role worker
+cell node networking --state-dir ./proxy --role proxy
+```
+
+The controller command uses the selected administrator endpoint and includes
+current enrolled peer bindings. The node command reads the invoking host's
+enrolled worker or proxy state.
+
+The JSON view combines selected control and data connectivity, local and
+controller PeerIds, the retained enrollment binding, and live peer diagnostics.
+Live diagnostics include verified direct or relayed connections, reservations,
+retry schedules, resource limits, active streams, and failure counters. Inspection
+does not start networking. An absent runtime is reported as unavailable.
+
+Binding information is a local snapshot. `retained_unverified` means the saved
+binding matches the local identity and credentials; it does not confirm current
+controller authorization. Expired, revoked, stale, and missing bindings are
+reported separately. Use the authenticated probe to check current authority.
+
+### Update a stopped role's peer profile
+
+Stop the controller, worker, or proxy before changing its retained profile:
+
+```sh
+cell node configure-peer --state-dir ./worker --config ./worker-peer.json
+```
+
+The command validates the profile against the retained cluster and PeerId,
+checks its memory reservation, and atomically installs it. It rejects changes
+while the role or its private peer API is running. Failed validation preserves
+the previous profile and reservation. Restart the role to use the new profile.
+Standalone peers and relays continue to read their explicit `peer run --config`
+file on startup.
+
+### Replace an enrolled role's peer key
+
+Create the replacement identity explicitly. Add its PeerId and protocol
+permissions to the profiles of the controller, participating workers and
+proxies, and any relay. Apply those profile changes with the roles stopped.
+Keep the old identity permitted until its active connections have closed.
+
+With the target worker stopped, export its replacement proof and accept the
+replacement through the controller's administrator API:
+
+```sh
+umask 077
+cell peer init --state-dir ./worker-next-key
+cell node peer-proof --state-dir ./worker --peer-state-dir ./worker-next-key > ./worker-peer-proof.json
+cell --socket ./controller/api.sock cluster replace-peer --expected OLD_PEER_ID --proof ./worker-peer-proof.json
+cell node activate-peer --state-dir ./worker --expected OLD_PEER_ID --peer-state-dir ./worker-next-key
+cell node bind-peer --state-dir ./worker
+```
+
+Use `--role proxy` for a proxy's proof, activation, and binding commands.
+Restart the role after binding succeeds. Activation installs the supplied key
+and preserves the node, enrollment certificate, execution journal, and profile.
+It grants no Cell authority. The controller must accept the replacement and
+the new identity's binding before normal operations can resume.
+
+Activation records its intent before atomically replacing the private identity.
+If interrupted, repeat the same command with the same expected and replacement
+identities. Startup rejects the old key while that activation is pending.
+Retain the replacement identity directory until activation succeeds.
+
+### Select peer transport for proxies
+
+Enroll each proxy with its own state directory, persistent peer identity, and
+proxy-role grant. Its profile needs controller control permission and worker
+data permission. Authorize its PeerId for data on each participating worker.
+
+```sh
+cell proxy join --state-dir ./proxy --enrollment-file ./proxy-enrollment.json --peer-config ./proxy-peer.json
+cell proxy relay --state-dir ./proxy --libp2p-ingress
+```
+
+Peer attachment ingress advertises the enrolled PeerId instead of a TCP
+endpoint. TCP remains an explicit choice through `--listen` and `--advertise`.
+The controller verifies that an advertised peer belongs to that enrolled proxy.
+Peer-key replacement also requires a new proxy process generation.
+
+Delegated clients use the selected daemon's private, versioned peer-data
+upgrade. This works through local Unix or SSH administration without copying
+peer keys to the client. The daemon checks the proxy NodeId, current binding,
+advertised peer destination, and process lease. TLS and operation authorization
+continue to terminate at the worker.
+
+A public service proxy uses a separate enrolled identity and state directory:
+
+```sh
+cell proxy serve --state-dir ./service-proxy --service web --publish 127.0.0.1:8080:8080
+```
+
+Its enrollment selects control transport. Controller-issued worker routes
+select backend transport, including libp2p. The proxy keeps its peer runtime
+running while serving application requests and collects it during shutdown.

@@ -18,8 +18,8 @@ use uuid::Uuid;
 mod tests;
 pub(crate) mod worker;
 
-pub(crate) const VERSION: u32 = 2;
-pub(crate) const ALPN: &[u8] = b"cell-attachment-v2";
+pub(crate) const VERSION: u32 = 3;
+pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const CERT_TTL: i64 = 60;
 // A valid check may use the full control request budget after its polling delay.
@@ -32,20 +32,20 @@ pub(crate) struct Delegation {
     pub version: u32,
     pub cluster: Info,
     pub proxy: NodeId,
-    pub endpoint: std::net::SocketAddr,
+    pub destination: crate::node::Destination,
     pub ticket: Ticket,
     pub certificate: String,
     pub key: String,
 }
 #[derive(Debug, PartialEq, Eq)]
-struct Grant {
+pub(in crate::cluster) struct Grant {
     cluster: ClusterId,
     node: NodeId,
     instance: crate::domain::InstanceId,
     attempt: crate::domain::AttemptId,
     ticket: Uuid,
     operation: String,
-    proxy: NodeId,
+    pub(in crate::cluster) proxy: NodeId,
 }
 impl Grant {
     fn new(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> io::Result<Self> {
@@ -73,7 +73,7 @@ impl Grant {
             self.proxy
         )
     }
-    fn parse(der: &[u8]) -> io::Result<(Self, i64)> {
+    pub(in crate::cluster) fn parse(der: &[u8]) -> io::Result<(Self, i64)> {
         let (_, certificate) =
             x509_parser::parse_x509_certificate(der).map_err(io::Error::other)?;
         let names = certificate
@@ -138,9 +138,7 @@ impl Delegation {
             || grant != Grant::new(self.cluster.id, &self.ticket, self.proxy)?
             || expires <= cluster::now()?
             || expires > cluster::now()? + CERT_TTL + 30
-            || self.endpoint.port() == 0
-            || self.endpoint.ip().is_unspecified()
-            || self.endpoint.ip().is_multicast()
+            || self.destination.validate().is_err()
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -248,7 +246,7 @@ impl Broker {
             version: VERSION,
             cluster: identity.info.clone(),
             proxy: plan.proxy,
-            endpoint: plan.endpoint,
+            destination: plan.destination,
             ticket,
             certificate: cert.pem(),
             key: key.serialize_pem(),
@@ -413,24 +411,22 @@ pub(crate) async fn write<T: Serialize>(
     use tokio::io::AsyncWriteExt;
     let mut bytes = Vec::new();
     cell_protocol::write_frame(&mut bytes, value)?;
-    stream.write_all(&bytes).await
+    stream.write_all(&bytes).await?;
+    // Peer tunnels may buffer their final packet. Make the complete frame
+    // visible before a caller starts waiting for the corresponding response.
+    stream.flush().await
 }
 
 pub(crate) async fn connect(
     delegation: &Delegation,
-) -> io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    socket: crate::client::Attachment,
+) -> io::Result<tokio_rustls::client::TlsStream<crate::client::Attachment>> {
     delegation.validate()?;
     let mut config = pki::client(
         &delegation.cluster,
         Some((&delegation.certificate, &delegation.key)),
     )?;
     config.alpn_protocols = vec![ALPN.to_vec()];
-    let socket = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::net::TcpStream::connect(delegation.endpoint),
-    )
-    .await
-    .map_err(io::Error::other)??;
     let name =
         rustls::pki_types::ServerName::try_from(pki::worker_name(delegation.ticket.target.node))
             .map_err(io::Error::other)?;

@@ -30,6 +30,7 @@ tar = { workspace = true, default-features = false }
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+cell-p2p = { path = "../cell-p2p" }
 aws-lc-rs.workspace = true
 zeroize.workspace = true
 yamux.workspace = true

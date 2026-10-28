@@ -46,6 +46,7 @@ mod copy;
 mod forward;
 mod job_group;
 mod output;
+mod peer;
 mod pool;
 mod proxy;
 mod secret;
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
                         "version": env!("CARGO_PKG_VERSION"),
                         "fault_injection": cfg!(feature = "fault-injection"),
                         "managed_secret_service_version": 1,
+                        "peer_network_version": cell_p2p::VERSION,
                         "state_versions": {
                             "controller": cell::store::CONTROLLER_SCHEMA_VERSION,
                             "worker": cell::store::WORKER_SCHEMA_VERSION,
@@ -183,6 +185,10 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> io::Result<ExitCode> {
     match cli.command {
+        Commands::Peer { command } => {
+            peer::run(command).await?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Commands::Tunnel { command } => {
             tunnel::run(command, cli.context.as_deref(), cli.socket.as_deref()).await?;
             return Ok(ExitCode::SUCCESS);
@@ -197,6 +203,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             labels,
             ingress_endpoint,
             relay,
+            libp2p_ingress,
             control_only,
         } => {
             let paths = DriverPaths {
@@ -213,6 +220,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             let connectivity = match (ingress_endpoint, relay) {
                 (Some(endpoint), None) => cell::cluster::outbound::Connectivity::Direct(endpoint),
                 (None, Some(relay)) => cell::cluster::outbound::Connectivity::Outbound(relay),
+                (None, None) if libp2p_ingress => cell::cluster::outbound::Connectivity::Libp2p,
                 (None, None) if control_only => cell::cluster::outbound::Connectivity::ControlOnly,
                 (None, None) => cell::cluster::outbound::Connectivity::load(&state_dir)?,
                 (Some(_), Some(_)) => {
@@ -243,13 +251,71 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Node {
+            command: NodeCommands::Networking { state_dir, role },
+        } => {
+            print_json(&cell::cluster::peers::inspect(&state_dir, role).await?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Node {
+            command: NodeCommands::BindPeer { state_dir, role },
+        } => {
+            print_json(&cell::cluster::peers::bind(&state_dir, role).await?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Node {
+            command: NodeCommands::ConfigurePeer { state_dir, config },
+        } => {
+            let config = peer::profile(&config).await?;
+            print_json(&cell::cluster::peers::configure_profile(
+                &state_dir, &config,
+            )?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Node {
+            command:
+                NodeCommands::ActivatePeer {
+                    state_dir,
+                    peer_state_dir,
+                    expected,
+                    role,
+                },
+        } => {
+            print_json(&cell::cluster::peers::activate(
+                &state_dir,
+                expected,
+                &peer_state_dir,
+                role,
+            )?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Node {
+            command:
+                NodeCommands::PeerProof {
+                    state_dir,
+                    peer_state_dir,
+                    role,
+                },
+        } => {
+            print_json(&cell::cluster::peers::replacement_proof(
+                &state_dir,
+                &peer_state_dir,
+                role,
+            )?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Node {
             command:
                 NodeCommands::Join {
                     state_dir,
                     enrollment_file,
+                    peer_config,
                 },
         } => {
-            print_json(&cell::cluster::join(&state_dir, &enrollment_file).await?)?;
+            let config = match peer_config {
+                Some(path) => Some(peer::profile(&path).await?),
+                None => None,
+            };
+            print_json(&cell::cluster::join(&state_dir, &enrollment_file, config.as_ref()).await?)?;
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Node {
@@ -499,6 +565,7 @@ async fn run_selected(
             return workload::scale(&client, &target, replicas, detach, request_id, json).await;
         }
         Commands::Version { .. }
+        | Commands::Peer { .. }
         | Commands::Tunnel { .. }
         | Commands::Up { .. }
         | Commands::Proxy { .. }
@@ -506,6 +573,11 @@ async fn run_selected(
         | Commands::Node {
             command:
                 NodeCommands::Join { .. }
+                | NodeCommands::Networking { .. }
+                | NodeCommands::BindPeer { .. }
+                | NodeCommands::PeerProof { .. }
+                | NodeCommands::ActivatePeer { .. }
+                | NodeCommands::ConfigurePeer { .. }
                 | NodeCommands::Probe { .. }
                 | NodeCommands::Renew { .. }
                 | NodeCommands::RecoveryRequest { .. }

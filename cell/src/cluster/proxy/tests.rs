@@ -21,19 +21,24 @@ async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let info = service
-        .initialize(root.path(), NodeId::new(), endpoint()?)
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint()?,
+            crate::cluster::ControlTransport::Tcp,
+        )
         .await?;
     let grant = service.token(root.path().into(), Role::Proxy, 900).await?;
     let file = root.path().join("proxy-grant.json");
     crate::host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
     let wrong = root.path().join("wrong");
-    assert!(crate::cluster::join(&wrong, &file).await.is_err());
+    assert!(crate::cluster::join(&wrong, &file, None).await.is_err());
     assert!(!wrong.exists());
-    let first = join(&state, &file).await?;
+    let first = join(&state, &file, None).await?;
     assert_eq!(first.role, Role::Proxy);
     assert_eq!(
-        join(&state, &file).await?.certificate_sha256,
+        join(&state, &file, None).await?.certificate_sha256,
         first.certificate_sha256
     );
     assert_eq!(probe(&state).await?.node, first.node);
@@ -80,7 +85,7 @@ async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -
     service.revoke(root.path().into(), first.node).await?;
     assert!(probe(&state).await.is_err());
     assert!(renew(&state).await.is_err());
-    assert!(join(&state, &file).await.is_err());
+    assert!(join(&state, &file, None).await.is_err());
     service.shutdown().await;
     Ok(())
 }
@@ -91,7 +96,12 @@ async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let info = service
-        .initialize(root.path(), NodeId::new(), endpoint()?)
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint()?,
+            crate::cluster::ControlTransport::Tcp,
+        )
         .await?;
     let grant = service.token(root.path().into(), Role::Proxy, 900).await?;
     let file = root.path().join("grant.json");
@@ -123,7 +133,7 @@ async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_
         transport::request(&info, None, Method::POST, "/cluster/v1/enroll", &enrollment).await?;
     assert!(!state.join("membership.json").exists());
     assert_eq!(
-        join(&state, &file).await?.certificate_sha256,
+        join(&state, &file, None).await?.certificate_sha256,
         accepted.member.certificate_sha256
     );
     let new_key = KeyPair::generate()?;
@@ -161,7 +171,12 @@ async fn proxy_role_survives_missing_and_forged_membership_without_consuming_wor
     let root = tempfile::tempdir()?;
     let service = Service::default();
     service
-        .initialize(root.path(), NodeId::new(), endpoint()?)
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint()?,
+            crate::cluster::ControlTransport::Tcp,
+        )
         .await?;
     let proxy_grant = service.token(root.path().into(), Role::Proxy, 900).await?;
     let worker_grant = service.token(root.path().into(), Role::Worker, 900).await?;
@@ -170,20 +185,25 @@ async fn proxy_role_survives_missing_and_forged_membership_without_consuming_wor
     crate::host::atomic_json(&proxy_file, &proxy_grant)?;
     crate::host::atomic_json(&worker_file, &worker_grant)?;
     let state = root.path().join("proxy");
-    let first = join(&state, &proxy_file).await?;
+    let first = join(&state, &proxy_file, None).await?;
     let mut member: serde_json::Value = private_read(&state.join("membership.json"))?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
     crate::host::atomic_json(&state.join("membership.json"), &member)?;
     assert!(crate::cluster::probe(&state).await.is_err());
     std::fs::remove_file(state.join("membership.json"))?;
-    assert!(crate::cluster::join(&state, &worker_file).await.is_err());
     assert!(
-        join(&root.path().join("wrong"), &worker_file)
+        crate::cluster::join(&state, &worker_file, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        join(&root.path().join("wrong"), &worker_file, None)
             .await
             .is_err()
     );
     assert!(!root.path().join("wrong").exists());
-    let worker_member = crate::cluster::join(&root.path().join("worker"), &worker_file).await?;
+    let worker_member =
+        crate::cluster::join(&root.path().join("worker"), &worker_file, None).await?;
     assert_ne!(worker_member.node, first.node);
     assert_eq!(worker_member.role, Role::Worker);
     let identity = transport::identity(root.path())?;

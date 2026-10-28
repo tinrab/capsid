@@ -26,8 +26,12 @@ pub async fn recover(
 
 /// Enroll empty proxy state using a proxy-role credential and a local private key.
 /// Repeating the request preserves the node, key, and accepted certificate.
-pub async fn join(root: &Path, enrollment_file: &Path) -> io::Result<MemberInfo> {
-    worker::join_as(root, enrollment_file, Role::Proxy).await
+pub async fn join(
+    root: &Path,
+    enrollment_file: &Path,
+    profile: Option<&cell_p2p::Config>,
+) -> io::Result<MemberInfo> {
+    worker::join_as(root, enrollment_file, profile, Role::Proxy).await
 }
 
 /// Verify this proxy's retained certificate against its enrolled controller.
@@ -39,7 +43,10 @@ pub async fn probe(root: &Path) -> io::Result<MemberInfo> {
 /// Retry an interrupted renewal with the original pending request and key.
 pub async fn renew(root: &Path) -> io::Result<MemberInfo> {
     let _lock = worker::lock(root)?;
-    worker::renew_as_locked(root, Role::Proxy).await
+    let member = worker::load_membership_as(root, Role::Proxy)?;
+    let network = super::p2p::Network::client(root, &member.cluster).await?;
+    let result = worker::renew_as_locked(root, Role::Proxy).await;
+    super::p2p::Network::finish(network, result).await
 }
 
 #[cfg(test)]

@@ -188,6 +188,15 @@ pub async fn serve(
                         secret_key.as_deref(),
                     ));
                 }
+                Ok(Message::PeerProfile { config, reply }) => {
+                    let result =
+                        refresh_admission(&actor_root, &mut worker, &store, &images, &management)
+                            .and_then(|_| {
+                                let all = store.list().map_err(io::Error::other)?;
+                                worker.configure_peer_profile(&config, &all)
+                            });
+                    let _ = reply.send(result);
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -326,6 +335,7 @@ pub async fn serve(
         cache,
     };
     let app = Router::new()
+        .route("/v1/peer-data/{node}/{peer}", get(peer::data))
         .route("/v1/workspace-data", post(workspaces::data))
         .route("/v1/private/connect", post(private_network::connect))
         .route(
@@ -400,6 +410,9 @@ pub async fn serve(
         .route("/v1/cluster/recover", post(cluster_recover))
         .route("/v1/cluster/nodes", get(cluster_nodes))
         .route("/v1/cluster/relays", get(cluster_relays))
+        .route("/v1/cluster/peers", get(cluster_peers))
+        .route("/v1/cluster/networking", get(cluster_networking))
+        .route("/v1/cluster/peers/replace", post(cluster_replace_peer))
         .route(
             "/v1/cluster/nodes/{node}/drain",
             get(cluster_drain_status).post(cluster_drain),

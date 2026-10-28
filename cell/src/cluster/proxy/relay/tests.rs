@@ -22,7 +22,12 @@ struct Fixture {
 impl Fixture {
     fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let identity = cluster::initialize(root.path(), NodeId::new(), "127.0.0.1:39999".parse()?)?;
+        let identity = cluster::initialize(
+            root.path(),
+            NodeId::new(),
+            "127.0.0.1:39999".parse()?,
+            cluster::ControlTransport::Tcp,
+        )?;
         let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
         let epoch = registry.next_controller_epoch()?;
         let mut enroll = |role| -> io::Result<(NodeId, String)> {
@@ -61,6 +66,7 @@ impl Fixture {
             session,
             sequence: NonZeroU64::MIN,
             report: crate::node::Inspection {
+                peer_network: None,
                 ingress: Some(crate::node::Ingress::Direct {
                     version: cluster::ingress::VERSION,
                     endpoint: "127.0.0.1:45556".parse()?,
@@ -123,7 +129,9 @@ impl Fixture {
                     .ingress
                     .ok_or_else(|| io::Error::other("endpoint"))?,
             )]),
-            endpoint: "127.0.0.1:45555".parse().map_err(io::Error::other)?,
+            destination: crate::node::Destination::Tcp {
+                endpoint: "127.0.0.1:45555".parse().map_err(io::Error::other)?,
+            },
         })
     }
     fn send(&self, poll: &Poll) -> io::Result<Snapshot> {
@@ -145,15 +153,46 @@ fn tag(generation: u64) -> io::Result<AgentTag> {
 }
 
 #[test]
+fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replacement() -> Result {
+    let fixture = Fixture::new()?;
+    let mut poll = fixture.poll()?;
+    let peer = cell_p2p::Identity::create(&fixture.root.path().join("peer"))?;
+    poll.destination = crate::node::Destination::Libp2p {
+        peer: peer.peer_id(),
+    };
+    assert!(fixture.send(&poll).is_err());
+    let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+    let member = registry.authenticate_proxy(&fixture.proxy_peer, now()?)?;
+    let proof = cluster::peers::BindRequest::sign(&peer, &member, RequestId::new())?;
+    registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, now()?)?;
+    fixture.send(&poll)?;
+    let next = cell_p2p::Identity::create(&fixture.root.path().join("next-peer"))?;
+    let proof = cluster::peers::BindRequest::sign(&next, &member, RequestId::new())?;
+    poll.destination = crate::node::Destination::Libp2p {
+        peer: next.peer_id(),
+    };
+    assert!(fixture.send(&poll).is_err());
+    registry.replace_peer(peer.peer_id(), &proof, now()?)?;
+    assert!(fixture.send(&poll).is_err());
+    poll.agent = tag(2)?;
+    poll.sequence = NonZeroU64::MIN;
+    fixture.send(&poll)?;
+    Ok(())
+}
+
+#[test]
 fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result {
     use crate::cluster::outbound::{Approval, Check, authorize};
     let mut fixture = Fixture::new()?;
     let poll = fixture.poll()?;
+    let crate::node::Destination::Tcp { endpoint } = poll.destination else {
+        return Err("fixture requires TCP destination".into());
+    };
     fixture.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     fixture.report.report.ingress = Some(crate::node::Ingress::Outbound {
         version: cluster::ingress::VERSION,
         relay: fixture.proxy,
-        endpoint: poll.endpoint,
+        endpoint,
         connected: false,
     });
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
@@ -168,7 +207,7 @@ fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result 
     let request = Check {
         version: cluster::outbound::VERSION,
         relay_agent: poll.agent,
-        endpoint: poll.endpoint,
+        endpoint,
         worker_peer: fixture.worker_peer.clone(),
         session: fixture.session,
     };
@@ -205,7 +244,7 @@ fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result 
     fixture.report.report.ingress = Some(crate::node::Ingress::Outbound {
         version: cluster::ingress::VERSION,
         relay: NodeId::new(),
-        endpoint: poll.endpoint,
+        endpoint,
         connected: false,
     });
     registry.heartbeat(
@@ -233,10 +272,12 @@ fn relay_assignment_fences_incarnations_sequences_addresses_and_controller_resta
     let plan = select(&registry, f.worker)?.ok_or("no plan")?;
     assert_eq!(plan.proxy, f.proxy);
     assert_eq!(plan.agent, poll.agent);
-    let endpoint = poll.endpoint;
-    poll.endpoint = "127.0.0.1:45557".parse()?;
+    let destination = poll.destination;
+    poll.destination = crate::node::Destination::Tcp {
+        endpoint: "127.0.0.1:45557".parse()?,
+    };
     assert!(f.send(&poll).is_err());
-    poll.endpoint = endpoint;
+    poll.destination = destination;
     poll.sequence = NonZeroU64::new(3).ok_or("sequence")?;
     assert!(f.send(&poll).is_err());
     poll.sequence = NonZeroU64::MIN;
@@ -395,7 +436,12 @@ async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_pr
     drop(reservation);
     let service = cluster::Service::default();
     let info = service
-        .initialize(root.path(), NodeId::new(), endpoint)
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint,
+            cluster::ControlTransport::Tcp,
+        )
         .await?;
     let identity: cluster::Identity =
         cluster::private_read(&root.path().join("cluster/identity.json"))?;
@@ -418,7 +464,9 @@ async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_pr
         agent: tag(1)?,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
-        endpoint: "127.0.0.1:45555".parse()?,
+        destination: crate::node::Destination::Tcp {
+            endpoint: "127.0.0.1:45555".parse()?,
+        },
         workers: BTreeMap::new(),
     };
     let snapshot: Snapshot = cluster::transport::request(

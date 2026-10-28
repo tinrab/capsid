@@ -165,6 +165,12 @@ impl<'a> Registry<'a> {
             if version < 7 {
                 tx.execute_batch("CREATE TABLE proxy_relays(node TEXT PRIMARY KEY,record TEXT NOT NULL); PRAGMA user_version=7;").map_err(error)?;
             }
+            if version < 8 {
+                tx.execute_batch("CREATE TABLE peer_bindings(node TEXT PRIMARY KEY,peer TEXT NOT NULL UNIQUE,record TEXT NOT NULL);
+                    CREATE TABLE peer_binding_receipts(request TEXT PRIMARY KEY,node TEXT NOT NULL,hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
+                    CREATE TABLE retired_peer_keys(peer TEXT PRIMARY KEY,node TEXT NOT NULL);
+                    PRAGMA user_version=8;").map_err(error)?;
+            }
             tx.commit().map_err(error)?;
         }
         Ok(Self {

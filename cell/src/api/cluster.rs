@@ -2,6 +2,62 @@
 
 use super::*;
 
+pub(super) async fn cluster_networking(
+    State(state): State<ApiState>,
+) -> Result<Json<Value>, ApiError> {
+    let info = state.cluster.info((*state.root).clone()).await?;
+    let bindings = state.cluster.peer_bindings((*state.root).clone()).await?;
+    let query = async {
+        let mut socket = cell_p2p::local::connect_priority(
+            &state.root.join("peer"),
+            &cell_p2p::local::Request::Inspect,
+        )
+        .await?;
+        cell_p2p::local::receive::<cell_p2p::local::Reply>(&mut socket).await
+    };
+    let runtime = if info.libp2p.is_some() {
+        match tokio::time::timeout(Duration::from_secs(3), query).await {
+            Ok(Ok(cell_p2p::local::Reply::Ok { value }))
+                if value["status"]["peer"] == serde_json::json!(info.libp2p)
+                    && value["status"]["management"]["domain"]
+                        == serde_json::json!(info.id.to_string()) =>
+            {
+                value
+            }
+            _ => {
+                serde_json::json!({"available": false, "reason": "controller peer runtime unavailable or identity differs"})
+            }
+        }
+    } else {
+        Value::Null
+    };
+    Ok(Json(
+        serde_json::json!({"role": "controller", "cluster": info.id,
+        "control_transport": info.control_transport, "control_destination": info.control_destination()?, "controller_endpoint": info.endpoint,
+        "local_peer": info.libp2p, "bindings": bindings, "runtime": runtime}),
+    ))
+}
+
+pub(super) async fn cluster_peers(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<crate::cluster::peers::Binding>>, ApiError> {
+    Ok(Json(
+        state.cluster.peer_bindings((*state.root).clone()).await?,
+    ))
+}
+
+pub(super) async fn cluster_replace_peer(
+    State(state): State<ApiState>,
+    Json(request): Json<crate::cluster::peers::ReplaceRequest>,
+) -> Result<Json<crate::cluster::peers::Binding>, ApiError> {
+    Ok(Json(
+        state
+            .cluster
+            .replace_peer((*state.root).clone(), request.expected, request.binding)
+            .await?,
+    ))
+}
+
 pub(super) async fn node_inspect(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     state.call(Action::Node).await
 }
@@ -80,10 +136,21 @@ pub(super) async fn cluster_initialize(
 ) -> Result<Json<crate::cluster::Info>, ApiError> {
     let node: crate::node::Inspection =
         serde_json::from_value(state.call(Action::Node).await?.0).map_err(io::Error::other)?;
+    if let Some(config) = request.libp2p {
+        state
+            .cluster
+            .configure_peer((*state.root).clone(), config)
+            .await?;
+    }
     Ok(Json(
         state
             .cluster
-            .initialize(&state.root, node.id, request.endpoint)
+            .initialize(
+                &state.root,
+                node.id,
+                request.endpoint,
+                request.control_transport,
+            )
             .await?,
     ))
 }

@@ -253,7 +253,7 @@ def main():
         return context
 
     def direct(config, credential):
-        address, number = config["endpoint"].rsplit(":", 1)
+        address, number = config["ingress"]["endpoint"].rsplit(":", 1)
         return context(config, credential).wrap_socket(
             socket.create_connection((address, int(number)), timeout=3),
             server_hostname=f"worker-{config['node']}.cell.invalid",

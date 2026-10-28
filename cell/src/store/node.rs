@@ -207,6 +207,46 @@ pub(crate) fn check_worker_cluster(
     Ok(())
 }
 
+/// Inspect an existing worker journal before enrollment without creating or
+/// migrating it. Empty standalone journals may be claimed once; retained
+/// cluster authority and execution records may not be rewritten by a retry.
+pub(crate) fn check_enrollment_state(
+    root: &std::path::Path,
+    cluster: ClusterId,
+    ca: &str,
+    role: Role,
+) -> Result<(), StoreError> {
+    let path = root.join("worker.db");
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(StoreError::Conflict(
+            "worker journal must be a regular file".into(),
+        ));
+    }
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if let Some((retained, retained_ca)) = read_cluster(&connection)?
+        && (retained != cluster || retained_ca != ca || read_role(&connection)? != role)
+    {
+        return Err(StoreError::Conflict(
+            "worker journal belongs to a different cluster authority or role".into(),
+        ));
+    }
+    let attempts: bool =
+        connection.query_row("SELECT EXISTS(SELECT 1 FROM attempts)", [], |row| {
+            row.get(0)
+        })?;
+    if attempts {
+        return Err(StoreError::Conflict(
+            "worker execution journal is not empty".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

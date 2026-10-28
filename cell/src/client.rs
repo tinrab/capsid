@@ -34,6 +34,9 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// HTTP upgrade capability for authorized guest TCP attachments.
 pub const TCP_ATTACHMENT_VERSION: u32 = 2;
+/// Private administrator HTTP upgrade for the selected daemon's peer data runtime.
+pub const PEER_DATA_VERSION: u32 = 1;
+pub(crate) const PEER_DATA_UPGRADE: &str = "cell-peer-data-v1";
 
 /// Byte stream for a local or delegated guest attachment.
 pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -175,9 +178,9 @@ impl Client {
                         .map_err(io::Error::other)?
                         .to_bytes();
                     let result = match kind {
-                        Upgrade::Exec => direct::attach(&bytes).await,
+                        Upgrade::Exec => direct::attach(self, &bytes).await,
                         Upgrade::Tcp { instance, port } => {
-                            direct::tcp(&bytes, instance, port).await
+                            direct::tcp(self, &bytes, instance, port).await
                         }
                     };
                     match result {
@@ -366,7 +369,7 @@ impl Client {
                 if status != axum::http::StatusCode::ACCEPTED {
                     return Err(io::Error::other("invalid delegated control status"));
                 }
-                return direct::control(&bytes).await;
+                return direct::control(self, &bytes).await;
             }
             Ok(bytes.to_vec())
         })

@@ -24,7 +24,12 @@ impl Fixture {
         let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
         let endpoint = socket.local_addr()?.try_into()?;
         drop(socket);
-        let identity = cluster::initialize(root.path(), NodeId::new(), endpoint)?;
+        let identity = cluster::initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint,
+            cluster::ControlTransport::Tcp,
+        )?;
         let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
         let epoch = registry.next_controller_epoch()?;
         let grant = registry.token(Role::Proxy, 900, now()?)?;
@@ -484,7 +489,7 @@ fn registry_five_migration_retains_proxy_routes_and_adds_empty_fencing_history_a
     let mut registry = Registry::open(&directory, &identity)?;
     let before = fencing::inspect(&mut registry, fixture.node)?;
     registry.connection.execute_batch(
-        "DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
+        "DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
     )?;
     drop(registry);
     let mut registry = Registry::open(&directory, &identity)?;
@@ -511,7 +516,7 @@ fn concurrent_registry_openers_recheck_schema_after_acquiring_the_migration_lock
     let mut registry = Registry::open(&directory, &fixture.identity)?;
     let before = fencing::inspect(&mut registry, fixture.node)?;
     registry.connection.execute_batch(
-        "DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
+        "DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
     )?;
     drop(registry);
     let gate = Arc::new(std::sync::Barrier::new(9));
@@ -551,7 +556,7 @@ fn failure_in_the_last_registry_migration_rolls_back_all_earlier_schema_steps() 
     let fixture = Fixture::new()?;
     let directory = fixture.root.path().join("cluster");
     let registry = Registry::open(&directory, &fixture.identity)?;
-    registry.connection.execute_batch("DROP TABLE proxy_relays; DROP TABLE proxy_fences; DROP TABLE proxy_routes; DROP TABLE credential_recoveries; DROP TABLE worker_sessions; DROP TABLE controller_epoch; CREATE TABLE proxy_relays(unrecognized TEXT); PRAGMA user_version=1;")?;
+    registry.connection.execute_batch("DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays; DROP TABLE proxy_fences; DROP TABLE proxy_routes; DROP TABLE credential_recoveries; DROP TABLE worker_sessions; DROP TABLE controller_epoch; CREATE TABLE proxy_relays(unrecognized TEXT); PRAGMA user_version=1;")?;
     assert!(Registry::open(&directory, &fixture.identity).is_err());
     assert_eq!(
         registry
@@ -588,7 +593,9 @@ fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignmen
         agent: fixture.poll().agent,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
-        endpoint: "127.0.0.1:45555".parse()?,
+        destination: crate::node::Destination::Tcp {
+            endpoint: "127.0.0.1:45555".parse()?,
+        },
     };
     cluster::proxy::relay::execute(
         &mut registry,

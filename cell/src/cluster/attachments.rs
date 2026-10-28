@@ -25,7 +25,7 @@ pub(crate) mod direct;
 mod tcp;
 pub(super) mod worker;
 pub(crate) const VERSION: u32 = 1;
-pub(crate) const DIRECT_CAPABILITY: u32 = 3;
+pub(crate) const DIRECT_CAPABILITY: u32 = 4;
 const GLOBAL_LIMIT: usize = 32;
 const NODE_LIMIT: usize = 8;
 const PENDING_TTL: Duration = Duration::from_secs(4);

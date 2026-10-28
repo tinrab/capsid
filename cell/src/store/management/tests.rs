@@ -62,6 +62,7 @@ impl Fixture {
             },
         )?;
         let report = Inspection {
+            peer_network: None,
             ingress: None,
             remote_volume_version: None,
             management_version: Some(protocol::VERSION),

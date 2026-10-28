@@ -235,6 +235,14 @@ async fn connection(
                 }
             },
             Some(stream) = streams.recv() => {
+                // Completed handlers no longer own capacity, even when stream
+                // arrival wins the select over the completion branch.
+                while let Some(result) = tasks.try_join_next() {
+                    if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
+                        if errors < 16 { eprintln!("outbound worker stream: {}", error.to_string().chars().take(512).collect::<String>()); }
+                        errors = errors.saturating_add(1);
+                    }
+                }
                 if tasks.len() >= multiplex::MAX_STREAMS { continue; }
                 let root = root.to_owned();
                 let direct = direct.clone();
@@ -242,7 +250,7 @@ async fn connection(
                 tasks.spawn(async move {
                     // A socketpair retains disconnect observation in existing attachment
                     // code without binding a worker TCP listener or exposing a local port.
-                    forward(stream, move |socket| ingress::serve(root, socket, Some(direct), Some(private))).await
+                    forward(stream, move |socket| ingress::serve(root, socket, Some(direct), Some(private), None)).await
                 });
             }
         }
@@ -252,7 +260,10 @@ async fn connection(
     result
 }
 
-async fn forward<T, F>(mut stream: T, serve: impl FnOnce(UnixStream) -> F) -> io::Result<()>
+pub(in crate::cluster) async fn forward<T, F>(
+    mut stream: T,
+    serve: impl FnOnce(UnixStream) -> F,
+) -> io::Result<()>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     F: Future<Output = io::Result<()>>,

@@ -95,7 +95,12 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
     let root = tempfile::tempdir()?;
     let service = Service::default();
     let info = service
-        .initialize(root.path(), NodeId::new(), endpoint()?)
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint()?,
+            ControlTransport::Tcp,
+        )
         .await?;
     let grant = service
         .token(root.path().to_owned(), Role::Worker, 900)
@@ -128,7 +133,7 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
     let accepted: Certificate =
         transport::request(&info, None, Method::POST, "/cluster/v1/enroll", &request).await?;
     assert!(!state.join("membership.json").exists());
-    let recovered = join(&state, &grant_path).await?;
+    let recovered = join(&state, &grant_path, None).await?;
     assert_eq!(
         recovered.certificate_sha256,
         accepted.member.certificate_sha256
@@ -171,7 +176,12 @@ async fn copied_credentials_cannot_replace_another_workers_journal_identity() ->
     let root = tempfile::tempdir()?;
     let service = Service::default();
     service
-        .initialize(root.path(), NodeId::new(), endpoint()?)
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint()?,
+            ControlTransport::Tcp,
+        )
         .await?;
     for name in ["first", "second"] {
         let grant = service
@@ -179,7 +189,7 @@ async fn copied_credentials_cannot_replace_another_workers_journal_identity() ->
             .await?;
         let path = root.path().join(format!("{name}.json"));
         crate::host::atomic_json(&path, &grant)?;
-        join(&root.path().join(name), &path).await?;
+        join(&root.path().join(name), &path, None).await?;
     }
     let original: serde_json::Value = private_read(&root.path().join("first/membership.json"))?;
     crate::host::atomic_json(&root.path().join("second/membership.json"), &original)?;
@@ -203,17 +213,17 @@ fn bootstrap_retries_preserve_keys_and_refuse_lost_registry_or_foreign_endpoints
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     let address = endpoint()?;
-    let first = initialize(root.path(), node, address)?;
-    let second = initialize(root.path(), node, address)?;
+    let first = initialize(root.path(), node, address, ControlTransport::Tcp)?;
+    let second = initialize(root.path(), node, address, ControlTransport::Tcp)?;
     assert_eq!(first.info.id, second.info.id);
     assert_eq!(
         digest(first.ca_key.as_bytes()),
         digest(second.ca_key.as_bytes())
     );
-    assert!(initialize(root.path(), NodeId::new(), address).is_err());
-    assert!(initialize(root.path(), node, endpoint()?).is_err());
+    assert!(initialize(root.path(), NodeId::new(), address, ControlTransport::Tcp).is_err());
+    assert!(initialize(root.path(), node, endpoint()?, ControlTransport::Tcp).is_err());
     fs::remove_file(root.path().join("cluster/registry.db"))?;
-    assert!(initialize(root.path(), node, address).is_err());
+    assert!(initialize(root.path(), node, address, ControlTransport::Tcp).is_err());
     assert!(!root.path().join("cluster/registry.db").exists());
     Ok(())
 }
@@ -230,6 +240,7 @@ fn interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
         root.path(),
         initial.info.controller_node,
         initial.info.endpoint,
+        ControlTransport::Tcp,
     )?;
     assert_eq!(resumed.info.id, initial.info.id);
     assert_eq!(
@@ -244,7 +255,12 @@ fn interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
 #[test]
 fn enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificate() -> Result {
     let root = tempfile::tempdir()?;
-    let identity = initialize(root.path(), NodeId::new(), endpoint()?)?;
+    let identity = initialize(
+        root.path(),
+        NodeId::new(),
+        endpoint()?,
+        ControlTransport::Tcp,
+    )?;
     let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
@@ -291,7 +307,12 @@ fn enrollment_is_role_scoped_expiring_single_use_and_replays_its_certificate() -
 #[test]
 fn rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership() -> Result {
     let root = tempfile::tempdir()?;
-    let identity = initialize(root.path(), NodeId::new(), endpoint()?)?;
+    let identity = initialize(
+        root.path(),
+        NodeId::new(),
+        endpoint()?,
+        ControlTransport::Tcp,
+    )?;
     let directory = root.path().join("cluster");
     let mut registry = Registry::open(&directory, &identity)?;
     let current = now()?;
@@ -318,7 +339,12 @@ fn rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership()
 #[test]
 fn renewal_replays_the_same_certificate_and_revocation_denies_all_generations() -> Result {
     let root = tempfile::tempdir()?;
-    let identity = initialize(root.path(), NodeId::new(), endpoint()?)?;
+    let identity = initialize(
+        root.path(),
+        NodeId::new(),
+        endpoint()?,
+        ControlTransport::Tcp,
+    )?;
     let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
     let current = now()?;
     let grant = registry.token(Role::Worker, 60, current)?;
@@ -416,16 +442,18 @@ async fn real_tls_enrollment_rotation_controller_restart_and_revocation() -> Res
     let service = Service::default();
     let controller = NodeId::new();
     let address = endpoint()?;
-    let info = service.initialize(root.path(), controller, address).await?;
+    let info = service
+        .initialize(root.path(), controller, address, ControlTransport::Tcp)
+        .await?;
     let grant = service
         .token(root.path().to_owned(), Role::Worker, 900)
         .await?;
     let grant_path = root.path().join("grant.json");
     crate::host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
-    let member = join(&state, &grant_path).await?;
+    let member = join(&state, &grant_path, None).await?;
     assert_eq!(
-        join(&state, &grant_path).await?.certificate_sha256,
+        join(&state, &grant_path, None).await?.certificate_sha256,
         member.certificate_sha256
     );
     assert_eq!(probe(&state).await?.node, member.node);
@@ -473,5 +501,67 @@ async fn real_tls_enrollment_rotation_controller_restart_and_revocation() -> Res
     assert!(probe(&state).await.is_err());
     assert!(renew(&state).await.is_err());
     restarted.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn test_libp2p_control_without_a_profile_rejects_before_bootstrap_persistence() -> Result {
+    let root = tempfile::tempdir()?;
+    let result = initialize(
+        root.path(),
+        NodeId::new(),
+        endpoint()?,
+        ControlTransport::Libp2p,
+    );
+    assert_eq!(
+        result.err().map(|e| e.kind()),
+        Some(io::ErrorKind::InvalidInput)
+    );
+    assert!(!root.path().join("cluster").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let initial = pki::bootstrap(NodeId::new(), endpoint()?)?;
+    for missing_peer in [false, true] {
+        let mut info = initial.info.clone();
+        if missing_peer {
+            info.control_transport = ControlTransport::Libp2p;
+        } else {
+            info.version = TRUST_VERSION + 1;
+        }
+        let file = temporary.path().join("grant.json");
+        crate::host::atomic_json(
+            &file,
+            &Grant {
+                cluster: info,
+                role: Role::Worker,
+                expires_at: now()? + 900,
+                token: "invalid-trust-never-dispatched".into(),
+            },
+        )?;
+        let root = temporary.path().join("worker");
+        let result = join(&root, &file, None).await;
+        assert_eq!(
+            result.err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        assert!(!root.exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_missing_enrollment_file_does_not_create_node_state() -> Result {
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path().join("worker");
+    let result = join(&root, &temporary.path().join("missing.json"), None).await;
+    assert_eq!(
+        result.err().map(|error| error.kind()),
+        Some(io::ErrorKind::NotFound)
+    );
+    assert!(!root.exists());
     Ok(())
 }

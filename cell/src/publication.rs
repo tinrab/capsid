@@ -479,7 +479,7 @@ impl Jobs {
                         workload.id,
                         &target,
                         node,
-                        crate::cluster::Endpoint::try_from(ingress.endpoint())?,
+                        ingress,
                         &instance.spec.published_ports,
                     )?;
                 }

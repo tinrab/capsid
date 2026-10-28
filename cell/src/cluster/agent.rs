@@ -370,6 +370,29 @@ pub async fn serve_with_connectivity(
             "finish pending credential recovery before starting the worker",
         ));
     }
+    let membership = load_membership(&root)?;
+    let network = if matches!(connectivity, super::outbound::Connectivity::Libp2p) {
+        super::p2p::Network::start_data(&root, &membership.cluster)?
+    } else {
+        super::p2p::Network::start(&root, &membership.cluster)?
+    };
+    if matches!(connectivity, super::outbound::Connectivity::Libp2p) {
+        network
+            .as_ref()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "libp2p ingress requires an enrolled peer runtime",
+                )
+            })?
+            .require_data()?;
+    }
+    if super::present(&root.join("renewal.pending.json"))? {
+        renew_locked(&root).await?;
+    }
+    if network.is_some() {
+        super::peers::bind_locked(&root, super::Role::Worker).await?;
+    }
     if connectivity.ingress() && !super::ingress::server_capable(&root)? {
         renew_locked(&root).await?;
     }
@@ -451,12 +474,25 @@ pub async fn serve_with_connectivity(
         None => None,
     };
 
+    let peer = network
+        .map(|network| {
+            super::p2p::WorkerTask::start(
+                root.clone(),
+                network,
+                matches!(connectivity, super::outbound::Connectivity::Libp2p)
+                    .then(|| attachments.direct(worker.management())),
+                private.as_ref().map(|task| task.context()),
+            )
+        })
+        .transpose()?;
+
     let result=async {
     let mut previous = "starting";
     loop {
         let mut report = worker.inspect()?;
         if let Some(ingress)=&ingress { ingress.check()?; }
         if let Some(private)=&private { private.check()?; }
+        if let Some(peer)=&peer { peer.check()?; }
         if connectivity.ingress() { report.attachment_version=Some(super::attachments::DIRECT_CAPABILITY); }
         report.ingress=match connectivity {
             super::outbound::Connectivity::ControlOnly => None,
@@ -467,6 +503,7 @@ pub async fn serve_with_connectivity(
                 version:super::ingress::VERSION,relay:relay.node,endpoint:relay.endpoint.into(),
                 connected:outbound.as_ref().ok_or_else(||io::Error::other("outbound worker task missing"))?.connected()?,
             }),
+            super::outbound::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||io::Error::other("worker peer task missing"))?.ingress()?),
         };
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&labels);
@@ -534,10 +571,18 @@ pub async fn serve_with_connectivity(
     if let Some(ingress) = ingress {
         ingress.shutdown().await;
     }
-    if let Some(private) = private {
-        private.shutdown().await?;
-    }
-    result.and(outbound_result)
+    let private_result = match private {
+        Some(private) => private.shutdown().await,
+        None => Ok(()),
+    };
+    let peer_result = match peer {
+        Some(task) => task.shutdown().await,
+        None => Ok(()),
+    };
+    result
+        .and(outbound_result)
+        .and(private_result)
+        .and(peer_result)
 }
 
 #[cfg(test)]
@@ -559,7 +604,12 @@ mod tests {
         drop(listener);
         let service = Service::default();
         let info = service
-            .initialize(root.path(), NodeId::new(), endpoint)
+            .initialize(
+                root.path(),
+                NodeId::new(),
+                endpoint,
+                crate::cluster::ControlTransport::Tcp,
+            )
             .await?;
         let identity = transport::identity(root.path())?;
         let worker = root.path().join("worker");
@@ -595,6 +645,7 @@ mod tests {
             },
         )?;
         let report = Inspection {
+            peer_network: None,
             ingress: None,
             remote_volume_version: None,
             management_version: None,

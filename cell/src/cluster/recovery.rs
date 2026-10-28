@@ -121,29 +121,41 @@ pub(super) async fn recover_as(
         ));
     }
     let path = root.join("recovery.pending.json");
-    if !present(&path)? {
+    if present(&path)? {
+        let pending: Pending = private_read(&path)?;
+        if pending.request != response.request {
+            return Err(io::Error::other(
+                "certificate does not match the retained recovery request",
+            ));
+        }
+        membership.key = pending.key;
+        membership.certificate = response.certificate;
+    } else {
         if member.certificate_sha256 != membership.certificate.member.certificate_sha256 {
             return Err(io::Error::other("no matching retained recovery key"));
         }
-        return verify_as(&membership, role).await;
     }
-    let pending: Pending = private_read(&path)?;
-    if pending.request != response.request {
-        return Err(io::Error::other(
-            "certificate does not match the retained recovery request",
-        ));
+    let network = super::p2p::Network::client(root, &membership.cluster).await?;
+    let result = async {
+        if membership.cluster.libp2p.is_some() {
+            // Authenticate both keys through the binding bootstrap before
+            // publishing local membership. The recovery and binding requests
+            // remain retained if either reply is lost.
+            super::peers::bind_membership(root, role, &membership).await?;
+        }
+        let result = verify_as(&membership, role).await?;
+        crate::host::atomic_json(&root.join("membership.json"), &membership)?;
+        let renewal = root.join("renewal.pending.json");
+        if present(&renewal)? {
+            remove_synced(&renewal)?;
+        }
+        if present(&path)? {
+            remove_synced(&path)?;
+        }
+        Ok(result)
     }
-    membership.key = pending.key;
-    membership.certificate = response.certificate;
-    // Authenticate the issued certificate and retained key before replacing local credentials.
-    let result = verify_as(&membership, role).await?;
-    crate::host::atomic_json(&root.join("membership.json"), &membership)?;
-    let renewal = root.join("renewal.pending.json");
-    if present(&renewal)? {
-        remove_synced(&renewal)?;
-    }
-    remove_synced(&path)?;
-    Ok(result)
+    .await;
+    super::p2p::Network::finish(network, result).await
 }
 
 impl Registry<'_> {

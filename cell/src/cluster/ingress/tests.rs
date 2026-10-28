@@ -49,7 +49,7 @@ fn withdrawn_targets_release_private_credentials_while_current_routes_remain_usa
         config.workload,
         &next,
         config.node,
-        config.endpoint,
+        config.ingress,
         &["127.0.0.1:18080:8080".parse()?],
     )?;
     retain(root.path(), config.workload, std::slice::from_ref(&next))?;
@@ -67,7 +67,12 @@ fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn 
     let root = tempfile::tempdir()?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let endpoint: Endpoint = listener.local_addr()?.try_into()?;
-    let identity = initialize(root.path(), NodeId::new(), endpoint)?;
+    let identity = initialize(
+        root.path(),
+        NodeId::new(),
+        endpoint,
+        crate::cluster::ControlTransport::Tcp,
+    )?;
     let workload = WorkloadId::new();
     let target = crate::workload::PublicationTarget {
         revision: RevisionId::new(),
@@ -80,7 +85,10 @@ fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn 
         workload,
         &target,
         NodeId::new(),
-        endpoint,
+        crate::node::Ingress::Direct {
+            version: VERSION,
+            endpoint: endpoint.into(),
+        },
         &ports,
     )?;
     let config: Configuration = private_read(&path(root.path(), workload, target.attempt))?;
@@ -105,7 +113,7 @@ fn prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_decla
         config.workload,
         &config.target,
         config.node,
-        config.endpoint,
+        config.ingress,
         &["127.0.0.1:18080:8080".parse()?],
     )?;
     assert_eq!(std::fs::read(file)?, bytes);

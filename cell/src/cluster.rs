@@ -5,7 +5,7 @@ use std::{
     io::{self, Read},
     net::SocketAddr,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    path::Path,
+    path::{Path, PathBuf},
     str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -21,6 +21,8 @@ mod dispatch;
 mod execution;
 pub(crate) mod ingress;
 pub mod outbound;
+mod p2p;
+pub mod peers;
 mod pki;
 pub(crate) mod private_services;
 pub mod proxy;
@@ -40,12 +42,19 @@ pub(crate) use dispatch::require_job_worker;
 pub(crate) use dispatch::require_secret_worker;
 pub(crate) use dispatch::worker_inventory;
 pub(crate) use dispatch::{Request as ControlRequest, execute as execute_control, require_worker};
+pub(crate) use p2p::{
+    configure as install_peer_profile, memory_reservation as peer_memory_reservation,
+    normalize_profile as normalize_peer_profile,
+};
 pub use recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
 pub use transport::Service;
 pub use worker::{join, probe, renew};
 
-/// Registry 7 retains attachment relay assignments and durable actor fences.
-pub const REGISTRY_SCHEMA_VERSION: u32 = 7;
+/// Registry 8 binds authenticated node roles to persistent peer identities.
+pub const REGISTRY_SCHEMA_VERSION: u32 = 8;
+
+/// Public cluster trust record with independent control transport selection.
+pub const TRUST_VERSION: u32 = 1;
 
 const BODY_LIMIT: usize = 32 * 1024;
 const CERT_SECONDS: i64 = 24 * 60 * 60;
@@ -105,9 +114,37 @@ impl FromStr for Role {
     }
 }
 
+/// Selected controller connection, independent of enabling peer data networking.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlTransport {
+    /// Connect to the pinned private TLS endpoint.
+    #[default]
+    Tcp,
+    /// Connect to the pinned controller PeerId and retain inner TLS.
+    Libp2p,
+}
+
+impl FromStr for ControlTransport {
+    type Err = io::Error;
+
+    fn from_str(value: &str) -> io::Result<Self> {
+        match value {
+            "tcp" => Ok(Self::Tcp),
+            "libp2p" => Ok(Self::Libp2p),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "control transport must be tcp or libp2p",
+            )),
+        }
+    }
+}
+
 /// Public identity and bootstrap trust information for one cluster.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Info {
+    /// Retained trust record format.
+    pub version: u32,
     /// Durable cluster authority identity.
     pub id: ClusterId,
     /// Existing standalone node promoted to controller ownership.
@@ -116,6 +153,58 @@ pub struct Info {
     pub endpoint: Endpoint,
     /// Pinned public CA certificate, with no private key.
     pub ca_certificate: String,
+    /// Selected control connection; failed connections never switch transports.
+    pub control_transport: ControlTransport,
+    /// Optional pinned controller PeerId, enabling peer networking independently of control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub libp2p: Option<cell_p2p::PeerId>,
+    #[serde(skip)]
+    pub(crate) peer_directory: Option<PathBuf>,
+}
+
+impl Info {
+    /// Capture the selected controller destination without transport fallback.
+    pub fn control_destination(&self) -> io::Result<crate::node::Destination> {
+        self.validate()?;
+        match self.control_transport {
+            ControlTransport::Tcp => Ok(crate::node::Destination::Tcp {
+                endpoint: self.endpoint.into(),
+            }),
+            ControlTransport::Libp2p => Ok(crate::node::Destination::Libp2p {
+                peer: self
+                    .libp2p
+                    .ok_or_else(|| io::Error::other("controller PeerId is missing"))?,
+            }),
+        }
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        if self.version != TRUST_VERSION
+            || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unsupported cluster trust record or missing controller PeerId",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn with_local_peer(mut self, root: &Path) -> io::Result<Self> {
+        self.validate()?;
+        self.peer_directory = self.libp2p.map(|_| p2p::local_directory(root));
+        Ok(self)
+    }
+
+    fn same_authority(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.id == other.id
+            && self.controller_node == other.controller_node
+            && self.endpoint == other.endpoint
+            && self.ca_certificate == other.ca_certificate
+            && self.control_transport == other.control_transport
+            && self.libp2p == other.libp2p
+    }
 }
 
 /// Secret single-use enrollment file. Never include it in diagnostic output.
@@ -138,6 +227,12 @@ pub struct Grant {
 pub struct InitRequest {
     /// Private endpoint to bind and advertise.
     pub endpoint: Endpoint,
+    /// Explicit host peer profile. Initialize its persistent identity only when requested.
+    #[serde(default)]
+    pub libp2p: Option<cell_p2p::Config>,
+    /// Explicit controller transport, independent of the optional peer profile.
+    #[serde(default)]
+    pub control_transport: ControlTransport,
 }
 
 /// Request for a new short-lived enrollment credential.
@@ -249,7 +344,18 @@ pub(crate) fn check_standalone(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn initialize(root: &Path, node: NodeId, endpoint: Endpoint) -> io::Result<Identity> {
+fn initialize(
+    root: &Path,
+    node: NodeId,
+    endpoint: Endpoint,
+    control_transport: ControlTransport,
+) -> io::Result<Identity> {
+    if control_transport == ControlTransport::Libp2p && !p2p::configured(root)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "libp2p control requires a peer profile",
+        ));
+    }
     let directory = root.join("cluster");
     crate::supervisor::private_directory(&directory)?;
     let lock = File::options()
@@ -268,9 +374,13 @@ fn initialize(root: &Path, node: NodeId, endpoint: Endpoint) -> io::Result<Ident
     let pending = directory.join("bootstrap.json");
     if present(&committed)? {
         let identity: Identity = private_read(&committed)?;
-        if identity.info.controller_node != node || identity.info.endpoint != endpoint {
+        identity.info.validate()?;
+        if identity.info.controller_node != node
+            || identity.info.endpoint != endpoint
+            || identity.info.control_transport != control_transport
+        {
             return Err(io::Error::other(
-                "cluster already belongs to a different node or endpoint",
+                "cluster already belongs to a different node, endpoint, or control transport",
             ));
         }
         registry::Registry::open(&directory, &identity)?;
@@ -284,13 +394,21 @@ fn initialize(root: &Path, node: NodeId, endpoint: Endpoint) -> io::Result<Ident
                 "cluster registry exists without its retained signing identity",
             ));
         }
-        let identity = pki::bootstrap(node, endpoint)?;
+        let mut identity = pki::bootstrap(node, endpoint)?;
+        identity.info.control_transport = control_transport;
+        if p2p::configured(root)? {
+            identity.info.libp2p = Some(cell_p2p::Identity::load(&root.join("peer"))?.peer_id());
+        }
         crate::host::atomic_json(&pending, &identity)?;
         identity
     };
-    if identity.info.controller_node != node || identity.info.endpoint != endpoint {
+    identity.info.validate()?;
+    if identity.info.controller_node != node
+        || identity.info.endpoint != endpoint
+        || identity.info.control_transport != control_transport
+    {
         return Err(io::Error::other(
-            "resume bootstrap with its original node and endpoint",
+            "resume bootstrap with its original node, endpoint, and control transport",
         ));
     }
     registry::Registry::initialize(&directory, &identity)?;

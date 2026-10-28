@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     cluster::{
         self, CERT_SECONDS, Enrollment, Service, now, transport,
-        worker::{Membership, load_membership, verify},
+        worker::{Membership, load_membership, verify_as},
     },
     store::WorkerJournal,
 };
@@ -20,17 +20,37 @@ async fn fixture_as(
     age: i64,
     role: Role,
 ) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn std::error::Error>> {
+    fixture_transport(age, role, false).await
+}
+
+async fn fixture_transport(
+    age: i64,
+    role: Role,
+    peer: bool,
+) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     let endpoint = listener.local_addr()?.try_into()?;
     drop(listener);
     let service = Service::default();
-    let info = service
-        .initialize(root.path(), NodeId::new(), endpoint)
-        .await?;
-    let identity = transport::identity(root.path())?;
     let worker = root.path().join("worker");
     crate::supervisor::private_directory(&worker)?;
+    if peer {
+        configure_peers(root.path(), &worker)?;
+    }
+    let info = service
+        .initialize(
+            root.path(),
+            NodeId::new(),
+            endpoint,
+            if peer {
+                cluster::ControlTransport::Libp2p
+            } else {
+                cluster::ControlTransport::Tcp
+            },
+        )
+        .await?;
+    let identity = transport::identity(root.path())?;
     let mut journal = WorkerJournal::open(&worker.join("worker.db"))?;
     journal.join_cluster(info.id, &digest(info.ca_certificate.as_bytes()), role)?;
     let node = journal.node_id()?;
@@ -49,6 +69,12 @@ async fn fixture_as(
         },
         past,
     )?;
+    if peer {
+        let peer = cell_p2p::Identity::load(&worker.join("peer"))?;
+        let request =
+            cluster::peers::BindRequest::sign(&peer, &certificate.member, RequestId::new())?;
+        registry.bind_peer(&certificate.member.certificate_sha256, role, &request, past)?;
+    }
     crate::host::atomic_json(
         &worker.join("membership.json"),
         &Membership {
@@ -58,6 +84,148 @@ async fn fixture_as(
         },
     )?;
     Ok((root, service, worker))
+}
+
+fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
+    use cell_p2p::{Config, Identity, Limits, Management, Peer};
+    use std::collections::BTreeSet;
+    let controller_id = Identity::create(&controller.join("peer"))
+        .map_err(io::Error::other)?
+        .peer_id();
+    let worker_id = Identity::create(&worker.join("peer"))
+        .map_err(io::Error::other)?
+        .peer_id();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let protocols = BTreeSet::from([
+        cluster::peers::CONTROL_PROTOCOL.into(),
+        cluster::peers::BULK_PROTOCOL.into(),
+        cluster::peers::DATA_PROTOCOL.into(),
+    ]);
+    for (directory, remote, listen, addresses) in [
+        (
+            controller,
+            worker_id,
+            format!("/ip4/127.0.0.1/tcp/{port}"),
+            vec![],
+        ),
+        (
+            worker,
+            controller_id,
+            "/ip4/127.0.0.1/tcp/0".into(),
+            vec![
+                format!("/ip4/127.0.0.1/tcp/{port}/p2p/{controller_id}")
+                    .parse()
+                    .map_err(io::Error::other)?,
+            ],
+        ),
+    ] {
+        cluster::p2p::configure(
+            directory,
+            &Config {
+                network: "credential-recovery-tests".into(),
+                listen: vec![listen.parse().map_err(io::Error::other)?],
+                advertise: vec![],
+                peers: vec![Peer {
+                    id: remote,
+                    addresses,
+                    protocols: protocols.clone(),
+                    gossip: false,
+                }],
+                protocols: BTreeSet::new(),
+                management: Some(Management {
+                    priority_protocols: BTreeSet::new(),
+                    domain: "auto".into(),
+                    protocols: protocols.clone(),
+                }),
+                topics: BTreeSet::new(),
+                relays: vec![],
+                relay_server: None,
+                limits: Limits::default(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_expired_peer_credentials_rebind_before_installation_and_replay_without_changing_identity()
+-> Result {
+    for role in [Role::Worker, Role::Proxy] {
+        let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, role, true).await?;
+        let original = fs::read(worker.join("membership.json"))?;
+        let journal = fs::read(worker.join("worker.db"))?;
+        let peer = cell_p2p::Identity::load(&worker.join("peer"))?.peer_id();
+        let request = recovery_request_as(&worker, false, role)?;
+        let response = service
+            .recover_credentials(root.path().to_owned(), request)
+            .await?;
+        let mut wrong = response.clone();
+        wrong.certificate.certificate = load_membership_as(&worker, role)?.certificate.certificate;
+        assert!(recover_as(&worker, wrong, role).await.is_err());
+        assert_eq!(fs::read(worker.join("membership.json"))?, original);
+        assert!(!worker.join("peer/peer.sock").exists());
+        let recovered = recover_as(&worker, response.clone(), role).await?;
+        assert_eq!(recovered.node, response.request.node);
+        assert_eq!(recovered.role, role);
+        assert_eq!(fs::read(worker.join("worker.db"))?, journal);
+        let bindings = service.peer_bindings(root.path().to_owned()).await?;
+        assert_eq!(bindings[0].peer, peer);
+        assert_eq!(bindings[0].generation, 2);
+        assert_eq!(bindings[0].certificate_sha256, recovered.certificate_sha256);
+        assert_eq!(
+            recover_as(&worker, response, role)
+                .await?
+                .certificate_sha256,
+            recovered.certificate_sha256
+        );
+        assert_eq!(
+            service.peer_bindings(root.path().to_owned()).await?[0].generation,
+            2
+        );
+        assert!(!worker.join("recovery.pending.json").exists());
+        assert!(!worker.join("peer/peer.sock").exists());
+        service.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publication() -> Result {
+    let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, Role::Worker, true).await?;
+    let original = fs::read(worker.join("membership.json"))?;
+    let request = recovery_request(&worker, false)?;
+    let response = service
+        .recover_credentials(root.path().to_owned(), request)
+        .await?;
+    let pending: Pending = private_read(&worker.join("recovery.pending.json"))?;
+    let mut member = load_membership(&worker)?;
+    member.key = pending.key;
+    member.certificate = response.certificate.clone();
+    let network = cluster::p2p::Network::client(&worker, &member.cluster).await?;
+    let binding = cluster::peers::bind_membership(&worker, Role::Worker, &member).await;
+    cluster::p2p::Network::finish(network, binding).await?;
+    assert_eq!(fs::read(worker.join("membership.json"))?, original);
+    assert!(worker.join("recovery.pending.json").exists());
+    recover(&worker, response.clone()).await?;
+    // Also resume after membership publication but before pending-file cleanup.
+    crate::host::atomic_json(
+        &worker.join("recovery.pending.json"),
+        &Pending {
+            request: response.request.clone(),
+            key: member.key,
+        },
+    )?;
+    recover(&worker, response).await?;
+    assert_eq!(
+        service.peer_bindings(root.path().to_owned()).await?[0].generation,
+        2
+    );
+    assert!(!worker.join("recovery.pending.json").exists());
+    assert!(!worker.join("peer/peer.sock").exists());
+    service.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -108,7 +276,7 @@ async fn superseded_recovery_receipts_never_reactivate_old_credentials_and_chang
     let first = service
         .recover_credentials(root.path().to_owned(), request.clone())
         .await?;
-    assert!(verify(&old).await.is_err());
+    assert!(verify_as(&old, Role::Worker).await.is_err());
     let mut changed = request.clone();
     changed.csr = pki::csr(&KeyPair::generate()?)?;
     assert!(
@@ -148,7 +316,7 @@ async fn failed_recovery_transaction_preserves_the_original_credential_and_can_r
             .await
             .is_err()
     );
-    verify(&old).await?;
+    verify_as(&old, Role::Worker).await?;
     assert_eq!(
         registry
             .connection

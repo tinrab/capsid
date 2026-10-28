@@ -53,10 +53,11 @@ async fn disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
     }
 }
 
-pub(crate) async fn serve<T>(
+pub(in crate::cluster) async fn serve<T>(
     root: PathBuf,
     mut stream: tokio_rustls::server::TlsStream<T>,
     mut context: Context,
+    origin: Option<cluster::p2p::Origin>,
 ) -> io::Result<()>
 where
     T: crate::client::Stream + AsFd + 'static,
@@ -74,7 +75,10 @@ where
         .peer_certificates()
         .and_then(|c| c.first())
         .ok_or_else(|| io::Error::other("attachment client certificate required"))?;
-    let (grant, expires) = Grant::parse(certificate.as_ref())?;
+    let (grant, expires) = match &origin {
+        Some(origin) => origin.attachment(certificate.as_ref())?,
+        None => Grant::parse(certificate.as_ref())?,
+    };
     let fingerprint = cluster::digest(certificate.as_ref());
     if grant.cluster != member.cluster.id
         || grant.node != member.certificate.member.node

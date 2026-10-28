@@ -359,12 +359,40 @@ impl Registry<'_> {
         let mut stored = load(&tx, member.node)?
             .ok_or_else(|| conflict("worker must establish a session before reporting"))?;
         check_session(&stored, request.session, epoch, member.node)?;
+        if let Some(crate::node::Ingress::Libp2p {
+            peer: transport_peer,
+            ..
+        }) = request.report.ingress
+        {
+            let binding =
+                super::peers::authorize(&tx, self.identity.info.id, transport_peer, peer, current)?;
+            if binding.node != member.node || binding.role != Role::Worker {
+                return Err(invalid(
+                    "reported peer destination belongs to another worker",
+                ));
+            }
+        }
         if request.report.id != member.node || request.report.boot_id != stored.boot_id {
             return Err(invalid(
                 "capacity observation belongs to a different worker or boot",
             ));
         }
         let cap = &request.report.capacity;
+        if request
+            .report
+            .peer_network
+            .is_some_and(|reservation| !reservation.validate(cap.memory_total_mib))
+            || request.report.peer_network.is_none()
+                && (self.identity.info.libp2p.is_some()
+                    || matches!(
+                        request.report.ingress,
+                        Some(crate::node::Ingress::Libp2p { .. })
+                    ))
+        {
+            return Err(invalid(
+                "invalid or missing peer networking memory reservation",
+            ));
+        }
         if let Some(scheduling) = &request.report.scheduling {
             crate::node::validate_labels(&scheduling.labels)?;
             if scheduling.version != 1
@@ -553,6 +581,41 @@ mod tests {
 
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
     #[test]
+    fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_report() -> Result {
+        let fixture = Fixture::new()?;
+        let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+        let epoch = registry.next_controller_epoch()?;
+        let hello = fixture.hello();
+        let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
+        let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
+        report.report.peer_network = Some(cell_p2p::MemoryReservation {
+            version: 0,
+            memory_mib: 64,
+        });
+        assert!(
+            registry
+                .heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)
+                .is_err()
+        );
+        assert_eq!(registry.nodes(epoch, 100)?[0].last_sequence, None);
+        report
+            .report
+            .peer_network
+            .as_mut()
+            .ok_or("missing reservation")?
+            .version = cell_p2p::MEMORY_RESERVATION_VERSION;
+        registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 101)?;
+        assert_eq!(
+            registry.nodes(epoch, 101)?[0]
+                .report
+                .as_ref()
+                .ok_or("missing report")?
+                .peer_network,
+            report.report.peer_network
+        );
+        Ok(())
+    }
+    #[test]
     fn volume_negotiation_preserves_older_heartbeat_acknowledgements() -> Result {
         let fixture = Fixture::new()?;
         let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
@@ -585,7 +648,12 @@ mod tests {
     impl Fixture {
         fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
             let root = tempfile::tempdir()?;
-            let identity = initialize(root.path(), NodeId::new(), "127.0.0.1:39999".parse()?)?;
+            let identity = initialize(
+                root.path(),
+                NodeId::new(),
+                "127.0.0.1:39999".parse()?,
+                crate::cluster::ControlTransport::Tcp,
+            )?;
             let current = now()?;
             let node = NodeId::new();
             let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
@@ -627,6 +695,7 @@ mod tests {
                 sequence: NonZeroU64::new(sequence)
                     .ok_or_else(|| invalid("test sequence is zero"))?,
                 report: Inspection {
+                    peer_network: None,
                     ingress: None,
                     remote_volume_version: None,
                     management_version: None,
@@ -655,6 +724,47 @@ mod tests {
                 },
             })
         }
+    }
+
+    #[test]
+    fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
+        let fixture = Fixture::new()?;
+        let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
+        let epoch = registry.next_controller_epoch()?;
+        let hello = fixture.hello();
+        let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
+        let identity = cell_p2p::Identity::create(&fixture.root.path().join("peer"))?;
+        let mut report = fixture.report(connected.session, &hello.boot_id, 1)?;
+        report.report.peer_network = Some(cell_p2p::MemoryReservation {
+            version: cell_p2p::MEMORY_RESERVATION_VERSION,
+            memory_mib: 64,
+        });
+        report.report.ingress = Some(crate::node::Ingress::Libp2p {
+            version: super::super::ingress::VERSION,
+            peer: identity.peer_id(),
+            connected: true,
+        });
+        assert!(
+            registry
+                .heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)
+                .is_err()
+        );
+        let member = registry.authenticate(&fixture.peer, fixture.current)?;
+        let proof = super::super::peers::BindRequest::sign(&identity, &member, RequestId::new())?;
+        registry.bind_peer(&fixture.peer, Role::Worker, &proof, fixture.current)?;
+        registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;
+        report.sequence = NonZeroU64::new(2).ok_or("zero")?;
+        report.report.ingress = Some(crate::node::Ingress::Libp2p {
+            version: super::super::ingress::VERSION,
+            peer: cell_p2p::PeerId::random(),
+            connected: true,
+        });
+        assert!(
+            registry
+                .heartbeat(&fixture.peer, &report, epoch, fixture.current, 101)
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]
@@ -843,7 +953,7 @@ mod tests {
         let fixture = Fixture::new()?;
         let path = fixture.root.path().join("cluster/registry.db");
         let connection = Connection::open(&path)?;
-        connection.execute_batch("DROP TABLE proxy_relays;DROP TABLE proxy_fences;DROP TABLE proxy_routes;DROP TABLE credential_recoveries;DROP TABLE controller_epoch;DROP TABLE worker_sessions;CREATE TABLE worker_sessions(unrecognized TEXT);PRAGMA user_version=1;")?;
+        connection.execute_batch("DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays;DROP TABLE proxy_fences;DROP TABLE proxy_routes;DROP TABLE credential_recoveries;DROP TABLE controller_epoch;DROP TABLE worker_sessions;CREATE TABLE worker_sessions(unrecognized TEXT);PRAGMA user_version=1;")?;
         assert!(Registry::open(&fixture.root.path().join("cluster"), &fixture.identity).is_err());
         assert_eq!(
             connection.query_row(

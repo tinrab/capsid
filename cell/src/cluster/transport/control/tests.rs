@@ -1,0 +1,199 @@
+use super::*;
+use crate::{
+    cluster::{self, peers::BindRequest},
+    domain::RequestId,
+};
+use tokio::io::AsyncReadExt as _;
+
+type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+fn fixture() -> std::result::Result<
+    (tempfile::TempDir, Context, cluster::Certificate, String),
+    Box<dyn std::error::Error>,
+> {
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("cluster");
+    crate::supervisor::private_directory(&directory)?;
+    let identity = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
+    Registry::initialize(&directory, &identity)?;
+    let mut registry = Registry::open(&directory, &identity)?;
+    let current = now()?;
+    let grant = registry.token(Role::Worker, 900, current)?;
+    let key = rcgen::KeyPair::generate()?;
+    let certificate = registry.enroll(
+        &Enrollment {
+            cluster: identity.info.id,
+            node: NodeId::new(),
+            role: Role::Worker,
+            token: grant.token,
+            csr: pki::csr(&key)?,
+        },
+        current,
+    )?;
+    let peer_identity = cell_p2p::Identity::create(&root.path().join("peer"))?;
+    let proof = BindRequest::sign(&peer_identity, &certificate.member, RequestId::new())?;
+    registry.bind_peer(
+        &certificate.member.certificate_sha256,
+        Role::Worker,
+        &proof,
+        current,
+    )?;
+    let epoch = registry.next_controller_epoch()?;
+    drop(registry);
+    let context = Context {
+        root: Arc::new(root.path().to_owned()),
+        identity: Arc::new(identity),
+        operations: Operations(Arc::new(Semaphore::new(32))),
+        epoch,
+        execution: Arc::new(OnceLock::new()),
+        attachments: Arc::default(),
+        transport_peer: Some(Peer::new(peer_identity.peer_id())),
+        transport_protocol: Some(cluster::peers::CONTROL_PROTOCOL),
+    };
+    Ok((root, context, certificate, key.serialize_pem()))
+}
+
+#[tokio::test]
+async fn test_partial_management_request_closes_after_node_revocation() -> Result {
+    let (_root, context, certificate, key) = fixture()?;
+    let acceptor = TlsAcceptor::from(Arc::new(pki::server(&context.identity)?));
+    let config = pki::client(
+        &context.identity.info,
+        Some((&certificate.certificate, &key)),
+    )?;
+    let name =
+        rustls::pki_types::ServerName::IpAddress(context.identity.info.endpoint.0.ip().into());
+    let (client, server) = tokio::io::duplex(4096);
+    let serving = serve(server, acceptor, context.clone());
+    let requesting = async {
+        let mut stream = TlsConnector::from(Arc::new(config))
+            .connect(name, client)
+            .await?;
+        stream.write_all(b"POST /worker/v1/connect HTTP/1.1\r\nHost: controller\r\nContent-Length: 4096\r\n\r\n{").await?;
+        stream.flush().await?;
+        let peer = context
+            .transport_peer
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing test transport"))?;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while peer.binding.get().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        Registry::open(&context.root.join("cluster"), &context.identity)?
+            .revoke(certificate.member.node)?;
+        let mut byte = [0];
+        let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
+        assert!(closed.is_err() || matches!(closed, Ok(0)));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, requested) = tokio::join!(serving, requesting);
+    requested?;
+    assert_eq!(
+        served.err().map(|error| error.kind()),
+        Some(io::ErrorKind::PermissionDenied)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
+    let (root, context, certificate, _) = fixture()?;
+    let peer = context
+        .transport_peer
+        .as_ref()
+        .ok_or("missing test transport")?;
+    peer.arm(
+        Registry::open(&context.root.join("cluster"), &context.identity)?
+            .binding_for_peer(peer.id, now()?)?,
+    );
+    let replacement = cell_p2p::Identity::create(&root.path().join("replacement"))?;
+    let proof = BindRequest::sign(&replacement, &certificate.member, RequestId::new())?;
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (upgraded, receiver) = oneshot::channel();
+    let serving = async {
+        tokio::select! {
+            result = bridge(server, |socket| async move {
+                upgraded.send(socket).map_err(|_| io::Error::other("upgrade receiver closed"))?;
+                Ok(true)
+            }) => result,
+            result = peer.monitor(&context) => result,
+        }
+    };
+    let requesting = async {
+        // Retain an upgrade without polling its reads or writes. Fencing must
+        // still close the actual peer, rather than wait for this handler.
+        let mut held = receiver.await?;
+        Registry::open(&context.root.join("cluster"), &context.identity)?.replace_peer(
+            peer.id,
+            &proof,
+            now()?,
+        )?;
+        let closed = tokio::time::timeout(Duration::from_secs(5), client.read_u8()).await?;
+        assert!(closed.is_err());
+        assert_eq!(held.read(&mut [0]).await?, 0);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, requested) = tokio::join!(serving, requesting);
+    requested?;
+    assert_eq!(
+        served.err().map(|error| error.kind()),
+        Some(io::ErrorKind::PermissionDenied)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_completed_response_drains_without_waiting_for_peer_eof() -> io::Result<()> {
+    let (mut client, server) = tokio::io::duplex(32);
+    let serving = bridge(server, |mut socket| async move {
+        socket.write_all(b"completed response").await?;
+        Ok(false)
+    });
+    let receiving = async {
+        let mut bytes = Vec::new();
+        client.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, b"completed response");
+        Ok::<_, io::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::try_join!(serving, receiving)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_completion() -> Result {
+    let (mut client, server) = tokio::io::duplex(32);
+    let (upgraded, receiver) = oneshot::channel();
+    let serving = bridge(server, |socket| async move {
+        upgraded
+            .send(socket)
+            .map_err(|_| io::Error::other("upgrade receiver closed"))?;
+        Ok(true)
+    });
+    let transferring = async {
+        let mut socket = receiver.await?;
+        client.write_all(&[0, 255, 128]).await?;
+        client.shutdown().await?;
+        let mut bytes = Vec::new();
+        socket.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, [0, 255, 128]);
+        socket.write_all(&[128, 255, 0]).await?;
+        socket.shutdown().await?;
+        bytes.clear();
+        client.read_to_end(&mut bytes).await?;
+        assert_eq!(bytes, [128, 255, 0]);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (served, transferred) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(serving, transferring)
+    })
+    .await?;
+    served?;
+    transferred?;
+    Ok(())
+}

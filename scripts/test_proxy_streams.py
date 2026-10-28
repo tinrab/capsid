@@ -215,7 +215,7 @@ def main():
         key.chmod(0o600)
         context = ssl.create_default_context(cadata=cap["cluster"]["ca_certificate"])
         context.load_cert_chain(cert, key)
-        context.set_alpn_protocols(["cell-attachment-v2"])
+        context.set_alpn_protocols(["cell-attachment-v3"])
         wire = context.wrap_socket(
             socket.create_connection(("127.0.0.1", relay_port), timeout=5),
             server_hostname=f"worker-{worker_id}.cell.invalid",

@@ -17,6 +17,11 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Commands {
+    /// Run optional standalone libp2p application networking without a controller or KVM.
+    Peer {
+        #[command(subcommand)]
+        command: peer::Commands,
+    },
     /// Manage local warm sandbox pools and disposable exclusive leases.
     Pool {
         #[command(subcommand)]
@@ -65,13 +70,16 @@ pub(super) enum Commands {
         #[arg(long = "label", value_parser = key_value)]
         labels: Vec<(String, String)>,
         /// Accept direct service traffic on an explicit private address.
-        #[arg(long, conflicts_with = "relay")]
+        #[arg(long, conflicts_with_all = ["relay", "libp2p_ingress"])]
         ingress_endpoint: Option<cell::cluster::Endpoint>,
         /// Receive data through an enrolled relay as NODE_ID@IP:PORT.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "libp2p_ingress")]
         relay: Option<cell::cluster::outbound::RelayTarget>,
+        /// Receive worker data through the enrolled host libp2p runtime.
+        #[arg(long)]
+        libp2p_ingress: bool,
         /// Disable data ingress instead of restoring the saved worker connectivity.
-        #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay"])]
+        #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay", "libp2p_ingress"])]
         control_only: bool,
     },
     /// Bootstrap a controller and issue or revoke worker enrollment credentials.
@@ -488,6 +496,47 @@ pub(super) enum RecoveryCommands {
 
 #[derive(Subcommand)]
 pub(super) enum NodeCommands {
+    /// Inspect enrolled transport selection, peer binding, and live networking as JSON.
+    Networking {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long, default_value = "worker")]
+        role: cell::cluster::Role,
+    },
+    /// Validate and install a peer profile on a stopped controller, worker, or proxy.
+    ConfigurePeer {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Install a replacement transport key on a stopped enrolled node. Grants no Cell authority.
+    ActivatePeer {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        peer_state_dir: PathBuf,
+        #[arg(long)]
+        expected: cell_p2p::PeerId,
+        #[arg(long, default_value = "worker")]
+        role: cell::cluster::Role,
+    },
+    /// Bind this enrolled node to its persistent peer identity through authenticated management.
+    BindPeer {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long, default_value = "worker")]
+        role: cell::cluster::Role,
+    },
+    /// Export a public possession proof for explicit administrator peer-key replacement.
+    PeerProof {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        peer_state_dir: PathBuf,
+        #[arg(long, default_value = "worker")]
+        role: cell::cluster::Role,
+    },
     /// Retain a new local key and export its public request for operator recovery.
     RecoveryRequest {
         #[arg(long)]
@@ -518,6 +567,9 @@ pub(super) enum NodeCommands {
         state_dir: PathBuf,
         #[arg(long)]
         enrollment_file: PathBuf,
+        /// Select the host peer profile before enrollment.
+        #[arg(long)]
+        peer_config: Option<PathBuf>,
     },
     /// Verify enrolled local worker credentials against their controller over mTLS.
     Probe {
@@ -549,6 +601,7 @@ impl Cli {
                 command: secret::Commands::Keygen { .. },
             }
             | Commands::Version { .. }
+            | Commands::Peer { .. }
             | Commands::Recovery { .. }
             | Commands::Doctor { .. }
             | Commands::Proxy { .. }
@@ -565,6 +618,11 @@ impl Cli {
             | Commands::Node {
                 command:
                     NodeCommands::Join { .. }
+                    | NodeCommands::Networking { .. }
+                    | NodeCommands::BindPeer { .. }
+                    | NodeCommands::PeerProof { .. }
+                    | NodeCommands::ActivatePeer { .. }
+                    | NodeCommands::ConfigurePeer { .. }
                     | NodeCommands::Probe { .. }
                     | NodeCommands::Renew { .. }
                     | NodeCommands::RecoveryRequest { .. }

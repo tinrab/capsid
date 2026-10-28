@@ -28,6 +28,21 @@ use tokio::{
     task::JoinSet,
 };
 
+/// Operator-selected attachment ingress. Peer mode opens no proxy TCP listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Connectivity {
+    /// Bind and advertise an explicit TCP listener.
+    Tcp {
+        /// Local bind address.
+        listen: SocketAddr,
+        /// Address returned to authorized attachment clients.
+        advertise: SocketAddr,
+    },
+    /// Receive data through this proxy's enrolled peer runtime.
+    Libp2p,
+}
+
 /// Public local attachment relay process state. It contains no attachment keys.
 #[derive(Serialize, Deserialize)]
 pub struct Status {
@@ -40,7 +55,7 @@ pub struct Status {
     /// Actual relay process identity.
     pub process: ProcessIdentity,
     /// Advertised client data address.
-    pub endpoint: SocketAddr,
+    pub destination: crate::node::Destination,
     /// Most recently accepted controller incarnation.
     pub controller_epoch: u64,
     /// Whether a recent control poll succeeded.
@@ -72,12 +87,12 @@ pub fn status(root: &Path) -> io::Result<Status> {
     Ok(value)
 }
 
-struct Recording {
-    stream: TcpStream,
+struct Recording<T> {
+    stream: T,
     bytes: Vec<u8>,
     recording: bool,
 }
-impl AsyncRead for Recording {
+impl<T: AsyncRead + Unpin> AsyncRead for Recording<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -98,7 +113,7 @@ impl AsyncRead for Recording {
         result
     }
 }
-impl AsyncWrite for Recording {
+impl<T: AsyncWrite + Unpin> AsyncWrite for Recording<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -120,7 +135,7 @@ struct RelayContext {
     root: PathBuf,
     relay: NodeId,
     agent: AgentTag,
-    endpoint: SocketAddr,
+    destination: crate::node::Destination,
     pool: Arc<outbound::Pool>,
     routes: Routes,
     traffic: Arc<(AtomicU64, AtomicU64)>,
@@ -132,7 +147,10 @@ impl Drop for Count {
     }
 }
 
-async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
+async fn forward<T: crate::client::Stream + 'static>(
+    socket: T,
+    context: RelayContext,
+) -> io::Result<()> {
     let mut hello = tokio::time::timeout(
         Duration::from_secs(5),
         tokio_rustls::LazyConfigAcceptor::new(
@@ -172,7 +190,12 @@ async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
         }
     };
     if registration {
-        outbound::configure_socket(&hello.io.stream)?;
+        let crate::node::Destination::Tcp { endpoint } = context.destination else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "peer proxy does not accept TCP outbound registrations",
+            ));
+        };
         hello.io.recording = false;
         hello.io.bytes = Vec::new();
         let member = worker::load_membership_as(&context.root, Role::Proxy)?;
@@ -186,14 +209,8 @@ async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
             tokio::time::timeout(Duration::from_secs(3), hello.into_stream(Arc::new(config)))
                 .await
                 .map_err(io::Error::other)??;
-        return outbound::accept(
-            &context.root,
-            context.agent,
-            context.endpoint,
-            socket,
-            context.pool,
-        )
-        .await;
+        return outbound::accept(&context.root, context.agent, endpoint, socket, context.pool)
+            .await;
     }
     let (node, path) = {
         let client = hello.client_hello();
@@ -226,12 +243,22 @@ async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
                 .await
                 .map_err(io::Error::other)??,
         ),
+        crate::node::Ingress::Libp2p {
+            connected: true, ..
+        } => tokio::time::timeout(
+            Duration::from_secs(3),
+            crate::cluster::p2p::connect_data(&context.root, path),
+        )
+        .await
+        .map_err(io::Error::other)??,
         crate::node::Ingress::Outbound {
             relay,
             endpoint,
             connected: true,
             ..
-        } if relay == context.relay && endpoint == context.endpoint => {
+        } if relay == context.relay
+            && context.destination == (crate::node::Destination::Tcp { endpoint }) =>
+        {
             Box::new(context.pool.connection(node)?.open().await?)
         }
         _ => {
@@ -242,6 +269,9 @@ async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
         }
     };
     upstream.write_all(&hello.io.bytes).await?;
+    // The private peer tunnel buffers frames; the worker needs this hello
+    // before the client's next read can make progress.
+    upstream.flush().await?;
     let prefix = hello.io.bytes.len() as u64;
     let mut socket = hello.io.stream;
     let (sent, received) = tokio::time::timeout(
@@ -260,16 +290,18 @@ async fn forward(socket: TcpStream, context: RelayContext) -> io::Result<()> {
 
 /// Serve encrypted attachment traffic without KVM, guest images, or guest credentials.
 /// A fresh controller lease is required before accepting each new client.
-pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io::Result<()> {
-    if listen.port() == 0
-        || endpoint.port() == 0
-        || endpoint.ip().is_unspecified()
-        || endpoint.ip().is_multicast()
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "relay requires nonzero listen and explicit advertised addresses",
-        ));
+pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
+    if let Connectivity::Tcp { listen, advertise } = connectivity {
+        if listen.port() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "relay requires a nonzero listener",
+            ));
+        }
+        crate::node::Destination::Tcp {
+            endpoint: advertise,
+        }
+        .validate()?;
     }
     let _lock = worker::lock(root)?;
     let mut member = worker::load_membership_as(root, Role::Proxy)?;
@@ -282,18 +314,55 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
     }
     let definition = root.join("relay-definition.json");
     if definition.exists() {
-        let old: (SocketAddr, SocketAddr) = private_read(&definition)?;
-        if old != (listen, endpoint) {
+        let old: Connectivity = private_read(&definition)?;
+        if old != connectivity {
             return Err(io::Error::other(
                 "relay bindings are immutable; enroll another identity",
             ));
         }
     } else {
-        host::atomic_json(&definition, &(listen, endpoint))?;
+        host::atomic_json(&definition, &connectivity)?;
     }
+    let mut network = match connectivity {
+        Connectivity::Libp2p => crate::cluster::p2p::Network::start_data(root, &member.cluster)?,
+        Connectivity::Tcp { .. } => crate::cluster::p2p::Network::start(root, &member.cluster)?,
+    };
+    let data_limit = match connectivity {
+        Connectivity::Libp2p => network
+            .as_ref()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "peer proxy requires its enrolled runtime",
+                )
+            })?
+            .require_data()?,
+        Connectivity::Tcp { .. } => 0,
+    };
+    if crate::cluster::present(&root.join("renewal.pending.json"))? {
+        worker::renew_as_locked(root, Role::Proxy).await?;
+        member = worker::load_membership_as(root, Role::Proxy)?;
+    }
+    if network.is_some() {
+        crate::cluster::peers::bind_locked(root, Role::Proxy).await?;
+    }
+    let destination = match connectivity {
+        Connectivity::Tcp { advertise, .. } => crate::node::Destination::Tcp {
+            endpoint: advertise,
+        },
+        Connectivity::Libp2p => crate::node::Destination::Libp2p {
+            peer: network
+                .as_ref()
+                .ok_or_else(|| io::Error::other("missing proxy peer runtime"))?
+                .peer_id()?,
+        },
+    };
     let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
-    let listener = TcpListener::bind(listen).await?;
+    let listener = match connectivity {
+        Connectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),
+        Connectivity::Libp2p => None,
+    };
     let routes: Routes = Arc::new(RwLock::new(None));
     let active = Arc::new(AtomicUsize::new(0));
     let traffic = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
@@ -302,7 +371,7 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
         root: root.to_owned(),
         relay: member.certificate.member.node,
         agent,
-        endpoint,
+        destination,
         pool: Arc::new(outbound::Pool::default()),
         routes: Arc::clone(&routes),
         traffic: Arc::clone(&traffic),
@@ -313,7 +382,7 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
         agent,
         host_boot_id: host::boot_id()?,
         process: host::process_identity(std::process::id())?,
-        endpoint,
+        destination,
         controller_epoch: epoch,
         connected: false,
         workers: 0,
@@ -331,22 +400,32 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
     let mut pending: Option<Poll> = None;
     let mut acknowledged = BTreeMap::new();
     let mut connection_errors = 0usize;
-    let result = async {
+    let serving = async {
         loop {
             tokio::select! {
-                _=term.recv()=>break,
-                _=interrupt.recv()=>break,
                 Some(result)=connections.join_next(),if !connections.is_empty()=>{
-                    if let Err(error)=result.map_err(io::Error::other).and_then(|value|value) {
-                        if connection_errors<16 {eprintln!("relay connection: {}",error.to_string().chars().take(512).collect::<String>());}
-                        connection_errors=connection_errors.saturating_add(1);
-                    }
+                    report_connection(result, &mut connection_errors);
                 },
-                accepted=listener.accept()=>{
-                    let (socket,_)=accepted?;
+                accepted=accept(&listener)=>{
+                    let socket=accepted?;
+                    while let Some(result) = connections.try_join_next() { report_connection(result, &mut connection_errors); }
+                    outbound::configure_socket(&socket)?;
                     if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
                         let context=forwarding.clone(); let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
                         connections.spawn(async move { let _permit=permit; let _count=Count(count); forward(socket,context).await });
+                    }
+                },
+                incoming=crate::cluster::p2p::incoming(&mut network)=>{
+                    let incoming=incoming.ok_or_else(||io::Error::other("proxy peer runtime stopped"))?;
+                    while let Some(result) = connections.try_join_next() { report_connection(result, &mut connection_errors); }
+                    if !incoming.management || incoming.protocol!=crate::cluster::peers::DATA_PROTOCOL || data_limit==0 || connections.len()>=data_limit {continue;}
+                    if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
+                        let context=forwarding.clone();let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
+                        let root=root.to_owned();
+                        connections.spawn(async move {
+                            let _permit=permit;let _count=Count(count);
+                            crate::cluster::p2p::with_authority(&root,Role::Proxy,incoming.peer, |origin| async move { origin.controller()?; forward(incoming.stream,context).await }).await
+                        });
                     }
                 },
                 _=tick.tick()=>{
@@ -354,14 +433,14 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
                         worker::renew_as_locked(root,Role::Proxy).await?;
                         member=worker::load_membership_as(root,Role::Proxy)?;
                     }
-                    let request=pending.get_or_insert_with(||Poll {version:VERSION,agent,sequence,last_controller_epoch:epoch,endpoint,workers:acknowledged.clone()});
+                    let request=pending.get_or_insert_with(||Poll {version:VERSION,agent,sequence,last_controller_epoch:epoch,destination,workers:acknowledged.clone()});
                     let response=transport::request::<Snapshot>(&member.cluster,Some((&member.certificate.certificate,&member.key)),Method::POST,"/proxy/v1/relay",request).await;
                     match response {
                         Ok(snapshot)=>{
                             if snapshot.version!=VERSION || snapshot.node!=status.node || snapshot.epoch.get()<epoch {
                                 return Err(io::Error::other("relay response changed identity or moved backwards"));
                             }
-                            for ingress in snapshot.workers.values() { let _:crate::cluster::Endpoint=ingress.endpoint().try_into()?; }
+                            for ingress in snapshot.workers.values() { ingress.validate()?; }
                             journal.accept_controller_epoch(snapshot.epoch).map_err(io::Error::other)?;
                             epoch=snapshot.epoch.get(); status.controller_epoch=epoch;
                             if snapshot.workers.len()>1024 {return Err(io::Error::other("attachment worker map exceeds capacity"));}
@@ -381,8 +460,14 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
                 }
             }
         }
-        Ok(())
-    }.await;
+    };
+    // Signals must cancel an in-flight poll or renewal, including while the
+    // relay path is unavailable. Retained request state owns any uncertain reply.
+    let result = tokio::select! {
+        _ = term.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
+        result = serving => result,
+    };
     connections.abort_all();
     while connections.join_next().await.is_some() {}
     status.connected = false;
@@ -391,5 +476,24 @@ pub async fn serve(root: &Path, listen: SocketAddr, endpoint: SocketAddr) -> io:
         status.error = Some(error.to_string().chars().take(1024).collect());
     }
     host::atomic_json(&root.join("relay-status.json"), &status)?;
-    result
+    crate::cluster::p2p::Network::finish(network, result).await
+}
+
+fn report_connection(result: Result<io::Result<()>, tokio::task::JoinError>, errors: &mut usize) {
+    if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {
+        if *errors < 16 {
+            eprintln!(
+                "relay connection: {}",
+                error.to_string().chars().take(512).collect::<String>()
+            );
+        }
+        *errors = errors.saturating_add(1);
+    }
+}
+
+async fn accept(listener: &Option<TcpListener>) -> io::Result<TcpStream> {
+    match listener {
+        Some(listener) => listener.accept().await.map(|(socket, _)| socket),
+        None => std::future::pending().await,
+    }
 }

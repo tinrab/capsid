@@ -2,7 +2,7 @@
 
 use cell::{
     client::Client,
-    cluster::{Endpoint, Grant, Info, InitRequest, Role, TokenRequest},
+    cluster::{ControlTransport, Endpoint, Grant, Info, InitRequest, Role, TokenRequest},
     domain::NodeId,
 };
 use clap::Subcommand;
@@ -20,11 +20,28 @@ pub enum Commands {
     Init {
         #[arg(long)]
         endpoint: Endpoint,
+        /// Opt in to libp2p using an explicit host networking profile.
+        #[arg(long)]
+        peer_config: Option<PathBuf>,
+        /// Select control independently of peer data (default: libp2p with a profile, otherwise tcp).
+        #[arg(long)]
+        control_transport: Option<ControlTransport>,
     },
     /// Show the cluster's public identity and private management endpoint.
     Inspect,
+    /// Show controller transport selection, peer authority, and live networking diagnostics.
+    Networking,
     /// Inspect enrolled attachment relays and control availability.
     Relays,
+    /// Inspect enrolled management peer bindings and their certificate expirations.
+    Peers,
+    /// Replace a retained peer key using an explicit expected identity and signed proof.
+    ReplacePeer {
+        #[arg(long)]
+        expected: cell_p2p::PeerId,
+        #[arg(long)]
+        proof: PathBuf,
+    },
     /// List enrolled nodes and their worker connection state.
     Nodes {
         #[arg(long)]
@@ -84,9 +101,49 @@ pub enum Commands {
 
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
     match command {
-        Commands::Init { endpoint } => {
+        Commands::Networking => crate::print_json(
+            &client
+                .get::<serde_json::Value>("/v1/cluster/networking")
+                .await?,
+        )?,
+        Commands::Peers => crate::print_json(
+            &client
+                .get::<Vec<cell::cluster::peers::Binding>>("/v1/cluster/peers")
+                .await?,
+        )?,
+        Commands::ReplacePeer { expected, proof } => {
+            let binding: cell::cluster::peers::BindRequest =
+                serde_json::from_slice(&std::fs::read(proof)?).map_err(io::Error::other)?;
+            let request = cell::cluster::peers::ReplaceRequest { expected, binding };
+            crate::print_json(
+                &client
+                    .post::<_, cell::cluster::peers::Binding>("/v1/cluster/peers/replace", &request)
+                    .await?,
+            )?;
+        }
+        Commands::Init {
+            endpoint,
+            peer_config,
+            control_transport,
+        } => {
+            let libp2p = match peer_config {
+                Some(path) => Some(crate::peer::profile(&path).await?),
+                None => None,
+            };
+            let control_transport = control_transport.unwrap_or(if libp2p.is_some() {
+                ControlTransport::Libp2p
+            } else {
+                ControlTransport::Tcp
+            });
             let info: Info = client
-                .post("/v1/cluster", &InitRequest { endpoint })
+                .post(
+                    "/v1/cluster",
+                    &InitRequest {
+                        endpoint,
+                        libp2p,
+                        control_transport,
+                    },
+                )
                 .await?;
             crate::print_json(&info)?;
         }

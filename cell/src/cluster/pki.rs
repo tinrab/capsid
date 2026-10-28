@@ -24,10 +24,14 @@ pub(super) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity
     let certificate = params.self_signed(&key).map_err(io::Error::other)?;
     Ok(Identity {
         info: Info {
+            version: super::TRUST_VERSION,
             id: ClusterId::new(),
             controller_node: node,
             endpoint,
             ca_certificate: certificate.pem(),
+            libp2p: None,
+            control_transport: super::ControlTransport::Tcp,
+            peer_directory: None,
         },
         ca_key: key.serialize_pem(),
     })

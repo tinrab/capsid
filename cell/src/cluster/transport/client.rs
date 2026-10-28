@@ -9,7 +9,7 @@ pub(in crate::cluster) async fn attachment_connect(
 ) -> io::Result<Option<TokioIo<hyper::upgrade::Upgraded>>> {
     let config = Arc::new(pki::client(info, Some(credentials))?);
     tokio::time::timeout(Duration::from_secs(3), async {
-        let stream = TcpStream::connect(info.endpoint.0).await?;
+        let stream = connect_bulk(info).await?;
         let name = rustls::pki_types::ServerName::IpAddress(info.endpoint.0.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
@@ -97,7 +97,11 @@ pub(in crate::cluster) async fn request_bytes(
     }
     let config = Arc::new(pki::client(info, credentials)?);
     tokio::time::timeout(REQUEST_TIMEOUT, async {
-        let stream = TcpStream::connect(info.endpoint.0).await?;
+        let stream = if path == "/worker/v1/artifact" {
+            connect_bulk(info).await?
+        } else {
+            connect(info).await?
+        };
         let name = rustls::pki_types::ServerName::IpAddress(info.endpoint.0.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))

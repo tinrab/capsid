@@ -1,173 +1,202 @@
-# Local warm sandbox pools and exclusive leases
+# Finish libp2p as an optional Cell transport
 
-Keep a prepared sandbox running so a caller can claim it and execute useful work
-without waiting for another VM boot. After release, destroy that sandbox and
-replenish the pool with a fresh clone of its filesystem template.
+Make libp2p another way for controllers, workers, and proxies to connect to each
+other, following [the original idea](docs/idea.md). An operator should be able to
+run the same job or service over TCP or libp2p, including through an explicitly
+configured relay, without changing the workload declaration.
 
-Deliver pool management, exclusive claims, bounded lifetimes, recovery, and one
-complete application workflow as a single local feature batch. This develops the
-[prepared-environment use case](docs/idea.md#9-scaling-and-rust-useful-choices-kept-in-proportion)
-alongside Cell's existing services and jobs.
+Deliver this as one substantial local development batch. Complete the Cell
+transport first, then finish the small application networking interface. A future
+cryptocurrency can build on that interface in a separate application; it does
+not require changing Cell's scheduler or introducing consensus into Cell.
 
-## Completed local milestone
+## Starting point
 
-The [completion summary](.artifacts/warm-sandbox-pools/summary.json) records
-all 35 criteria, 41 native checks, final source gates, and confirmed cleanup.
-The normal and injected-fault workflows peak at two actual live VMMs.
-These diagnostic unjailed runs qualify local application behavior.
+The worktree already contains [cell-p2p](cell-p2p/), `cell peer` commands,
+persistent PeerIds, explicit permissions, TCP with Noise and Yamux, Identify,
+Ping, Circuit Relay v2, Gossipsub, and an opaque-object announcement and fetch
+example. Cell has peer enrollment bindings, stream adapters, peer destinations,
+and role-owned runtimes. Extend these components instead of starting another
+networking stack.
 
-## Build on the current runtime
+Existing reports under `.artifacts/libp2p/` cover direct and relayed workloads,
+file transfer, private services, retained identities, and some restart and
+credential workflows. Treat them as evidence for their recorded source and
+binary, rather than proof that every current path is finished. The checklist
+below describes the remaining deliverable; implemented pieces still need review
+against the complete behavior.
 
-Reuse immutable filesystem templates, ordinary instance execution, worker
-admission, durable launch identities, and confirmed resource cleanup. Use the
-existing exec, copy, logs, and inspection paths after a caller claims a sandbox.
-Keep scheduling and lifecycle authority in the controller.
+## 1. Make transport selection consistent
 
-The HTTP activation implementation already holds requests, wakes services,
-scales with demand, and drains responses. Its normal and fault workflow reports
-are under `.artifacts/http-activation/`. Finish its outstanding shared-behavior
-checks and evidence audit before changing those shared paths. Preserve the
-reports under `.artifacts/queue-scale-zero/` and
-`.artifacts/template-services/`.
+- [x] Separate enabling a local peer runtime from choosing the controller's
+  transport. Support TCP control with peer data, peer control with TCP data,
+  and either transport for both. Keep the default local workflow simple.
+- [x] Finish one destination and connector model for controller, worker, and
+  proxy connections. Capture the selected route when an operation starts.
+  Report unavailable selected transports clearly; make fallback an explicit
+  configuration choice.
+- [x] Validate the complete peer profile, expected remote identities, cluster
+  domain, protocols, addresses, and resource limits before enrollment effects
+  or listeners. Allow an operator to correct a failed initial configuration
+  without manually deleting identity or membership files.
+- [x] Make startup, stopped profile updates, and identity activation use the same
+  validation rules. Preserve the previous valid state when an update fails.
 
-Filesystem templates prepare dependencies ahead of time but still require a
-cold boot for each clone. This batch moves that boot before the claim. Keep
-memory snapshots and restoration out of the pool implementation.
+Keep local sockets, TCP, SSH access, and existing guest networking usable.
+Choosing libp2p must not publish a guest port, change guest egress, or automatically
+make a guest a peer.
 
-## Fit the workflow to this dev machine
+## 2. Complete Cell operations and authority checks
 
-Use one daemon and one local pool. Prepare a small Python environment with a
-locally available dependency, capture its filesystem template, and remove the
-preparation sandbox before filling the pool.
+- [x] Audit enrollment, assignment delivery, ordered reports, acknowledgements,
+  renewal, and recovery through peer control connections. Finish any remaining
+  socket-address assumptions.
+- [x] Complete source and artifact transfer, exec, logs, and binary guest file
+  copy, including stopped-copy helpers. Preserve request identities, upload
+  receipts, digest checks, attempt authorization, exit results, and cancellation.
+- [x] Finish public proxy and cross-worker private-service forwarding over peer
+  data connections. Preserve readiness, withdrawal acknowledgements, route
+  generations, draining, and declared service permissions.
+- [x] Match the authenticated outer peer binding to the inner credentials where
+  the protocol identifies its sender. Check cluster, NodeId, role, certificate,
+  PeerId, and binding generation. Define controller delegation explicitly so
+  legitimate scoped forwarding remains possible.
+  The delegated-proxy negative test authenticates a scoped certificate over TLS
+  and exercises the same admission function used by worker attachments.
+- [x] Close active operations when their authority expires, is revoked, or is
+  replaced, including upgraded connections. Keep key activation, controller
+  binding replacement, certificate renewal, and recovery repeatable.
+- [x] Prevent application-only peers from using Cell management protocols, even
+  if they share an application network or can use the relay.
 
-Use 512 MiB guests and 128 MiB private disks matching the template. Start with
-one ready sandbox and a pool limit of two total sandboxes. Count starting,
-ready, leased, and retiring members against that limit until their resources
-are confirmed released.
+A PeerId authenticates a transport identity. Cell enrollment and operation
+credentials grant Cell authority. Retain the existing TLS and scoped operation
+checks inside peer streams. A relay forwards connections and gains no controller
+or workload authority.
 
-Allow at most three actual live VMM processes across preparation, pool members,
-management operations, and interrupted cleanup. Serialize operations when
-necessary. Preserve unrelated artifacts and at least 20 GiB of free disk space.
-Use four Cargo jobs inside `nix develop` and run Python tools through `uv`.
+## 3. Finish recovery and resource ownership
 
-## 1. Define a pool with a pinned source and bounded capacity
+- [x] Recover new operations after peer disconnects, relay restart, and reservation
+  expiry using bounded reconnect backoff. Keep retained identities stable and
+  reject missing or corrupt keys rather than silently creating replacements.
+- [x] Handle interrupted certificate renewal and enrollment at startup, including
+  cases where the controller accepted a change before the local reply persisted.
+- [x] Preserve uncertain outcomes for dispatched mutations whose responses are
+  lost. Resolve them through existing receipts and reconciliation; do not replay
+  them automatically on a new connection.
+- [x] Bound connection, dial, stream, handler, queue, buffer, subscriber, gossip,
+  and relay work. Reap completed handlers before rejecting work for capacity.
+  Bound draining after a handler finishes when the remote write half stays open.
+- [x] Classify Cell bulk transfers and HTTP upgrades explicitly. Artifact traffic
+  must not consume the capacity reserved to keep control operations responsive.
+- [x] Align memory reservations with configured networking resources, charge
+  each owner once, and preserve the old reservation when configuration fails.
+- [x] Make shutdown cancel pending control work, forwarding, subscriptions,
+  reconnects, and relay reservations; collect tasks and remove private sockets.
 
-A pool owns a fixed template selection and sandbox configuration. Its ready
-target describes unclaimed sandboxes. Its total limit includes sandboxes
-currently leased to callers.
+A lost connection does not establish that a VM stopped. Keep execution ownership
+and resource release tied to worker supervision and reconciliation.
 
-- [x] Add local pool declarations, authenticated APIs, and CLI commands for create, list, inspect, pause, resume, and removal. Validate names, ready targets, total limits, resource settings, and lease limits before side effects.
-- [x] Resolve a template name to its immutable identity when accepting the pool. Retain that source through template deletion intent and image pruning until all pool ownership ends.
-- [x] Give every member a durable pool, instance, launch, and attempt identity. Expose starting, ready, leased, retiring, failed, and uncertain execution states without treating an unreachable process as terminated.
-- [x] Make the template and sandbox configuration immutable for this batch. Require a new pool for a different environment. Allow changes to the ready target and total limit without interrupting existing leases.
+## 4. Make the networking usable from the CLI
 
-Support existing isolated and public egress settings with their normal admission
-costs. Initially reject published ports, private-network attachments, managed
-secret bindings, named volumes, and shared workspaces. Keep pool preparation
-free of caller-specific credentials and data.
+- [x] Provide one clear inspection view per role showing selected control and
+  data destinations, local and remote PeerIds, enrollment bindings, and actual
+  direct or relayed connections.
+- [x] Show relay reservations, reconnect state, active work, configured limits,
+  and bounded failure counters. Distinguish authorization failure, overload,
+  unsupported protocol, disconnection, and uncertain operation outcome.
+- [x] Make join, profile correction, restart, revocation, and explicit key
+  replacement understandable from CLI errors and JSON output without inspecting
+  private state files. Keep credentials and payloads out of diagnostics.
 
-## 2. Fill and replenish through ordinary admission
+## 5. Finish a small application networking example
 
-Use a long-lived idle application that keeps the sandbox available for exec.
-Mark a member ready only after guest management and the configured application
-readiness check succeed.
+Keep reusable networking in `cell-p2p` and Cell management adapters in Cell.
+Applications should be able to use the networking without a controller,
+Firecracker, guest assets, or Cell enrollment.
 
-- [x] Reconcile the ready target through stable durable launches. Coalesce repeated reconciliation and leave launches pending when host capacity is unavailable.
-- [x] Charge guest RAM, supervisor overhead, networking, private disks, and concurrent preparation through the existing worker admission rules. Include every live or uncertain member in pool capacity accounting.
-- [x] Replenish after a successful claim when the total limit permits. Wait for confirmed termination and disk cleanup before replacing a released or failed member that still consumes capacity.
-- [x] Bound repeated boot and readiness failures with backoff and an inspectable failure state. Keep unrelated workloads responsive and allow the operator to pause a failing pool.
+- [x] Finish the Rust and private local interfaces for versioned requests, byte
+  streams, publish, subscribe, and cancellation. Require explicit application
+  network identifiers, peer permissions, protocols, topics, and limits.
+- [x] Complete the existing opaque-object flow: announce a SHA-256 digest, fetch
+  the bytes from a peer, and verify the digest before accepting the object.
+  Support direct peers and an explicit relay.
+- [x] Return useful bounded errors for missing objects, malformed responses,
+  rejected messages, and overload. Handle duplicate announcements and slow
+  subscribers without unbounded work. Leave application validity to the caller.
+- [x] Demonstrate two separate application networks: messaging and retrieval
+  work within each, while cross-network traffic and Cell management are denied.
+  Treat network identifiers as namespaces; enforce isolation through permissions
+  and authenticated protocol handling.
 
-An idle member remains private to the pool. Reject ordinary user exec, copy,
-start, and mutation operations against unclaimed members. Pool inspection can
-show their identities without making them ordinary available sandboxes.
+This provides the first building blocks for a cryptocurrency: peer identity,
+message dissemination, and verified object retrieval. A later application must
+choose transaction formats and signatures, ledger storage, synchronization,
+validation, fork choice, and consensus. Transport identity and content hashes
+alone do not establish ledger validity or permissionless Sybil resistance.
 
-## 3. Claim one sandbox exclusively
+## 6. Demonstrate the finished batch on this machine
 
-A successful claim transfers one ready member to a lease. Return the lease ID,
-instance ID, exact attempt, and expiry so the caller can use existing commands.
-The lease identifies ownership within the existing administrative API. It does
-not introduce tenant authentication or grant access to the control socket.
+Use host processes and disposable Linux network namespaces for most development.
+Begin with two peers; add one explicit relay and block the direct path to confirm
+that traffic actually uses it. Use real VMs only for Cell execution paths.
 
-- [x] Atomically assign a ready member to one lease. Never return the same member to two callers, including concurrent requests and retries after a lost response.
-- [x] Accept a stable request ID. Repeating the same claim returns the same result, while conflicting reuse fails. A retried request must not silently allocate a replacement after its original lease ends.
-- [x] Support an immediate claim and an optional bounded wait for readiness. Bound waiter count and deadlines, expose exhaustion clearly, and remove cancelled waiters without undoing a committed lease.
-- [x] Define the claim commit as the ownership boundary. Cancellation before commit removes the wait. Disconnection after commit leaves a retrievable lease that expires normally.
-- [x] Fence pool management against leased members. Permit ordinary exec, copy, and logs for the claimed instance, while preserving its captured attempt and preventing automatic replacement under the same lease.
+- [x] Run a job and HTTP service over direct peers and through the relay. Include
+  artifacts, exec, logs, running and stopped guest copy, proxy traffic, and a
+  private-service call between workers.
+- [x] Exercise mixed control/data transport selection. Confirm that the normal
+  libp2p-disabled local workflow still works.
+- [x] Restart roles and the relay, interrupt a stream, change a binding during
+  active work, and exhaust application capacity. Confirm recovery of new work,
+  prompt denial of stale access, responsive management, and complete cleanup.
+- [x] Run standalone messaging and object retrieval without VMs, including the
+  separate-network and denied-management cases.
 
-Use a finite default lease duration and a configured maximum. Claim-time
-customization is limited to the lease duration. Callers run their commands and
-upload task data after the claim.
+Keep qualification focused on these behaviors and changes made in this batch.
+Use [justfile](justfile) recipes inside `nix develop`, host Rust, and `uv` for
+Python. Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md). Run `just lint`,
+`just verify`, and the affected peer recipes when implementing the plan.
 
-## 4. Release and expire leases without reusing caller state
+Prepare guest assets before application VMs. Run VM scenarios serially with at
+most three live VMMs globally, including builders and stopping VMs. Use 512 MiB
+guests and 128 MiB private disks where supported, four Cargo build jobs, and at
+least 20 GiB free disk. Confirm process termination before reusing capacity.
 
-Release always retires the claimed sandbox. A replacement boots from the pinned
-template with a fresh writable disk and fresh execution identity.
+Keep concise reports under `.artifacts/libp2p/` identifying the source, executable,
+actual connection path, and cleanup result. Finish when the final implementation
+supports the workflows above. Local namespace and unjailed runs establish local
+development behavior; public internet and production qualification remain later.
 
-- [x] Make release idempotent and fence it by lease and attempt. A delayed release cannot terminate another lease or a replacement member.
-- [x] Enforce lease expiry locally while the controller is unavailable. Persist the accepted deadline, recover it conservatively after restart, and never extend a lease because the controller restarted.
-- [x] On release, expiry, application exit, or confirmed member failure, close attachments and use ordinary stop and removal. Retain reservations while termination or cleanup remains uncertain.
-- [x] Never return a previously leased sandbox to the ready set. Confirm that files, processes, command receipts, and caller data from one lease are absent in its replacement.
-- [x] Preserve the actual outcome when an application exits early or a VM disappears. Report the lease as ended or uncertain instead of transparently attaching it to a new attempt.
+## Implementation references
 
-Keep lease renewal outside this batch. A caller that needs more time chooses a
-longer permitted duration when claiming.
+Use [the vendored libp2p source](thirdparty/rust-libp2p) and its examples when
+working on protocol details. Cell currently pins `0.57.1`; the reference checkout
+declares `0.58.0`, so verify APIs against the actual dependency. Leave the
+reference checkout unchanged. Consult official upstream documentation when the
+source and examples leave a question unanswered.
 
-## 5. Recover ownership and honor operator controls
+- [Ping](thirdparty/rust-libp2p/examples/ping) and
+  [Identify](thirdparty/rust-libp2p/examples/identify): swarm setup and peer details.
+- [Streams](thirdparty/rust-libp2p/examples/stream) and
+  [request-response](thirdparty/rust-libp2p/protocols/request-response): operation
+  adapters and request handling.
+- [Relay server](thirdparty/rust-libp2p/examples/relay-server): explicit relaying.
+- [Chat](thirdparty/rust-libp2p/examples/chat) and
+  [file sharing](thirdparty/rust-libp2p/examples/file-sharing): message dissemination
+  and object exchange. Adapt the relevant pieces with persistent identities.
 
-- [x] Recover pool members and committed leases after controller restart without duplicate VMs, duplicate claims, or lost source references. Revalidate member readiness before accepting new claims.
-- [x] Pause new claims and replenishment while preserving existing leases until release or expiry. Resume explicitly through the operator API.
-- [x] When reducing the ready target or total limit, retire excess unclaimed members first. If leases keep the pool above its new limit, report that condition and block new claims and launches until capacity permits.
-- [x] Fence claims and replenishment during pool removal. Fail uncommitted waiters, stop unclaimed members, and let existing leases finish within their deadlines. Offer explicit forced removal to terminate them immediately.
-- [x] Release the pool name and template reference only after all members, launches, and instance resources are collected. A new pool with the same name receives a fresh identity.
+Start in [Cell peer ownership](cell/src/cluster/p2p.rs),
+[transport selection](cell/src/cluster/transport.rs),
+[data authority](cell/src/cluster/p2p/authority.rs), and
+[the reusable runtime](cell-p2p/src/runtime.rs).
 
-Existing leased commands can continue during a controller outage within their
-locally enforced lifetime. New claims wait for controller recovery. A dead
-worker or host does not imply that its execution stopped.
+## Later batches
 
-## 6. Make the workflow usable through the CLI
+Defer automatic discovery, Kademlia, mDNS, AutoNAT, hole punching, DCUtR, UPnP,
+QUIC, browser transports, and public internet NAT qualification until explicit
+peer and relay connections are complete. Defer permissionless membership and
+cryptocurrency implementation to a separately designed application.
 
-- [x] Show the pinned template, ready target, total limit, member counts, capacity waits, readiness failures, and pending cleanup in pool inspection and JSON output.
-- [x] Show claim status, instance and attempt IDs, accepted deadline, and terminal outcome. Support looking up a claim by its request ID after a lost response.
-- [x] Provide claim output that scripts can consume directly with existing exec, copy, and logs commands. Keep pool configuration separate from task inputs.
-- [x] Add bounded diagnostics and applicable API capability and persisted-format versions. Keep task contents, credentials, and command output out of pool lifecycle records.
-
-## 7. Complete one useful application workflow
-
-Use a prepared Python sandbox that can import its dependency immediately. Run a
-small task through exec, copy a result out, release the lease, and claim another
-fresh sandbox. No model API, browser download, or external registry is required
-for the demonstration.
-
-- [x] Fill the pool to one ready member, then claim it and run a successful command without creating or booting another VM for that claim.
-- [x] Claim two distinct members concurrently within the total limit. Show bounded exhaustion for another caller, then release one lease and satisfy a waiting claim only after cleanup and replenishment.
-- [x] Write caller-specific state in one lease and prove the next lease starts from the template. Record distinct instance, attempt, and application identities.
-- [x] Exercise a lost claim response, controller restart with active leases, a capacity wait, local lease expiry during an outage, and interrupted cleanup. Confirm exclusive ownership and no excess VMMs.
-- [x] Pause and resume the pool, request template deletion, prune unused images, and replenish from the retained source. Remove the pool and confirm zero owned VMMs, disks, waiters, and retained template references.
-
-Measure pool creation to readiness, ready claim to successful command, and
-replenishment to readiness. Compare the ready claim with a fresh cold clone of
-the same template. Record actual process counts and admission reservations.
-Make no startup-speed promise before those measurements exist.
-
-## 8. Close the batch with focused evidence
-
-Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) and the
-[justfile](justfile) recipes. Keep validation tied to this workflow and the
-shared lifecycle paths it changes.
-
-- [x] Finish the HTTP activation evidence closeout, including its outstanding shared TCP, queue, image-service, and template-service checks. Preserve the earlier reports separately. The [HTTP summary](.artifacts/http-activation/summary.json) records 38 verified criteria and 83 native checks.
-- [x] Build final host binaries and any changed guest assets. Run `just lint`, `just verify`, and the local pool workflow through a justfile recipe.
-- [x] Record source and artifact identities, claim receipts, timing results, capacity bounds, and confirmed cleanup under `.artifacts/warm-sandbox-pools/`. Update only the existing command references needed to use the feature.
-
-Label diagnostic unjailed runs as local application evidence. Retain the existing
-qualification boundaries for jailer containment and independent physical hosts.
-
-## Defer broader work
-
-- Memory-snapshot templates, live forks, automatic session checkpointing, and snapshot-based pool replenishment.
-- Returning used sandboxes to the pool, in-place reset, cross-caller reuse, and transparent replacement of leased attempts.
-- Lease renewal, tenant credentials, per-tenant quotas, and multi-user authorization.
-- Remote pools, cross-host placement, shared pool capacity, libp2p, and controller HA.
-- Managed-secret injection at claim time, shared workspaces, named volumes, and private-network attachment for pool members.
-- Using warm members for service replicas, HTTP activation, or durable job retries.
-- Public gateways, TLS automation, registries, packaging, and distribution.
+Guest peer bridges, a guest service mesh, controller HA, scheduling consensus,
+replicated storage, automatic stateful failover, snapshots, warm pools, packaging,
+and distribution are outside this networking batch.

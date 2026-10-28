@@ -35,6 +35,7 @@ pub(super) async fn open(
         epoch,
         execution,
         attachments,
+        ..
     } = context;
     let permit = attachments.data_permit(source.grant)?;
     let owner = Arc::clone(&execution);

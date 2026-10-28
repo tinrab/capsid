@@ -19,6 +19,7 @@ pub use server::serve;
 mod attachments;
 mod files;
 mod job_groups;
+mod peer;
 mod private_network;
 mod secrets;
 mod tcp;
@@ -346,25 +347,41 @@ enum Message {
         request: crate::cluster::ControlRequest,
         reply: oneshot::Sender<io::Result<Vec<u8>>>,
     },
+    PeerProfile {
+        config: Box<cell_p2p::Config>,
+        reply: oneshot::Sender<io::Result<()>>,
+    },
 }
 
 #[derive(Clone)]
 pub(crate) struct ExecutionHandle(std::sync::Weak<mpsc::SyncSender<Message>>);
 impl ExecutionHandle {
     pub(crate) fn call(&self, request: crate::cluster::ControlRequest) -> io::Result<Vec<u8>> {
+        self.request(|reply| Message::Worker { request, reply })
+    }
+
+    pub(crate) fn configure_peer(&self, config: cell_p2p::Config) -> io::Result<()> {
+        self.request(|reply| Message::PeerProfile {
+            config: Box::new(config),
+            reply,
+        })
+    }
+
+    fn request<T>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<io::Result<T>>) -> Message,
+    ) -> io::Result<T> {
         let sender = self
             .0
             .upgrade()
             .ok_or_else(|| io::Error::other("controller execution owner is unavailable"))?;
         let (reply, response) = oneshot::channel();
-        sender
-            .try_send(Message::Worker { request, reply })
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "controller execution queue is full",
-                )
-            })?;
+        sender.try_send(message(reply)).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "controller execution queue is full",
+            )
+        })?;
         response.blocking_recv().map_err(io::Error::other)?
     }
 }

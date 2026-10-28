@@ -6,7 +6,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 use super::{registry::Registry, sessions::Session, worker::load_membership};
@@ -51,7 +50,7 @@ pub(crate) async fn connect(
     source: Source,
 ) -> io::Result<crate::client::Attachment> {
     let member = load_membership(root)?;
-    let stream = TcpStream::connect(member.cluster.endpoint.0).await?;
+    let stream = super::transport::connect_bulk(&member.cluster).await?;
     let name = rustls::pki_types::ServerName::IpAddress(member.cluster.endpoint.0.ip().into());
     let config = super::pki::client(
         &member.cluster,

@@ -81,6 +81,33 @@ build *args:
 test *args:
     cargo test --workspace --all-features --locked "$@"
 
+# Exercise standalone peer protocols over real TCP without KVM or a controller.
+test-p2p:
+    cargo test --package cell-p2p --locked
+
+# Check enrollment authority, peer-key possession, renewal, and explicit replacement.
+test-peer-bindings:
+    cargo test --package cell --all-features --locked cluster::peers::tests
+
+# Enroll, bind, renew, and revoke a node over selected libp2p with no TCP listener.
+test-p2p-control: test-peer-bindings
+    cargo test --package cell --all-features --locked cluster::p2p::
+
+# Exchange standalone application data directly and through a firewall-isolated relay.
+[positional-arguments]
+test-p2p-network *args:
+    {{ python }} scripts/test_p2p.py "$@"
+
+# Build trusted guest inputs before starting the Cell peer networking workflow.
+build-p2p-fixtures:
+    {{ python }} scripts/build_builder.py
+    {{ python }} scripts/build_fixture.py
+
+# Deploy an enrolled worker service over direct or relayed peer connections.
+[positional-arguments]
+test-p2p-cell *args:
+    {{ python }} scripts/test_p2p_cell.py "$@"
+
 # Run the cell CLI; accepts CLI arguments, such as --help or doctor.
 [positional-arguments]
 run *args:

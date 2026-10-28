@@ -10,13 +10,13 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, net::SocketAddr, num::NonZeroU64};
+use std::{collections::BTreeMap, io, num::NonZeroU64};
 
 mod runtime;
-pub use runtime::{Status, serve, status};
+pub use runtime::{Connectivity, Status, serve, status};
 
 /// Attachment relay metadata protocol.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const LEASE_MS: u64 = 4000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -26,7 +26,7 @@ pub(in crate::cluster) struct Poll {
     pub agent: AgentTag,
     pub sequence: NonZeroU64,
     pub last_controller_epoch: u64,
-    pub endpoint: SocketAddr,
+    pub destination: crate::node::Destination,
     pub workers: BTreeMap<NodeId, crate::node::Ingress>,
 }
 #[derive(Serialize, Deserialize)]
@@ -56,7 +56,7 @@ pub struct Inspection {
     /// Current retained process incarnation.
     pub agent: AgentTag,
     /// Address returned to authorized attachment clients.
-    pub endpoint: SocketAddr,
+    pub destination: crate::node::Destination,
     /// Controller generation that accepted its last heartbeat.
     pub epoch: NonZeroU64,
     /// Whether the relay has a fresh authenticated heartbeat in this controller.
@@ -69,7 +69,7 @@ pub(crate) struct Plan {
     pub proxy: NodeId,
     pub agent: AgentTag,
     pub peer: String,
-    pub endpoint: SocketAddr,
+    pub destination: crate::node::Destination,
     pub worker: NodeId,
     pub epoch: NonZeroU64,
 }
@@ -112,16 +112,14 @@ pub(in crate::cluster) fn execute(
 ) -> io::Result<Vec<u8>> {
     let request: Poll = serde_json::from_slice(body).map_err(io::Error::other)?;
     if request.version != VERSION
-        || request.endpoint.port() == 0
-        || request.endpoint.ip().is_unspecified()
-        || request.endpoint.ip().is_multicast()
+        || request.destination.validate().is_err()
         || request.last_controller_epoch > epoch.get()
         || request.agent.generation.get() > i64::MAX as u64
         || request.workers.len() > 1024
         || request.workers.values().any(|ingress| {
             !ingress.available()
                 || ingress.version() != super::super::ingress::VERSION
-                || super::super::Endpoint::try_from(ingress.endpoint()).is_err()
+                || ingress.validate().is_err()
         })
     {
         return Err(io::Error::new(
@@ -134,6 +132,21 @@ pub(in crate::cluster) fn execute(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
     let member = authorize_proxy(&tx, peer, now()?)?;
+    if let crate::node::Destination::Libp2p {
+        peer: transport_peer,
+    } = request.destination
+    {
+        let binding = super::super::peers::authorize(
+            &tx,
+            registry.identity.info.id,
+            transport_peer,
+            peer,
+            now()?,
+        )?;
+        if binding.node != member.node || binding.role != Role::Proxy {
+            return Err(conflict("relay peer destination belongs to another node"));
+        }
+    }
     if current(&tx)? != epoch {
         return Err(conflict("relay request belongs to a superseded controller"));
     }
@@ -160,7 +173,15 @@ pub(in crate::cluster) fn execute(
     let sha = super::super::digest(body);
     if let Some(previous) = previous {
         let previous: Record = serde_json::from_str(&previous).map_err(io::Error::other)?;
-        if previous.request.endpoint != request.endpoint {
+        if previous.request.destination != request.destination
+            && !(matches!(
+                (previous.request.destination, request.destination),
+                (
+                    crate::node::Destination::Libp2p { .. },
+                    crate::node::Destination::Libp2p { .. }
+                )
+            ) && request.agent.generation > previous.request.agent.generation)
+        {
             return Err(conflict(
                 "relay address is immutable; enroll another relay identity",
             ));
@@ -215,9 +236,9 @@ pub(in crate::cluster) fn execute(
             let ingress = report.ingress?;
             (ingress.available()
                 && ingress.version() == super::super::ingress::VERSION
-                && super::super::Endpoint::try_from(ingress.endpoint()).is_ok()
+                && ingress.validate().is_ok()
                 && ingress.relay().is_none_or(|relay| {
-                    relay == member.node && ingress.endpoint() == record.request.endpoint
+                    relay == member.node && ingress.destination() == record.request.destination
                 }))
             .then_some((node.id, ingress))
         })
@@ -242,7 +263,7 @@ pub(in crate::cluster) fn inspect(registry: &Registry<'_>) -> io::Result<Vec<Ins
             Ok(Inspection {
                 node: r.node,
                 agent: r.request.agent,
-                endpoint: r.request.endpoint,
+                destination: r.request.destination,
                 epoch: r.epoch,
                 online,
                 acknowledged_workers: r.request.workers.len(),
@@ -275,23 +296,23 @@ pub(in crate::cluster) fn select(
         let ingress = report.ingress?;
         (ingress.available()
             && ingress.version() == super::super::ingress::VERSION
-            && super::super::Endpoint::try_from(ingress.endpoint()).is_ok())
+            && ingress.validate().is_ok())
         .then_some(ingress)
     });
     let capable = worker_endpoint.is_some();
     if !capable {
         return Err(io::Error::new(
             io::ErrorKind::NotConnected,
-            "proxy attachment requires an online worker advertising attachment version 3 and an ingress endpoint",
+            "proxy attachment requires an online worker with current attachment and ingress capabilities",
         ));
     }
     for r in rows {
         if fresh(&r, epoch, millis)
             && r.request.workers.get(&worker).copied() == worker_endpoint
             && worker_endpoint.is_none_or(|ingress| {
-                ingress
-                    .relay()
-                    .is_none_or(|relay| relay == r.node && ingress.endpoint() == r.request.endpoint)
+                ingress.relay().is_none_or(|relay| {
+                    relay == r.node && ingress.destination() == r.request.destination
+                })
             })
             && registry.authenticate_proxy(&r.peer, now()?).is_ok()
         {
@@ -299,7 +320,7 @@ pub(in crate::cluster) fn select(
                 proxy: r.node,
                 agent: r.request.agent,
                 peer: r.peer,
-                endpoint: r.request.endpoint,
+                destination: r.request.destination,
                 worker,
                 epoch,
             }));
@@ -325,7 +346,7 @@ pub(in crate::cluster) fn check(connection: &rusqlite::Connection, plan: &Plan) 
         .map_err(io::Error::other)?;
     let row: Record = serde_json::from_str(&row).map_err(io::Error::other)?;
     if row.request.agent != plan.agent
-        || row.request.endpoint != plan.endpoint
+        || row.request.destination != plan.destination
         || !fresh(&row, plan.epoch, host::boot_time()?.millis)
     {
         return Err(conflict(
@@ -333,6 +354,39 @@ pub(in crate::cluster) fn check(connection: &rusqlite::Connection, plan: &Plan) 
         ));
     }
     Ok(())
+}
+
+pub(in crate::cluster) fn peer_actor(
+    connection: &rusqlite::Connection,
+    node: NodeId,
+    peer: cell_p2p::PeerId,
+) -> io::Result<AgentTag> {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT record FROM proxy_relays WHERE node=?1",
+            [node.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let record: Record = serde_json::from_str(&record.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "proxy has no active peer ingress",
+        )
+    })?)
+    .map_err(io::Error::other)?;
+    if record.node != node
+        || record.request.destination != (crate::node::Destination::Libp2p { peer })
+        || !fresh(&record, current(connection)?, host::boot_time()?.millis)
+        || authorize_proxy(connection, &record.peer, now()?)?.node != node
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "proxy peer destination or process lease is unavailable",
+        ));
+    }
+    Ok(record.request.agent)
 }
 
 #[cfg(test)]

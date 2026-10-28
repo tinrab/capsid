@@ -18,6 +18,7 @@ mod relay;
 mod worker;
 pub(super) use relay::accept;
 pub(super) use worker::Task;
+pub(super) use worker::forward;
 
 /// Outbound worker registration protocol, independent of guest networking.
 pub const VERSION: u32 = 1;
@@ -96,6 +97,8 @@ pub enum Connectivity {
     Direct(Endpoint),
     /// Receive streams through this explicitly enrolled relay.
     Outbound(RelayTarget),
+    /// Receive worker data through the explicitly configured host peer runtime.
+    Libp2p,
 }
 
 impl Connectivity {
@@ -157,7 +160,9 @@ pub(super) fn authorize(
         proxy: member.node,
         agent: request.relay_agent,
         peer: peer.to_owned(),
-        endpoint: request.endpoint,
+        destination: crate::node::Destination::Tcp {
+            endpoint: request.endpoint,
+        },
         worker: request.session.node,
         epoch,
     };

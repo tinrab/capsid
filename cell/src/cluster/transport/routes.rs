@@ -10,6 +10,47 @@ pub(super) async fn handle(
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+    let bulk = matches!(
+        path.as_str(),
+        "/worker/v1/artifact" | "/worker/v1/attachment" | "/worker/v1/workspace-data"
+    );
+    if !traffic_class_allows(context.transport_protocol, bulk) {
+        let mut response = Response::new(Full::new(Bytes::from_static(
+            b"request uses the wrong management traffic class",
+        )));
+        *response.status_mut() = StatusCode::FORBIDDEN;
+        return Ok(response);
+    }
+    if let Some(transport) = &context.transport_peer
+        && path != "/cluster/v1/enroll"
+        && path != "/worker/v1/peer-binding"
+        && path != "/proxy/v1/peer-binding"
+    {
+        let root = Arc::clone(&context.root);
+        let identity = Arc::clone(&context.identity);
+        let certificate = peer.clone();
+        let transport_peer = transport.id;
+        let authorized = context
+            .operations
+            .run(move || {
+                let certificate = require_peer(certificate)?;
+                Registry::open(&root.join("cluster"), &identity)?.authorize_transport_peer(
+                    transport_peer,
+                    &certificate,
+                    now()?,
+                )
+            })
+            .await;
+        if let Ok(binding) = authorized {
+            transport.arm(binding);
+        } else {
+            let mut response = Response::new(Full::new(Bytes::from_static(
+                b"management peer binding is not authorized",
+            )));
+            *response.status_mut() = StatusCode::FORBIDDEN;
+            return Ok(response);
+        }
+    }
     if path == "/worker/v1/workspace-data" {
         return Ok(workspaces::open(request, peer, context)
             .await
@@ -46,6 +87,8 @@ pub(super) async fn handle(
         epoch,
         execution,
         attachments,
+        transport_peer,
+        transport_protocol: _,
     } = context;
     let direct_attachment = path == "/worker/v1/direct-attachment";
     let artifact = path == "/worker/v1/artifact";
@@ -130,6 +173,28 @@ pub(super) async fn handle(
                     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
                     let current = now()?;
                     match (method, path.as_str()) {
+                        (
+                            Method::POST,
+                            "/worker/v1/peer-authority" | "/proxy/v1/peer-authority",
+                        ) => {
+                            let certificate = require_peer(peer)?;
+                            if path == "/proxy/v1/peer-authority" {
+                                registry.authenticate_proxy(&certificate, current)?;
+                            } else {
+                                registry.authenticate(&certificate, current)?;
+                            }
+                            let request: super::super::peers::Check =
+                                serde_json::from_slice(&body.to_bytes())
+                                    .map_err(io::Error::other)?;
+                            if request.version != super::super::peers::VERSION {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidInput,
+                                    "unsupported peer authority request",
+                                ));
+                            }
+                            serde_json::to_vec(&registry.binding_for_peer(request.peer, current)?)
+                                .map_err(io::Error::other)
+                        }
                         (Method::POST, "/cluster/v1/enroll") => {
                             let request: Enrollment = serde_json::from_slice(&body.to_bytes())
                                 .map_err(|_| io::Error::other("invalid enrollment request"))?;
@@ -155,6 +220,26 @@ pub(super) async fn handle(
                                 registry.renew(&peer, &request, current)?
                             };
                             serde_json::to_vec(&certificate).map_err(io::Error::other)
+                        }
+                        (Method::POST, "/worker/v1/peer-binding" | "/proxy/v1/peer-binding") => {
+                            let peer = require_peer(peer)?;
+                            let request: super::super::peers::BindRequest =
+                                serde_json::from_slice(&body.to_bytes()).map_err(|_| {
+                                    io::Error::other("invalid peer binding request")
+                                })?;
+                            if transport_peer.is_some_and(|peer| peer.id != request.peer) {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::PermissionDenied,
+                                    "binding proof differs from Noise peer",
+                                ));
+                            }
+                            let role = if path == "/proxy/v1/peer-binding" {
+                                Role::Proxy
+                            } else {
+                                Role::Worker
+                            };
+                            let binding = registry.bind_peer(&peer, role, &request, current)?;
+                            serde_json::to_vec(&binding).map_err(io::Error::other)
                         }
                         (Method::POST, "/worker/v1/connect") => {
                             let peer = require_peer(peer)?;
@@ -231,6 +316,10 @@ pub(super) async fn handle(
     Ok(response)
 }
 
+fn traffic_class_allows(protocol: Option<&str>, bulk: bool) -> bool {
+    protocol.is_none_or(|protocol| (protocol == super::super::peers::BULK_PROTOCOL) == bulk)
+}
+
 async fn attachment(
     request: Request<Incoming>,
     upgrade: hyper::upgrade::OnUpgrade,
@@ -244,6 +333,7 @@ async fn attachment(
         epoch,
         execution,
         attachments: broker,
+        ..
     } = context;
     use crate::cluster::attachments::{Claim, PROTOCOL, Poll};
     if request.method() != Method::POST {
@@ -392,4 +482,31 @@ fn require_peer(peer: Option<String>) -> io::Result<String> {
             "worker client certificate is required",
         )
     })
+}
+
+#[cfg(test)]
+mod traffic_class_tests {
+    use super::*;
+
+    #[test]
+    fn peer_management_paths_cannot_cross_control_and_bulk_classes() {
+        assert!(traffic_class_allows(None, false));
+        assert!(traffic_class_allows(None, true));
+        assert!(traffic_class_allows(
+            Some(super::super::super::peers::CONTROL_PROTOCOL),
+            false
+        ));
+        assert!(!traffic_class_allows(
+            Some(super::super::super::peers::CONTROL_PROTOCOL),
+            true
+        ));
+        assert!(traffic_class_allows(
+            Some(super::super::super::peers::BULK_PROTOCOL),
+            true
+        ));
+        assert!(!traffic_class_allows(
+            Some(super::super::super::peers::BULK_PROTOCOL),
+            false
+        ));
+    }
 }

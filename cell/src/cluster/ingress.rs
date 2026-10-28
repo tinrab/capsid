@@ -32,7 +32,7 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 pub(super) const ALPN: &[u8] = b"cell-service-ingress-v1";
 const TTL: i64 = 300;
 const LIMIT: usize = 16;
@@ -44,7 +44,7 @@ pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
     report.ingress.is_some_and(|ingress| {
         ingress.available()
             && ingress.version() == VERSION
-            && Endpoint::try_from(ingress.endpoint()).is_ok()
+            && ingress.validate().is_ok()
             && (ingress.relay().is_none()
                 || report.attachment_version == Some(super::attachments::DIRECT_CAPABILITY))
     })
@@ -204,7 +204,7 @@ struct Credential {
 pub(super) struct Configuration {
     pub(super) cluster: Info,
     pub(super) node: NodeId,
-    endpoint: Endpoint,
+    ingress: crate::node::Ingress,
     pub(super) workload: WorkloadId,
     pub(super) target: crate::workload::PublicationTarget,
     pub(super) expires: i64,
@@ -226,6 +226,10 @@ impl Configuration {
         Ok(())
     }
     fn validate(&self) -> io::Result<()> {
+        self.ingress.validate()?;
+        if self.ingress.version() != VERSION || !self.ingress.available() {
+            return Err(io::Error::other("unsupported or unavailable ingress route"));
+        }
         if self.ports.is_empty() {
             return Err(io::Error::other("ingress route has no declared ports"));
         }
@@ -341,7 +345,7 @@ pub(crate) fn prepare(
     workload: WorkloadId,
     target: &crate::workload::PublicationTarget,
     node: NodeId,
-    endpoint: Endpoint,
+    ingress: crate::node::Ingress,
     ports: &[crate::ports::PublishedPort],
 ) -> io::Result<()> {
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
@@ -352,7 +356,7 @@ pub(crate) fn prepare(
         Ok(old)
             if old.cluster.id == identity.info.id
                 && old.node == node
-                && old.endpoint == endpoint
+                && old.ingress == ingress
                 && old.workload == workload
                 && old.target == *target
                 && old.expires > current + 60
@@ -411,7 +415,7 @@ pub(crate) fn prepare(
         &Configuration {
             cluster: identity.info,
             node,
-            endpoint,
+            ingress,
             workload,
             target: target.clone(),
             expires: current + TTL,
@@ -478,7 +482,7 @@ impl Task {
                             let _permit=permit;
                             tokio::select! {
                                 _=stop.cancelled()=>{},
-                                result=serve(root,socket,direct,private)=>{
+                                result=serve(root,socket,direct,private,None)=>{
                                     if let Err(error)=result {
                                         let count=errors.fetch_add(1,Ordering::Relaxed);
                                         if count<16 { eprintln!("worker ingress: {}",error.to_string().chars().take(512).collect::<String>()); }
@@ -514,6 +518,7 @@ pub(super) async fn serve<T>(
     socket: T,
     direct: Option<super::attachments::direct::worker::Context>,
     private: Option<tokio::sync::watch::Receiver<Option<super::sessions::Session>>>,
+    origin: Option<super::p2p::Origin>,
 ) -> io::Result<()>
 where
     T: crate::client::Stream + std::os::fd::AsFd + 'static,
@@ -542,6 +547,15 @@ where
     .await
     .map_err(io::Error::other)??;
     if stream.get_ref().1.alpn_protocol() == Some(super::private_services::ALPN) {
+        if let Some(origin) = &origin {
+            let certificate = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|c| c.first())
+                .ok_or_else(|| io::Error::other("private source certificate missing"))?;
+            origin.worker(&super::digest(certificate.as_ref()))?;
+        }
         return super::private_services::incoming(
             root,
             stream,
@@ -554,11 +568,15 @@ where
             root,
             stream,
             direct.ok_or_else(|| io::Error::other("direct attachments unavailable"))?,
+            origin,
         )
         .await;
     }
     if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
         return Err(io::Error::other("ingress ALPN required"));
+    }
+    if let Some(origin) = &origin {
+        origin.proxy(None)?;
     }
     let certificate = stream
         .get_ref()
@@ -711,6 +729,7 @@ impl Client {
             workload,
             target: target.clone(),
             node,
+            root: root.to_owned(),
         })
     }
 }
@@ -722,6 +741,7 @@ pub(crate) struct Remote {
     workload: WorkloadId,
     target: crate::workload::PublicationTarget,
     node: NodeId,
+    root: PathBuf,
 }
 impl Remote {
     pub fn connect(&self, port: NonZeroU16, stop: Arc<AtomicBool>) -> io::Result<UnixStream> {
@@ -752,10 +772,11 @@ impl Remote {
         socket.set_read_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         socket.set_write_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let root = self.root.clone();
         self.client.0.spawn(async move {
             let result=async {
-                let tcp=tokio::net::TcpStream::connect(std::net::SocketAddr::from(config.endpoint)).await?;
-                let stream=TlsConnector::from(Arc::new(tls)).connect(name,tcp).await?;
+                let transport=super::p2p::connect_data(&root,config.ingress).await?;
+                let stream=TlsConnector::from(Arc::new(tls)).connect(name,transport).await?;
                 if stream.get_ref().1.alpn_protocol()!=Some(ALPN) {return Err(io::Error::other("worker ingress ALPN mismatch"));}
                 Ok::<_,io::Error>(stream)
             };

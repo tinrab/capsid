@@ -7,6 +7,9 @@ use crate::domain::NodeId;
 /// The selected standalone node. Capacity is an observation, not a reservation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Inspection {
+    /// Host memory promised to the configured peer runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_network: Option<cell_p2p::MemoryReservation>,
     /// Authenticated execution-scoped workspace streams with reserved control capacity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_data_version: Option<u32>,
@@ -31,7 +34,7 @@ pub struct Inspection {
     /// Running-instance copy over attempt-bound worker channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_copy_version: Option<u32>,
-    /// Attachment capability: 1 supports reverse channels; 3 adds delegated TCP and proxy transport.
+    /// Attachment capability: 1 supports reverse channels; 4 adds TCP and peer proxy destinations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_version: Option<u32>,
     /// Placement capabilities, absent on workers that predate scheduling.
@@ -59,6 +62,39 @@ pub struct Inspection {
     pub capacity: Capacity,
 }
 
+/// An explicit host transport destination, independent of role and operation authority.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Destination {
+    /// Dial an operator-selected TCP endpoint.
+    Tcp {
+        /// Concrete nonzero listener address.
+        endpoint: std::net::SocketAddr,
+    },
+    /// Open a stream to a pinned peer through the local host runtime.
+    Libp2p {
+        /// Expected end-to-end Noise identity.
+        peer: cell_p2p::PeerId,
+    },
+}
+
+impl Destination {
+    /// Reject ambiguous socket destinations before dialing or advertising them.
+    pub fn validate(self) -> std::io::Result<()> {
+        if let Self::Tcp { endpoint } = self
+            && (endpoint.port() == 0
+                || endpoint.ip().is_unspecified()
+                || endpoint.ip().is_multicast())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "host destination requires an explicit unicast address and nonzero port",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Worker data reachability, independent of guest egress and application permissions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -81,27 +117,56 @@ pub enum Ingress {
         /// A live registration belongs to the current worker and controller session.
         connected: bool,
     },
+    /// Receive authenticated worker streams through the optional host peer runtime.
+    Libp2p {
+        /// Worker ingress protocol.
+        version: u32,
+        /// Enrolled persistent worker peer identity.
+        peer: cell_p2p::PeerId,
+        /// The owning peer runtime is available to receive streams.
+        connected: bool,
+    },
 }
 
 impl Ingress {
+    /// Capture the transport destination for one authorized operation.
+    pub fn destination(self) -> Destination {
+        match self {
+            Self::Direct { endpoint, .. } | Self::Outbound { endpoint, .. } => {
+                Destination::Tcp { endpoint }
+            }
+            Self::Libp2p { peer, .. } => Destination::Libp2p { peer },
+        }
+    }
     /// Protocol understood by this configured data path.
     pub fn version(self) -> u32 {
         match self {
-            Self::Direct { version, .. } | Self::Outbound { version, .. } => version,
+            Self::Direct { version, .. }
+            | Self::Outbound { version, .. }
+            | Self::Libp2p { version, .. } => version,
         }
     }
 
-    /// Address clients dial while retaining end-to-end worker authentication.
-    pub fn endpoint(self) -> std::net::SocketAddr {
+    /// TCP address when this route uses a socket destination.
+    pub fn endpoint(self) -> Option<std::net::SocketAddr> {
         match self {
-            Self::Direct { endpoint, .. } | Self::Outbound { endpoint, .. } => endpoint,
+            Self::Direct { endpoint, .. } | Self::Outbound { endpoint, .. } => Some(endpoint),
+            Self::Libp2p { .. } => None,
         }
+    }
+
+    /// Validate an explicit destination without treating its reachability as authority.
+    pub fn validate(self) -> std::io::Result<()> {
+        if let Some(endpoint) = self.endpoint() {
+            crate::cluster::Endpoint::try_from(endpoint)?;
+        }
+        Ok(())
     }
 
     /// Enrolled relay identity when the worker uses an outbound path.
     pub fn relay(self) -> Option<NodeId> {
         match self {
-            Self::Direct { .. } => None,
+            Self::Direct { .. } | Self::Libp2p { .. } => None,
             Self::Outbound { relay, .. } => Some(relay),
         }
     }
@@ -110,7 +175,7 @@ impl Ingress {
     pub fn available(self) -> bool {
         match self {
             Self::Direct { .. } => true,
-            Self::Outbound { connected, .. } => connected,
+            Self::Outbound { connected, .. } | Self::Libp2p { connected, .. } => connected,
         }
     }
 }

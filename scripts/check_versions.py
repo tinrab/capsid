@@ -8,6 +8,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 CONTRACTS = [
+    ("Optional host peer networking", "cell-p2p/src/lib.rs", "VERSION"),
+    ("Persistent peer identity", "cell-p2p/src/lib.rs", "IDENTITY_VERSION"),
+    ("Private peer API", "cell-p2p/src/lib.rs", "LOCAL_API_VERSION"),
+    ("Peer memory reservations", "cell-p2p/src/lib.rs", "MEMORY_RESERVATION_VERSION"),
+    ("Enrolled peer bindings", "cell/src/cluster/peers.rs", "VERSION"),
+    ("Local peer key activation", "cell/src/cluster/peers.rs", "ACTIVATION_VERSION"),
     (
         "Template-backed local services",
         "cell/src/workload.rs",
@@ -51,6 +57,7 @@ CONTRACTS = [
     ("Worker journal", "cell/src/store.rs", "WORKER_SCHEMA_VERSION"),
     ("Worker execution commands", "cell/src/execution.rs", "VERSION"),
     ("Cluster registry", "cell/src/cluster.rs", "REGISTRY_SCHEMA_VERSION"),
+    ("Cluster trust record", "cell/src/cluster.rs", "TRUST_VERSION"),
     ("Direct service ingress", "cell/src/cluster/ingress.rs", "VERSION"),
     ("Remote local volumes", "cell/src/remote_volumes.rs", "VERSION"),
     ("Supervisor snapshot", "cell/src/supervisor.rs", "SNAPSHOT_VERSION"),
@@ -64,6 +71,7 @@ CONTRACTS = [
     ),
     ("TCP forwarding", "cell-protocol/src/forwarding.rs", "VERSION"),
     ("TCP attachment", "cell/src/client.rs", "TCP_ATTACHMENT_VERSION"),
+    ("Private peer data attachment", "cell/src/client.rs", "PEER_DATA_VERSION"),
     ("SSH transport", "cell/src/client/ssh/framing.rs", "VERSION"),
     ("Guest egress", "cell-protocol/src/lib.rs", "EGRESS_VERSION"),
     ("Private networking", "cell-protocol/src/lib.rs", "PRIVATE_NETWORK_VERSION"),

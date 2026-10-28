@@ -8,6 +8,32 @@ use crate::{
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut worker = candidate(1);
+    worker.report.capacity.memory_total_mib = 800;
+    worker.report.capacity.memory_available_mib = 800;
+    worker.report.peer_network = Some(cell_p2p::MemoryReservation {
+        version: cell_p2p::MEMORY_RESERVATION_VERSION,
+        memory_mib: 64,
+    });
+    let request = RequestId::new();
+    let (named, spec) = input("peer-budget")?;
+    assert!(matches!(
+        store.create_scheduled_run(request, named, spec, std::slice::from_ref(&worker)),
+        Err(StoreError::Busy(_))
+    ));
+    assert!(store.list()?.is_empty());
+    worker.report.peer_network = None;
+    let (named, spec) = input("peer-budget")?;
+    let created =
+        store.create_scheduled_run(request, named, spec, std::slice::from_ref(&worker))?;
+    assert_eq!(created.instance.worker, Some(worker.node));
+    Ok(())
+}
+
+#[test]
 fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> Result {
     use crate::store::job_groups::Observation;
 
@@ -374,8 +400,7 @@ fn volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Res
 }
 
 #[test]
-fn published_services_require_an_active_private_data_listener_with_the_supported_protocol() -> Result
-{
+fn published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
     let root = tempfile::tempdir()?;
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
     let connection = Connection::open(root.path().join("controller.db"))?;
@@ -385,7 +410,7 @@ fn published_services_require_an_active_private_data_listener_with_the_supported
     let request = RequestId::new();
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(crate::node::Ingress::Direct {
-        version: 1,
+        version: crate::cluster::ingress::VERSION,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert_eq!(
@@ -417,10 +442,30 @@ fn published_services_require_an_active_private_data_listener_with_the_supported
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(crate::node::Ingress::Direct {
-        version: 1,
+        version: crate::cluster::ingress::VERSION,
         endpoint: "203.0.113.1:19000".parse()?,
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
+    let peer = cell_p2p::PeerId::random();
+    worker.report.peer_network = Some(cell_p2p::MemoryReservation {
+        version: cell_p2p::MEMORY_RESERVATION_VERSION,
+        memory_mib: 64,
+    });
+    worker.report.ingress = Some(crate::node::Ingress::Libp2p {
+        version: crate::cluster::ingress::VERSION,
+        peer,
+        connected: false,
+    });
+    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
+    worker.report.ingress = Some(crate::node::Ingress::Libp2p {
+        version: crate::cluster::ingress::VERSION,
+        peer,
+        connected: true,
+    });
+    assert_eq!(
+        select(&connection, request, &spec, std::slice::from_ref(&worker))?,
+        worker.node
+    );
     Ok(())
 }
 
@@ -429,6 +474,7 @@ fn candidate(cpu: usize) -> Candidate {
     Candidate {
         node,
         report: Inspection {
+            peer_network: None,
             ingress: None,
             remote_volume_version: Some(crate::remote_volumes::VERSION),
             management_version: None,

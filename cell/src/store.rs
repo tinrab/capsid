@@ -41,7 +41,7 @@ pub(crate) mod drain;
 pub(crate) mod failure;
 mod node;
 pub(crate) mod volumes;
-pub(crate) use node::{check_worker_cluster, cluster_worker};
+pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 #[cfg(test)]
 mod remote_history_tests;
 mod remote_logs;

@@ -27,7 +27,7 @@ use std::{
     },
 };
 use tokio::{
-    net::{TcpStream, UnixListener, UnixStream},
+    net::{UnixListener, UnixStream},
     sync::{Semaphore, watch},
     task::JoinSet,
 };
@@ -46,7 +46,7 @@ struct Dial {
     service: ServiceId,
     instance: InstanceId,
     attempt: AttemptId,
-    endpoint: std::net::SocketAddr,
+    ingress: crate::node::Ingress,
     expires_ms: u64,
 }
 
@@ -137,10 +137,9 @@ pub(super) fn execute(
                 .report
                 .as_ref()
                 .ok_or_else(|| denied("private backend has no capacity report"))?;
-            let endpoint = report
+            let ingress = report
                 .ingress
-                .ok_or_else(|| denied("private backend has no ingress"))?
-                .endpoint();
+                .ok_or_else(|| denied("private backend has no ingress"))?;
             serde_json::to_vec(&Dial {
                 source_session: session,
                 destination_session: Session {
@@ -152,7 +151,7 @@ pub(super) fn execute(
                 service,
                 instance: target.id,
                 attempt: target.attempt,
-                endpoint,
+                ingress,
                 expires_ms: crate::host::unix_millis()?.saturating_add(PLAN_MILLIS),
             })
             .map_err(io::Error::other)
@@ -342,7 +341,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
         rustls::pki_types::ServerName::try_from(pki::worker_name(dial.destination_session.node))
             .map_err(io::Error::other)?;
     let mut remote = tokio::time::timeout(forwarding::CONNECT_TIMEOUT, async {
-        let socket = TcpStream::connect(dial.endpoint).await?;
+        let socket = super::p2p::connect_data(root, dial.ingress).await?;
         let mut remote = TlsConnector::from(Arc::new(config))
             .connect(name, socket)
             .await?;

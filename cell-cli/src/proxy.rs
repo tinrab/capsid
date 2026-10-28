@@ -34,10 +34,18 @@ pub enum Commands {
     Relay {
         #[arg(long)]
         state_dir: PathBuf,
+        #[arg(
+            long,
+            requires = "advertise",
+            conflicts_with = "libp2p_ingress",
+            required_unless_present = "libp2p_ingress"
+        )]
+        listen: Option<std::net::SocketAddr>,
+        #[arg(long, requires = "listen", conflicts_with = "libp2p_ingress")]
+        advertise: Option<std::net::SocketAddr>,
+        /// Receive encrypted worker traffic through the enrolled peer runtime.
         #[arg(long)]
-        listen: std::net::SocketAddr,
-        #[arg(long)]
-        advertise: std::net::SocketAddr,
+        libp2p_ingress: bool,
     },
     /// Inspect this host's attachment relay process and control availability.
     RelayStatus {
@@ -87,6 +95,9 @@ pub enum Commands {
         state_dir: PathBuf,
         #[arg(long)]
         enrollment_file: PathBuf,
+        /// Select the host peer profile before proxy enrollment.
+        #[arg(long)]
+        peer_config: Option<PathBuf>,
     },
     /// Verify enrolled proxy credentials against their controller over mTLS.
     Probe {
@@ -128,8 +139,21 @@ pub async fn run(command: Commands) -> io::Result<()> {
             state_dir,
             listen,
             advertise,
+            libp2p_ingress,
         } => {
-            cell::cluster::proxy::relay::serve(&state_dir, listen, advertise).await?;
+            let connectivity = match (listen, advertise, libp2p_ingress) {
+                (Some(listen), Some(advertise), false) => {
+                    cell::cluster::proxy::relay::Connectivity::Tcp { listen, advertise }
+                }
+                (None, None, true) => cell::cluster::proxy::relay::Connectivity::Libp2p,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "proxy data ingress must select TCP or libp2p",
+                    ));
+                }
+            };
+            cell::cluster::proxy::relay::serve(&state_dir, connectivity).await?;
             return Ok(());
         }
         Commands::RelayStatus { state_dir } => {
@@ -182,7 +206,14 @@ pub async fn run(command: Commands) -> io::Result<()> {
         Commands::Join {
             state_dir,
             enrollment_file,
-        } => cell::cluster::proxy::join(&state_dir, &enrollment_file).await?,
+            peer_config,
+        } => {
+            let config = match peer_config {
+                Some(path) => Some(crate::peer::profile(&path).await?),
+                None => None,
+            };
+            cell::cluster::proxy::join(&state_dir, &enrollment_file, config.as_ref()).await?
+        }
         Commands::Probe { state_dir } => cell::cluster::proxy::probe(&state_dir).await?,
         Commands::Renew { state_dir } => cell::cluster::proxy::renew(&state_dir).await?,
     };
