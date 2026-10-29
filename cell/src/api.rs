@@ -338,13 +338,9 @@ enum Action {
     Start(String, MutationRequest),
     Attempts(String, Option<AttemptId>),
     Mutation(String, MutationRequest, OperationKind),
-    Exec(String, ExecRequest),
-    ExecSession(String, ExecSessionRequest),
-    SessionAttach(String, RequestId, Option<AttemptId>),
     CopyEndpoint(String, CopyRequest),
     RemoteManagementAccepted(AttemptId),
     RemoteManagementClose(AttemptId),
-    ExecStatus(String, RequestId, Option<AttemptId>),
     Logs(String, u64, bool, Option<AttemptId>),
 }
 

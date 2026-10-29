@@ -31,7 +31,7 @@ mod retention;
 mod runtime;
 pub use intent::IntentStore;
 pub(crate) use runtime::ManagementHandle;
-pub(crate) use runtime::Runtime;
+pub(crate) use runtime::{Authority, Runtime};
 
 /// Host-selected binaries. Requests never select a privileged executable.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -51,8 +51,8 @@ pub struct Worker {
     private_api: Option<PathBuf>,
     private_catalog:
         std::collections::BTreeMap<crate::domain::NetworkId, crate::private_network::Network>,
-    remote_secret_source: Option<crate::cluster::secret_environment::Source>,
-    remote_egress: Option<crate::cluster::egress::Source>,
+    // An enrolled worker reaches its controller's network authority through its runtime.
+    egress_authority: bool,
     secret_key: Option<std::sync::Arc<crate::secrets::HostKey>>,
     root: PathBuf,
     mode: RuntimeMode,
@@ -110,7 +110,7 @@ impl Worker {
         if self.mode == RuntimeMode::DiagnosticUnjailed {
             capabilities.insert(Capability::SecretEnvironment);
         }
-        if self.remote_egress.is_some() && crate::egress::preflight().is_ok() {
+        if self.egress_authority && crate::egress::preflight().is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
         capabilities
@@ -133,10 +133,7 @@ impl Worker {
                 overhead_mib: crate::domain::SUPERVISOR_MEMORY_MIB,
                 public_egress_mib: crate::egress::Budget::load()?.memory_mib(),
             }),
-            execution_error: self
-                .remote_secret_source
-                .as_ref()
-                .and_then(|source| source.error()),
+            execution_error: None,
             id: self.journal.node_id().map_err(io::Error::other)?,
             boot_id: self.boot.clone(),
             architecture: std::env::consts::ARCH.to_owned(),
@@ -184,8 +181,7 @@ impl Worker {
             workspace_gateway: None,
             private_gateway_kind: Default::default(),
             private_catalog: Default::default(),
-            remote_secret_source: None,
-            remote_egress: None,
+            egress_authority: false,
             secret_key: None,
             root,
             mode,
@@ -215,36 +211,28 @@ impl Worker {
         self.secret_key = key;
     }
 
-    pub(crate) fn configure_remote_secret_source(
-        &mut self,
-        source: crate::cluster::secret_environment::Source,
-    ) {
-        self.remote_secret_source = Some(source);
-    }
-
     fn launch_environment(
         &self,
         instance: &Instance,
         store: &impl IntentStore,
     ) -> io::Result<Option<crate::secrets::LaunchEnvironment>> {
-        match &self.remote_secret_source {
-            Some(source) => source.fetch(instance),
-            None => store.launch_environment(instance, self.secret_key.as_deref()),
-        }
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock
-                && !crate::error::Category::retained(&error)
-                    .is_some_and(crate::error::Category::is_terminal_startup_rejection)
-            {
-                PendingReason::SecretDeliveryUnavailable.into_io()
-            } else {
-                error
-            }
-        })
+        store
+            .launch_environment(instance, self.secret_key.as_deref())
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && !crate::error::Category::retained(&error)
+                        .is_some_and(crate::error::Category::is_terminal_startup_rejection)
+                {
+                    PendingReason::SecretDeliveryUnavailable.into_io()
+                } else {
+                    error
+                }
+            })
     }
 
-    pub(crate) fn configure_remote_egress(&mut self, source: crate::cluster::egress::Source) {
-        self.remote_egress = Some(source);
+    /// Account for an enrolled runtime's network authority adapter.
+    pub(crate) fn enable_egress_authority(&mut self) {
+        self.egress_authority = true;
     }
 
     /// Set node-selected resolver and protected destinations before serving requests.

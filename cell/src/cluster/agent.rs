@@ -449,9 +449,13 @@ pub async fn serve_with_connectivity(
         if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
-        worker.configure_remote_secret_source(secret_source.clone());
-        worker.configure_remote_egress(egress.source());
-        crate::worker::Runtime::start(worker)
+        crate::worker::Runtime::start(
+            worker,
+            crate::worker::Authority {
+                secrets: Some(secret_source.clone()),
+                egress: Some(egress.source()),
+            },
+        )
     })();
     let worker = match startup {
         Ok(worker) => worker,
@@ -532,7 +536,7 @@ pub async fn serve_with_connectivity(
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&labels);
         }
-        report.execution_error=report.execution_error.or_else(||execution.error());
+        report.execution_error=report.execution_error.or_else(||secret_source.error()).or_else(||execution.error());
         let result = tokio::select! {
             _=terminate.recv()=>break,
             _=interrupt.recv()=>break,

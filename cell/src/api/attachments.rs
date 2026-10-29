@@ -6,9 +6,18 @@ use crate::cluster::attachments::{self as transport, Operation, Target};
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Selection {
-    Local,
-    Remote { target: Target },
-    Complete { result: cell_protocol::GuestResult },
+    /// A VM on this host. `socket` is absent before its supervisor exists.
+    Local {
+        socket: Option<PathBuf>,
+        attempt: AttemptId,
+        running: bool,
+    },
+    Remote {
+        target: Target,
+    },
+    Complete {
+        result: cell_protocol::GuestResult,
+    },
 }
 pub(super) fn check_expected(
     instance: &crate::domain::Instance,
@@ -62,7 +71,11 @@ pub(super) fn select(
                 },
             });
         }
-        return Ok(Selection::Local);
+        return Ok(Selection::Local {
+            socket: None,
+            attempt,
+            running: false,
+        });
     }
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
         return Err(ApiError(
@@ -83,7 +96,27 @@ pub(super) fn select(
         transport::require_capability(root, node)?;
         return Ok(Selection::Remote { target });
     }
-    Ok(Selection::Local)
+    if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "instance is owned by an active checkpoint or template capture".into(),
+        ));
+    }
+    let socket = match host::read_json::<SupervisorConfig>(
+        &root
+            .join("attempts")
+            .join(instance.attempt.to_string())
+            .join("supervisor.json"),
+    ) {
+        Ok(config) => Some(crate::supervisor::vm_root(root, &config).join("vsock.sock")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    Ok(Selection::Local {
+        socket,
+        attempt: instance.attempt,
+        running: matches!(instance.observed, ObservedState::Running { .. }),
+    })
 }
 
 impl ApiState {
@@ -141,6 +174,40 @@ impl ApiState {
                     )
                 })??;
         Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+    }
+}
+
+impl ApiState {
+    /// Send one guest control request to the selected VM, local or remote,
+    /// without occupying the control-state actor during guest I/O.
+    pub(super) async fn guest_control(
+        &self,
+        selection: Selection,
+        request_id: String,
+        action: cell_protocol::GuestAction,
+        proxy: bool,
+    ) -> Result<Response, ApiError> {
+        match selection {
+            Selection::Remote { target } => {
+                self.remote_control(target, request_id, action, proxy).await
+            }
+            Selection::Local {
+                socket: Some(socket),
+                attempt,
+                running: true,
+            } => {
+                let result = tokio::task::spawn_blocking(move || {
+                    host::guest_request(&socket, attempt, &request_id, action)
+                })
+                .await
+                .map_err(io::Error::other)??;
+                Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+            }
+            Selection::Local { .. } | Selection::Complete { .. } => Err(ApiError(
+                StatusCode::CONFLICT,
+                "guest commands require a running instance".into(),
+            )),
+        }
     }
 }
 

@@ -6,7 +6,7 @@ impl Worker {
     /// Validate a resolved specification at the API boundary before durable creation.
     pub(crate) fn validate_egress(&self, policy: crate::egress::EgressPolicy) -> io::Result<()> {
         if matches!(policy, crate::egress::EgressPolicy::Restricted(_))
-            && self.remote_egress.is_none()
+            && !self.egress_authority
             && (self.private_api.is_none()
                 || self.private_gateway_kind != crate::private_network::GatewayKind::ControllerApi)
         {
@@ -156,22 +156,16 @@ impl Worker {
                 crate::egress::EgressPolicy::Restricted(_)
             ) {
                 Some(crate::egress::gateway::Context {
-                    api_socket: self
-                        .remote_egress
-                        .as_ref()
-                        .map(|source| source.socket())
+                    api_socket: store
+                        .restricted_authority()
                         .or_else(|| self.private_api.clone())
                         .ok_or_else(|| {
                             io::Error::other("restricted gateway authority endpoint is unavailable")
                         })?,
-                    handle: if let Some(source) = &self.remote_egress {
-                        source.launch(instance, store.accepted_command(instance)?)?
-                    } else {
-                        store.launch_egress_grant(
-                            instance,
-                            self.journal.node_id().map_err(io::Error::other)?,
-                        )?
-                    },
+                    handle: store.launch_egress_grant(
+                        instance,
+                        self.journal.node_id().map_err(io::Error::other)?,
+                    )?,
                 })
             } else {
                 None

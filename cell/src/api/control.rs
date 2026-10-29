@@ -130,8 +130,6 @@ pub(super) fn dispatch(
         Action::ImportImage(value, _) => Some(value.request_id),
         Action::Create(value, _) => Some(value.request_id),
         Action::Start(_, value) | Action::Mutation(_, value, _) => Some(value.request_id),
-        Action::Exec(_, value) => Some(value.request_id),
-        Action::ExecSession(_, value) => Some(value.request_id),
         Action::CopyEndpoint(_, value) => Some(value.request_id),
         _ => None,
     };
@@ -144,8 +142,6 @@ pub(super) fn dispatch(
     let checkpoint_target = match &action {
         Action::Start(target, _)
         | Action::Mutation(target, _, _)
-        | Action::Exec(target, _)
-        | Action::ExecSession(target, _)
         | Action::CopyEndpoint(target, _)
         | Action::TcpAttach(target, _) => Some(target.as_str()),
         Action::WorkspaceAttach(_, request) => Some(request.instance.as_str()),
@@ -328,13 +324,9 @@ pub(super) fn dispatch(
         | Action::Attempts(..)
         | Action::Start(..)
         | Action::Mutation(..)
-        | Action::ExecSession(..)
         | Action::CopyEndpoint(..)
         | Action::RemoteManagementAccepted(..)
         | Action::RemoteManagementClose(..)
-        | Action::SessionAttach(..)
-        | Action::Exec(..)
-        | Action::ExecStatus(..)
         | Action::Logs(..) => instances::dispatch(
             action,
             Owners {

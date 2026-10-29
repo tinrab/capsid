@@ -59,17 +59,34 @@ Current shape:
 
 ## 2. One execution path
 
-- [ ] Make local mode a controller plus an in-process node over the same worker
-  interface that enrolled workers use. Remove local versus enrolled branches in
-  placement, runs, jobs, workloads, egress, secrets, logs, copy, and recovery.
-- [ ] Make `cell up` start the control, node, and proxy roles in one process,
-  with the same code paths as separate roles.
-- [ ] Features that are currently local-only must work through the shared path,
-  or be explicitly limited by capability, not by a separate implementation.
-  These include template jobs and services, warm pools, scale to zero, and
-  checkpoints.
-- [ ] Give the egress authority, secret delivery, and attachments one adapter
-  each. Remove the paired local store calls and remote source implementations.
+Decision: do not route the local worker through an in-process enrollment. The
+worker already executes local and enrolled intent through one `Worker` and the
+`IntentStore` interface. Durable lifecycle intent is already one controller
+path (`store.request`). An in-process enrollment would add a network protocol
+inside one process and require cluster versions of every local-only feature.
+Instead, the remaining forks were moved behind single adapters.
+
+- [x] One worker execution path. `Worker` drops its `remote_egress` and
+  `remote_secret_source` fields and branches. Egress grants, egress cleanup
+  (with termination proof), the restricted authority endpoint, and secret
+  delivery are `IntentStore` methods. The controller store implements them
+  locally. `worker::runtime::Enrolled` implements them over the cluster
+  adapters (`worker::Authority`).
+- [x] One attachment path. `api::attachments::select` resolves a local VM to
+  `Selection::Local { socket, attempt, running }` after the same ownership
+  checks. `ApiState::guest_control` sends exec, exec sessions, and exec status
+  to local or remote guests outside the control actor, where these calls used
+  to block every other request. The `Exec`, `ExecSession`, `ExecStatus`, and
+  `SessionAttach` actions are gone. Copy and TCP attachments already used the
+  same select-then-I/O shape.
+- [x] Local-only features are limited explicitly, not reimplemented: template
+  capture, checkpoints, warm pools, autoscaling, and HTTP activation reject
+  enrolled instances with a clear error.
+- [x] `cell up` remains the local daemon: controller plus local node in one
+  process. Enrolled roles keep their own commands; the proxy role exists for
+  multi-host ingress only.
+
+Reports: `phase2-local`, `phase2-libp2p`, `phase2-pressure`.
 
 ## 3. Converge on the idea's concepts
 

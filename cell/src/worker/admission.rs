@@ -16,7 +16,7 @@ impl Worker {
                     memory_mib: self
                         .peer_network
                         .map_or(0, |reservation| reservation.memory_mib)
-                        + if self.remote_egress.is_some() {
+                        + if self.egress_authority {
                             crate::cluster::egress::MEMORY_MIB
                         } else {
                             0

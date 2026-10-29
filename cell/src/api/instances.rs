@@ -228,25 +228,18 @@ pub(super) async fn exec(
     headers: HeaderMap,
     Json(r): Json<ExecRequest>,
 ) -> Result<Response, ApiError> {
-    if let attachments::Selection::Remote { target } = s
-        .attachment_target(v.clone(), r.expected_attempt, None)
-        .await?
-    {
-        return s
-            .remote_control(
-                target,
-                r.request_id.to_string(),
-                cell_protocol::GuestAction::Exec {
-                    argv: r.argv,
-                    overrides: r.overrides,
-                },
-                attachments::accepts_proxy(&headers),
-            )
-            .await;
-    }
-    s.call(Action::Exec(v, r))
-        .await
-        .map(IntoResponse::into_response)
+    reject_internal(r.request_id)?;
+    let selection = s.attachment_target(v, r.expected_attempt, None).await?;
+    s.guest_control(
+        selection,
+        r.request_id.to_string(),
+        cell_protocol::GuestAction::Exec {
+            argv: r.argv,
+            overrides: r.overrides,
+        },
+        attachments::accepts_proxy(&headers),
+    )
+    .await
 }
 pub(super) async fn exec_session(
     State(state): State<ApiState>,
@@ -254,28 +247,33 @@ pub(super) async fn exec_session(
     headers: HeaderMap,
     Json(request): Json<ExecSessionRequest>,
 ) -> Result<Response, ApiError> {
-    if let attachments::Selection::Remote { target } = state
-        .attachment_target(target.clone(), request.expected_attempt, None)
-        .await?
-    {
-        return state
-            .remote_control(
-                target,
-                request.request_id.to_string(),
-                cell_protocol::GuestAction::ExecSession {
-                    argv: request.argv,
-                    overrides: request.overrides,
-                    options: request.options,
-                    initial_size: request.initial_size,
-                },
-                attachments::accepts_proxy(&headers),
-            )
-            .await;
-    }
+    reject_internal(request.request_id)?;
+    let selection = state
+        .attachment_target(target, request.expected_attempt, None)
+        .await?;
     state
-        .call(Action::ExecSession(target, request))
+        .guest_control(
+            selection,
+            request.request_id.to_string(),
+            cell_protocol::GuestAction::ExecSession {
+                argv: request.argv,
+                overrides: request.overrides,
+                options: request.options,
+                initial_size: request.initial_size,
+            },
+            attachments::accepts_proxy(&headers),
+        )
         .await
-        .map(IntoResponse::into_response)
+}
+
+fn reject_internal(request: RequestId) -> Result<(), ApiError> {
+    if request.is_internal() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "request ID belongs to an automatic restart operation".into(),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -367,13 +365,22 @@ pub(super) async fn session_attach(
             attachments::attached(&mut channel).await?;
             Box::new(channel)
         } else {
-            let endpoint: GuestEndpoint = serde_json::from_value(
-                state
-                    .call(Action::SessionAttach(target, id, query.attempt))
-                    .await?
-                    .0,
-            )
-            .map_err(io::Error::other)?;
+            let attachments::Selection::Local {
+                socket: Some(socket),
+                attempt,
+                running: true,
+            } = selection
+            else {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "attachment requires a running instance".into(),
+                ));
+            };
+            let endpoint = GuestEndpoint {
+                socket,
+                attempt: attempt.to_string(),
+                request_id: id.to_string(),
+            };
             let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
         let mut wire = host::connect_vsock(
             &endpoint.socket,
@@ -688,23 +695,43 @@ pub(super) async fn exec_status(
     headers: HeaderMap,
     Query(query): Query<SessionQuery>,
 ) -> Result<Response, ApiError> {
-    if let attachments::Selection::Remote { target } =
-        s.attachment_target(v.clone(), query.attempt, None).await?
-    {
-        return s
-            .remote_control(
-                target,
+    let action = cell_protocol::GuestAction::ExecStatus {
+        exec_id: id.to_string(),
+    };
+    match s.attachment_target(v, query.attempt, None).await? {
+        attachments::Selection::Local {
+            socket: Some(socket),
+            attempt,
+            ..
+        } => {
+            // A status lookup reports an unreachable guest as an unknown outcome.
+            let result = tokio::task::spawn_blocking(move || {
+                host::guest_request(&socket, attempt, "exec-status", action)
+            })
+            .await
+            .map_err(io::Error::other)?
+            .unwrap_or(cell_protocol::GuestResult::Exec {
+                state: cell_protocol::ExecState::Unknown,
+            });
+            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+        }
+        attachments::Selection::Local { socket: None, .. } => Ok(Json(
+            serde_json::to_value(cell_protocol::GuestResult::Exec {
+                state: cell_protocol::ExecState::Unknown,
+            })
+            .map_err(io::Error::other)?,
+        )
+        .into_response()),
+        selection => {
+            s.guest_control(
+                selection,
                 "exec-status".into(),
-                cell_protocol::GuestAction::ExecStatus {
-                    exec_id: id.to_string(),
-                },
+                action,
                 attachments::accepts_proxy(&headers),
             )
-            .await;
+            .await
+        }
     }
-    s.call(Action::ExecStatus(v, id, query.attempt))
-        .await
-        .map(IntoResponse::into_response)
 }
 #[derive(Deserialize)]
 pub(super) struct LogQuery {
@@ -774,7 +801,7 @@ pub(super) async fn logs(
                 Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response(),
             );
         }
-        attachments::Selection::Local => {}
+        attachments::Selection::Local { .. } => {}
     }
     s.call(Action::Logs(v, q.offset, q.serial, q.attempt))
         .await

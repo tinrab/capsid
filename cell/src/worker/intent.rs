@@ -17,8 +17,16 @@ pub trait IntentStore {
             "this runtime has no enrolled command sequence",
         ))
     }
+    /// Restricted gateway authority endpoint, when this runtime has its own adapter.
+    fn restricted_authority(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Confirm ledger cleanup only after local process/network termination proof.
-    fn finish_egress(&mut self, _owner: crate::egress::grants::Scope) -> io::Result<()> {
+    fn finish_egress(
+        &mut self,
+        _owner: crate::egress::grants::Scope,
+        _proof: Option<crate::domain::WorkerRecord>,
+    ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this runtime cannot confirm restricted network cleanup",
@@ -96,7 +104,11 @@ pub trait IntentStore {
 }
 
 impl IntentStore for ControllerStore {
-    fn finish_egress(&mut self, owner: crate::egress::grants::Scope) -> io::Result<()> {
+    fn finish_egress(
+        &mut self,
+        owner: crate::egress::grants::Scope,
+        _proof: Option<crate::domain::WorkerRecord>,
+    ) -> io::Result<()> {
         let now = i64::try_from(crate::host::unix_millis()?).map_err(io::Error::other)?;
         ControllerStore::confirm_egress_termination(self, &owner, now).map_err(io::Error::other)
     }

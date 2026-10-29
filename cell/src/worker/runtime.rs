@@ -8,13 +8,112 @@ use std::{
     time::Duration,
 };
 
-use super::Worker;
-use crate::{node::Inspection, store::WorkerJournal};
+use std::{num::NonZeroU64, path::PathBuf};
+
+use super::{IntentStore, Worker};
+use crate::{
+    domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, WorkerRecord},
+    egress::grants::{Handle, Scope},
+    logs::RetainedLog,
+    node::Inspection,
+    secrets::{HostKey, LaunchEnvironment},
+    store::WorkerJournal,
+};
 
 type Report = Result<Inspection, (io::ErrorKind, String)>;
 
 mod management;
 pub(crate) use management::Handle as ManagementHandle;
+
+/// Controller authority adapters an enrolled runtime uses for attempt-scoped access.
+#[derive(Clone, Default)]
+pub(crate) struct Authority {
+    pub secrets: Option<crate::cluster::secret_environment::Source>,
+    pub egress: Option<crate::cluster::egress::Source>,
+}
+
+/// Accepted execution intent plus the authority adapters of an enrolled worker.
+struct Enrolled<'a> {
+    journal: &'a mut WorkerJournal,
+    authority: &'a Authority,
+}
+
+fn unavailable(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("this worker has no {what} adapter"),
+    )
+}
+
+impl IntentStore for Enrolled<'_> {
+    fn accepted_command(&self, instance: &Instance) -> io::Result<NonZeroU64> {
+        self.journal.accepted_command(instance)
+    }
+    fn restricted_authority(&self) -> Option<PathBuf> {
+        self.authority.egress.as_ref().map(|source| source.socket())
+    }
+    fn finish_egress(&mut self, owner: Scope, proof: Option<WorkerRecord>) -> io::Result<()> {
+        let source = self
+            .authority
+            .egress
+            .as_ref()
+            .ok_or_else(|| unavailable("network authority"))?;
+        let proof =
+            proof.ok_or_else(|| io::Error::other("network cleanup ownership proof missing"))?;
+        source.finish(owner, proof)
+    }
+    fn launch_egress_grant(&mut self, instance: &Instance, _node: NodeId) -> io::Result<Handle> {
+        let source = self
+            .authority
+            .egress
+            .as_ref()
+            .ok_or_else(|| unavailable("network authority"))?;
+        source.launch(instance, self.journal.accepted_command(instance)?)
+    }
+    fn launch_environment(
+        &self,
+        instance: &Instance,
+        _key: Option<&HostKey>,
+    ) -> io::Result<Option<LaunchEnvironment>> {
+        if instance.spec.secret_environment.is_empty() {
+            return Ok(None);
+        }
+        self.authority
+            .secrets
+            .as_ref()
+            .ok_or_else(|| unavailable("secret delivery"))?
+            .fetch(instance)
+    }
+    fn management_busy(&self, id: InstanceId) -> io::Result<bool> {
+        self.journal.management_busy(id)
+    }
+    fn instances(&self) -> io::Result<Vec<Instance>> {
+        self.journal.instances()
+    }
+    fn instance(&self, id: InstanceId) -> io::Result<Instance> {
+        self.journal.instance(id)
+    }
+    fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {
+        self.journal.attempts(id)
+    }
+    fn observe(
+        &mut self,
+        id: InstanceId,
+        attempt: AttemptId,
+        state: ObservedState,
+    ) -> io::Result<()> {
+        self.journal.observe(id, attempt, state)
+    }
+    fn complete(
+        &mut self,
+        id: InstanceId,
+        attempt: AttemptId,
+        application: &RetainedLog,
+        serial: &RetainedLog,
+    ) -> io::Result<bool> {
+        self.journal.complete(id, attempt, application, serial)
+    }
+}
 
 pub(crate) struct Runtime {
     report: Arc<Mutex<Report>>,
@@ -24,7 +123,10 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn start(mut worker: Worker) -> io::Result<Self> {
+    pub(crate) fn start(mut worker: Worker, authority: Authority) -> io::Result<Self> {
+        if authority.egress.is_some() {
+            worker.enable_egress_authority();
+        }
         let mut intents =
             WorkerJournal::open(&worker.root.join("worker.db")).map_err(io::Error::other)?;
         intents.check_execution_history()?;
@@ -72,7 +174,10 @@ impl Runtime {
                         eprintln!("worker volume reconciliation: {error}");
                     }
                     let current = worker
-                        .reconcile(&mut intents)
+                        .reconcile(&mut Enrolled {
+                            journal: &mut intents,
+                            authority: &authority,
+                        })
                         .and_then(|()| worker.collect_remote_history(&mut intents))
                         .and_then(|()| inspect(&worker))
                         .map_err(|error| (error.kind(), error.to_string()));

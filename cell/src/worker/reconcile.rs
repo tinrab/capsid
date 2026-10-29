@@ -499,16 +499,11 @@ impl Worker {
                 instance: instance.id,
                 attempt: instance.attempt,
             };
-            if let Some(source) = &self.remote_egress {
-                let proof = self
-                    .journal
-                    .get(instance.attempt)
-                    .map_err(io::Error::other)?
-                    .ok_or_else(|| io::Error::other("network cleanup ownership proof missing"))?;
-                source.finish(scope, proof)?;
-            } else {
-                store.finish_egress(scope)?;
-            }
+            let proof = self
+                .journal
+                .get(instance.attempt)
+                .map_err(io::Error::other)?;
+            store.finish_egress(scope, proof)?;
         }
         Ok(())
     }

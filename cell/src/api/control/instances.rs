@@ -224,31 +224,6 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             }
             encode(store.request(instance.id, request.request_id, action)?)
         }
-        Action::ExecSession(target, request) => {
-            let instance = store.get(&target)?;
-            attachments::check_expected(&instance, request.expected_attempt)?;
-            if !matches!(instance.observed, ObservedState::Running { .. }) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "exec requires a running instance".into(),
-                ));
-            }
-            let directory = root.join("attempts").join(instance.attempt.to_string());
-            remote_attachment_guard(&instance)?;
-            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-            let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
-            encode(host::guest_request(
-                &socket,
-                instance.attempt,
-                &request.request_id.to_string(),
-                cell_protocol::GuestAction::ExecSession {
-                    argv: request.argv,
-                    overrides: request.overrides,
-                    options: request.options,
-                    initial_size: request.initial_size,
-                },
-            )?)
-        }
         Action::CopyEndpoint(target, request) => {
             let instance = store.get(&target)?;
             attachments::check_expected(&instance, request.expected_attempt)?;
@@ -397,71 +372,6 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         Action::RemoteManagementClose(id) => {
             store.close_management(id)?;
             encode(())
-        }
-        Action::SessionAttach(target, id, expected) => {
-            let instance = store.get(&target)?;
-            attachments::check_expected(&instance, expected)?;
-            if !matches!(instance.observed, ObservedState::Running { .. }) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "attachment requires a running instance".into(),
-                ));
-            }
-            let directory = root.join("attempts").join(instance.attempt.to_string());
-            remote_attachment_guard(&instance)?;
-            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-            // This private actor response is consumed by the upgrade handler only.
-            encode(GuestEndpoint {
-                socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
-                attempt: instance.attempt.to_string(),
-                request_id: id.to_string(),
-            })
-        }
-        Action::Exec(target, request) => {
-            let instance = store.get(&target)?;
-            attachments::check_expected(&instance, request.expected_attempt)?;
-            if !matches!(instance.observed, ObservedState::Running { .. }) {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "exec requires a running instance".to_owned(),
-                ));
-            }
-            let directory = root.join("attempts").join(instance.attempt.to_string());
-            remote_attachment_guard(&instance)?;
-            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-            let result = host::guest_request(
-                &crate::supervisor::vm_root(root, &config).join("vsock.sock"),
-                instance.attempt,
-                &request.request_id.to_string(),
-                cell_protocol::GuestAction::Exec {
-                    argv: request.argv,
-                    overrides: request.overrides,
-                },
-            )?;
-            encode(result)
-        }
-        Action::ExecStatus(target, id, expected) => {
-            let instance = store.get(&target)?;
-            attachments::check_expected(&instance, expected)?;
-            let directory = root.join("attempts").join(instance.attempt.to_string());
-            let result =
-                match host::read_json::<SupervisorConfig>(&directory.join("supervisor.json")) {
-                    Ok(config) => host::guest_request(
-                        &crate::supervisor::vm_root(root, &config).join("vsock.sock"),
-                        instance.attempt,
-                        "exec-status",
-                        cell_protocol::GuestAction::ExecStatus {
-                            exec_id: id.to_string(),
-                        },
-                    )
-                    .unwrap_or(cell_protocol::GuestResult::Exec {
-                        state: cell_protocol::ExecState::Unknown,
-                    }),
-                    Err(_) => cell_protocol::GuestResult::Exec {
-                        state: cell_protocol::ExecState::Unknown,
-                    },
-                };
-            encode(result)
         }
         Action::Logs(target, offset, serial, selected) => {
             let instance = store.get(&target)?;

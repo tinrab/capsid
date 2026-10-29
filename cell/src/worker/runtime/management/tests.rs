@@ -112,7 +112,7 @@ fn never_launched_grant_is_released_on_recovery_without_creating_execution_files
     let root = tempfile::tempdir()?;
     let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
     let intent = grant(&mut journal, &mut delivery)?;
-    let runtime = Runtime::start(worker)?;
+    let runtime = Runtime::start(worker, Default::default())?;
     assert!(Coordinator::fact(&journal, &intent)?.released());
     assert!(!journal.management_busy(intent.instance)?);
     assert!(
@@ -137,7 +137,7 @@ fn lost_recovery_metadata_after_launch_marker_refuses_startup_without_releasing_
     let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
     let intent = grant(&mut journal, &mut delivery)?;
     journal.start_management(intent.id)?;
-    assert!(Runtime::start(worker).is_err());
+    assert!(Runtime::start(worker, Default::default()).is_err());
     assert!(!Coordinator::fact(&journal, &intent)?.terminated());
     assert!(journal.management_busy(intent.instance)?);
     Ok(())
@@ -153,7 +153,7 @@ fn execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_fence
             .join("node/attempts")
             .join(intent.id.to_string()),
     )?;
-    assert!(Runtime::start(worker).is_err());
+    assert!(Runtime::start(worker, Default::default()).is_err());
     assert!(journal.management_busy(intent.instance)?);
     assert!(!journal.management_started(intent.id)?);
     Ok(())
@@ -163,7 +163,7 @@ fn execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_fence
 fn cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases_it() -> Result {
     let root = tempfile::tempdir()?;
     let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
-    let runtime = Runtime::start(worker)?;
+    let runtime = Runtime::start(worker, Default::default())?;
     let intent = grant(&mut journal, &mut delivery)?;
     let cancel = CancellationToken::new();
     cancel.cancel();

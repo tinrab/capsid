@@ -289,11 +289,14 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
         command,
     };
     journal.accept_execution(&delivery)?;
-    let mut runtime = Runtime::start(Worker::open(
-        worker_root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths.clone(),
-    )?)?;
+    let mut runtime = Runtime::start(
+        Worker::open(
+            worker_root.clone(),
+            RuntimeMode::DiagnosticUnjailed,
+            paths.clone(),
+        )?,
+        Default::default(),
+    )?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
     let app_config: crate::supervisor::SupervisorConfig = host::read_json(
@@ -548,22 +551,28 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     let saved = root.join("saved-job");
     fs::rename(&job, &saved)?;
     assert!(
-        Runtime::start(Worker::open(
-            worker_root.clone(),
-            RuntimeMode::DiagnosticUnjailed,
-            paths.clone()
-        )?)
+        Runtime::start(
+            Worker::open(
+                worker_root.clone(),
+                RuntimeMode::DiagnosticUnjailed,
+                paths.clone()
+            )?,
+            Default::default(),
+        )
         .is_err()
     );
     assert!(host::process_is_live(process)?);
     assert!(journal.management_busy(parent.id)?);
     fs::rename(saved, &job)?;
     drop(session);
-    runtime = Runtime::start(Worker::open(
-        worker_root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths.clone(),
-    )?)?;
+    runtime = Runtime::start(
+        Worker::open(
+            worker_root.clone(),
+            RuntimeMode::DiagnosticUnjailed,
+            paths.clone(),
+        )?,
+        Default::default(),
+    )?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
     assert!(!host::process_is_live(process)?);
     sync(&mut source, &mut journal, &mut delivery)?;
@@ -655,11 +664,10 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     assert!(!host::process_is_live(process)?);
     assert!(Coordinator::fact(&journal, &intent)?.terminated());
     drop(session);
-    runtime = Runtime::start(Worker::open(
-        worker_root.clone(),
-        RuntimeMode::DiagnosticUnjailed,
-        paths,
-    )?)?;
+    runtime = Runtime::start(
+        Worker::open(worker_root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?,
+        Default::default(),
+    )?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
     sync(&mut source, &mut journal, &mut delivery)?;
     owned.checked(
