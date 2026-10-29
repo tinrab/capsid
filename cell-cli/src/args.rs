@@ -2,8 +2,24 @@
 
 use super::*;
 
+/// How the commands map onto Cell's model, shown under `cell --help`.
+const CONCEPTS: &str = "\
+Commands are listed by concept:
+  Sandboxes            run ps inspect attempts logs exec cp forward start stop cancel rm
+                       checkpoint restore
+  Jobs and services    deploy workload scale job-group
+  Templates            template pool image pull
+  Resources            volume network secret egress workspace
+  Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
+                       doctor version";
+
 #[derive(Parser)]
-#[command(name = "cell", version, about = "Run applications in microVMs")]
+#[command(
+    name = "cell",
+    version,
+    about = "Run applications in microVMs",
+    after_help = CONCEPTS
+)]
 pub(super) struct Cli {
     /// Explicit daemon endpoint. Connection failure never changes this target.
     #[arg(long, global = true, conflicts_with = "context")]
@@ -17,242 +33,9 @@ pub(super) struct Cli {
 
 #[derive(Subcommand)]
 pub(super) enum Commands {
-    /// Run optional standalone libp2p application networking without a controller or KVM.
-    Peer {
-        #[command(subcommand)]
-        command: peer::Commands,
-    },
-    /// Manage local warm sandbox pools and disposable exclusive leases.
-    Pool {
-        #[command(subcommand)]
-        command: pool::Commands,
-    },
-    /// Create, inspect, and delete reusable filesystem templates.
-    Template {
-        #[command(subcommand)]
-        command: template::Commands,
-    },
-    /// Save, inspect, and delete full local session checkpoints.
-    Checkpoint {
-        #[command(subcommand)]
-        command: checkpoint::Commands,
-    },
-    /// Resume a checkpoint's original instance under a new authorized attempt.
-    Restore {
-        target: String,
-        #[arg(long)]
-        request_id: Option<RequestId>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Manage encrypted application values without returning plaintext.
-    Secret {
-        #[command(subcommand)]
-        command: secret::Commands,
-    },
-    /// Manage restricted destination policies and fixed-upstream broker routes.
-    Egress {
-        #[command(subcommand)]
-        command: egress::Commands,
-    },
-    /// Enroll and run a traffic proxy on the invoking machine.
-    Proxy {
-        #[command(subcommand)]
-        command: proxy::Commands,
-    },
-    /// Run the enrolled worker agent on this machine.
-    Worker {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        diagnostic_unjailed: bool,
-        /// Advertise an operator label for cluster workload placement.
-        #[arg(long = "label", value_parser = key_value)]
-        labels: Vec<(String, String)>,
-        /// Accept direct service traffic on an explicit private address.
-        #[arg(long, conflicts_with_all = ["relay", "libp2p_ingress"])]
-        ingress_endpoint: Option<cell::cluster::Endpoint>,
-        /// Receive data through an enrolled relay as NODE_ID@IP:PORT.
-        #[arg(long, conflicts_with = "libp2p_ingress")]
-        relay: Option<cell::cluster::outbound::RelayTarget>,
-        /// Receive worker data through the enrolled host libp2p runtime.
-        #[arg(long)]
-        libp2p_ingress: bool,
-        /// Disable data ingress instead of restoring the saved worker connectivity.
-        #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay", "libp2p_ingress"])]
-        control_only: bool,
-        /// Public IPv4 recursive DNS server used by guest egress.
-        #[arg(long, default_value = "1.1.1.1")]
-        dns_upstream: std::net::Ipv4Addr,
-        /// Additional public management addresses that guests must not reach.
-        #[arg(long)]
-        egress_deny: Vec<std::net::Ipv4Addr>,
-    },
-    /// Bootstrap a controller and issue or revoke worker enrollment credentials.
-    Cluster {
-        #[command(subcommand)]
-        command: cluster::Commands,
-    },
-    /// Inspect the worker behind the selected local or SSH endpoint.
-    Node {
-        #[command(subcommand)]
-        command: NodeCommands,
-    },
-    /// Show this executable's version and supported node state formats.
-    Version {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Forward laptop loopback TCP to a declared port in one instance.
-    Forward {
-        target: String,
-        ports: forward::Ports,
-    },
-    /// Save and select local or SSH daemon targets.
-    Context {
-        #[command(subcommand)]
-        command: context::Commands,
-    },
-    /// Open a host SSH session, distinct from exec inside an application VM.
-    Ssh {
-        destination: Option<String>,
-        #[arg(last = true)]
-        argv: Vec<String>,
-    },
-    /// Bridge stdin/stdout to the explicitly selected local daemon socket for SSH.
-    #[command(hide = true)]
-    Transport {
-        #[arg(long)]
-        protocol: u32,
-    },
-    /// Deploy a service or finite job from a local TOML definition.
-    Deploy {
-        file: PathBuf,
-        /// Pin a restricted policy name or UUID:REVISION instead of file egress.
-        #[arg(long)]
-        egress_policy: Option<String>,
-        /// Return after accepting the declaration, before acquisition and launch finish.
-        #[arg(short = 'd', long)]
-        detach: bool,
-        #[arg(long)]
-        request_id: Option<RequestId>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Set service replicas manually and pause any autoscaling policy.
-    Scale {
-        target: String,
-        #[arg(long)]
-        replicas: u16,
-        #[arg(short = 'd', long)]
-        detach: bool,
-        #[arg(long)]
-        request_id: Option<RequestId>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Inspect and remove declarative workloads.
-    Workload {
-        #[command(subcommand)]
-        command: workload::Commands,
-    },
-    /// Queue ordinary finite jobs under a durable concurrency budget.
-    JobGroup {
-        #[command(subcommand)]
-        command: job_group::Commands,
-    },
-    /// Manage retained shared workspaces and execution-scoped attachments.
-    Workspace {
-        #[command(subcommand)]
-        command: workspace::Commands,
-    },
-    /// Check this host and current execution identity without changing configuration.
-    Doctor {
-        #[arg(long, default_value = ".")]
-        storage_path: PathBuf,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Start the installed local service using its saved socket and service settings.
-    Up {
-        /// Use the invoking user's service manager.
-        #[arg(long, conflicts_with = "system")]
-        user: bool,
-        /// Explicitly use the system service manager.
-        #[arg(long, conflicts_with = "user")]
-        system: bool,
-        /// Service name selected during installation.
-        #[arg(long)]
-        unit: Option<String>,
-    },
-    /// Inspect local offline recovery ownership without starting a daemon.
-    Recovery {
-        #[command(subcommand)]
-        command: RecoveryCommands,
-    },
-    /// Serve the local API and reconcile workloads.
-    Daemon {
-        #[arg(long, default_value = "/var/lib/cell")]
-        state_dir: PathBuf,
-        /// Protected external key for managed secrets; never generated implicitly.
-        #[arg(long)]
-        secret_key_file: Option<PathBuf>,
-        #[arg(long)]
-        diagnostic_unjailed: bool,
-        /// Trusted builder and application-runtime bundle selected by the host.
-        #[arg(long)]
-        guest_assets: Option<PathBuf>,
-        /// Limit stored cache data and reserved publication bytes. Persisted on the node.
-        #[arg(long)]
-        cache_limit_mib: Option<u64>,
-        /// Maximum active image builders, including uncertain preparations (1..=4).
-        #[arg(long, default_value = "2")]
-        builder_concurrency: preparation::BuilderConcurrency,
-        /// Permit HTTP to an exact literal loopback registry authority for development.
-        #[arg(long)]
-        registry_http_loopback: Vec<String>,
-        /// Additional host-selected PEM root certificate for verified registry TLS.
-        #[arg(long)]
-        registry_ca: Vec<PathBuf>,
-        /// Public IPv4 recursive DNS server used by guest egress.
-        #[arg(long, default_value = "1.1.1.1")]
-        dns_upstream: std::net::Ipv4Addr,
-        /// Additional public management addresses that guests must not reach.
-        #[arg(long)]
-        egress_deny: Vec<std::net::Ipv4Addr>,
-    },
-    /// Fetch a public registry image and prepare it on the selected node.
-    Pull {
-        image: cell_registry::RegistryReference,
-        #[arg(long)]
-        request_id: Option<RequestId>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Import and inspect application images.
-    Image {
-        #[command(subcommand)]
-        command: ImageCommands,
-    },
-    /// Manage named local disks independently of application instances.
-    /// Create and inspect private application networks.
-    Network {
-        #[command(subcommand)]
-        command: NetworkCommands,
-    },
-    Volume {
-        #[command(subcommand)]
-        command: VolumeCommands,
-    },
-    /// Helper processes spawned by Cell roles. Not a user interface.
-    #[command(hide = true)]
-    Internal {
-        #[command(subcommand)]
-        command: InternalCommands,
-    },
-    /// Run a local image or an explicit prepared development fixture.
+    /// Run a sandbox from an image, a template, or a prepared development fixture.
     Run(Box<RunArgs>),
-    /// List retained instances.
+    /// List retained sandboxes.
     Ps {
         #[arg(long)]
         json: bool,
@@ -267,19 +50,9 @@ pub(super) enum Commands {
         #[arg(long)]
         request: bool,
     },
-    /// List this instance's prior outcomes and current application attempt.
+    /// List a sandbox's prior outcomes and current attempt.
     Attempts {
         target: String,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Launch another attempt using an instance's retained configuration and disk.
-    Start {
-        target: String,
-        #[arg(short = 'a', long, conflicts_with = "json")]
-        attach: bool,
-        #[arg(long)]
-        request_id: Option<RequestId>,
         #[arg(long)]
         json: bool,
     },
@@ -336,19 +109,262 @@ pub(super) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Forward laptop loopback TCP to a declared port in one sandbox.
+    Forward {
+        target: String,
+        ports: forward::Ports,
+    },
+    /// Launch another attempt using a sandbox's retained configuration and disk.
+    Start {
+        target: String,
+        #[arg(short = 'a', long, conflicts_with = "json")]
+        attach: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop execution while retaining files.
     Stop {
         target: String,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
-    /// Prevent a waiting run request from creating an application instance.
+    /// Prevent a waiting run request from creating a sandbox.
     Cancel { request: RequestId },
-    /// Remove a stopped instance's owned resources.
+    /// Remove a stopped sandbox's owned resources.
     Rm {
         target: String,
         #[arg(long)]
         request_id: Option<RequestId>,
+    },
+    /// Save, inspect, and delete full local session checkpoints.
+    Checkpoint {
+        #[command(subcommand)]
+        command: checkpoint::Commands,
+    },
+    /// Resume a checkpoint's original sandbox under a new authorized attempt.
+    Restore {
+        target: String,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deploy a service or finite job from a local TOML definition.
+    Deploy {
+        file: PathBuf,
+        /// Pin a restricted policy name or UUID:REVISION instead of file egress.
+        #[arg(long)]
+        egress_policy: Option<String>,
+        /// Return after accepting the declaration, before acquisition and launch finish.
+        #[arg(short = 'd', long)]
+        detach: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect and remove declarative workloads.
+    Workload {
+        #[command(subcommand)]
+        command: workload::Commands,
+    },
+    /// Set service replicas manually and pause any autoscaling policy.
+    Scale {
+        target: String,
+        #[arg(long)]
+        replicas: u16,
+        #[arg(short = 'd', long)]
+        detach: bool,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Queue ordinary finite jobs under a durable concurrency budget.
+    JobGroup {
+        #[command(subcommand)]
+        command: job_group::Commands,
+    },
+    /// Create, inspect, and delete reusable filesystem templates.
+    Template {
+        #[command(subcommand)]
+        command: template::Commands,
+    },
+    /// Manage local warm sandbox pools and disposable exclusive leases.
+    Pool {
+        #[command(subcommand)]
+        command: pool::Commands,
+    },
+    /// Import and inspect application images.
+    Image {
+        #[command(subcommand)]
+        command: ImageCommands,
+    },
+    /// Fetch a public registry image and prepare it on the selected node.
+    Pull {
+        image: cell_registry::RegistryReference,
+        #[arg(long)]
+        request_id: Option<RequestId>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage named local disks independently of sandboxes.
+    Volume {
+        #[command(subcommand)]
+        command: VolumeCommands,
+    },
+    /// Create and inspect private application networks.
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommands,
+    },
+    /// Manage encrypted application values without returning plaintext.
+    Secret {
+        #[command(subcommand)]
+        command: secret::Commands,
+    },
+    /// Manage restricted destination policies and fixed-upstream broker routes.
+    Egress {
+        #[command(subcommand)]
+        command: egress::Commands,
+    },
+    /// Manage retained shared workspaces and execution-scoped attachments.
+    Workspace {
+        #[command(subcommand)]
+        command: workspace::Commands,
+    },
+    /// Start the installed local service using its saved socket and service settings.
+    Up {
+        /// Use the invoking user's service manager.
+        #[arg(long, conflicts_with = "system")]
+        user: bool,
+        /// Explicitly use the system service manager.
+        #[arg(long, conflicts_with = "user")]
+        system: bool,
+        /// Service name selected during installation.
+        #[arg(long)]
+        unit: Option<String>,
+    },
+    /// Serve the local API and reconcile workloads.
+    Daemon {
+        #[arg(long, default_value = "/var/lib/cell")]
+        state_dir: PathBuf,
+        /// Protected external key for managed secrets; never generated implicitly.
+        #[arg(long)]
+        secret_key_file: Option<PathBuf>,
+        #[arg(long)]
+        diagnostic_unjailed: bool,
+        /// Trusted builder and application-runtime bundle selected by the host.
+        #[arg(long)]
+        guest_assets: Option<PathBuf>,
+        /// Limit stored cache data and reserved publication bytes. Persisted on the node.
+        #[arg(long)]
+        cache_limit_mib: Option<u64>,
+        /// Maximum active image builders, including uncertain preparations (1..=4).
+        #[arg(long, default_value = "2")]
+        builder_concurrency: preparation::BuilderConcurrency,
+        /// Permit HTTP to an exact literal loopback registry authority for development.
+        #[arg(long)]
+        registry_http_loopback: Vec<String>,
+        /// Additional host-selected PEM root certificate for verified registry TLS.
+        #[arg(long)]
+        registry_ca: Vec<PathBuf>,
+        /// Public IPv4 recursive DNS server used by guest egress.
+        #[arg(long, default_value = "1.1.1.1")]
+        dns_upstream: std::net::Ipv4Addr,
+        /// Additional public management addresses that guests must not reach.
+        #[arg(long)]
+        egress_deny: Vec<std::net::Ipv4Addr>,
+    },
+    /// Save and select local or SSH daemon targets.
+    Context {
+        #[command(subcommand)]
+        command: context::Commands,
+    },
+    /// Open a host SSH session, distinct from exec inside an application VM.
+    Ssh {
+        destination: Option<String>,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// Inspect the worker behind the selected local or SSH endpoint.
+    Node {
+        #[command(subcommand)]
+        command: NodeCommands,
+    },
+    /// Run the enrolled worker agent on this machine.
+    Worker {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        diagnostic_unjailed: bool,
+        /// Advertise an operator label for cluster workload placement.
+        #[arg(long = "label", value_parser = key_value)]
+        labels: Vec<(String, String)>,
+        /// Accept direct service traffic on an explicit private address.
+        #[arg(long, conflicts_with_all = ["relay", "libp2p_ingress"])]
+        ingress_endpoint: Option<cell::cluster::Endpoint>,
+        /// Receive data through an enrolled relay as NODE_ID@IP:PORT.
+        #[arg(long, conflicts_with = "libp2p_ingress")]
+        relay: Option<cell::cluster::outbound::RelayTarget>,
+        /// Receive worker data through the enrolled host libp2p runtime.
+        #[arg(long)]
+        libp2p_ingress: bool,
+        /// Disable data ingress instead of restoring the saved worker connectivity.
+        #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay", "libp2p_ingress"])]
+        control_only: bool,
+        /// Public IPv4 recursive DNS server used by guest egress.
+        #[arg(long, default_value = "1.1.1.1")]
+        dns_upstream: std::net::Ipv4Addr,
+        /// Additional public management addresses that guests must not reach.
+        #[arg(long)]
+        egress_deny: Vec<std::net::Ipv4Addr>,
+    },
+    /// Enroll and run a traffic proxy on the invoking machine.
+    Proxy {
+        #[command(subcommand)]
+        command: proxy::Commands,
+    },
+    /// Bootstrap a controller and issue or revoke worker enrollment credentials.
+    Cluster {
+        #[command(subcommand)]
+        command: cluster::Commands,
+    },
+    /// Run optional standalone libp2p application networking without a controller or KVM.
+    Peer {
+        #[command(subcommand)]
+        command: peer::Commands,
+    },
+    /// Inspect local offline recovery ownership without starting a daemon.
+    Recovery {
+        #[command(subcommand)]
+        command: RecoveryCommands,
+    },
+    /// Check this host and current execution identity without changing configuration.
+    Doctor {
+        #[arg(long, default_value = ".")]
+        storage_path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show this executable's version and supported node state formats.
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bridge stdin/stdout to the explicitly selected local daemon socket for SSH.
+    #[command(hide = true)]
+    Transport {
+        #[arg(long)]
+        protocol: u32,
+    },
+    /// Helper processes spawned by Cell roles. Not a user interface.
+    #[command(hide = true)]
+    Internal {
+        #[command(subcommand)]
+        command: InternalCommands,
     },
 }
 

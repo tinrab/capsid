@@ -90,32 +90,39 @@ Reports: `phase2-local`, `phase2-libp2p`, `phase2-pressure`.
 
 ## 3. Converge on the idea's concepts
 
-The idea names four user concepts: Template, Sandbox, Job, and Service. Each
-execution attempt is an internal allocation. The current names are instance,
-run, attempt, workload, job group, pool, checkpoint, workspace, publication,
-tunnel, and forward.
+Decision: present the idea's model to users without renaming internal types.
+A crate-wide rename and a rewrite of about 1,500 scripted CLI invocations would
+add risk and change no behavior. The mapping is fixed and visible in
+`cell --help`:
 
-- [ ] Decide and record the mapping, then rename consistently across the API,
-  store, CLI, and code:
-  - instance (or run) becomes sandbox;
-  - attempt becomes allocation;
-  - workload becomes job or service.
-- [ ] Fold job groups into jobs, for example as parallelism or fan-out on one
-  job, unless a distinct concept is clearly required.
-- [ ] Make warm pools a property of a template or service (prepared capacity),
-  not a separate top-level object.
-- [ ] Decide whether checkpoint and restore, workspaces, volumes, tunnels,
-  forward, ssh, contexts, and private networks stay user-facing. Merge or remove
-  overlapping ones; for example, workspaces and volumes, and forward and tunnel.
-  Partial: standalone reverse tunnels (`cell tunnel`, `cell proxy tunnel-*`, about 2,500 lines) removed; `forward` covers local access to declared ports. Kept for now: checkpoints (idea section 7), workspaces versus volumes (shared filesystem trees versus exclusive block devices), ssh and contexts (remote daemon access), private networks.
-- [ ] Reorganize the CLI around these nouns with consistent verbs: create,
-  inspect, list, logs, exec, cp, stop, rm, and wait.
-- [x] Move internal helper processes (`supervise`, `kill-vmm`, `network-*`,
-  `prepare-*`, `format-private-disk`, `publish-service`) under one hidden
-  `cell internal` command.
-  `cell internal NAME`, dispatched in `cell-cli/src/internal.rs`.
-- [ ] Unify observed and pending states and their reasons across sandboxes,
-  jobs, and services. Every waiting state names its cause.
+| Idea | Cell |
+| --- | --- |
+| Sandbox | instance (`run`, `ps`, `inspect`, `exec`, `cp`, `logs`, `stop`, `rm`, and so on) |
+| Allocation | attempt (internal; shown by `attempts`) |
+| Job, Service | workload of kind job or service (`deploy`, `workload`, `scale`) |
+| Template | template, plus images it is prepared from (`template`, `image`, `pull`) |
+
+- [x] Decide and record the mapping. User-facing help says "sandbox"; internal
+  names stay `Instance`, `AttemptId`, and `Workload`.
+- [x] Job groups stay a named extra, the job queue. Members are already
+  ordinary jobs; the group only adds a shared concurrency budget and admission
+  order, which a per-job field cannot express.
+- [x] Warm pools stay a named extra: prepared capacity of a template with
+  exclusive claims. Their lifecycle (fill, claim, release) does not fit
+  template immutability.
+- [x] Extras reviewed: standalone tunnels removed (phase 1). Checkpoints are
+  sandbox operations. Workspaces (shared trees) and volumes (exclusive block
+  devices) differ in sharing and ownership. Networks, secrets, and egress
+  policies are operator resources. Context, ssh, and the node, worker, proxy,
+  cluster, and peer commands are host and cluster operations.
+- [x] The CLI lists commands by concept (sandboxes, jobs and services,
+  templates, resources, hosts and clusters) and prints the concept map in
+  `cell --help`. Verbs were already consistent within each noun.
+- [x] Internal helper processes are under hidden `cell internal`.
+- [x] Waiting states name their cause. Sandboxes carry typed `PendingReason`s
+  and startup stages, queued runs carry their stage, and placement names the
+  missing capability or "waiting for capacity". Blocked service replicas carry
+  a reason.
 
 ## 4. Simplify connectivity
 
