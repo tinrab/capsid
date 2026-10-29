@@ -145,7 +145,6 @@ impl IntentStore for ControllerStore {
         Ok(crate::egress::grants::Handle {
             grant: grant.id,
             scope: grant.scope,
-            generation: grant.generation,
         })
     }
     fn template_source(&self, instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {

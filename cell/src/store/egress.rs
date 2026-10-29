@@ -22,9 +22,6 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
          CREATE TABLE IF NOT EXISTS egress_revisions (
             id TEXT NOT NULL REFERENCES egress_catalog(id), revision INTEGER NOT NULL CHECK(revision>0),
             record TEXT NOT NULL, PRIMARY KEY(id,revision)
-         );
-         CREATE TABLE IF NOT EXISTS egress_requests (
-            request TEXT PRIMARY KEY, record TEXT NOT NULL
          );",
     )?;
     grants::initialize(connection)
@@ -132,7 +129,7 @@ fn replay(
 ) -> Result<Option<Entry>, StoreError> {
     let record: Option<String> = connection
         .query_row(
-            "SELECT record FROM egress_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='egress' AND request=?1",
             [request.to_string()],
             |row| row.get(0),
         )
@@ -154,7 +151,7 @@ fn record_receipt(
     result: &Entry,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO egress_requests VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('egress',?1,?2)",
         params![
             request.to_string(),
             serde_json::to_string(&Receipt {

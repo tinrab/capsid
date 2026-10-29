@@ -57,7 +57,7 @@ the original failure on equivalent retry, and allow a fresh request to
 prepare or reuse only committed output and run a real application VM.
 Final charged cache usage, reservations, and transfer leases return to zero.
 
-[`audit_builder_pipeline.py`](../scripts/audit_builder_pipeline.py) verifies
+`audit_builder_pipeline.py` verifies
 both deadline reports and calls the shared report auditor for all five
 selected reports. `audit.json` records 70 checks and 259 unique process
 identities, all ended. The audit checks executable, driver, observer, probe,

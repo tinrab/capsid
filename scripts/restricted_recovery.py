@@ -169,7 +169,6 @@ def run(
         prior = next(value for value in retained if value["id"] == operation["id"])
         assert prior["deadline_millis"] == operation["deadline_millis"]
         assert after["grant"]["id"] == before["grant"]["id"]
-        assert after["grant"]["generation"] == before["grant"]["generation"]
         assert (
             after["grant"]["usage"]["requests"] >= before["grant"]["usage"]["requests"]
         )
@@ -280,7 +279,6 @@ def run(
 
         after = session.wait(lambda: closed(operation["id"]), timeout=15)
         assert after["grant"]["id"] == before["grant"]["id"]
-        assert after["grant"]["generation"] == before["grant"]["generation"]
         assert after["grant"]["policy"] == before["grant"]["policy"]
         assert (
             after["grant"]["usage"]["requests"] == before["grant"]["usage"]["requests"]

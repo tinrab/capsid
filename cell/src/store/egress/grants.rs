@@ -1,7 +1,6 @@
 //! Journal-backed authority and credit reservations; release requires cleanup.
 
 use std::io;
-use std::num::NonZeroU64;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -28,16 +27,12 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
             id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES egress_grants(id), record TEXT NOT NULL
          );
          CREATE INDEX IF NOT EXISTS egress_operations_grant_id ON egress_operations(grant_id, id);
-         DROP INDEX IF EXISTS egress_operations_grant;
          CREATE INDEX IF NOT EXISTS egress_operations_state
              ON egress_operations(grant_id, json_extract(record, '$.state.kind'), id);
          CREATE INDEX IF NOT EXISTS egress_operations_outcome
              ON egress_operations(grant_id, json_extract(record, '$.state.outcome'), id);
          CREATE TABLE IF NOT EXISTS egress_terminated (
             attempt TEXT PRIMARY KEY, instance TEXT NOT NULL REFERENCES instances(id), record TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS egress_grant_requests (
-            request TEXT PRIMARY KEY, record TEXT NOT NULL
          );",
     )?;
     Ok(())
@@ -48,7 +43,6 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 enum Change {
     Issue { scope: Scope },
     Renew { handle: Handle },
-    Replace { handle: Handle },
     Revoke { grant: EgressGrantId },
 }
 
@@ -122,7 +116,7 @@ fn replay(
 ) -> Result<Option<Grant>, StoreError> {
     let record: Option<String> = connection
         .query_row(
-            "SELECT record FROM egress_grant_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='egress_grant' AND request=?1",
             [id.to_string()],
             |row| row.get(0),
         )
@@ -147,7 +141,7 @@ fn receipt(
     grant: EgressGrantId,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO egress_grant_requests VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('egress_grant',?1,?2)",
         params![
             id.to_string(),
             serde_json::to_string(&Receipt { change, grant })?
@@ -194,11 +188,8 @@ fn policy(connection: &Connection, grant: &Grant) -> Result<Policy, StoreError> 
 }
 
 fn scope(grant: &Grant, handle: &Handle) -> Result<(), StoreError> {
-    if grant.id != handle.grant
-        || grant.scope != handle.scope
-        || grant.generation != handle.generation
-    {
-        return Err(conflict("network grant scope or generation is not current"));
+    if grant.id != handle.grant || grant.scope != handle.scope {
+        return Err(conflict("network grant scope is not current"));
     }
     Ok(())
 }
@@ -318,10 +309,8 @@ fn owned_operation(
 ) -> Result<Reservation, StoreError> {
     let reservation =
         operation(connection, id)?.ok_or_else(|| conflict("network operation unavailable"))?;
-    if reservation.grant != handle.grant || reservation.generation != handle.generation {
-        return Err(conflict(
-            "network operation belongs to another grant or generation",
-        ));
+    if reservation.grant != handle.grant {
+        return Err(conflict("network operation belongs to another grant"));
     }
     Ok(reservation)
 }
@@ -574,7 +563,6 @@ impl ControllerStore {
             let handle = Handle {
                 grant: grant.id,
                 scope,
-                generation: grant.generation,
             };
             current(&self.connection, &grant, &handle, now_millis, false)?;
             Ok(grant)
@@ -663,7 +651,6 @@ impl ControllerStore {
             authority,
             scope: request.scope,
             policy: reference,
-            generation: NonZeroU64::MIN,
             issued_millis: now_millis,
             observed_millis: now_millis,
             deadline_millis: deadline(&tx, now_millis, &policy)?,
@@ -741,41 +728,6 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    /// Fence a prior gateway after all its handlers acknowledged termination.
-    /// Cumulative allowances and the existing deadline remain unchanged.
-    pub fn replace_egress_owner(
-        &mut self,
-        request: RequestId,
-        handle: &Handle,
-        now_millis: i64,
-    ) -> Result<Grant, StoreError> {
-        let change = Change::Replace {
-            handle: handle.clone(),
-        };
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(grant) = replay(&tx, request, &change)? {
-            return Ok(grant);
-        }
-        let mut grant = load(&tx, handle.grant)?;
-        current(&tx, &grant, handle, now_millis, false)?;
-        if grant.usage.active != 0 {
-            return Err(StoreError::Busy(
-                "previous network handlers still own cleanup",
-            ));
-        }
-        grant.generation = grant
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| conflict("network generation limit reached"))?;
-        grant.observed_millis = now_millis;
-        save(&tx, &grant)?;
-        receipt(&tx, request, change, grant.id)?;
-        tx.commit()?;
-        Ok(grant)
-    }
-
     /// Admit an exact target once. A replay returns dispatch evidence, never a retry.
     pub fn reserve_egress_operation(
         &mut self,
@@ -790,10 +742,7 @@ impl ControllerStore {
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_millis, true)?;
         if let Some(old) = operation(&tx, id)? {
-            if old.grant != handle.grant
-                || old.generation != handle.generation
-                || old.target != target
-            {
+            if old.grant != handle.grant || old.target != target {
                 return Err(conflict(
                     "network operation ID was used with different input",
                 ));
@@ -825,7 +774,6 @@ impl ControllerStore {
         let reservation = Reservation {
             id,
             grant: grant.id,
-            generation: grant.generation,
             target,
             deadline_millis: grant.deadline_millis,
             idle_seconds,
@@ -1016,10 +964,7 @@ impl ControllerStore {
         let mut grant = load(&tx, handle.grant)?;
         scope(&grant, handle)?;
         if let Some(reservation) = operation(&tx, id)? {
-            if reservation.grant != handle.grant
-                || reservation.generation != handle.generation
-                || reservation.target != target
-            {
+            if reservation.grant != handle.grant || reservation.target != target {
                 return Err(conflict("network cancellation input mismatch"));
             }
             let outcome = match reservation.state {
@@ -1035,7 +980,6 @@ impl ControllerStore {
         let reservation = Reservation {
             id,
             grant: grant.id,
-            generation: grant.generation,
             target,
             deadline_millis: grant.deadline_millis,
             idle_seconds: policy.limits.idle_seconds,

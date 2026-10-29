@@ -240,7 +240,7 @@ pub(in crate::cluster) fn execute(
         .workload_revision(workload.revision)
         .map_err(io::Error::other)?;
     if revision.spec.kind != crate::workload::Kind::Service
-        || !workload.managed_publications
+        || !workload.managed_publications()
         || !matches!(
             revision.spec.placement,
             crate::workload::Placement::Cluster { .. }

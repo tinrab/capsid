@@ -36,12 +36,9 @@ use crate::{
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Physical ownership of the host scratch formatter, separate from the VMM.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum FormatterState {
-    /// Older supervisors did not publish a separate formatter receipt.
-    #[default]
-    Legacy,
     /// No formatter has been spawned by this supervisor.
     NotStarted,
     /// Spawn is authorized, but its identity has not been committed.
@@ -78,7 +75,6 @@ pub(crate) struct Snapshot {
     pub host_boot_id: String,
     pub supervisor: ProcessIdentity,
     pub vmm: VmmState,
-    #[serde(default)]
     pub formatter: FormatterState,
     pub state: ExecutionState,
     #[serde(default)]
@@ -726,24 +722,4 @@ fn format_disk(
         ));
     }
     File::open(path)?.sync_all()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn older_snapshots_do_not_certify_that_a_formatter_was_never_started()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
-            "id": PreparationId::new(), "attempt": AttemptId::new(),
-            "host_boot_id": "legacy-boot",
-            "supervisor": {"pid": 42, "start_ticks": 123},
-            "vmm": {"kind": "not_started"},
-            "state": {"kind": "preparing", "stage": "allocating"}
-        }))?;
-        assert!(matches!(snapshot.formatter, FormatterState::Legacy));
-        assert!(!snapshot.formatter.termination_confirmed());
-        Ok(())
-    }
 }

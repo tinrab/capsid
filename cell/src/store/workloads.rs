@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError, find_intent, resolve_mounts, save_intent};
+use super::{ControllerStore, Resource, StoreError, find_intent, resolve_mounts, save_intent};
 mod scaling;
 use scaling::{
     desired, increment, reconcile_slots, start_rollout, validate_count, validate_template_change,
@@ -102,7 +102,7 @@ pub(super) fn find(connection: &Connection, target: &str) -> Result<Workload, St
     let record = connection
         .query_row(query, [target], |row| row.get::<_, String>(0))
         .optional()?
-        .ok_or_else(|| StoreError::WorkloadNotFound(target.to_owned()))?;
+        .ok_or_else(|| StoreError::not_found(Resource::Workload, target.to_owned()))?;
     Ok(serde_json::from_str(&record)?)
 }
 
@@ -124,7 +124,7 @@ pub(super) fn request(
 ) -> Result<Option<Request>, StoreError> {
     connection
         .query_row(
-            "SELECT record FROM workload_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='workload' AND request=?1",
             [id.to_string()],
             |row| row.get::<_, String>(0),
         )
@@ -170,7 +170,7 @@ pub(crate) fn publisher(
     record
         .map(|record| {
             serde_json::from_str::<Workload>(&record)
-                .map(|workload| workload.managed_publications.then_some(workload.id))
+                .map(|workload| workload.managed_publications().then_some(workload.id))
                 .map_err(StoreError::from)
         })
         .unwrap_or(Ok(None))
@@ -306,7 +306,7 @@ fn start_node_migration(
         definition.spec.placement,
         crate::workload::Placement::Cluster { .. }
     ) || definition.spec.has_exclusive_storage()
-        || !workload.managed_publications && !definition.spec.publish.is_empty()
+        || !workload.managed_publications() && !definition.spec.publish.is_empty()
     {
         return Ok(());
     }
@@ -401,7 +401,7 @@ fn cleanup_request(
             |row| row.get(0),
         )
         .optional()?;
-    let legacy = old
+    let operator = old
         .map(|record| serde_json::from_str::<crate::domain::Operation>(&record))
         .transpose()?
         .is_some_and(|operation| operation.source.is_operator());
@@ -410,7 +410,7 @@ fn cleanup_request(
         instance,
         request,
         action,
-        if legacy {
+        if operator {
             crate::restart::Origin::Operator
         } else {
             crate::restart::Origin::Rollout
@@ -465,10 +465,12 @@ pub(super) fn deploy_with_source(
             )?;
             let current = revision(tx, old.revision)?;
             if old.desired_replicas != spec.replicas
-                && !old.managed_publications
+                && !old.managed_publications()
                 && !current.spec.publish.is_empty()
             {
-                return Err(StoreError::Conflict("legacy instance-owned publications require removal and redeployment before scaling".into()));
+                return Err(StoreError::Conflict(
+                    "job publications are owned by each run; remove and redeploy to scale".into(),
+                ));
             }
             if current.spec != spec.template {
                 super::autoscale_queue::supersede(tx, old.id, "template updated")?;
@@ -481,7 +483,6 @@ pub(super) fn deploy_with_source(
                     id: RevisionId::new(),
                     workload: old.id,
                     spec: spec.template.clone(),
-                    run_request: None,
                     mounts: template_mounts(tx, &spec.template)?,
                 };
                 insert_revision(tx, &next)?;
@@ -496,7 +497,10 @@ pub(super) fn deploy_with_source(
             old.failover = spec.failover;
             old
         }
-        Err(StoreError::WorkloadNotFound(_)) => {
+        Err(StoreError::NotFound {
+            resource: Resource::Workload,
+            ..
+        }) => {
             let count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL",
                 [],
@@ -517,7 +521,6 @@ pub(super) fn deploy_with_source(
                 job: (spec.kind == crate::workload::Kind::Job).then(crate::domain::JobRunId::new),
                 replicas: Vec::new(),
                 desired_replicas: spec.replicas,
-                managed_publications: spec.kind == crate::workload::Kind::Service,
             };
             tx.execute(
                 "INSERT INTO workloads(id,name,record) VALUES(?1,?2,?3)",
@@ -537,7 +540,6 @@ pub(super) fn deploy_with_source(
                     id: workload.revision,
                     workload: workload.id,
                     spec: spec.template.clone(),
-                    run_request: None,
                     mounts: template_mounts(tx, &spec.template)?,
                 },
             )?;
@@ -560,7 +562,7 @@ pub(super) fn deploy_with_source(
     start_rollout(tx, &mut workload)?;
     save(tx, &workload)?;
     tx.execute(
-        "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
         params![
             id.to_string(),
             serde_json::to_string(&Request::Deploy {
@@ -613,15 +615,6 @@ pub(super) fn scale_in_transaction(
         ));
     }
     let template = revision(connection, workload.revision)?;
-    if workload.desired_replicas != replicas
-        && !workload.managed_publications
-        && !template.spec.publish.is_empty()
-    {
-        return Err(StoreError::Conflict(
-            "legacy instance-owned publications require removal and redeployment before scaling"
-                .into(),
-        ));
-    }
     validate_count(replicas, template.spec.has_exclusive_storage())?;
     if workload.desired_replicas != replicas {
         workload.generation = increment(workload.generation)?;
@@ -657,8 +650,8 @@ impl ControllerStore {
     }
     /// Memory reserved until every declared service publisher has terminated.
     pub(crate) fn publication_memory_mib(&self) -> Result<u64, StoreError> {
-        let count: u32 = self.connection.query_row("SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.managed_publications')=1 AND json_array_length(json_extract(r.record,'$.spec.publish'))>0", [], |row| row.get(0))?;
-        let mut query = self.connection.prepare("SELECT r.record FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.managed_publications')=1 AND json_array_length(json_extract(r.record,'$.spec.publish'))>0")?;
+        let count: u32 = self.connection.query_row("SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.job') IS NULL AND json_array_length(json_extract(r.record,'$.spec.publish'))>0", [], |row| row.get(0))?;
+        let mut query = self.connection.prepare("SELECT r.record FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.job') IS NULL AND json_array_length(json_extract(r.record,'$.spec.publish'))>0")?;
         let mut additional = 0;
         for record in query.query_map([], |row| row.get::<_, String>(0))? {
             let revision: Revision = serde_json::from_str(&record?)?;
@@ -852,7 +845,7 @@ impl ControllerStore {
         scale_in_transaction(&tx, &mut workload, replicas)?;
         super::autoscale::pause(&tx, workload.id, "manual scale")?;
         tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
                 id.to_string(),
                 serde_json::to_string(&Request::Scale {
@@ -934,7 +927,7 @@ impl ControllerStore {
         start_rollout(&tx, &mut workload)?;
         save(&tx, &workload)?;
         tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
                 id.to_string(),
                 serde_json::to_string(&Request::Rollback {
@@ -1095,7 +1088,7 @@ impl ControllerStore {
             }
         }
         tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
                 id.to_string(),
                 serde_json::to_string(&Request::Remove {

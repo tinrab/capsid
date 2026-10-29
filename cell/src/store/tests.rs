@@ -646,7 +646,10 @@ fn volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reu
     store.observe_volume(first.id, VolumeState::Removed)?;
     assert!(matches!(
         store.volume("data"),
-        Err(StoreError::VolumeNotFound(_))
+        Err(StoreError::NotFound {
+            resource: Resource::Volume,
+            ..
+        })
     ));
     assert_eq!(store.remove_volume("data", removed_request)?.id, first.id);
     assert_eq!(

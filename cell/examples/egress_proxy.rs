@@ -223,7 +223,6 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let handle = Handle {
         grant: id,
         scope: grant.scope.clone(),
-        generation: grant.generation,
     };
     let authority = Arc::new(Fixture {
         store: Mutex::new(store),

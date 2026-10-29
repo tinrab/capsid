@@ -335,7 +335,7 @@ impl ControllerStore {
         workload.job = Some(next.id);
         workloads::save(&tx, &workload)?;
         tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
                 id.to_string(),
                 serde_json::to_string(&workloads::Request::RetryJob {

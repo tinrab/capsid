@@ -95,11 +95,10 @@ def run(session, root, report, instance, execution_state):
             value for value in retained if value["id"] == reached["binding"]
         )
         assert operation["state"] == {"kind": "closed", "outcome": outcome}, operation
-        for key in ("id", "grant", "generation", "deadline_millis", "target"):
+        for key in ("id", "grant", "deadline_millis", "target"):
             assert operation[key] == committed[key], (stage, key)
         assert operation["bytes"] >= committed["bytes"]
         assert after["grant"]["id"] == before["grant"]["id"]
-        assert after["grant"]["generation"] == before["grant"]["generation"]
         assert (
             after["grant"]["usage"]["requests"]
             == before["grant"]["usage"]["requests"] + 1

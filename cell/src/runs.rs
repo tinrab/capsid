@@ -412,9 +412,10 @@ pub(crate) fn cache_roots(
     images: &ImageJobs,
     roots: &mut Roots,
 ) -> io::Result<()> {
-    let connection = if intents.iter().any(|intent| {
-        intent.prepared.is_none() && matches!(intent.source, RunSource::Registry { .. })
-    }) {
+    let connection = if intents
+        .iter()
+        .any(|intent| matches!(intent.source, RunSource::Registry { .. }))
+    {
         Some(
             rusqlite::Connection::open_with_flags(
                 root.join("pulls.db"),
@@ -426,24 +427,20 @@ pub(crate) fn cache_roots(
         None
     };
     for intent in intents {
-        let preparation = if let Some(prepared) = intent.prepared {
-            Some(prepared)
-        } else {
-            match &intent.source {
-                RunSource::Template { spec, .. } => {
-                    roots.images.insert(spec.image.clone());
-                    None
-                }
-                RunSource::Preparation { preparation } => Some(*preparation),
-                RunSource::Registry { pull_request, .. } => {
-                    let connection = connection
-                        .as_ref()
-                        .ok_or_else(|| io::Error::other("registry state connection is missing"))?;
-                    match crate::pull::get(connection, *pull_request) {
-                        Ok(pull) => pull.preparation,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                        Err(error) => return Err(error),
-                    }
+        let preparation = match &intent.source {
+            RunSource::Template { spec, .. } => {
+                roots.images.insert(spec.image.clone());
+                None
+            }
+            RunSource::Preparation { preparation } => Some(*preparation),
+            RunSource::Registry { pull_request, .. } => {
+                let connection = connection
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("registry state connection is missing"))?;
+                match crate::pull::get(connection, *pull_request) {
+                    Ok(pull) => pull.preparation,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => return Err(error),
                 }
             }
         };

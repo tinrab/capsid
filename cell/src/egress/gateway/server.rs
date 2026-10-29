@@ -185,7 +185,6 @@ async fn monitor<A: Authority>(
             };
             if grant.id != expected.id
                 || grant.scope != expected.scope
-                || grant.generation != expected.generation
                 || grant.policy != expected.policy
                 || grant.state != crate::egress::grants::State::Active
             {

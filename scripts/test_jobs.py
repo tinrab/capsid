@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import signal
-import subprocess
 import sys
 import traceback
 import uuid
@@ -15,7 +14,7 @@ from pathlib import Path
 import scratch
 from acceptance_process import process
 from cli_session import CliSession
-from guest_images import CONTROLLER_SCHEMA_VERSION, digest
+from guest_images import digest
 from registry_fixture import RegistryFixture
 from smoke import prerequisites
 
@@ -28,7 +27,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
     parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--older", type=Path)
     parser.add_argument(
         "--faults",
         action="store_true",
@@ -507,31 +505,6 @@ def main():
                 "missing_retained_disk_blocks_only_its_job_without_recreating_empty_storage_or_starving_other_jobs"
             )
 
-        if args.older:
-            session.stop_daemon()
-            rejected = subprocess.run(
-                [
-                    str(args.older),
-                    "--socket",
-                    str(session.socket_path),
-                    "daemon",
-                    "--state-dir",
-                    str(root),
-                    *(["--diagnostic-unjailed"] if args.diagnostic_unjailed else []),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-            assert (
-                rejected.returncode != 0
-                and f"unsupported database schema {CONTROLLER_SCHEMA_VERSION}"
-                in rejected.stderr
-            )
-            report["older_cell_sha256"] = digest(args.older)
-            session.start()
-            checked("actual_previous_controller_rejects_finite_job_schema")
         assert json.loads(session.command("workload", "ls", "--json")) == []
         assert json.loads(session.command("ps", "--json")) == []
         session.wait(lambda: all(not process(record) for record in identities.values()))

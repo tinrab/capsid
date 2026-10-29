@@ -70,7 +70,7 @@ legacy-controller guard from recovery checks. It also verifies actual layer
 application and restart after partial cleanup. Its current guard-loss run
 does not exercise legacy-controller compatibility.
 
-[`test_builder_pipeline.py`](../scripts/test_builder_pipeline.py) runs once at
+`test_builder_pipeline.py` runs once at
 `builder_publication` before host hashing and publication, and once at
 `builder_ready` after the ready snapshot but before worker exit. Each run:
 
@@ -83,7 +83,7 @@ does not exercise legacy-controller compatibility.
 - Replays the original failure, then runs a real application with a fresh request.
 - Collects cache data and verifies that charged bytes, reservations, and leases end at zero.
 
-[`test_builder_guard_loss.py`](../scripts/test_builder_guard_loss.py) separately
+`test_builder_guard_loss.py` separately
 checks worker loss, parent loss after a ready snapshot, restart and prune
 protection for the unknown outcome, stable replay, and rejection by an actual
 older controller. It removes its controlled test fixture externally after
@@ -112,7 +112,7 @@ uv run --no-project scripts/test_builder_pipeline.py \
 
 Repeat with `--checkpoint builder_ready` and a different directory. Build the
 probe with `cargo build -p cell --example disk_lease --locked` if needed.
-[`audit_builder_pipeline.py`](../scripts/audit_builder_pipeline.py) checks both
+`audit_builder_pipeline.py` checks both
 reports, hashes and process ledgers, the full clock budget, failure identity,
 the real builder CPU and memory configuration, and committed-image reuse.
 

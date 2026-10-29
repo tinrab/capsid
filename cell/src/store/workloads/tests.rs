@@ -202,7 +202,7 @@ fn bind(
 }
 
 #[test]
-fn upgraded_legacy_delegated_removal_preserves_its_existing_operation_source()
+fn operator_removal_without_a_serialized_source_preserves_its_operation_source()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -543,30 +543,6 @@ fn publisher_ownership_and_memory_survive_deleting_until_removed()
             .id,
         workload.id
     );
-    Ok(())
-}
-
-#[test]
-fn legacy_declarations_preserve_supervisor_owned_ports() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-    let workload = store.deploy_workload(RequestId::new(), spec()?)?;
-    let revision = store.workload_revision(workload.revision)?;
-    let mut record = serde_json::to_value(workload)?;
-    record
-        .as_object_mut()
-        .ok_or("workload record must be an object")?
-        .remove("managed_publications");
-    store.connection.execute(
-        "UPDATE workloads SET record=?1",
-        [serde_json::to_string(&record)?],
-    )?;
-    assert!(!store.workload("web")?.managed_publications);
-    assert_eq!(
-        publisher(&store.connection, launch(&store, revision.id)?)?,
-        None
-    );
-    assert_eq!(store.publication_memory_mib()?, 0);
     Ok(())
 }
 

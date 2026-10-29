@@ -174,7 +174,7 @@ fn main() -> io::Result<()> {
         cell_protocol::write_frame(
             &mut wire,
             &cell_protocol::workspace::ClientRequest {
-                version: cell_protocol::workspace::MOUNT_VERSION,
+                version: cell_protocol::VERSION,
                 attachment: args[2].clone(),
                 grant: args[3].clone(),
             },

@@ -57,7 +57,6 @@ fn fixture_with_requests(path: &std::path::Path, requests: u64) -> Result<Fixtur
     let handle = Handle {
         grant: grant.id,
         scope: grant.scope.clone(),
-        generation: grant.generation,
     };
     Ok(Fixture {
         store,
@@ -82,10 +81,6 @@ fn exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_charges
     let first = RequestId::new();
     store.reserve_egress_operation(first, &handle, target()?, 1000)?;
     store.reserve_egress_operation(RequestId::new(), &handle, target()?, 1000)?;
-    assert!(matches!(
-        store.replace_egress_owner(RequestId::new(), &handle, 1000),
-        Err(StoreError::Busy(_))
-    ));
     assert!(matches!(
         store.reserve_egress_operation(RequestId::new(), &handle, target()?, 1000),
         Err(StoreError::QuotaExceeded(_))
@@ -437,11 +432,6 @@ fn reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_ownership
             .close_egress_operation(id, &handle, Outcome::Cancelled)
             .is_err()
     );
-    assert!(
-        store
-            .replace_egress_owner(RequestId::new(), &handle, 1300)
-            .is_err()
-    );
     let closed = store.close_egress_operation(id, &handle, Outcome::Uncertain)?;
     assert_eq!(
         store.reserve_egress_operation(id, &handle, target()?, 1400)?,
@@ -463,12 +453,12 @@ fn reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_ownership
 }
 
 #[test]
-fn stale_owner_and_foreign_scope_cannot_spend_or_release_current_capacity() -> Result {
+fn foreign_scope_cannot_spend_or_release_current_capacity() -> Result {
     let Fixture {
         mut store,
         grant,
         handle,
-        issue,
+        ..
     } = fixture(std::path::Path::new(":memory:"))?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
@@ -481,22 +471,7 @@ fn stale_owner_and_foreign_scope_cannot_spend_or_release_current_capacity() -> R
             .is_err()
     );
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
-    let request = RequestId::new();
-    let replaced = store.replace_egress_owner(request, &handle, 1200)?;
-    assert_eq!(replaced.generation.get(), 2);
-    assert_eq!(replaced.deadline_millis, grant.deadline_millis);
-    assert_eq!(replaced.usage.requests, 1);
-    assert_eq!(
-        store.replace_egress_owner(request, &handle, 1300)?,
-        replaced
-    );
-    assert_eq!(store.issue_egress_grant(issue, 1300)?, replaced);
-    assert!(
-        store
-            .reserve_egress_operation(RequestId::new(), &handle, target()?, 1300)
-            .is_err()
-    );
-    // Repeating proven cleanup cannot decrement the new owner's live count.
+    // Repeating proven cleanup cannot decrement the live count twice.
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
     assert_eq!(store.egress_grant(grant.id)?.usage.active, 0);
     Ok(())
@@ -603,7 +578,6 @@ fn broker_rules_and_nested_budgets_are_checked_before_charging_either_owner() ->
     let handle = Handle {
         grant: issued.id,
         scope: issued.scope,
-        generation: issued.generation,
     };
     let id = RequestId::new();
     let denied = Target::Broker {

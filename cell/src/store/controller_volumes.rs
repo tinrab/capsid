@@ -30,7 +30,7 @@ impl ControllerStore {
         let record = self
             .connection
             .query_row(
-                "SELECT record FROM volume_requests WHERE request=?1",
+                "SELECT record FROM requests WHERE kind='volume' AND request=?1",
                 [request.to_string()],
                 |row| row.get::<_, String>(0),
             )
@@ -74,7 +74,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(record) = tx
             .query_row(
-                "SELECT record FROM volume_requests WHERE request=?1",
+                "SELECT record FROM requests WHERE kind='volume' AND request=?1",
                 [request.to_string()],
                 |row| row.get::<_, String>(0),
             )
@@ -139,7 +139,7 @@ impl ControllerStore {
             ],
         )?;
         tx.execute(
-            "INSERT INTO volume_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('volume',?1,?2)",
             params![
                 request.to_string(),
                 serde_json::to_string(&VolumeRequest::Create {
@@ -192,7 +192,7 @@ impl ControllerStore {
         if let Some(record) = self
             .connection
             .query_row(
-                "SELECT record FROM volume_requests WHERE request=?1",
+                "SELECT record FROM requests WHERE kind='volume' AND request=?1",
                 [request.to_string()],
                 |row| row.get::<_, String>(0),
             )
@@ -247,7 +247,7 @@ impl ControllerStore {
             params![serde_json::to_string(&volume)?, volume.id.to_string()],
         )?;
         tx.execute(
-            "INSERT INTO volume_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('volume',?1,?2)",
             params![
                 request.to_string(),
                 serde_json::to_string(&VolumeRequest::Remove {

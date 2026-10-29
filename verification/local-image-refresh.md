@@ -10,7 +10,7 @@ The OCI fixture archive SHA-256 is
 
 ## Verified behavior
 
-[`test_images.py`](../scripts/test_images.py) exercises archive and layout
+`test_images.py` exercises archive and layout
 imports, equivalent retries, shared conversion across aliases and archive
 encodings, default commands, argument and environment overrides, daemon
 restart, and retained creation receipts after content loss. It also checks

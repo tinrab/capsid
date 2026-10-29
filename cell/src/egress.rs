@@ -1,4 +1,4 @@
-//! Immutable guest egress policy. Omitted legacy input remains isolated.
+//! Immutable guest egress policy. Omitted input remains isolated.
 
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
@@ -80,7 +80,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_run_input_remains_isolated_and_keeps_its_original_wire_shape()
+    fn omitted_run_egress_remains_isolated_and_keeps_its_wire_shape()
     -> Result<(), serde_json::Error> {
         let value = serde_json::json!({"name":"old", "image":"hello", "resources":crate::domain::ResourceLimits::default()});
         let run: crate::domain::RunSpec = serde_json::from_value(value)?;

@@ -406,13 +406,6 @@ pub(super) fn supervise(
                         return Ok(());
                     }
                 }
-                if launch_environment.is_some() {
-                    crate::fault::checkpoint(
-                        directory,
-                        "secret_before_guest_launch",
-                        config.attempt,
-                    )?;
-                }
                 let result = request(
                     "main-launch",
                     GuestAction::Launch {
@@ -427,7 +420,7 @@ pub(super) fn supervise(
                 );
                 match result {
                     Ok(GuestResult::WorkspacesPending { version, message })
-                        if version == cell_protocol::workspace::MOUNT_VERSION =>
+                        if version == cell_protocol::VERSION =>
                     {
                         workspace_blocked = Some(message);
                         snapshot.observed = ObservedState::Pending {

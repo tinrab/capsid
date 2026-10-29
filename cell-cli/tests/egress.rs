@@ -187,7 +187,6 @@ async fn local_authority_authenticates_the_node_and_cleans_up_stopped_dispatch()
     let handle = Handle {
         grant: grant.id,
         scope: grant.scope.clone(),
-        generation: grant.generation,
     };
     let id = RequestId::new();
     store.reserve_egress_operation(

@@ -237,51 +237,12 @@ def lab(args):
                     finally:
                         flag.unlink(missing_ok=True)
                         client.wait(timeout=10)
-        source = next(
-            p
-            for p in root.glob("images/*/prepared.json")
-            if json.loads(p.read_bytes())["argv"] == ["/bin/echo", "works"]
-        )
-        old = root / "legacy-fixture"
-        shutil.copytree(source.parent, old, copy_function=os.link)
-        metadata = json.loads(source.read_bytes())
-        metadata["guest_protocol_version"] -= 1
-        (old / "prepared.json").unlink()
-        (old / "prepared.json").write_text(json.dumps(metadata))
-        before = json.loads(session.command("ps", "--json"))
-        attempts = set((root / "attempts").glob("*"))
-        incompatible = session.execute(
-            "run",
-            "-d",
-            "--name",
-            "unsupported",
-            "--egress",
-            "none",
-            "--network",
-            "app",
-            "--prepared",
-            old / "prepared.json",
-            expected=1,
-        )
-        assert "does not support private networking" in incompatible.stderr
-        assert json.loads(session.command("ps", "--json")) == before
-        assert set((root / "attempts").glob("*")) == attempts
-        checked(
-            "missing_guest_capability_rejected_before_instance_and_attempt_allocation"
-        )
-        assert (
-            session.command(
-                "run", "--egress", "none", "--prepared", old / "prepared.json"
-            )
-            == "works\n"
-        )
-        checked("legacy_prepared_metadata_remains_runnable_without_private_attachment")
-        legacy = run("isolated", "api", "--entrypoint", "/bin/sleep", argv=("3600",))
+        isolated = run("isolated", "api", "--entrypoint", "/bin/sleep", argv=("3600",))
         config = json.loads(
-            (root / "attempts" / legacy["attempt"] / "vm/config.json").read_bytes()
+            (root / "attempts" / isolated["attempt"] / "vm/config.json").read_bytes()
         )
         assert "network-interfaces" not in config
-        checked("legacy_isolated_vm_has_no_nic")
+        checked("isolated_vm_has_no_nic")
         db = run(
             "db",
             "postgres",

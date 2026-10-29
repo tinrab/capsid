@@ -102,7 +102,6 @@ impl ControllerStore {
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, &run.workspaces)?,
             worker,
-            prepared: None,
             mounts: resolve_mounts(&tx, &run.mounts)?,
             request_id: request,
             run,
@@ -144,7 +143,7 @@ impl ControllerStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut intent = find_intent(&tx, request)?
-            .ok_or_else(|| StoreError::RunNotFound(request.to_string()))?;
+            .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
         if !matches!(intent.state, RunState::Pending { .. }) {
             return Ok(intent);
         }
@@ -160,7 +159,7 @@ impl ControllerStore {
     pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
         let intent = self
             .run_intent(request)?
-            .ok_or_else(|| StoreError::RunNotFound(request.to_string()))?;
+            .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
         match intent.state {
             RunState::Pending { .. } => self.advance_run(request, RunState::Cancelled),
             RunState::Cancelled => Ok(intent),

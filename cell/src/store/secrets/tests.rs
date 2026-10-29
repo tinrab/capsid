@@ -284,7 +284,7 @@ fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     // Failure after the key binding and catalogue INSERTs exercises atomic rollback.
-    store.connection.execute_batch("CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON managed_secret_requests BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
+    store.connection.execute_batch("CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN NEW.kind='managed_secret' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
     let request = RequestId::new();
     assert!(
         store
@@ -295,7 +295,7 @@ fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result
         "managed_secret_key",
         "managed_secrets",
         "managed_secret_revisions",
-        "managed_secret_requests",
+        "requests",
     ] {
         let count: i64 =
             store
@@ -365,12 +365,11 @@ fn launch_environment_keeps_pinned_values_after_update_and_does_not_change_recor
     assert_eq!(ordinary.len(), 1);
     assert_eq!(store.secret("credential")?, Some(second));
     assert_eq!(format!("{environment:?}"), "LaunchEnvironment([redacted])");
-    let receipts: i64 =
-        store
-            .connection
-            .query_row("SELECT count(*) FROM managed_secret_requests", [], |row| {
-                row.get(0)
-            })?;
+    let receipts: i64 = store.connection.query_row(
+        "SELECT count(*) FROM requests WHERE kind='managed_secret'",
+        [],
+        |row| row.get(0),
+    )?;
     assert_eq!(receipts, 2);
     for entry in fs::read_dir(&state)? {
         let bytes = fs::read(entry?.path())?;

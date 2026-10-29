@@ -173,19 +173,12 @@ impl Authority for LocalAuthority {
         .map_err(authority_error)?;
         let valid = match &response.reply {
             Reply::Grant(grant) => {
-                grant.id == self.handle.grant
-                    && grant.scope == self.handle.scope
-                    && grant.generation == self.handle.generation
+                grant.id == self.handle.grant && grant.scope == self.handle.scope
             }
             Reply::Snapshot(snapshot) => {
-                snapshot.grant.id == self.handle.grant
-                    && snapshot.grant.scope == self.handle.scope
-                    && snapshot.grant.generation == self.handle.generation
+                snapshot.grant.id == self.handle.grant && snapshot.grant.scope == self.handle.scope
             }
-            Reply::Reservation(reservation) => {
-                reservation.grant == self.handle.grant
-                    && reservation.generation == self.handle.generation
-            }
+            Reply::Reservation(reservation) => reservation.grant == self.handle.grant,
         };
         if !valid || response.now_millis < 0 {
             return Err(io::Error::new(

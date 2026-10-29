@@ -27,8 +27,7 @@ enum Receipt {
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY,name TEXT UNIQUE,instance TEXT NOT NULL REFERENCES instances(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance);
-        CREATE TABLE IF NOT EXISTS checkpoint_requests(request TEXT PRIMARY KEY,record TEXT NOT NULL);")?;
+        CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance);")?;
     Ok(())
 }
 
@@ -40,13 +39,13 @@ fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
             |row| row.get(0),
         )
         .optional()?;
-    serde_json::from_str(&value.ok_or_else(|| StoreError::CheckpointNotFound(target.into()))?)
+    serde_json::from_str(&value.ok_or_else(|| StoreError::not_found(Resource::Checkpoint, target))?)
         .map_err(StoreError::from)
 }
 fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
     connection
         .query_row(
-            "SELECT record FROM checkpoint_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='checkpoint' AND request=?1",
             [request.to_string()],
             |row| row.get::<_, String>(0),
         )
@@ -111,7 +110,7 @@ fn save_receipt(
     receipt: &Receipt,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO checkpoint_requests VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('checkpoint',?1,?2)",
         params![request.to_string(), serde_json::to_string(receipt)?],
     )?;
     Ok(())

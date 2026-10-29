@@ -57,9 +57,14 @@ pub(crate) mod workloads;
 /// Failure to persist state or apply a conflicting operator request.
 #[derive(Debug, Error)]
 pub enum StoreError {
-    /// No retained filesystem template has this identity or current name.
-    #[error("template not found: {0}")]
-    TemplateNotFound(String),
+    /// No retained resource of this kind has this selector.
+    #[error("{resource} not found: {name}")]
+    NotFound {
+        /// Kind of resource the selector names.
+        resource: Resource,
+        /// Selector or diagnostic, never a credential.
+        name: String,
+    },
     /// Recovery snapshots or journal publication failed on the host filesystem.
     #[error("state filesystem: {0}")]
     Io(#[from] std::io::Error),
@@ -72,24 +77,6 @@ pub enum StoreError {
     /// A stored record could not be decoded or a new record encoded.
     #[error("state record: {0}")]
     Json(#[from] serde_json::Error),
-    /// The requested resource does not exist.
-    #[error("instance not found: {0}")]
-    NotFound(String),
-    /// No named or immutable volume has this selector.
-    #[error("volume not found: {0}")]
-    VolumeNotFound(String),
-    /// No retained checkpoint has this name or identity.
-    #[error("checkpoint not found: {0}")]
-    CheckpointNotFound(String),
-    /// No workspace or attachment has this immutable identity or reserved name.
-    #[error("workspace not found: {0}")]
-    WorkspaceNotFound(String),
-    /// No retained pre-instance run request has this identity.
-    #[error("run request not found: {0}")]
-    RunNotFound(String),
-    /// No declarative workload has this name or identity.
-    #[error("workload not found: {0}")]
-    WorkloadNotFound(String),
     /// Admission can be retried after existing work releases capacity.
     #[error("{0}")]
     Busy(&'static str),
@@ -99,6 +86,51 @@ pub enum StoreError {
     /// The request conflicts with durable state or a previous use of its ID.
     #[error("{0}")]
     Conflict(String),
+}
+
+impl StoreError {
+    pub(crate) fn not_found(resource: Resource, name: impl Into<String>) -> Self {
+        Self::NotFound {
+            resource,
+            name: name.into(),
+        }
+    }
+}
+
+/// Stored resource kinds named by not-found errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resource {
+    /// A sandbox instance.
+    Instance,
+    /// One retained execution attempt of an instance.
+    Attempt,
+    /// A filesystem template.
+    Template,
+    /// A named or immutable volume.
+    Volume,
+    /// A retained checkpoint.
+    Checkpoint,
+    /// A workspace or workspace attachment.
+    Workspace,
+    /// A pre-instance run request.
+    Run,
+    /// A declarative job or service.
+    Workload,
+}
+
+impl std::fmt::Display for Resource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Instance => "instance",
+            Self::Attempt => "attempt",
+            Self::Template => "template",
+            Self::Volume => "volume",
+            Self::Checkpoint => "checkpoint",
+            Self::Workspace => "workspace",
+            Self::Run => "run request",
+            Self::Workload => "workload",
+        })
+    }
 }
 
 pub(crate) fn open(path: &Path) -> Result<Connection, StoreError> {
@@ -215,7 +247,7 @@ pub(crate) fn find_volume(connection: &Connection, target: &str) -> Result<Volum
     record
         .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
         .transpose()?
-        .ok_or_else(|| StoreError::VolumeNotFound(target.to_owned()))
+        .ok_or_else(|| StoreError::not_found(Resource::Volume, target.to_owned()))
 }
 
 fn resolve_mounts(
@@ -357,7 +389,7 @@ fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance, St
             |row| row.get(0),
         )
         .optional()?
-        .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
     Ok(serde_json::from_str(&record)?)
 }
 
@@ -415,7 +447,7 @@ impl ControllerStore {
         record
             .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
             .transpose()?
-            .ok_or_else(|| StoreError::NotFound(target.to_owned()))
+            .ok_or_else(|| StoreError::not_found(Resource::Instance, target.to_owned()))
     }
 
     /// Return all retained instances; removed tombstones remain outside normal listings.
@@ -445,7 +477,7 @@ impl ControllerStore {
         record
             .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
             .transpose()?
-            .ok_or_else(|| StoreError::NotFound(id.to_string()))
+            .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))
     }
 
     /// Resolve a retry before validating the instance's current lifecycle state.
@@ -493,8 +525,9 @@ impl ControllerStore {
             return Ok(vec![completion.attempt]);
         }
         if matches!(instance.observed, ObservedState::Removed) {
-            return Err(StoreError::NotFound(
-                "instance data has been removed".into(),
+            return Err(StoreError::not_found(
+                Resource::Instance,
+                format!("{target} data has been removed"),
             ));
         }
         self.execution_attempts(instance.id)
@@ -527,9 +560,10 @@ impl ControllerStore {
             .into_iter()
             .find(|record| record.id == attempt)
             .ok_or_else(|| {
-                StoreError::NotFound(format!(
-                    "attempt {attempt} does not belong to instance {target} or is not retained"
-                ))
+                StoreError::not_found(
+                    Resource::Attempt,
+                    format!("{attempt} does not belong to instance {target} or is not retained"),
+                )
             })
     }
 
@@ -837,7 +871,7 @@ fn request_in_transaction(
             |row| row.get::<_, String>(0),
         )
         .optional()?
-        .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
     let mut instance: Instance = serde_json::from_str(&record)?;
     if checkpoints::operation_busy(transaction, id)? || templates::operation_busy(transaction, id)?
     {

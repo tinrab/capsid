@@ -74,7 +74,7 @@ pub(super) fn configure(
     if matches!(
         policy.source,
         Source::Connections { .. } | Source::Http { .. }
-    ) && !workload.managed_publications
+    ) && !workload.managed_publications()
     {
         return Err(StoreError::Conflict(
             "autoscaling requires service-owned publications".into(),
@@ -200,7 +200,7 @@ impl ControllerStore {
             }
         }
         tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
                 mutation.request_id.to_string(),
                 serde_json::to_string(&workloads::Request::Autoscale {
@@ -283,7 +283,7 @@ impl ControllerStore {
                 template_generation: workload.template_generation,
             };
             tx.execute(
-                "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+                "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
                 params![
                     decision.request_id.to_string(),
                     serde_json::to_string(&workloads::Request::AutomaticScale {

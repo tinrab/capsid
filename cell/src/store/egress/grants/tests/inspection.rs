@@ -168,7 +168,6 @@ fn operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
     let foreign_handle = Handle {
         grant: foreign.id,
         scope: foreign.scope,
-        generation: foreign.generation,
     };
     let cursor = RequestId::new();
     store.reserve_egress_operation(cursor, &foreign_handle, target()?, 1000)?;
@@ -271,7 +270,6 @@ fn broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Resul
     let handle = Handle {
         grant: issued.id,
         scope: issued.scope,
-        generation: issued.generation,
     };
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;

@@ -332,27 +332,6 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         )),
         Operation::Copy { request_id, action } => {
             cell_files::validate_copy_action(action)?;
-            if matches!(action, cell_protocol::copy::Action::Upload { .. }) {
-                let boot: serde_json::Value = host::read_json(
-                    &crate::supervisor::vm_root(root, &config).join("config.json"),
-                )?;
-                if !boot
-                    .get("drives")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|drives| {
-                        drives.iter().any(|drive| {
-                            drive.get("drive_id").and_then(serde_json::Value::as_str)
-                                == Some("private")
-                                && drive.get("cache_type").and_then(serde_json::Value::as_str)
-                                    == Some("Writeback")
-                        })
-                    })
-                {
-                    return Err(io::Error::other(
-                        "this running instance uses a legacy disk cache mode; create a new instance with current host binaries before remote upload",
-                    ));
-                }
-            }
             let mut wire =
                 host::connect_vsock(&socket, cell_protocol::copy::PORT, Duration::from_secs(2))?;
             cell_protocol::write_frame(

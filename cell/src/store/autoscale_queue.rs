@@ -274,7 +274,7 @@ impl ControllerStore {
         }
         save(&tx, workload.id, &state)?;
         tx.execute(
-            "INSERT INTO workload_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
             params![
                 mutation.request_id.to_string(),
                 serde_json::to_string(&workloads::Request::Queue {

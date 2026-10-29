@@ -12,7 +12,7 @@ use crate::workspace::{
     self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace,
 };
 
-use super::{ControllerStore, StoreError, find_volume};
+use super::{ControllerStore, Resource, StoreError, find_volume};
 
 pub(super) mod declarations;
 mod observations;
@@ -30,9 +30,6 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
          );
          CREATE INDEX IF NOT EXISTS workspace_attachment_workspace ON workspace_attachments(workspace);
          CREATE INDEX IF NOT EXISTS workspace_attachment_instance ON workspace_attachments(instance);
-         CREATE TABLE IF NOT EXISTS workspace_requests (
-            request TEXT PRIMARY KEY, record TEXT NOT NULL
-         );
          CREATE TABLE IF NOT EXISTS workspace_storage_uids (
             volume TEXT PRIMARY KEY REFERENCES volumes(id), storage TEXT NOT NULL REFERENCES instances(id), next_uid INTEGER NOT NULL
          );",
@@ -65,7 +62,7 @@ enum Receipt {
 fn receipt(connection: &Connection, id: RequestId) -> Result<Option<Receipt>, StoreError> {
     connection
         .query_row(
-            "SELECT record FROM workspace_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='workspace' AND request=?1",
             [id.to_string()],
             |row| row.get::<_, String>(0),
         )
@@ -80,10 +77,11 @@ fn remember(
     value: &Receipt,
     cleanup: bool,
 ) -> Result<(), StoreError> {
-    let count: i64 =
-        connection.query_row("SELECT count(*) FROM workspace_requests", [], |row| {
-            row.get(0)
-        })?;
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM requests WHERE kind='workspace'",
+        [],
+        |row| row.get(0),
+    )?;
     if count
         >= if cleanup {
             workspace::MAX_REQUESTS as i64
@@ -94,7 +92,7 @@ fn remember(
         return Err(StoreError::Busy("workspace request history is full"));
     }
     connection.execute(
-        "INSERT INTO workspace_requests(request,record) VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('workspace',?1,?2)",
         params![id.to_string(), serde_json::to_string(value)?],
     )?;
     Ok(())
@@ -114,7 +112,7 @@ fn instance(connection: &Connection, target: &str) -> Result<Instance, StoreErro
         .optional()?
         .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
         .transpose()?
-        .ok_or_else(|| StoreError::NotFound(target.to_owned()))
+        .ok_or_else(|| StoreError::not_found(Resource::Instance, target.to_owned()))
 }
 
 fn accepts_attachment(value: &Instance) -> bool {
@@ -172,7 +170,7 @@ fn find(connection: &Connection, target: &str) -> Result<Workspace, StoreError> 
         .optional()?
         .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
         .transpose()?
-        .ok_or_else(|| StoreError::WorkspaceNotFound(target.to_owned()))
+        .ok_or_else(|| StoreError::not_found(Resource::Workspace, target.to_owned()))
 }
 
 fn attachment(
@@ -188,7 +186,7 @@ fn attachment(
         .optional()?
         .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
         .transpose()?
-        .ok_or_else(|| StoreError::WorkspaceNotFound(id.to_string()))
+        .ok_or_else(|| StoreError::not_found(Resource::Workspace, id.to_string()))
 }
 
 fn attachments(

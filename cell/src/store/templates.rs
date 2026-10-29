@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ControllerStore, StoreError, find_instance, workloads};
+use super::{ControllerStore, Resource, StoreError, find_instance, workloads};
 use crate::{
     domain::{DesiredState, InstanceId, ObservedState, RequestId, RunSource},
     template::{
@@ -29,8 +29,7 @@ enum Receipt {
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY,name TEXT UNIQUE,instance TEXT NOT NULL REFERENCES instances(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS templates_source ON templates(instance);
-        CREATE TABLE IF NOT EXISTS template_requests(request TEXT PRIMARY KEY,record TEXT NOT NULL);")?;
+        CREATE INDEX IF NOT EXISTS templates_source ON templates(instance);")?;
     Ok(())
 }
 
@@ -46,14 +45,14 @@ fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
             |row| row.get(0),
         )
         .optional()?;
-    serde_json::from_str(&record.ok_or_else(|| StoreError::TemplateNotFound(target.into()))?)
+    serde_json::from_str(&record.ok_or_else(|| StoreError::not_found(Resource::Template, target))?)
         .map_err(StoreError::from)
 }
 
 fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
     connection
         .query_row(
-            "SELECT record FROM template_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='template' AND request=?1",
             [request.to_string()],
             |row| row.get::<_, String>(0),
         )
@@ -84,7 +83,7 @@ fn save_receipt(
     record: &Receipt,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO template_requests(request,record) VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('template',?1,?2)",
         params![request.to_string(), serde_json::to_string(record)?],
     )?;
     Ok(())
@@ -245,7 +244,7 @@ impl ControllerStore {
                 |row| row.get(0),
             )
             .optional()?
-            .ok_or_else(|| StoreError::NotFound(request.instance.clone()))?;
+            .ok_or_else(|| StoreError::not_found(Resource::Instance, request.instance.clone()))?;
         let instance: crate::domain::Instance = serde_json::from_str(&value)?;
         crate::template::validate_source(&instance.spec)
             .map_err(|error| conflict(&error.to_string()))?;
@@ -275,9 +274,11 @@ impl ControllerStore {
             [],
             |row| row.get(0),
         )?;
-        let requests: i64 = tx.query_row("SELECT COUNT(*) FROM template_requests", [], |row| {
-            row.get(0)
-        })?;
+        let requests: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM requests WHERE kind='template'",
+            [],
+            |row| row.get(0),
+        )?;
         if count >= MAX_TEMPLATES as i64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as i64 {
             return Err(StoreError::Busy(
                 "template catalogue or receipt capacity is full",

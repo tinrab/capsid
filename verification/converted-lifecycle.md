@@ -1,7 +1,7 @@
 # Converted-image lifecycle verification
 
 The original lifecycle suites now pass against a real OCI-converted
-application. [`test_image_lifecycle.py`](../scripts/test_image_lifecycle.py)
+application. `test_image_lifecycle.py`
 builds the long-running OCI fixture and imports it through the public CLI.
 It waits for builder cleanup, then copies the immutable converted artifacts
 for the existing regression inputs. Every copied size and checksum must match

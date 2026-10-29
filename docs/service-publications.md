@@ -139,7 +139,7 @@ and uses version-2 routes and snapshots without restarting the VM. The controlle
 does not send route sets to a live publisher that lacks that capability.
 The application guest and forwarding protocols are unchanged. Current versions
 are generated in [the protocol table](versions.md). The acceptance driver
-is [test_service_publications.py](../scripts/test_service_publications.py).
+is test_service_publications.py.
 See [verification](../verification/service-publications.md) for recorded results
 and reproduction commands. [Route-set verification](../verification/route-sets.md)
 records the wire compatibility and two-VM routing checks.

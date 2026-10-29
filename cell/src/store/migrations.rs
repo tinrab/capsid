@@ -15,6 +15,10 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
              CREATE TABLE IF NOT EXISTS operations (
                  id TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, record TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS requests (
+                 kind TEXT NOT NULL, request TEXT NOT NULL, record TEXT NOT NULL,
+                 PRIMARY KEY(kind, request)
+             );
              CREATE TABLE IF NOT EXISTS run_intents (
                  request TEXT PRIMARY KEY, name TEXT UNIQUE, record TEXT NOT NULL
              );
@@ -32,17 +36,11 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
              CREATE TABLE IF NOT EXISTS completion_logs (
                  instance TEXT PRIMARY KEY REFERENCES instances(id), application BLOB NOT NULL, serial BLOB NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS volume_requests (
-                 request TEXT PRIMARY KEY, record TEXT NOT NULL
-             );
              CREATE TABLE IF NOT EXISTS workloads (
                  id TEXT PRIMARY KEY, name TEXT UNIQUE, record TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS workload_revisions (
                  id TEXT PRIMARY KEY, workload TEXT NOT NULL REFERENCES workloads(id), record TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS workload_requests (
-                 request TEXT PRIMARY KEY, record TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS workload_sources (
                  revision TEXT PRIMARY KEY REFERENCES workload_revisions(id), record TEXT NOT NULL

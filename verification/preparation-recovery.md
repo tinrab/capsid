@@ -25,7 +25,7 @@ The result is retained in `audit.json`.
 
 ## Actual transfer and filesystem interruptions
 
-[`test_preparation_recovery.py`](../scripts/test_preparation_recovery.py)
+`test_preparation_recovery.py`
 sends only a prefix of a valid OCI archive and confirms those bytes exist in
 owned staging while no content-addressed object exists. It kills the
 controller and retries the full transfer. That normal write reaps the dead

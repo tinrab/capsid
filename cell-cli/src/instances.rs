@@ -651,17 +651,16 @@ pub(super) async fn wait_operation(
                     {
                         return Err(startup_error(stage, &reason, observed_code.or(code)));
                     }
-                    return Err(BoundaryError {
-                        error: format!("instance launch failed: {reason}"),
-                        code,
-                    }
+                    return Err(BoundaryError::new(
+                        code.unwrap_or(Category::Internal),
+                        format!("instance launch failed: {reason}"),
+                    )
                     .into_io());
                 }
-                return Err(BoundaryError {
-                    error: reason.clone(),
-                    code,
-                }
-                .into_io());
+                return Err(
+                    BoundaryError::new(code.unwrap_or(Category::Internal), reason.clone())
+                        .into_io(),
+                );
             }
             OperationState::Pending => {}
         }
@@ -791,10 +790,10 @@ pub(super) fn startup_failure(stage: StartupStage, reason: &str) -> String {
 }
 
 fn startup_error(stage: StartupStage, reason: &str, code: Option<Category>) -> io::Error {
-    BoundaryError {
-        error: startup_failure(stage, reason),
-        code,
-    }
+    BoundaryError::new(
+        code.unwrap_or(Category::Internal),
+        startup_failure(stage, reason),
+    )
     .into_io()
 }
 

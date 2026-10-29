@@ -267,9 +267,7 @@ pub(crate) fn launch(
     replacement: bool,
 ) -> Result<Option<Creation>, RunError> {
     let mut run = revision.spec.run(revision.id);
-    if Some(request) != revision.run_request {
-        run.name = format!("wl-{request}");
-    }
+    run.name = format!("wl-{request}");
     run.mounts = revision
         .mounts
         .iter()

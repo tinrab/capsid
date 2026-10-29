@@ -4,7 +4,7 @@ use crate::versions;
 use crate::{
     domain::{DesiredState, NamedCreation, OperationKind, RunSpec},
     node::{Capacity, Scheduling},
-    store::ControllerStore,
+    store::{ControllerStore, Resource},
 };
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -78,7 +78,10 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
             target.node,
             std::slice::from_ref(&target)
         ),
-        Err(StoreError::VolumeNotFound(_))
+        Err(StoreError::NotFound {
+            resource: Resource::Volume,
+            ..
+        })
     ));
     assert!(store.list()?.is_empty());
     Ok(())
@@ -813,7 +816,7 @@ fn replica_spreading_precedes_lower_total_cpu_usage() -> Result {
 }
 
 #[test]
-fn legacy_definitions_keep_local_wire_shape_and_cluster_accepts_publications_but_rejects_instance_restarts()
+fn omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_but_rejects_instance_restarts()
 -> Result {
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});

@@ -44,7 +44,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
     cell_protocol::write_frame(
         &mut stream,
         &ClientRequest {
-            version: workspace::MOUNT_VERSION,
+            version: cell_protocol::VERSION,
             attachment: args[1].clone(),
             grant: args[0].clone(),
         },

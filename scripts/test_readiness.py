@@ -35,8 +35,6 @@ def main():
     parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--older", type=Path)
-    parser.add_argument("--legacy-prepared", type=Path)
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
@@ -368,122 +366,6 @@ def main():
             "declarative_readiness_thresholds_reapply_and_stop_work_without_health_driven_restarts"
         )
 
-        if args.legacy_prepared is not None:
-            count = len(list((root / "attempts").iterdir()))
-            failed = session.execute(
-                "run",
-                "-d",
-                "--readiness-http",
-                "8080:/health",
-                "--prepared",
-                args.legacy_prepared,
-                expected=1,
-            )
-            assert "runtime does not support" in failed.stderr
-            assert len(list((root / "attempts").iterdir())) == count
-            checked(
-                "legacy_guest_artifacts_cannot_accept_a_monitored_probe_or_start_a_vm"
-            )
-            legacy = json.loads(args.legacy_prepared.read_bytes())
-            forged_dir = root / "forged-artifacts"
-            forged_dir.mkdir(mode=0o700)
-            for key in ("kernel", "runtime", "application"):
-                source = (args.legacy_prepared.parent / legacy[key]["path"]).resolve()
-                target = forged_dir / source.name
-                shutil.copyfile(source, target)
-                legacy[key]["path"] = target.name
-            legacy["readiness_version"] = 1
-            forged = forged_dir / "prepared.json"
-            forged.write_text(json.dumps(legacy))
-            failed = session.execute(
-                "run",
-                "--name",
-                "forged",
-                "--readiness-http",
-                "8080:/health",
-                "--memory-mib",
-                128,
-                "--writable-mib",
-                32,
-                "--prepared",
-                forged,
-                expected=1,
-            )
-            assert "guest does not support monitored readiness" in failed.stderr
-            assert state("forged")["observed"]["stage"] == "application"
-            remove("forged")
-            checked(
-                "actual_guest_capability_negotiation_rejects_a_forged_manifest_before_application_launch"
-            )
-        if args.older is not None:
-            session.stop_daemon()
-            latest = session.cell
-            session.cell = args.older.resolve()
-            rejected = subprocess.run(
-                [
-                    str(session.cell),
-                    "--socket",
-                    str(session.socket_path),
-                    "daemon",
-                    "--state-dir",
-                    str(root),
-                    "--diagnostic-unjailed",
-                ],
-                capture_output=True,
-                check=False,
-                text=True,
-                timeout=15,
-                env=session.environment,
-            )
-            assert (
-                rejected.returncode == 1
-                and "unsupported database schema 13" in rejected.stderr
-            )
-            session.cell = latest
-            session.start()
-            report["older_cell_sha256"] = digest(args.older)
-            checked(
-                "actual_previous_controller_refuses_state_containing_readiness_intent"
-            )
-            legacy_root = Path(
-                scratch.mkdtemp(prefix="cell-health-legacy-", default_dir="/var/tmp")
-            )
-            legacy_report = args.report_dir / "legacy"
-            legacy_report.mkdir(mode=0o700)
-            legacy = CliSession(
-                args.older, legacy_root, legacy_report, args.diagnostic_unjailed
-            )
-            try:
-                legacy.start()
-                rejected = subprocess.run(
-                    [
-                        str(latest),
-                        "--socket",
-                        str(legacy.socket_path),
-                        "run",
-                        "--readiness-http",
-                        "8080:/health",
-                        "--prepared",
-                        "/cell-no-such-input",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                    check=False,
-                )
-                assert (
-                    rejected.returncode == 1
-                    and "daemon does not support readiness" in rejected.stderr
-                ), rejected.stderr
-                assert json.loads(legacy.command("ps", "--json")) == []
-                assert not list((legacy_root / "images").iterdir())
-            finally:
-                legacy.stop_daemon()
-            assert not list((legacy_root / "attempts").iterdir())
-            shutil.rmtree(legacy_root)
-            checked(
-                "actual_older_daemon_is_rejected_before_reading_or_transferring_input"
-            )
         assert json.loads(session.command("ps", "--json")) == []
         clean = True
     except Exception:  # noqa: BLE001 - retain failed runtime evidence.

@@ -333,24 +333,6 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             remote_attachment_guard(&instance)?;
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
             let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
-            if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
-                let boot: Value = host::read_json(
-                    &crate::supervisor::vm_root(root, &config).join("config.json"),
-                )?;
-                if !boot
-                    .get("drives")
-                    .and_then(Value::as_array)
-                    .is_some_and(|drives| {
-                        drives.iter().any(|drive| {
-                            drive.get("drive_id").and_then(Value::as_str) == Some("private")
-                                && drive.get("cache_type").and_then(Value::as_str)
-                                    == Some("Writeback")
-                        })
-                    })
-                {
-                    return Err(ApiError(StatusCode::CONFLICT, "this running instance uses a legacy disk cache mode; stop it to copy through a management guest, or create an instance with current host binaries".into()));
-                }
-            }
             encode(CopyTarget::Running {
                 endpoint: GuestEndpoint {
                     socket,

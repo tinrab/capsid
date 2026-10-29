@@ -1,6 +1,6 @@
 # Native node package acceptance
 
-The [package builder](../scripts/build_release.py) uses the host Rust toolchain
+The package builder uses the host Rust toolchain
 and the flake's musl C compiler to build the CLI. The final archive contains
 the static CLI, matching Firecracker and jailer, static formatter, verified
 builder bundle, CA certificates, formatter configuration, and server launcher.
@@ -41,7 +41,7 @@ dependencies as well as ELF architecture and interpreter headers.
 
 ## Real execution
 
-[`test_release.py`](../scripts/test_release.py) extracts the artifact into a
+`test_release.py` extracts the artifact into a
 private directory. Every Cell invocation starts through the packaged launcher
 inside a private user and mount namespace. A copied static BusyBox provides the
 test shell. The namespace changes directory away from the checkout, mounts

@@ -179,10 +179,7 @@ def run(session, execution_state, report, definition, policy, mode, worker):
         assert replay["job_submission"]["state"] == completed["state"]
         no_launch()
         retained = retained_grant()
-        assert (
-            retained["id"] == grant["id"]
-            and retained["generation"] == grant["generation"]
-        )
+        assert retained["id"] == grant["id"]
         assert (
             retained["state"]["kind"] == "revoked"
             and retained["usage"] == grant["usage"]

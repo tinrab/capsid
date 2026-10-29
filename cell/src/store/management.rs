@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{io, num::NonZeroU64};
 
-use super::{ControllerStore, StoreError, WorkerJournal};
+use super::{ControllerStore, Resource, StoreError, WorkerJournal};
 use crate::node::Capability;
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
@@ -267,7 +267,7 @@ impl ControllerStore {
                 |row| row.get(0),
             )
             .optional()?
-            .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+            .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
         Ok(serde_json::from_str(&record)?)
     }
 

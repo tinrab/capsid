@@ -98,7 +98,7 @@ impl ControllerStore {
                 Ok(instance) if instance.spec.egress == EgressPolicy::Restricted(grant.policy) => {
                     Authorization::Active
                 }
-                Ok(_) | Err(StoreError::Conflict(_) | StoreError::NotFound(_)) => {
+                Ok(_) | Err(StoreError::Conflict(_) | StoreError::NotFound { .. }) => {
                     Authorization::ExecutionChanged
                 }
                 Err(error) => return Err(error),

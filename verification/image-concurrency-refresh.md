@@ -25,7 +25,7 @@ and restoring the normal development executable.
 
 `audit-manifest.json` selects the first four reports by exact driver,
 executable, and expected check count. The existing
-[`audit_scaling_reports.py`](../scripts/audit_scaling_reports.py) passed them
+`audit_scaling_reports.py` passed them
 with 57 completed checks and 194 unique process identities, all ended.
 It checked driver and executable hashes, process identities, absent cleanup
 errors, and null retained state roots. Acquisition reports additionally bind

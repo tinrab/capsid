@@ -67,7 +67,6 @@ async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailabl
                         id,
                         target,
                         grant: crate::domain::EgressGrantId::new(),
-                        generation: std::num::NonZeroU64::MIN,
                         bytes: 0,
                         state: OperationState::Admitted,
                         deadline_millis: 31_000,

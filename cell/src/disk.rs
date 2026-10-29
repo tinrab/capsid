@@ -490,11 +490,6 @@ impl DiskClaims {
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         self.save(GroupPhase::FormattingStarting)?;
-        crate::fault::checkpoint(
-            root,
-            "application_formatter_authorized",
-            self.record.owner.attempt,
-        )?;
         let mut child = match command.stdin(std::process::Stdio::piped()).spawn() {
             Ok(child) => child,
             Err(error) => {
@@ -503,22 +498,12 @@ impl DiskClaims {
             }
         };
         let execution = (|| -> io::Result<()> {
-            crate::fault::checkpoint(
-                root,
-                "application_formatter_spawned",
-                self.record.owner.attempt,
-            )?;
             let process = match host::process_identity(child.id()) {
                 Ok(process) => process,
                 Err(_) if child.try_wait()?.is_some() => return Ok(()),
                 Err(error) => return Err(error),
             };
             self.save(GroupPhase::Formatting { process })?;
-            crate::fault::checkpoint(
-                root,
-                "application_formatter_recorded",
-                self.record.owner.attempt,
-            )?;
             if std::time::Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,

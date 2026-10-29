@@ -324,7 +324,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
         )
         .await?;
         if let GuestResult::WorkspaceMount {
-            version: workspace::MOUNT_VERSION,
+            version: cell_protocol::VERSION,
             status,
         } = current
         {
@@ -375,7 +375,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
     };
     match control(work, broker, action).await? {
         GuestResult::WorkspaceMount {
-            version: workspace::MOUNT_VERSION,
+            version: cell_protocol::VERSION,
             status,
         } => Ok(Observation::Mount(status)),
         GuestResult::Error { message } => Err(io::Error::other(message)),

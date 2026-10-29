@@ -29,10 +29,7 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
             CHECK ((slot_run IS NULL) = (slot_order IS NULL)),
             CHECK (slot_order IS NULL OR slot_order > 0)
          );
-         CREATE INDEX IF NOT EXISTS job_group_queue ON job_group_members(group_id,queue_order);
-         CREATE TABLE IF NOT EXISTS job_group_requests (
-            request TEXT PRIMARY KEY, record TEXT NOT NULL
-         );",
+         CREATE INDEX IF NOT EXISTS job_group_queue ON job_group_members(group_id,queue_order);",
     )?;
     Ok(())
 }
@@ -75,7 +72,7 @@ enum Request {
 fn request(connection: &Connection, id: RequestId) -> Result<Option<Request>, StoreError> {
     connection
         .query_row(
-            "SELECT record FROM job_group_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='job_group' AND request=?1",
             [id.to_string()],
             |row| row.get::<_, String>(0),
         )
@@ -85,10 +82,11 @@ fn request(connection: &Connection, id: RequestId) -> Result<Option<Request>, St
 }
 
 fn receipt(connection: &Connection, id: RequestId, value: &Request) -> Result<(), StoreError> {
-    let count: i64 =
-        connection.query_row("SELECT COUNT(*) FROM job_group_requests", [], |row| {
-            row.get(0)
-        })?;
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM requests WHERE kind='job_group'",
+        [],
+        |row| row.get(0),
+    )?;
     // Preserve room for each group's first cancellation and removal. The
     // caller changes group intent in this same transaction before writing its
     // receipt, so those operations consume their reserved room. Repeated new
@@ -101,7 +99,7 @@ fn receipt(connection: &Connection, id: RequestId, value: &Request) -> Result<()
         return Err(StoreError::Busy("job-group receipt history is full"));
     }
     connection.execute(
-        "INSERT INTO job_group_requests(request,record) VALUES(?1,?2)",
+        "INSERT INTO requests(kind,request,record) VALUES('job_group',?1,?2)",
         params![id.to_string(), serde_json::to_string(value)?],
     )?;
     Ok(())
@@ -327,7 +325,7 @@ pub(super) fn admit_member_removal(
         return Ok(());
     }
     let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM workload_requests WHERE json_extract(record,'$.workload')=?1",
+        "SELECT COUNT(*) FROM requests WHERE kind='workload' AND json_extract(record,'$.workload')=?1",
         [workload.to_string()],
         |row| row.get(0),
     )?;
@@ -458,8 +456,8 @@ impl ControllerStore {
         Ok(group)
     }
 
-    /// Create a fresh ordinary job and immutable membership in the same transaction.
-    pub fn submit_group_job(
+    #[cfg(test)]
+    pub(crate) fn submit_group_job(
         &mut self,
         target: &str,
         id: RequestId,
@@ -468,7 +466,8 @@ impl ControllerStore {
         self.submit_group_job_with_source(target, id, spec, None)
     }
 
-    /// Pin a preflighted template before the member waits for its group slot.
+    /// Create a fresh ordinary job and immutable membership in the same transaction,
+    /// pinning a preflighted template before the member waits for its group slot.
     pub(crate) fn submit_group_job_with_source(
         &mut self,
         target: &str,
@@ -798,9 +797,11 @@ mod tests {
         let tx = store
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM job_group_requests", [], |row| {
-            row.get(0)
-        })?;
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM requests WHERE kind='job_group'",
+            [],
+            |row| row.get(0),
+        )?;
         for _ in count..job_group::MAX_REQUESTS as i64 - 2 {
             receipt(
                 &tx,
@@ -851,12 +852,11 @@ mod tests {
         );
         assert_eq!(store.cancel_job_group("batch", cancel)?.id, group.id);
         assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
-        let count: i64 =
-            store
-                .connection
-                .query_row("SELECT COUNT(*) FROM job_group_requests", [], |row| {
-                    row.get(0)
-                })?;
+        let count: i64 = store.connection.query_row(
+            "SELECT COUNT(*) FROM requests WHERE kind='job_group'",
+            [],
+            |row| row.get(0),
+        )?;
         assert_eq!(count, job_group::MAX_REQUESTS as i64);
         Ok(())
     }
@@ -897,7 +897,7 @@ mod tests {
             State::Removed
         );
         let count: i64 = store.connection.query_row(
-            "SELECT COUNT(*) FROM workload_requests WHERE json_extract(record,'$.workload')=?1",
+            "SELECT COUNT(*) FROM requests WHERE kind='workload' AND json_extract(record,'$.workload')=?1",
             [workload.id.to_string()],
             |row| row.get(0),
         )?;

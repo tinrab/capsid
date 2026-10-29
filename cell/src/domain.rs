@@ -416,7 +416,7 @@ pub struct InstanceSpec {
     /// Immutable managed selections, supplied to a supervisor through a private stream.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
-    /// Automatic policy selected before acquisition; omitted legacy values never restart.
+    /// Automatic policy selected before acquisition; omitted values never restart.
     #[serde(default, skip_serializing_if = "crate::restart::Policy::is_never")]
     pub restart: crate::restart::Policy,
     /// Remove instance-owned data after a confirmed terminal result.
@@ -425,7 +425,7 @@ pub struct InstanceSpec {
     /// Immutable local disk identities selected before creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<crate::volume::Mount>,
-    /// Immutable egress selection; legacy instances remain isolated.
+    /// Immutable egress selection; omitted selections remain isolated.
     #[serde(default, skip_serializing_if = "crate::egress::EgressPolicy::is_none")]
     pub egress: crate::egress::EgressPolicy,
     /// Explicit host TCP bindings, scoped to this instance and boot attempt.
@@ -690,9 +690,6 @@ pub struct RunIntent {
     /// Explicit enrolled execution target; absent means the local worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
-    /// Legacy rollout preparation retained for migration and cache ownership.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepared: Option<PreparationId>,
     /// Volume IDs pinned when this request was first accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<crate::volume::Mount>,
@@ -858,7 +855,7 @@ pub struct Instance {
     /// Historical attempts collected after confirmed termination.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pruned_attempts: u64,
-    /// Durable automatic retry state; legacy instances omit it and remain disabled.
+    /// Durable automatic retry state; absent means disabled.
     #[serde(default, skip_serializing_if = "crate::restart::Control::is_disabled")]
     pub restart: crate::restart::Control,
     /// Final metadata retained before automatic removal of execution files.
@@ -964,7 +961,7 @@ pub enum OperationSource {
 }
 
 impl OperationSource {
-    /// Legacy operations retain their original serialized representation.
+    /// Operator operations omit the field from their serialized representation.
     pub fn is_operator(&self) -> bool {
         *self == Self::Operator
     }

@@ -44,7 +44,7 @@ host processes from consuming resources.
 
 ## Reproduced failure
 
-[`test_builder_admission.py`](../scripts/test_builder_admission.py) launches an
+`test_builder_admission.py` launches an
 owned user and mount namespace. Before mounting anything, it verifies that
 both namespace identities differ from the invoking process. The namespace
 contains a 5 GiB tmpfs for node storage and a private `/proc/meminfo` view.

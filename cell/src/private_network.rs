@@ -4,8 +4,6 @@ use crate::domain::{NetworkId, RequestId, ServiceId};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt, io, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
-/// Private networking contract shared by the API and guest runtime.
-pub const VERSION: u32 = cell_protocol::PRIVATE_NETWORK_VERSION;
 /// Conservative allowance for one bounded TCP gateway and its connection threads.
 pub(crate) fn gateway_memory_mib(attached: bool) -> u64 {
     if attached { 64 } else { 0 }
@@ -14,8 +12,6 @@ pub(crate) fn gateway_memory_mib(attached: bool) -> u64 {
 pub const MAX_SERVICES: usize = 64;
 /// Maximum declared ports or access rules per attachment.
 pub const MAX_PORTS: usize = 16;
-/// IPv4 range used only for synthetic service destinations inside guest networks.
-pub const SERVICE_PREFIX: &str = "198.19.0.0/16";
 
 /// Validate the guest forwarding limit across both ways of declaring listening ports.
 pub(crate) fn tcp_ports(
@@ -524,8 +520,8 @@ mod tests {
 #[cfg(test)]
 mod compatibility_tests {
     #[test]
-    fn omitted_private_attachment_preserves_legacy_launch_shape()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn omitted_private_attachment_preserves_launch_shape() -> Result<(), Box<dyn std::error::Error>>
+    {
         let value = serde_json::json!({"name":"legacy","image":"hello","resources":crate::domain::ResourceLimits::default()});
         let run: crate::domain::RunSpec = serde_json::from_value(value)?;
         assert!(run.private_network.is_none());

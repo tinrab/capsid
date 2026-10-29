@@ -451,7 +451,6 @@ fn termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> R
         .egress_grant_for_attempt(handle.scope.attempt)?
         .ok_or("grant forgotten")?;
     assert_eq!(retained.id, handle.grant);
-    assert_eq!(retained.generation, handle.generation);
     assert!(matches!(retained.state, grants::State::Revoked { .. }));
     assert_eq!(retained.usage.active, 0);
     Ok(())

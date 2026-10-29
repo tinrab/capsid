@@ -367,7 +367,7 @@ def repeated_batches(lab):
                 for table in (
                     "job_groups",
                     "job_group_members",
-                    "job_group_requests",
+                    "requests",
                     "job_runs",
                     "instances",
                 )
@@ -487,7 +487,7 @@ def receipt_limits(lab):
         f"file:{lab.session.root / 'controller.db'}?mode=ro", uri=True
     ) as connection:
         count = connection.execute(
-            "SELECT COUNT(*) FROM workload_requests WHERE json_extract(record,'$.workload')=?",
+            "SELECT COUNT(*) FROM requests WHERE kind='workload' AND json_extract(record,'$.workload')=?",
             [member["workload"]],
         ).fetchone()[0]
     assert count == 33

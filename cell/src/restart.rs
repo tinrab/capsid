@@ -180,7 +180,7 @@ impl Control {
         }
     }
 
-    /// Legacy records omit all restart metadata.
+    /// Records without a policy omit all restart metadata.
     pub fn is_disabled(&self) -> bool {
         self == &Self::default()
     }

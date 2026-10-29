@@ -64,7 +64,7 @@ lint fix="false" package="" features="all":
         lint_flags+=(-D "$lint")
     done
 
-    {{ python }} scripts/dev.py --tier fast
+    {{ python }} scripts/dev.py
     cargo clippy "${scope[@]}" --all-targets "${features[@]}" --locked "${fixes[@]}" -- "${lint_flags[@]}"
 
 # Type-check every workspace target and feature without building executables.
@@ -76,22 +76,18 @@ check:
 build *args:
     cargo build --workspace --locked "$@"
 
-# Run workspace tests and doctests; accepts a filter and Cargo test options.
+# The single source check: workspace tests and doctests, then host-only Python tests.
+# A filter or Cargo test options run only the matching Rust tests.
 [positional-arguments]
 test *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
-
-# Exercise standalone peer protocols over real TCP without KVM or a controller.
-test-p2p:
-    cargo test --package cell-p2p --locked
-
-# Check enrollment authority, peer-key possession, renewal, and explicit replacement.
-test-peer-bindings:
-    cargo test --package cell --all-features --locked cluster::peers::tests
-
-# Enroll, bind, renew, and revoke a node over selected libp2p with no TCP listener.
-test-p2p-control: test-peer-bindings
-    cargo test --package cell --all-features --locked cluster::p2p::
+    if [ $# -eq 0 ]; then
+        for name in scratch acceptance_process installer_bootstrap qualification_resume; do
+            {{ python }} "scripts/test_$name.py"
+        done
+    fi
 
 # Exchange standalone application data directly and through a firewall-isolated relay.
 [positional-arguments]
@@ -112,10 +108,6 @@ test-p2p-cell *args:
 [positional-arguments]
 run *args:
     cargo run --package cell-cli --locked -- "$@"
-
-# Run the complete source checks, including Python tests; no VM setup required.
-verify:
-    {{ python }} scripts/dev.py --tier source
 
 # Build trusted OCI and application runtimes with filesystem-template initialization.
 [positional-arguments]

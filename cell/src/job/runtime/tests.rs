@@ -369,7 +369,6 @@ fn automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits(
     let handle = Handle {
         grant: grant.id,
         scope: scope.clone(),
-        generation: grant.generation,
     };
     let id = RequestId::new();
     fixture.store.reserve_egress_operation(

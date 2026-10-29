@@ -4,6 +4,7 @@ use cell::{
     checkpoint::{CreateRequest, MutationRequest, Record, State},
     client::Client,
     domain::{Operation, OperationState, RequestId},
+    error::{BoundaryError, Category},
 };
 use clap::Subcommand;
 use std::{
@@ -139,11 +140,10 @@ pub async fn restore(
     loop {
         match &reply.operation.state {
             OperationState::Failed { reason, code } => {
-                return Err(cell::error::BoundaryError {
-                    error: reason.clone(),
-                    code: *code,
-                }
-                .into_io());
+                return Err(
+                    BoundaryError::new(code.unwrap_or(Category::Internal), reason.clone())
+                        .into_io(),
+                );
             }
             OperationState::Complete if !matches!(reply.checkpoint.state, State::Restoring { attempt, .. } if Some(attempt) == reply.operation.attempt) =>
             {

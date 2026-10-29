@@ -80,8 +80,6 @@ pub enum Ownership {
     Removed,
 }
 
-/// Limit of the initial local block backend, separate from future shared storage.
-pub const MAX_MOUNTS: usize = cell_protocol::volume::MAX_MOUNTS;
 /// Concurrent provisioning jobs, including unfinished failed or deleting jobs.
 pub(crate) const MAX_PROVISIONING_JOBS: usize = 2;
 /// Minimum managed ext4 filesystem allocation.

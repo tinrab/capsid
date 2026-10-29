@@ -23,7 +23,7 @@ checking whether another builder fits. Free-space accounting is conservative:
 partly allocated work keeps its full allowance until termination is confirmed.
 
 The [image contract](../docs/images.md#cache-identities-and-recovery) describes cache
-identity, and [the test driver](../scripts/test_builder_concurrency.py) exercises
+identity, and the test driver exercises
 the actual daemon, independent supervisors, Firecracker VMs, and conversion
 locks. It uses attempt-specific checkpoints available only in the explicit
 fault-injection build. No protocol, bundle, or database version changed.

@@ -301,7 +301,7 @@ impl Agent {
                 };
                 Ok(match mounts.mount(binding, &self.attempt, &identity) {
                     Ok(status) => GuestResult::WorkspaceMount {
-                        version: cell_protocol::workspace::MOUNT_VERSION,
+                        version: VERSION,
                         status,
                     },
                     Err(error) => error_result(error),
@@ -313,7 +313,7 @@ impl Agent {
                 };
                 Ok(match mounts.status(&grant) {
                     Ok(status) => GuestResult::WorkspaceMount {
-                        version: cell_protocol::workspace::MOUNT_VERSION,
+                        version: VERSION,
                         status,
                     },
                     Err(error) => error_result(error),
@@ -325,7 +325,7 @@ impl Agent {
                 };
                 Ok(match mounts.unmount(&grant, force) {
                     Ok(status) => GuestResult::WorkspaceMount {
-                        version: cell_protocol::workspace::MOUNT_VERSION,
+                        version: VERSION,
                         status,
                     },
                     Err(error) => error_result(error),
@@ -448,7 +448,7 @@ impl Agent {
                     match mounts.required(workspaces, &settings.user) {
                         Ok(Some(message)) => {
                             return Ok(GuestResult::WorkspacesPending {
-                                version: cell_protocol::workspace::MOUNT_VERSION,
+                                version: VERSION,
                                 message,
                             });
                         }

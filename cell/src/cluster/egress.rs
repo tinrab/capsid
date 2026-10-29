@@ -149,7 +149,6 @@ pub(super) fn execute(
                 serde_json::to_vec(&Handle {
                     grant: grant.id,
                     scope: grant.scope,
-                    generation: grant.generation,
                 })
                 .map_err(io::Error::other)
             }

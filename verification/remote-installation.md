@@ -1,6 +1,6 @@
 # Installed-node SSH acceptance
 
-[`scripts/test_remote_install.py`](../scripts/test_remote_install.py) transfers a
+`scripts/test_remote_install.py` transfers a
 native archive over host SSH, installs a temporary diagnostic user service, and
 drives the installed node through a private Cell context. The server needs no
 checkout or development environment. The driver retains its exact source,
@@ -55,7 +55,7 @@ namespace. The driver checks server termination through SSH before recording
 success. A separate local audit rechecked those identities for this fixture
 and retained `/tmp/cell-remote-installed-server-audit.json`.
 
-[`scripts/test_remote_install_guards.py`](../scripts/test_remote_install_guards.py)
+`scripts/test_remote_install_guards.py`
 passed six additional real-SSH checks in
 `/tmp/cell-remote-installed-guards-qualified/report.json`. They cover same-host
 production rejection before node mutation, modified-probe rejection, foreign

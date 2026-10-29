@@ -67,7 +67,7 @@ pub(crate) fn inspect(
         ),
         _ => (None, None, None),
     };
-    let publication = if workload.managed_publications
+    let publication = if workload.managed_publications()
         && !revision.spec.publish.is_empty()
         && workload.state != super::Lifecycle::Removed
     {
@@ -209,7 +209,7 @@ fn poll_replica(
                 )?;
                 return Ok(());
             }
-            if workload.managed_publications && !revision.spec.publish.is_empty() {
+            if workload.managed_publications() && !revision.spec.publish.is_empty() {
                 let publication = crate::publication::inspect(root, workload.id)?;
                 if !publication.bound {
                     store.block_replica(
@@ -291,20 +291,20 @@ fn poll_replica(
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            let publication = if workload.managed_publications && !revision.spec.publish.is_empty()
-            {
-                let ids = instances
-                    .iter()
-                    .map(|instance| instance.id)
-                    .collect::<Vec<_>>();
-                let Some(publication) = crate::publication::withdrawn(root, workload.id, &ids)?
-                else {
-                    return Ok(());
+            let publication =
+                if workload.managed_publications() && !revision.spec.publish.is_empty() {
+                    let ids = instances
+                        .iter()
+                        .map(|instance| instance.id)
+                        .collect::<Vec<_>>();
+                    let Some(publication) = crate::publication::withdrawn(root, workload.id, &ids)?
+                    else {
+                        return Ok(());
+                    };
+                    Some(publication)
+                } else {
+                    None
                 };
-                Some(publication)
-            } else {
-                None
-            };
             let now = crate::host::boot_time()?;
             match phase {
                 super::RetirementPhase::Withdrawing => {
@@ -376,7 +376,7 @@ fn poll_replica(
 }
 
 fn publisher_stopped(root: &Path, workload: &Workload, revision: &Revision) -> io::Result<bool> {
-    if workload.managed_publications && !revision.spec.publish.is_empty() {
+    if workload.managed_publications() && !revision.spec.publish.is_empty() {
         crate::publication::stopped(root, workload.id)
     } else {
         Ok(true)

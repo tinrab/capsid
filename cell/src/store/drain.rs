@@ -18,8 +18,9 @@ enum Mutation {
 }
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS node_policies(node TEXT PRIMARY KEY,record TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS node_policy_requests(request TEXT PRIMARY KEY,record TEXT NOT NULL);")?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS node_policies(node TEXT PRIMARY KEY,record TEXT NOT NULL);",
+    )?;
     Ok(())
 }
 
@@ -69,7 +70,7 @@ impl ControllerStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = tx
             .query_row(
-                "SELECT record FROM node_policy_requests WHERE request=?1",
+                "SELECT record FROM requests WHERE kind='node_policy' AND request=?1",
                 [request.to_string()],
                 |r| r.get::<_, String>(0),
             )
@@ -103,7 +104,7 @@ impl ControllerStore {
             };
             tx.execute("INSERT INTO node_policies VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET record=excluded.record",params![node.to_string(),serde_json::to_string(&value)?])?;
             tx.execute(
-                "INSERT INTO node_policy_requests VALUES(?1,?2)",
+                "INSERT INTO requests(kind,request,record) VALUES('node_policy',?1,?2)",
                 params![request.to_string(), serde_json::to_string(&input)?],
             )?;
         }
@@ -200,7 +201,7 @@ impl ControllerStore {
                     let mut progressing = workload.state == Lifecycle::Active
                         && matches!(revision.spec.placement, Placement::Cluster { .. })
                         && !revision.spec.has_exclusive_storage()
-                        && (workload.managed_publications || revision.spec.publish.is_empty())
+                        && (workload.managed_publications() || revision.spec.publish.is_empty())
                         && !instance.spec.has_exclusive_storage()
                         && instance.desired == crate::domain::DesiredState::Running;
                     let mut reason = if progressing {

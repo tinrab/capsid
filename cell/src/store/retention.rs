@@ -132,8 +132,8 @@ impl ControllerStore {
             };
             for record in operations {
                 let operation: Operation = serde_json::from_str(&record)?;
-                // Legacy random IDs cannot be recognized after deletion. Keep
-                // their receipts so reusing one never becomes an operator action.
+                // Operator request IDs cannot be recognized after deletion. Keep
+                // their receipts so reusing one never becomes a new action.
                 if operation.request.is_internal() {
                     tx.execute(
                         "DELETE FROM operations WHERE id=?1",
@@ -159,7 +159,7 @@ mod tests {
     use crate::restart::Origin;
 
     #[test]
-    fn collection_batches_rotate_between_owners_with_large_legacy_histories()
+    fn collection_batches_rotate_between_owners_with_large_histories()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;

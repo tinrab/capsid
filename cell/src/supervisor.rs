@@ -86,7 +86,7 @@ pub struct SupervisorConfig {
     /// Frozen logical mounts required before this application's launch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
-    /// Trusted local private networking context, absent for legacy instances.
+    /// Trusted local private networking context, absent without private networks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_context: Option<crate::private_network::Context>,
     /// Independent service publisher; only its process binds host listeners.
@@ -545,8 +545,8 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     let status = child.wait()?;
     let disk_result = (|| {
         // Flush the owned backing file after the VMM has ceased writing. This
-        // also makes a completed receipt from a legacy cache mode durable when
-        // a new management boot retrieves it without publishing another file.
+        // also makes a completed receipt durable when a new management boot
+        // retrieves it without publishing another file.
         let backing = File::from(rustix::fs::open(
             state
                 .join("instances")

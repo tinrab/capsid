@@ -38,7 +38,7 @@ def lab(args):
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="cell-er-", default_dir="/var/tmp"))
     session = CliSession(
-        args.older or args.cell,
+        args.cell,
         root,
         args.report_dir,
         True,
@@ -51,18 +51,11 @@ def lab(args):
         ),
         default_egress=None,
     )
-    current = session.cell
-    if args.older:
-        current = root / "current-bin/cell"
-        current.parent.mkdir(mode=0o700)
-        shutil.copyfile(args.cell, current)
-        current.chmod(0o700)
     report = {
         "schema_version": 1,
         "result": "failed",
         "checks": [],
-        "cell_sha256": digest(current),
-        "older_cell_sha256": digest(session.cell) if args.older else None,
+        "cell_sha256": digest(session.cell),
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(args.assets.read_bytes()),
         "real_internet_tested": False,
@@ -245,7 +238,6 @@ def lab(args):
             before = json.loads(status_path.read_bytes())
             session.crash_daemon()
             assert fetch(port) == b"published\n"
-            session.cell = current
             session.start()
             assert "CELL_PUBLIC" in execute(
                 "/bin/busybox",
@@ -460,11 +452,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
     parser.add_argument(
-        "--older",
-        type=Path,
-        help="start with this real older worker, then adopt its running VM using --cell",
-    )
-    parser.add_argument(
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
     parser.add_argument("--layout", type=Path, default=REPO / "fixtures/oci/hello")
@@ -485,7 +472,6 @@ def main():
                 "--inside",
                 "--cell",
                 str(args.cell.resolve()),
-                *(["--older", str(args.older.resolve())] if args.older else []),
                 "--assets",
                 str(args.assets.resolve()),
                 "--layout",

@@ -361,7 +361,7 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     })?;
     for _ in 2..workspace::MAX_NEW_REQUESTS {
         tx.execute(
-            "INSERT INTO workspace_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('workspace',?1,?2)",
             params![RequestId::new().to_string(), record],
         )?;
     }

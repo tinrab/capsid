@@ -711,10 +711,6 @@ pub struct Workload {
     pub replicas: Vec<Replica>,
     /// Desired instance count, independent of the application template revision.
     pub desired_replicas: u16,
-    /// New declarations own publications independently of their VM. Legacy
-    /// declarations keep their original supervisor ownership until migration.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub managed_publications: bool,
     /// Independent of application instance and VM attempt identities.
     pub id: WorkloadId,
     /// Operator-selected name, retained in tombstones after name release.
@@ -793,6 +789,12 @@ impl Replica {
 }
 
 impl Workload {
+    /// Services own publications independently of their VM; job publications stay
+    /// with the supervisor of each run.
+    pub fn managed_publications(&self) -> bool {
+        self.job.is_none()
+    }
+
     /// Finite jobs have exactly one retained allocation and reject service scaling.
     pub(crate) fn job_replica(&self) -> Option<&Replica> {
         (self.job.is_some() && self.replicas.len() == 1).then(|| &self.replicas[0])
@@ -811,9 +813,6 @@ pub struct Revision {
     pub workload: WorkloadId,
     /// Parsed definition with normalized quantities and defaults.
     pub spec: Template,
-    /// Legacy original launch used only to recover old image acquisition records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_request: Option<RequestId>,
     /// Storage identities captured atomically with declaration acceptance.
     pub mounts: Vec<crate::volume::Mount>,
 }
@@ -871,10 +870,6 @@ pub enum AcquisitionState {
     },
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// One acknowledged selection for a service's stable TCP publications.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationTarget {
@@ -930,7 +925,7 @@ pub struct Inspection {
     /// Candidate, or replacement after promotion, when a rollout has created it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate: Option<Instance>,
-    /// Stable listener ownership, absent for legacy or unpublished services.
+    /// Stable listener ownership, absent for unpublished services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication: Option<Publication>,
     /// Declaration identity and lifecycle.

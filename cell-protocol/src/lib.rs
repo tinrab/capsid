@@ -22,18 +22,12 @@ pub mod workspace;
 
 /// The one guest protocol version. Every guest service and manifest feature follows it.
 pub const VERSION: u32 = 3;
-/// Guest boot-time network capability, independent of management RPC.
-pub const EGRESS_VERSION: u32 = VERSION;
-/// Guest support for private IPv4 TCP service networking independent of internet egress.
-pub const PRIVATE_NETWORK_VERSION: u32 = VERSION;
 /// Guest management port. The host uses Firecracker's Unix-to-vsock transport.
 pub const GUEST_PORT: u32 = 1024;
 /// Maximum encoded JSON payload, checked before allocating a received frame.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 /// Maximum output bytes per stream retained for a noninteractive exec.
 pub const MAX_EXEC_OUTPUT: usize = 4096;
-/// Fresh filesystem-template boot resets Cell copy state and guest machine identity.
-pub const FILESYSTEM_TEMPLATE_VERSION: u32 = VERSION;
 /// Maximum guest log bytes returned in one response.
 pub const MAX_LOG_CHUNK: usize = 4096;
 /// Maximum retained application history available from the phase-one runtime.

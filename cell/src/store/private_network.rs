@@ -14,7 +14,6 @@ struct PrivateRole {
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS private_networks(id TEXT PRIMARY KEY,name TEXT UNIQUE,record TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS private_network_requests(request TEXT PRIMARY KEY,record TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS private_service_addresses(number INTEGER PRIMARY KEY AUTOINCREMENT,service TEXT NOT NULL UNIQUE);")?;
     Ok(())
 }
@@ -27,7 +26,7 @@ enum Receipt {
 fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
     let value = connection
         .query_row(
-            "SELECT record FROM private_network_requests WHERE request=?1",
+            "SELECT record FROM requests WHERE kind='private_network' AND request=?1",
             [request.to_string()],
             |r| r.get::<_, String>(0),
         )
@@ -418,7 +417,7 @@ impl ControllerStore {
             ],
         )?;
         tx.execute(
-            "INSERT INTO private_network_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('private_network',?1,?2)",
             params![
                 request.to_string(),
                 serde_json::to_string(&Receipt::Create {
@@ -464,7 +463,7 @@ impl ControllerStore {
             [network.id.to_string()],
         )?;
         tx.execute(
-            "INSERT INTO private_network_requests(request,record) VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('private_network',?1,?2)",
             params![
                 request.to_string(),
                 serde_json::to_string(&Receipt::Remove {

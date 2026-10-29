@@ -65,9 +65,9 @@ pub(super) fn validate_template_change(
     if !crate::workload::same_bindings(&current.publish, &next.publish) {
         return Err(StoreError::Conflict("service host bindings cannot change during an update; remove and redeploy to select new bindings".into()));
     }
-    if !workload.managed_publications && !current.publish.is_empty() {
+    if !workload.managed_publications() && !current.publish.is_empty() {
         return Err(StoreError::Conflict(
-            "legacy service publications require removal and redeployment before updates".into(),
+            "job publications are owned by each run; remove and redeploy to update them".into(),
         ));
     }
     if count > 1 && next.has_exclusive_storage() {

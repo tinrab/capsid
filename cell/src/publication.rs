@@ -278,7 +278,7 @@ impl Jobs {
         self.retries
             .retain(|id, _| workloads.iter().any(|w| w.id == *id));
         for workload in workloads {
-            if !workload.managed_publications {
+            if !workload.managed_publications() {
                 continue;
             }
             let revision = store
@@ -618,7 +618,6 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                     publications = Some(ports);
                     snapshot.bound = true;
                     snapshot.error = None;
-                    crate::fault::checkpoint(&root, "publisher_bound", id)?;
                 }
                 Err(e) => {
                     snapshot.error = Some(e.to_string().chars().take(8192).collect());
@@ -700,7 +699,6 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         }
         if snapshot != previous {
             host::atomic_json(&dir.join("status.json"), &snapshot)?;
-            crate::fault::checkpoint(&root, "publisher_route_applied", id)?;
         }
         thread::sleep(Duration::from_millis(25));
     }

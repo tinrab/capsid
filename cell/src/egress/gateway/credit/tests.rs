@@ -54,7 +54,6 @@ fn fixture(limit: u64) -> io::Result<Arc<Fixture>> {
         reservation: Reservation {
             id: RequestId::new(),
             grant: crate::domain::EgressGrantId::new(),
-            generation: std::num::NonZeroU64::MIN,
             target: Target::Proxy {
                 destination: Destination::authority("example.com:443", None)?,
                 operation: Operation::Connect,

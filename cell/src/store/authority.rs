@@ -572,7 +572,7 @@ impl Connection {
         self.transaction_with_behavior(TransactionBehavior::Deferred)
     }
 
-    // Legacy-schema and damaged-state fixtures deliberately bypass journaling.
+    // Damaged-state fixtures deliberately bypass journaling.
     // These methods do not exist in a production build.
     #[cfg(test)]
     pub(super) fn execute<P: rusqlite::Params>(

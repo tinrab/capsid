@@ -160,31 +160,58 @@ add risk and change no behavior. The mapping is fixed and visible in
 - [x] Replace the large `api/control.rs` action match with per-resource handler
   modules. Keep one place that maps errors to API responses.
   `api/control.rs` keeps the request-ID and checkpoint guards and routes to 13 resource modules under `api/control/`, each receiving an `Owners` borrow.
-- [ ] Organize the store around the user concepts after section 3. Remove
+- [x] Organize the store around the user concepts after section 3. Remove
   per-feature tables that duplicate instance or allocation state.
+  Done: eleven identical per-feature request receipt tables are one
+  `requests(kind, request, record)` table. The workload `managed_publications`
+  flag is derived from the kind instead of stored. Other tables hold distinct
+  state and stay.
 - [x] Consolidate repeated resource accounting, such as memory and disk
   reservations and placement memory, into one admission model shared by
   controller placement and worker admission.
   `domain::execution_memory_mib` is the one per-execution formula; placement passes worker-reported overheads.
-- [ ] Reduce fault injection to a small set of named seams behind one trait or
+- [x] Reduce fault injection to a small set of named seams behind one trait or
   module. Remove scattered ad hoc checkpoints that no test uses.
-  Partial: the four checkpoint variants are one generic `fault::checkpoint` keyed by a `Subject` identity. The remaining dedicated seams (`reply`, `delay_reply`, `run_blocked`, capacity and restart hooks) are each used by a scenario.
-- [ ] Collapse error handling onto one error type with retained categories:
+  Done: all seams live in `fault`, checkpoints are one generic
+  `fault::checkpoint` keyed by a `Subject`, and six named seams no test or
+  scenario released were removed. Each remaining dedicated seam is used by a
+  scenario.
+- [x] Collapse error handling onto one error type with retained categories:
   capacity, authorization, transport, uncertain, invalid, and not found.
   Replace string matching on error messages.
-  Partial: categories already exist as `error::Category`, and no production code matches on error text (only test assertions do). Still separate: `StoreError`, `ApiError`, `ImageError`, `RunError`.
-- [ ] Remove dead code, unused public items, and single-use abstractions found
+  Done: `error::Category` is the one category set and `BoundaryError` (now
+  with a required code) is the one wire error. `StoreError`'s seven not-found
+  variants are one `NotFound { resource, name }`. No production code matches
+  error text. Kept on purpose: `StoreError` (storage-fatal versus operation
+  failures), `ApiError` (the one HTTP mapping), `ImageError`, and `RunError`,
+  each converting to a category in one place.
+- [x] Remove dead code, unused public items, and single-use abstractions found
   along the way.
+  Done: a crate-private dead-code sweep found little; removed unused constants,
+  per-feature guest protocol aliases, the never-incremented egress grant
+  `generation` and its test-only replace path, and remaining legacy readers
+  (`RunIntent.prepared`, `Revision.run_request`, `FormatterState::Legacy`,
+  legacy disk-cache-mode guards).
 
 ## 6. Tests and scenario drivers
 
-- [ ] Keep host tests focused on guarantees, not internal formats. Delete tests
+- [x] Keep host tests focused on guarantees, not internal formats. Delete tests
   made obsolete by sections 1 to 5.
-- [ ] Consolidate the Python scenario drivers (`restricted_*.py`,
+  Done: legacy-record and older-snapshot tests are deleted. Tests that keep a
+  wire shape for omitted input are renamed after that guarantee.
+- [x] Consolidate the Python scenario drivers (`restricted_*.py`,
   `test_restricted_network.py`, and others) into fewer composable scenarios that
   share one session, fixture, and peer-path helper.
-- [ ] Make `just test` the single source check. Remove justfile recipes for
+  Done: the restricted cases already compose under one driver with shared
+  `cli_session` and `restricted_peer_path` helpers. 134 drivers that no recipe
+  reached are deleted (215 to 81 scripts), and every `--older` upgrade mode is
+  removed from the rest.
+- [x] Make `just test` the single source check. Remove justfile recipes for
   deleted features.
+  Done: `just test` runs the workspace tests and then the host-only Python
+  tests. `verify`, the cargo-filter subsets (`test-p2p`, `test-peer-bindings`,
+  `test-p2p-control`), and the `dev.py` tiers are gone; `dev.py` holds only the
+  fast checks that `just lint` runs.
 
 ## Done when
 
@@ -202,3 +229,8 @@ add risk and change no behavior. The mapping is fixed and visible in
   - the cleanup outage scenario;
   - the management pressure scenario;
   - the capacity wait scenario.
+
+Status: `just test` and `just lint` pass. Native reports `phase6-local`,
+`phase6-libp2p`, `phase6-cleanup` (stop), `phase6-pressure`, and
+`phase6-capacity` pass. The `cell` crate shrank from about 106,400 to 100,500
+lines since the refactor began. That is smaller, not yet substantially smaller.

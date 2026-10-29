@@ -1,6 +1,7 @@
 //! Declared jobs and services, rollouts, scaling, and autoscaling.
 
 use super::*;
+use crate::store::Resource;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -39,7 +40,10 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             if !request.spec.publish.is_empty() {
                 match store.workload(&request.spec.name) {
                     Ok(_) => {}
-                    Err(StoreError::WorkloadNotFound(_)) => {
+                    Err(StoreError::NotFound {
+                        resource: Resource::Workload,
+                        ..
+                    }) => {
                         worker.reserve_publications(store.publication_memory_mib()?);
                         worker.admit_publication(
                             &store.list()?,

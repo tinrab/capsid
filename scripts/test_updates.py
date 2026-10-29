@@ -6,7 +6,6 @@ import http.client
 import json
 import shutil
 import sqlite3
-import subprocess
 import sys
 import threading
 import traceback
@@ -18,7 +17,7 @@ from acceptance_http import fetch_ready as fetch
 from acceptance_http import unused_port
 from acceptance_process import process
 from cli_session import CliSession
-from guest_images import CONTROLLER_SCHEMA_VERSION, digest
+from guest_images import digest
 from registry_fixture import RegistryFixture
 from smoke import prerequisites
 from test_readiness import PROGRAM
@@ -33,7 +32,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
     parser.add_argument("--assets", type=Path, required=True)
-    parser.add_argument("--older", type=Path)
     parser.add_argument("--faults", action="store_true")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -47,7 +45,7 @@ def main():
         REPO / "fixtures/oci/hello", REPO / "fixtures/oci/identity"
     )
     session = CliSession(
-        args.older or args.cell,
+        args.cell,
         root,
         args.report_dir,
         args.diagnostic_unjailed,
@@ -182,48 +180,9 @@ def main():
 
     try:
         session.start()
-        if args.older:
-            port = unused_port()
-            legacy = deploy(definition("legacy", "old", port, include_update=False))
-            session.wait(lambda: fetch(port) == b"old\n")
-            remember()
-            session.stop_daemon()
-            session.cell = current
-            session.start()
-            assert (
-                inspect("legacy")["instance"]["attempt"]
-                == legacy["instance"]["attempt"]
-            )
-            if legacy["workload"].get("managed_publications") and not legacy[
-                "publication"
-            ].get("route_fencing_version"):
-                deploy(definition("legacy", "new", port), "-d")
-                blocked = session.wait(lambda: blocked_phase("legacy"))
-                assert (
-                    "publisher predates"
-                    in blocked["workload"]["replicas"][0]["rollout"]["phase"]["blocked"]
-                )
-                assert blocked.get("candidate") is None
-                assert fetch(port) == b"old\n"
-            elif legacy["workload"].get("managed_publications"):
-                deploy(definition("legacy", "new", port))
-                session.wait(lambda: fetch(port) == b"new\n")
-            else:
-                assert (
-                    "legacy service publications"
-                    in session.execute(
-                        "deploy", definition("legacy", "new", port), expected=1
-                    ).stderr
-                )
-                assert fetch(port) == b"old\n"
-            session.command("workload", "rm", "legacy")
-            checked(
-                "actual_previous_service_survives_upgrade_and_replacement_respects_its_publication_capability"
-            )
-        else:
-            session.stop_daemon()
-            session.cell = current
-            session.start()
+        session.stop_daemon()
+        session.cell = current
+        session.start()
 
         port = unused_port()
         initial_request = str(uuid.uuid4())
@@ -713,7 +672,7 @@ def main():
         with sqlite3.connect(root / "controller.db") as connection:
             assert (
                 connection.execute(
-                    "SELECT COUNT(*) FROM workload_requests WHERE request=?",
+                    "SELECT COUNT(*) FROM requests WHERE kind='workload' AND request=?",
                     (rejected_request,),
                 ).fetchone()[0]
                 == 0
@@ -751,31 +710,6 @@ def main():
             "stateful_updates_require_explicit_stop_before_start_and_rollback_retains_same_volume_identity_and_committed_data"
         )
 
-        if args.older:
-            session.stop_daemon()
-            rejected = subprocess.run(
-                [
-                    str(args.older),
-                    "--socket",
-                    str(session.socket_path),
-                    "daemon",
-                    "--state-dir",
-                    str(root),
-                    *(["--diagnostic-unjailed"] if args.diagnostic_unjailed else []),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-            assert (
-                rejected.returncode != 0
-                and f"unsupported database schema {CONTROLLER_SCHEMA_VERSION}"
-                in rejected.stderr
-            )
-            report["older_cell_sha256"] = digest(args.older)
-            session.start()
-            checked("actual_previous_controller_rejects_revision_transition_schema")
         assert json.loads(session.command("workload", "ls", "--json")) == []
         assert json.loads(session.command("ps", "--json")) == []
         remember()

@@ -1,7 +1,6 @@
 //! Execution authority and conservative accounting, independent of guest headers.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -31,7 +30,7 @@ pub struct CredentialRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
-    /// Current grant, deadlines, generation, and cumulative accounting.
+    /// Current grant, deadlines, and cumulative accounting.
     pub grant: Grant,
     /// Pinned exact-destination policy.
     pub policy: super::access::Policy,
@@ -164,8 +163,6 @@ pub struct Handle {
     pub grant: EgressGrantId,
     /// Scope established by the transport adapter, never guest request fields.
     pub scope: Scope,
-    /// Current gateway-owner incarnation.
-    pub generation: NonZeroU64,
 }
 
 /// Monotonic administrative authority. Expiry is also checked against the deadline.
@@ -205,8 +202,6 @@ pub struct Grant {
     pub scope: Scope,
     /// Immutable policy, including its broker revision selections.
     pub policy: Reference,
-    /// Gateway-owner incarnation. Replacing an owner requires prior handler cleanup.
-    pub generation: NonZeroU64,
     /// First acceptance time, in Unix milliseconds.
     pub issued_millis: i64,
     /// Latest observed controller time; backwards time denies new work.
@@ -279,8 +274,6 @@ pub struct Reservation {
     pub id: RequestId,
     /// Owning grant identity.
     pub grant: EgressGrantId,
-    /// Owner generation which admitted this operation.
-    pub generation: NonZeroU64,
     /// Authorized destination or fixed broker route.
     pub target: Target,
     /// Fixed absolute deadline. Renewing the grant never extends this operation.

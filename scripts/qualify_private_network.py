@@ -175,7 +175,7 @@ def main():
         return target
 
     try:
-        driver("source", "dev.py", "--tier", "source")
+        run("source", ["just", "test"])
         run(
             "build-faults",
             [
@@ -283,7 +283,6 @@ def main():
             "--archive",
             archive,
             "--diagnostic-unjailed",
-            "--same-version",
             "--report-dir",
             output / "cluster-ingress",
         )

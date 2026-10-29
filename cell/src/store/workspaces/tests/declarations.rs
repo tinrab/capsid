@@ -47,7 +47,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     assert!(f.store.creation(rejected)?.is_none());
     assert!(matches!(
         f.store.get("conflicting-writer"),
-        Err(StoreError::NotFound(_))
+        Err(StoreError::NotFound { .. })
     ));
     assert_eq!(f.store.inspect_workspace("shared")?.attachments.len(), 1);
     Ok(())

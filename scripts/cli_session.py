@@ -3,7 +3,6 @@
 import http.client
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -56,7 +55,6 @@ class CliSession:
         self.daemon = None
         self.daemon_logs = []
         self.daemon_startups = []
-        self.bootstrap_retry = None
 
     def command(self, *argv, expected=0, timeout=60):
         return self.execute(*argv, expected=expected, timeout=timeout).stdout
@@ -78,17 +76,7 @@ class CliSession:
         return result
 
     def initialize_cluster(self, endpoint):
-        """Retry a genuine older binary's migration race with its original endpoint."""
-        try:
-            return json.loads(self.command("cluster", "init", "--endpoint", endpoint))
-        except AssertionError as error:
-            if not re.search(
-                r"table (controller_epoch|credential_recoveries|proxy_routes) already exists",
-                str(error),
-            ):
-                raise
-            self.bootstrap_retry = str(error)
-            return json.loads(self.command("cluster", "init", "--endpoint", endpoint))
+        return json.loads(self.command("cluster", "init", "--endpoint", endpoint))
 
     def wait(self, predicate, timeout=10):
         deadline = time.monotonic() + timeout

@@ -11,7 +11,6 @@ import socket
 import ssl
 import struct
 import subprocess
-import tarfile
 import time
 import traceback
 import uuid
@@ -40,20 +39,12 @@ def main():
         type=Path,
         help="override archived guests with a freshly built bundle",
     )
-    parser.add_argument("--older", type=Path)
-    parser.add_argument(
-        "--same-version",
-        action="store_true",
-        help="exercise ingress with the candidate throughout; archive supplies fixture assets only",
-    )
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     parser.add_argument(
         "--pause-before-probes", action="store_true", help=argparse.SUPPRESS
     )
     args = parser.parse_args()
-    if args.same_version and args.older:
-        parser.error("--same-version cannot be combined with --older")
     report_dir = args.report_dir.resolve()
     report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, report_dir / "driver.py")
@@ -63,16 +54,6 @@ def main():
     cell = root / "candidate-cell"
     shutil.copyfile(args.cell.resolve() if args.cell else package / "bin/cell", cell)
     cell.chmod(0o700)
-    older = package / "bin/cell"
-    if args.same_version:
-        older = cell
-    if args.older:
-        with tarfile.open(args.older) as archive:
-            manifest = json.load(archive.extractfile("release.json"))
-            older = root / "older-cell"
-            older.write_bytes(archive.extractfile("bin/cell").read())
-        assert digest(older) == manifest["files"]["bin/cell"]["sha256"]
-        older.chmod(0o700)
     os.environ.update(
         PATH=str(package / "bin") + os.pathsep + os.environ["PATH"],
         CELL_CONFIG_DIR=str(root / "client"),
@@ -85,7 +66,7 @@ def main():
         else package / "share/cell/guests/builder.json"
     )
     session = CliSession(
-        older,
+        cell,
         state,
         report_dir,
         True,
@@ -109,11 +90,6 @@ def main():
         "driver_sha256": digest(Path(__file__)),
         "guest_assets": json.loads(guest_assets.read_bytes()),
         "cell_override": args.cell is not None,
-        "older_archive_sha256": None
-        if args.same_version
-        else digest(args.older or args.archive),
-        "baseline_mode": "same_version" if args.same_version else "archive_upgrade",
-        "baseline_cell_sha256": digest(older),
         "state_root": str(root),
         "actual_separate_machine": False,
         "scope": "one Linux kernel and routing table; workers and proxy on distinct loopback addresses; actual direct and proxy-to-worker mTLS and Firecracker; diagnostic unjailed",
@@ -157,7 +133,7 @@ def main():
             grant,
         )["node"]
 
-    def start_agent(index, label="compute", ingress=True, legacy=False):
+    def start_agent(index, label="compute", ingress=True):
         worker = workers[index]
         with (report_dir / f"worker-{index}-{len(agents)}.log").open("wb") as log:
             child = subprocess.Popen(
@@ -165,7 +141,7 @@ def main():
                     "taskset",
                     "-c",
                     ",".join(map(str, cpus[:2])),
-                    str(older if legacy else cell),
+                    str(cell),
                     "worker",
                     "--state-dir",
                     str(worker.root),
@@ -377,13 +353,10 @@ def main():
         session.start()
         session.command("cluster", "init", "--endpoint", f"127.0.0.1:{unused_port()}")
         ids = [enroll(i) for i in range(2)]
-        legacy = start_agent(0, ingress=False, legacy=True)
+        control_only = start_agent(0, ingress=False)
         before = json.loads((workers[0].root / "membership.json").read_bytes())[
             "certificate"
         ]["member"]
-        session.stop_daemon()
-        session.cell = cell
-        session.start()
         session.command(
             "image", "import", REPO / "fixtures/oci/hello", "--name", "base"
         )
@@ -394,8 +367,8 @@ def main():
         checked(
             "published_cluster_service_waits_for_a_worker_with_direct_ingress_without_binding_an_application"
         )
-        legacy.terminate()
-        legacy.wait(timeout=20)
+        control_only.terminate()
+        control_only.wait(timeout=20)
         start_agent(0)
         first = wait(lambda: running(1))[0]
         workload = inspect()["workload"]["id"]

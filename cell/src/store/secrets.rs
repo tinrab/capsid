@@ -27,9 +27,6 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
          CREATE TABLE IF NOT EXISTS managed_secret_revisions (
             secret TEXT NOT NULL REFERENCES managed_secrets(id), revision INTEGER NOT NULL CHECK(revision>0),
             envelope BLOB NOT NULL, PRIMARY KEY(secret,revision)
-         );
-         CREATE TABLE IF NOT EXISTS managed_secret_requests (
-            request TEXT PRIMARY KEY, record TEXT NOT NULL
          );",
     )?;
     Ok(())
@@ -233,7 +230,7 @@ impl ControllerStore {
         let bound = check_key(&tx, key, authority)?;
         let receipt = tx
             .query_row(
-                "SELECT record FROM managed_secret_requests WHERE request=?1",
+                "SELECT record FROM requests WHERE kind='managed_secret' AND request=?1",
                 [request.to_string()],
                 |row| row.get::<_, String>(0),
             )
@@ -299,7 +296,7 @@ impl ControllerStore {
             params![id.to_string(), stored_revision, envelope],
         )?;
         tx.execute(
-            "INSERT INTO managed_secret_requests VALUES(?1,?2)",
+            "INSERT INTO requests(kind,request,record) VALUES('managed_secret',?1,?2)",
             params![
                 request.to_string(),
                 serde_json::to_string(&Receipt {

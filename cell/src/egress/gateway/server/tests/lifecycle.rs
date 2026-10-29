@@ -81,7 +81,6 @@ fn fixture() -> Result<Fixture> {
     let handle = Handle {
         grant: grant.id,
         scope: grant.scope.clone(),
-        generation: grant.generation,
     };
     let id = RequestId::new();
     let target = Target::Proxy {

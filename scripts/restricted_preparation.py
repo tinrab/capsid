@@ -187,7 +187,6 @@ def run(
         assert recovered["scope"]["attempt"] == instance["attempt"]
         if grant is not None:
             assert recovered["id"] == grant["id"]
-            assert recovered["generation"] == grant["generation"]
             assert (
                 recovered["scope"] == grant["scope"]
                 and recovered["policy"] == grant["policy"]

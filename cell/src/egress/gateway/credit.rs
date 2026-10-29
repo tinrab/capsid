@@ -27,7 +27,6 @@ pub struct Metered<S, A> {
     authority: Arc<A>,
     operation: RequestId,
     grant: crate::domain::EgressGrantId,
-    generation: std::num::NonZeroU64,
     deadline: Instant,
     deadline_millis: i64,
     reserved: u64,
@@ -57,7 +56,6 @@ impl<S, A: Authority> Metered<S, A> {
             authority,
             operation: reservation.id,
             grant: reservation.grant,
-            generation: reservation.generation,
             deadline,
             deadline_millis: reservation.deadline_millis,
             reserved: 0,
@@ -110,7 +108,6 @@ impl<S, A: Authority> Metered<S, A> {
         };
         if reservation.id != self.operation
             || reservation.grant != self.grant
-            || reservation.generation != self.generation
             || reservation.deadline_millis != self.deadline_millis
             || reservation.state != OperationState::Dispatched
             || reservation.bytes < self.reserved

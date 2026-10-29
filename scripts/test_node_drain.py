@@ -7,10 +7,8 @@ import json
 import os
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
-import tarfile
 import time
 import traceback
 import uuid
@@ -41,11 +39,6 @@ def main():
         type=Path,
         help="development OCI fixture instead of the repository fixture",
     )
-    parser.add_argument(
-        "--older",
-        type=Path,
-        help="genuine controller-33 archive for live upgrade qualification",
-    )
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--diagnostic-unjailed", action="store_true", required=True)
     args = parser.parse_args()
@@ -59,8 +52,6 @@ def main():
         parser.error(
             "--assets and --layout select development inputs without --archive"
         )
-    if args.older is not None and args.archive is None:
-        parser.error("--older requires --archive")
     output = args.report_dir.resolve()
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, output / "driver.py")
@@ -85,12 +76,6 @@ def main():
         if args.assets
         else package / "share/cell/guests/builder.json",
     )
-    if args.older:
-        with tarfile.open(args.older) as archive:
-            manifest = json.load(archive.extractfile("release.json"))
-            assert manifest["state_versions"] == {"controller": 33, "worker": 21}
-            session.cell.write_bytes(archive.extractfile("bin/cell").read())
-        assert digest(session.cell) == manifest["files"]["bin/cell"]["sha256"]
     workers = [SimpleNamespace(root=root / f"w{i}", daemon=None) for i in range(2)]
     observers = [NodeObserver(session), *[NodeObserver(worker) for worker in workers]]
     cpus = sorted(os.sched_getaffinity(0))[:2]
@@ -104,7 +89,6 @@ def main():
         "guest_assets": json.loads(session.guest_assets.read_bytes()),
         "cell_sha256": digest(cell),
         "cell_override": args.cell is not None,
-        "older_archive_sha256": digest(args.older) if args.older else None,
         "driver_sha256": digest(Path(__file__)),
         "actual_separate_machine": False,
         "scope": "one Linux kernel; two actual worker agents, mTLS ingress and Firecracker; diagnostic unjailed",
@@ -284,43 +268,6 @@ def main():
         response = connection.getresponse()
         assert response.status == 200 and response.read(5) == b"tick\n"
         streams.extend([response, connection])
-
-        if args.older:
-            with sqlite3.connect(
-                f"file:{state / 'controller.db'}?mode=ro", uri=True
-            ) as db:
-                assert db.execute("PRAGMA user_version").fetchone()[0] == 33
-            session.stop_daemon()
-            # The independent older publisher still executes the old inode.
-            # Replace the launcher atomically instead of truncating that file.
-            replacement = session.cell.with_name("cell-next")
-            shutil.copyfile(cell, replacement)
-            replacement.chmod(0o700)
-            replacement.replace(session.cell)
-            session.start()
-            with sqlite3.connect(
-                f"file:{state / 'controller.db'}?mode=ro", uri=True
-            ) as db:
-                assert db.execute("PRAGMA user_version").fetchone()[0] == 34
-            wait(
-                lambda: any(
-                    node["id"] == nodes[0] and node["availability"] == "online"
-                    for node in json.loads(
-                        session.command("cluster", "nodes", "--json")
-                    )
-                )
-            )
-            assert workload()["instance"]["id"] == original["instance"]["id"]
-            assert (
-                json.loads(session.command("inspect", "held"))["attempt"]
-                == held["attempt"]
-            )
-            assert "retained-data" in shell("held", "/bin/busybox cat /data/marker")
-            assert response.read(5) == b"tick\n" and process(original_vmm)
-            assert json.loads(publisher_path.read_bytes())["process"] == publisher
-            checked(
-                "controller_schema_33_to_34_preserves_live_vms_publisher_stream_and_volume_data"
-            )
 
         request = str(uuid.uuid4())
         drain = (

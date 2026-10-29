@@ -54,7 +54,7 @@ impl Category {
             Self::Internal => 500,
         }
     }
-    /// Recover categories from older peers that do not send an error code.
+    /// Classify a response that carries no Cell error body.
     pub fn from_status(status: u16) -> Self {
         match status {
             404 => Self::NotFound,
@@ -101,11 +101,8 @@ impl Category {
     /// Recover a typed boundary rejection through bounded transport wrappers.
     pub(crate) fn retained(mut error: &(dyn std::error::Error + 'static)) -> Option<Self> {
         for _ in 0..16 {
-            if let Some(category) = error
-                .downcast_ref::<BoundaryError>()
-                .and_then(|boundary| boundary.code)
-            {
-                return Some(category);
+            if let Some(boundary) = error.downcast_ref::<BoundaryError>() {
+                return Some(boundary.code);
             }
             error = if let Some(inner) = error
                 .downcast_ref::<io::Error>()
@@ -120,37 +117,38 @@ impl Category {
     }
 }
 
-/// Wire-compatible error body. Older clients continue reading `error`.
+/// Classified error body shared by every Cell HTTP boundary.
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoundaryError {
     /// A safe diagnostic suitable for the caller.
     pub error: String,
-    /// Optional for compatibility with older peers.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<Category>,
+    /// Stable category independent of the diagnostic wording.
+    pub code: Category,
 }
 impl BoundaryError {
     /// Construct a classified diagnostic.
     pub fn new(code: Category, error: impl Into<String>) -> Self {
         Self {
-            code: Some(code),
+            code,
             error: error.into(),
         }
     }
-    /// Decode a response, including legacy JSON and plain-text bodies.
+    /// Decode a response. Bodies not produced by Cell, such as framework rejections,
+    /// are classified by their HTTP status.
     pub fn response(status: u16, bytes: &[u8]) -> io::Error {
-        let mut error = serde_json::from_slice::<Self>(bytes).unwrap_or_else(|_| Self {
-            error: String::from_utf8_lossy(bytes).into_owned(),
-            code: None,
-        });
-        let category = *error
-            .code
-            .get_or_insert_with(|| Category::from_status(status));
-        io::Error::new(category.io_kind(), error)
+        serde_json::from_slice::<Self>(bytes)
+            .unwrap_or_else(|_| {
+                Self::new(
+                    Category::from_status(status),
+                    String::from_utf8_lossy(bytes).into_owned(),
+                )
+            })
+            .into_io()
     }
     /// Convert to an I/O error without flattening its category.
     pub fn into_io(self) -> io::Error {
-        io::Error::new(self.code.unwrap_or(Category::Internal).io_kind(), self)
+        io::Error::new(self.code.io_kind(), self)
     }
 }
 impl fmt::Display for BoundaryError {
@@ -164,13 +162,7 @@ impl From<crate::store::StoreError> for BoundaryError {
     fn from(error: crate::store::StoreError) -> Self {
         use crate::store::StoreError;
         let category = match &error {
-            StoreError::NotFound(_)
-            | StoreError::TemplateNotFound(_)
-            | StoreError::CheckpointNotFound(_)
-            | StoreError::RunNotFound(_)
-            | StoreError::WorkloadNotFound(_)
-            | StoreError::VolumeNotFound(_) => Category::NotFound,
-            StoreError::WorkspaceNotFound(_) => Category::NotFound,
+            StoreError::NotFound { .. } => Category::NotFound,
             StoreError::Busy(_) => Category::Busy,
             StoreError::QuotaExceeded(_) => Category::QuotaExceeded,
             StoreError::Conflict(_) => Category::Conflict,

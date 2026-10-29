@@ -264,7 +264,6 @@ mod tests {
         for _ in 1..128 {
             let extra = Revision {
                 id: RevisionId::new(),
-                run_request: None,
                 ..revision.clone()
             };
             store.connection.execute(
@@ -282,7 +281,6 @@ mod tests {
         }
         let extra = Revision {
             id: RevisionId::new(),
-            run_request: None,
             ..revision
         };
         store.connection.execute(

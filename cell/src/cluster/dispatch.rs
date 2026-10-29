@@ -138,7 +138,7 @@ fn management_grant(
     id: AttemptId,
 ) -> io::Result<crate::store::ManagementLease> {
     let lease = store.management_lease(id).map_err(|error| {
-        if matches!(error, crate::store::StoreError::NotFound(_)) {
+        if matches!(error, crate::store::StoreError::NotFound { .. }) {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "management artifact has no accepted grant",

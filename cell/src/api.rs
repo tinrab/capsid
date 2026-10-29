@@ -442,13 +442,7 @@ impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
         let error = crate::error::BoundaryError::from(error);
         Self(
-            StatusCode::from_u16(
-                error
-                    .code
-                    .unwrap_or(crate::error::Category::Internal)
-                    .status(),
-            )
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            StatusCode::from_u16(error.code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             error.error,
         )
     }

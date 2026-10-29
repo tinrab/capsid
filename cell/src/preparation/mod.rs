@@ -733,9 +733,7 @@ impl ImageJobs {
                         };
                             job.cleanup = CleanupState::TerminationConfirmed;
                         }
-                    } else if matches!(snapshot.vmm, VmmState::NotStarted)
-                        && !matches!(snapshot.formatter, executor::FormatterState::Legacy)
-                    {
+                    } else if matches!(snapshot.vmm, VmmState::NotStarted) {
                         job.state = PreparationState::Failed {
                         category: FailureCategory::Interrupted,
                         reason: "builder supervisor disappeared before VMM startup; its formatter has terminated".to_owned(),
