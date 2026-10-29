@@ -156,6 +156,8 @@ pub(super) fn retire_unavailable(
             .is_some_and(|r| !r.phase.terminal())
         {
             Some("worker unavailable: existing rollout retains replacement and cleanup ownership")
+        } else if workload.failover == crate::workload::FailoverPolicy::Retain {
+            Some("worker unavailable: retaining the original execution until it reconnects")
         } else if room == 0 {
             Some("worker unavailable: retained replica cleanup has reached the ownership bound")
         } else {

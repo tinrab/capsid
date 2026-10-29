@@ -15,7 +15,7 @@ use super::{
 
 pub(crate) fn poll(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &management::Jobs,
 ) -> io::Result<()> {
@@ -26,7 +26,6 @@ pub(crate) fn poll(
     }) {
         return Ok(());
     }
-    let mut reserved = worker.reservations(&instances, None)?;
     for instance in &instances {
         if instance.worker.is_some()
             || instance.spec.restart.is_never()
@@ -34,15 +33,7 @@ pub(crate) fn poll(
         {
             continue;
         }
-        advance(
-            root,
-            worker,
-            store,
-            management,
-            instance,
-            &now,
-            &mut reserved,
-        )?;
+        advance(root, worker, store, management, instance, &now)?;
     }
     Ok(())
 }
@@ -73,12 +64,11 @@ fn wait(
 
 fn advance(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &management::Jobs,
     instance: &Instance,
     now: &BootTime,
-    reserved: &mut crate::admission::Reservations,
 ) -> io::Result<()> {
     match &instance.restart.phase {
         Phase::Watching { running_since } => {
@@ -150,7 +140,9 @@ fn advance(
             {
                 return wait(store, instance, plan, Waiting::History);
             }
-            if let Err(error) = worker.admit_restart(instance, *reserved) {
+            if let Err(error) =
+                worker.admit_restart(instance, &store.list().map_err(io::Error::other)?)
+            {
                 return wait(
                     store,
                     instance,
@@ -179,7 +171,11 @@ fn advance(
                 .start_restart(instance.id, plan, now)
                 .map_err(io::Error::other)?
             {
-                *reserved = worker.reservations(&store.list().map_err(io::Error::other)?, None)?;
+                worker.reserve_attempt(
+                    &store
+                        .get(&instance.id.to_string())
+                        .map_err(io::Error::other)?,
+                )?;
                 crate::fault::prune_checkpoint(root, "restart_committed", plan.start_request)?;
             }
         }

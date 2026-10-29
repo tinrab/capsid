@@ -1,6 +1,7 @@
 //! Explicit real-KVM exercise; ordinary workspace tests never launch a VM.
 
 use super::*;
+use crate::image::PreparedImage;
 use crate::{
     domain::ProcessIdentity,
     supervisor::{Snapshot, VmmState},

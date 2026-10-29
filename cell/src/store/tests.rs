@@ -205,6 +205,7 @@ fn known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
         .create(RequestId::new(), spec("known-failure"))?
         .instance;
     let known = ObservedState::Failed {
+        code: None,
         stage: StartupStage::Application,
         reason: "executable missing".into(),
     };
@@ -960,6 +961,7 @@ fn worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn 
         supervisor: None,
         observed: ObservedState::Pending {
             stage: StartupStage::Boot,
+            reason: None,
         },
         cleanup: crate::domain::CleanupState::Pending,
     };

@@ -1,0 +1,326 @@
+use super::*;
+use crate::egress::access::{Destination, Limits, Operation, Permission, Policy};
+
+type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+fn policy(host: &str) -> std::io::Result<Definition> {
+    Ok(Definition::Policy(Policy {
+        brokers: Default::default(),
+        permissions: vec![Permission {
+            destination: Destination::authority(host, None)?,
+            operation: Operation::Connect,
+        }],
+        limits: Limits {
+            concurrent: 2,
+            requests: 10,
+            bytes: 1024,
+            lifetime_seconds: 60,
+            idle_seconds: 10,
+        },
+    }))
+}
+
+#[test]
+fn replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("controller.db");
+    let mut store = ControllerStore::open(&path)?;
+    let create = RequestId::new();
+    let first = store.put_egress(create, "agent", None, policy("example.com:443")?)?;
+    let second = store.put_egress(
+        RequestId::new(),
+        "agent",
+        Some(first.reference),
+        policy("api.example.com:443")?,
+    )?;
+    assert_eq!(first.reference.id, second.reference.id);
+    assert_eq!(second.reference.revision.get(), 2);
+    assert_eq!(
+        store.put_egress(create, "agent", None, policy("example.com:443")?)?,
+        first
+    );
+    assert_eq!(store.egress_named("agent")?, Some(second.clone()));
+    let remove = RequestId::new();
+    assert_eq!(store.remove_egress(remove, second.reference)?, second);
+    assert_eq!(store.egress_named("agent")?, None);
+    let replacement = store.put_egress(
+        RequestId::new(),
+        "agent",
+        None,
+        policy("new.example.com:443")?,
+    )?;
+    assert_ne!(replacement.reference.id, first.reference.id);
+    assert_eq!(store.remove_egress(remove, second.reference)?, second);
+    assert_eq!(store.egress_revision(first.reference)?, first);
+    assert_eq!(store.egress_named("agent")?, Some(replacement.clone()));
+    drop(store);
+    let store = ControllerStore::open(&path)?;
+    assert_eq!(store.egress_revision(second.reference)?, second);
+    drop(store);
+    // Rebuild the projection from accepted history, not merely from SQLite WAL.
+    std::fs::remove_file(&path)?;
+    let mut store = ControllerStore::open(&path)?;
+    assert_eq!(store.egress_named("agent")?, Some(replacement));
+    assert_eq!(
+        store.put_egress(create, "agent", None, policy("example.com:443")?)?,
+        first
+    );
+    assert_eq!(store.remove_egress(remove, second.reference)?, second);
+    Ok(())
+}
+
+#[test]
+fn changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
+    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let request = RequestId::new();
+    let first = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
+    let second = store.put_egress(
+        RequestId::new(),
+        "agent",
+        Some(first.reference),
+        policy("api.example.com:443")?,
+    )?;
+    assert!(
+        store
+            .put_egress(request, "agent", None, policy("other.example.com:443")?)
+            .is_err()
+    );
+    assert!(
+        store
+            .put_egress(
+                RequestId::new(),
+                "agent",
+                Some(first.reference),
+                policy("other.example.com:443")?
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .remove_egress(RequestId::new(), first.reference)
+            .is_err()
+    );
+    assert!(store.remove_egress(request, second.reference).is_err());
+    assert_eq!(store.egress_named("agent")?, Some(second));
+    Ok(())
+}
+
+#[test]
+fn invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
+    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let request = RequestId::new();
+    let mut invalid = policy("example.com:443")?;
+    let Definition::Policy(ref mut spec) = invalid else {
+        unreachable!()
+    };
+    spec.limits.requests = 0;
+    assert!(store.put_egress(request, "agent", None, invalid).is_err());
+    assert_eq!(store.egress_named("agent")?, None);
+    let accepted = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
+    assert_eq!(accepted.reference.revision.get(), 1);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
+    use crate::egress::access::BrokerRoute;
+    use crate::secrets::HostKey;
+
+    let root = tempfile::tempdir()?;
+    let key_path = root.path().join("host.key");
+    HostKey::create(&key_path)?;
+    let key = HostKey::load(&key_path)?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let Definition::Policy(policy) = policy("api.example.com:443")? else {
+        unreachable!()
+    };
+    let mut route = BrokerRoute {
+        upstream: Destination::authority("api.example.com:443", None)?,
+        methods: vec!["POST".into()],
+        paths: vec!["/v1/messages".into()],
+        secret: crate::domain::SecretReference {
+            id: Uuid::new_v4(),
+            revision: NonZeroU64::MIN,
+        },
+        credential_header: "authorization".into(),
+        credential_prefix: "Bearer ".into(),
+        limits: policy.limits,
+    };
+    let request = RequestId::new();
+    assert!(
+        store
+            .put_egress(request, "api", None, Definition::Broker(route.clone()))
+            .is_err()
+    );
+    let first = store.put_secret(RequestId::new(), &key, "provider", None, b"first-value")?;
+    route.secret = first.reference;
+    let published = store.put_egress(request, "api", None, Definition::Broker(route))?;
+    store.put_secret(
+        RequestId::new(),
+        &key,
+        "provider",
+        Some(first.reference),
+        b"second-value",
+    )?;
+    drop(store);
+    let store = ControllerStore::open(&root.path().join("controller.db"))?;
+    assert_eq!(store.egress_revision(published.reference)?, published);
+    let json = serde_json::to_string(&published)?;
+    assert!(!json.contains("first-value") && !json.contains("second-value"));
+    Ok(())
+}
+
+#[test]
+fn catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
+    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    for index in 0..65 {
+        store.put_egress(
+            RequestId::new(),
+            &format!("policy-{index:03}"),
+            None,
+            policy("example.com:443")?,
+        )?;
+    }
+    let first = store.egress_entries(None)?;
+    assert_eq!(first.len(), 64);
+    let last = first.last().ok_or("missing page cursor")?;
+    let second = store.egress_entries(Some(&last.name))?;
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].name, "policy-064");
+    Ok(())
+}
+
+#[test]
+fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
+    use crate::domain::{InstanceSpec, RunSource, RunSpec};
+    use crate::egress::EgressPolicy;
+
+    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let first = store.put_egress(
+        RequestId::new(),
+        "agent-policy",
+        None,
+        policy("example.com:443")?,
+    )?;
+    let selection = EgressPolicy::Restricted(first.reference);
+    let run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name":"agent", "image":"fixture", "resources":crate::domain::ResourceLimits::default(),
+        "egress":selection
+    }))?;
+    let request = RequestId::new();
+    let source = RunSource::Preparation {
+        preparation: crate::domain::PreparationId::new(),
+    };
+    store.begin_run(request, run.clone(), source.clone())?;
+    let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
+        "name":"service", "kind":"service", "image":"fixture", "egress":selection
+    }))?;
+    let workload = store.deploy_workload(RequestId::new(), declaration.clone())?;
+    let second = store.put_egress(
+        RequestId::new(),
+        "agent-policy",
+        Some(first.reference),
+        policy("other.example.com:443")?,
+    )?;
+    store.remove_egress(RequestId::new(), second.reference)?;
+    store.put_egress(
+        RequestId::new(),
+        "agent-policy",
+        None,
+        policy("replacement.example.com:443")?,
+    )?;
+    assert_eq!(
+        store.begin_run(request, run.clone(), source)?.run.egress,
+        selection
+    );
+    assert_eq!(
+        store.workload_revision(workload.revision)?.spec.egress,
+        selection
+    );
+    let reapplied = store.deploy_workload(RequestId::new(), declaration.clone())?;
+    assert_eq!(reapplied.revision, workload.revision);
+    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":"agent", "image":"fixture", "argv":["/bin/true"], "env":{},
+        "resources":crate::domain::ResourceLimits::default(), "egress":selection
+    }))?;
+    let input = crate::domain::NamedCreation {
+        run,
+        manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
+    };
+    let created = store.create_run(request, input.clone(), spec.clone())?;
+    assert_eq!(created.instance.spec.egress, selection);
+    assert_eq!(
+        store.create_run(request, input, spec.clone())?.instance.id,
+        created.instance.id
+    );
+    let acquisition = store.request_revision_source(workload.revision)?;
+    let state = crate::workload::AcquisitionState::Ready {
+        template: None,
+        manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
+        resolved: Box::new(spec),
+    };
+    store.observe_revision_source(&acquisition, state)?;
+    let mut next = declaration;
+    next.egress = EgressPolicy::Restricted(second.reference);
+    let updated = store.deploy_workload(RequestId::new(), next)?;
+    assert_ne!(updated.revision, workload.revision);
+    let rolled = store.rollback_workload("service", RequestId::new(), workload.revision)?;
+    assert_eq!(rolled.revision, workload.revision);
+    assert_eq!(
+        store.workload_revision(rolled.revision)?.spec.egress,
+        selection
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
+    use crate::domain::{RunSource, RunSpec};
+    use crate::egress::EgressPolicy;
+
+    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let selected = Reference {
+        id: Uuid::new_v4(),
+        revision: NonZeroU64::MIN,
+    };
+    let run: RunSpec = serde_json::from_value(serde_json::json!({
+        "name":"agent", "image":"fixture", "resources":crate::domain::ResourceLimits::default(),
+        "egress":EgressPolicy::Restricted(selected)
+    }))?;
+    let request = RequestId::new();
+    assert!(
+        store
+            .begin_run(
+                request,
+                run,
+                RunSource::Preparation {
+                    preparation: crate::domain::PreparationId::new()
+                }
+            )
+            .is_err()
+    );
+    assert!(store.run_intent(request)?.is_none());
+    let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
+        "name":"service", "kind":"service", "image":"fixture", "egress":EgressPolicy::Restricted(selected)
+    }))?;
+    assert!(
+        store
+            .deploy_workload(RequestId::new(), declaration)
+            .is_err()
+    );
+    assert!(store.workloads()?.is_empty());
+    let existing = store.put_egress(RequestId::new(), "valid", None, policy("example.com:443")?)?;
+    let mut linked = policy("example.com:443")?;
+    let Definition::Policy(ref mut spec) = linked else {
+        unreachable!()
+    };
+    spec.brokers.insert("api".into(), existing.reference);
+    assert!(
+        store
+            .put_egress(RequestId::new(), "invalid", None, linked)
+            .is_err()
+    );
+    assert!(store.egress_named("invalid")?.is_none());
+    Ok(())
+}

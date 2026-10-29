@@ -89,6 +89,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     workspaces::initialize(connection)?;
     #[cfg(target_os = "linux")]
     secrets::initialize(connection)?;
+    egress::initialize(connection)?;
     connection.pragma_update(None, "user_version", CONTROLLER_SCHEMA_VERSION)?;
     connection.execute_batch("COMMIT;")?;
     Ok(())

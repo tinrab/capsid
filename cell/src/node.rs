@@ -22,6 +22,9 @@ pub struct Inspection {
     /// Ephemeral managed environment delivery supported by this worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_environment_version: Option<u32>,
+    /// Attempt grants and raw broker credential delivery over enrolled control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted_egress_version: Option<u32>,
     /// Durable worker-owned local block volume lifecycle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_volume_version: Option<u32>,

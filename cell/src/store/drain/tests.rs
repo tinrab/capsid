@@ -190,7 +190,7 @@ fn bound_workload(
     let mut resolved = instance_spec("serving")?;
     resolved.resources = run.resources.clone();
     let instance = store
-        .create_run_on(
+        .create_test_run_on(
             workload.replicas[0].run_request,
             NamedCreation {
                 run,

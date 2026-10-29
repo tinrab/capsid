@@ -17,6 +17,7 @@ use instances::*;
 pub use server::serve;
 
 mod attachments;
+mod egress;
 mod files;
 mod job_groups;
 mod peer;
@@ -220,6 +221,7 @@ struct ApiState {
     uploads: Arc<Semaphore>,
     sessions: Arc<Semaphore>,
     copies: Arc<Semaphore>,
+    egress_calls: Arc<Semaphore>,
     management_attachments: Arc<std::sync::Mutex<std::collections::HashSet<AttemptId>>>,
     mode: RuntimeMode,
     cache: ArtifactCache,
@@ -270,6 +272,24 @@ enum Action {
     SecretPut(secrets::Put),
     Secrets,
     Secret(String),
+    EgressPut(crate::egress::access::PutRequest),
+    EgressRemove(crate::egress::access::RemoveRequest),
+    EgressList(Option<String>),
+    EgressNamed(String),
+    EgressRevision(crate::egress::access::Reference),
+    EgressGrant(crate::domain::EgressGrantId),
+    EgressInspection(crate::domain::EgressGrantId),
+    EgressStatus(String),
+    EgressOperations(
+        crate::domain::EgressGrantId,
+        crate::egress::grants::OperationFilter,
+        Option<RequestId>,
+    ),
+    EgressLocal(Box<crate::egress::grants::Request>),
+    EgressRevoke(
+        crate::domain::EgressGrantId,
+        crate::egress::grants::RevokeRequest,
+    ),
     Node,
     NodePolicies,
     NodeLosses,
@@ -324,6 +344,10 @@ enum Action {
 }
 
 enum Message {
+    EgressCredential {
+        request: crate::egress::grants::CredentialRequest,
+        reply: oneshot::Sender<Result<crate::secrets::Value, ApiError>>,
+    },
     Attachment {
         target: String,
         attempt: Option<AttemptId>,

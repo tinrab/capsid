@@ -26,9 +26,14 @@ use crate::{
 };
 
 mod direct;
+#[cfg(target_os = "linux")]
+mod egress;
 mod files;
 pub mod ssh;
 pub(crate) mod transport;
+
+#[cfg(test)]
+mod tests;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -324,54 +329,64 @@ impl Client {
         length: u64,
         headers: axum::http::HeaderMap,
     ) -> io::Result<Vec<u8>> {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        // Artifact upload and manifest publication verify bounded image data.
+        // Give them the upload protocol's deadline rather than the short control
+        // RPC deadline; neither a timeout nor reconnect replays the mutation.
+        let image_transfer = method == Method::PUT && path.starts_with("/v1/artifacts/")
+            || method == Method::POST && path.starts_with("/v1/images/");
+        let deadline = Duration::from_secs(if image_transfer { 120 } else { 30 });
+        tokio::time::timeout(deadline, async {
             let stream = self.connect().await?;
             let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
                 .await
                 .map_err(io::Error::other)?;
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
-            let mut request = Request::builder()
-                .method(method)
-                .uri(path)
-                .header("Host", "cell")
-                .header("X-Cell-Transfer", self.transfer.to_string())
-                .header(crate::cluster::attachments::direct::HEADER, "1")
-                .header("Content-Type", "application/json")
-                .header("Content-Length", length);
-            request
-                .headers_mut()
-                .ok_or_else(|| io::Error::other("invalid request headers"))?
-                .extend(headers);
-            let request = request.body(body).map_err(io::Error::other)?;
-            let response = sender
-                .send_request(request)
-                .await
-                .map_err(io::Error::other)?;
-            let status = response.status();
-            let delegated = response
-                .headers()
-                .get(crate::cluster::attachments::direct::HEADER)
-                .is_some_and(|v| v == "1");
-            let bytes = Limited::new(response.into_body(), 8 * 1024 * 1024)
-                .collect()
-                .await
-                .map_err(io::Error::other)?
-                .to_bytes();
-            if !status.is_success() {
-                return Err(crate::error::BoundaryError::response(
-                    status.as_u16(),
-                    &bytes,
-                ));
-            }
-            if delegated {
-                if status != axum::http::StatusCode::ACCEPTED {
-                    return Err(io::Error::other("invalid delegated control status"));
+            let operation = async {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("Host", "cell")
+                    .header("X-Cell-Transfer", self.transfer.to_string())
+                    .header(crate::cluster::attachments::direct::HEADER, "1")
+                    .header("Content-Type", "application/json")
+                    .header("Content-Length", length);
+                request
+                    .headers_mut()
+                    .ok_or_else(|| io::Error::other("invalid request headers"))?
+                    .extend(headers);
+                let request = request.body(body).map_err(io::Error::other)?;
+                let response = sender
+                    .send_request(request)
+                    .await
+                    .map_err(io::Error::other)?;
+                drop(sender);
+                let status = response.status();
+                let delegated = response
+                    .headers()
+                    .get(crate::cluster::attachments::direct::HEADER)
+                    .is_some_and(|v| v == "1");
+                let bytes = Limited::new(response.into_body(), 8 * 1024 * 1024)
+                    .collect()
+                    .await
+                    .map_err(io::Error::other)?
+                    .to_bytes();
+                if !status.is_success() {
+                    return Err(crate::error::BoundaryError::response(
+                        status.as_u16(),
+                        &bytes,
+                    ));
                 }
-                return direct::control(self, &bytes).await;
-            }
-            Ok(bytes.to_vec())
+                if delegated {
+                    if status != axum::http::StatusCode::ACCEPTED {
+                        return Err(io::Error::other("invalid delegated control status"));
+                    }
+                    return direct::control(self, &bytes).await;
+                }
+                Ok(bytes.to_vec())
+            };
+            // Poll the driver inside this request's timeout. Cancellation drops
+            // its socket and buffers rather than leaving an independent task.
+            let (_, result) = tokio::join!(connection, operation);
+            result
         })
         .await
         .map_err(|_| {

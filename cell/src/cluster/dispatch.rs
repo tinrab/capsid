@@ -72,6 +72,12 @@ pub(super) struct Asset {
     pub offset: u64,
 }
 pub(crate) enum Request {
+    Egress {
+        peer: String,
+        epoch: NonZeroU64,
+        body: Vec<u8>,
+        credential: bool,
+    },
     WorkspaceData {
         peer: String,
         epoch: NonZeroU64,
@@ -185,7 +191,7 @@ fn require_capability(root: &Path, node: NodeId, job: bool) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(io::Error::other)?;
-    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND json_extract(record,'$.phase.last.report.execution_version')=?3 AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?4))",rusqlite::params![node.to_string(),job,crate::execution::VERSION,crate::job::VERSION],|r|r.get(0)).map_err(io::Error::other)?;
+    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND json_extract(record,'$.phase.last.report.execution_version')=?3 AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?4))",rusqlite::params![node.to_string(),job,crate::execution::VERSION,crate::job::REMOTE_VERSION],|r|r.get(0)).map_err(io::Error::other)?;
     if !allowed || !capable {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -256,6 +262,20 @@ pub(crate) fn execute(
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
     match request {
+        Request::Egress {
+            peer,
+            epoch,
+            body,
+            credential,
+        } => super::egress::execute(
+            store,
+            &mut registry,
+            &peer,
+            epoch,
+            &body,
+            credential,
+            secret_key,
+        ),
         Request::WorkspaceData { peer, epoch, body } => {
             let (plan, _, _) =
                 super::workspaces::execute(root, store, &mut registry, &peer, epoch, &body)?;

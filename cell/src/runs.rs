@@ -65,9 +65,62 @@ pub(crate) fn cancel(
     Ok(store.cancel_run(request)?)
 }
 
-pub(crate) fn start(
+fn local_capacity(
     root: &Path,
     worker: &Worker,
+    store: &ControllerStore,
+    request: RequestId,
+    spec: &crate::domain::InstanceSpec,
+) -> Result<bool, RunError> {
+    if crate::fault::run_blocked(root, "run_capacity", request)? {
+        return Ok(false);
+    }
+    match worker.admit_replacement(
+        &spec.resources,
+        spec.egress,
+        spec.private_network.is_some(),
+        &store.list()?,
+    ) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn try_create(
+    root: &Path,
+    worker: &mut Worker,
+    store: &mut ControllerStore,
+    request: RequestId,
+    input: NamedCreation,
+    spec: crate::domain::InstanceSpec,
+    target: Option<crate::domain::NodeId>,
+) -> Result<Option<Creation>, RunError> {
+    if let Some(node) = target {
+        worker.validate_image(&spec)?;
+        let candidates = match crate::cluster::placement_candidates(root, &Default::default()) {
+            Ok(candidates) => candidates,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        return match store.create_targeted_run(request, input, spec, node, &candidates) {
+            Ok(creation) => Ok(Some(creation)),
+            Err(StoreError::Busy(_)) => Ok(None),
+            Err(error) => Err(error.into()),
+        };
+    }
+    worker.validate(&spec)?;
+    if !local_capacity(root, worker, store, request, &spec)? {
+        return Ok(None);
+    }
+    let creation = store.create_run(request, input, spec)?;
+    worker.reserve_attempt(&creation.instance)?;
+    Ok(Some(creation))
+}
+
+pub(crate) fn start(
+    root: &Path,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     images: &ImageJobs,
     request: RequestId,
@@ -137,20 +190,36 @@ pub(crate) fn start(
                     .map_err(io::Error::other)?;
                 spec.mounts = mounts;
                 spec.workspaces = workspaces;
-                if target.is_some() {
-                    worker.validate_image(&spec)?;
-                } else {
-                    worker.validate(&spec)?;
-                }
-                return Ok(RunResponse::Created(Box::new(store.create_run_on(
+                let creation = try_create(
+                    root,
+                    worker,
+                    store,
                     request,
                     NamedCreation {
-                        run,
+                        run: run.clone(),
                         manifest: image.manifest,
                     },
                     spec,
                     target,
-                )?)));
+                )?;
+                if let Some(creation) = creation {
+                    return Ok(RunResponse::Created(Box::new(creation)));
+                }
+                store.begin_run_on(
+                    request,
+                    run,
+                    RunSource::Preparation {
+                        preparation: entry.preparation.id,
+                    },
+                    target,
+                )?;
+                let intent = store.advance_run(
+                    request,
+                    RunState::Pending {
+                        stage: RunStage::Capacity,
+                    },
+                )?;
+                return Ok(RunResponse::Pending(Box::new(intent)));
             }
             PreparationState::Queued | PreparationState::Preparing { .. } => {
                 RunSource::Preparation {
@@ -200,7 +269,7 @@ pub(crate) fn start(
 
 pub(crate) fn poll(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     images: &ImageJobs,
     pulls: &mut PullJobs,
@@ -234,7 +303,7 @@ pub(crate) fn poll(
 
 fn advance(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     images: &ImageJobs,
     pulls: &mut PullJobs,
@@ -245,31 +314,19 @@ fn advance(
     }
     let preparation = match &intent.source {
         RunSource::Template { manifest, spec, .. } => {
-            if crate::fault::run_blocked(root, "run_capacity", intent.request_id)? {
-                return Ok(Some(RunStage::Capacity));
-            }
-            let all = store.list()?;
-            if let Err(error) = worker.admit_replacement(
-                &spec.resources,
-                spec.egress,
-                spec.private_network.is_some(),
-                &all,
-            ) {
-                if error.kind() == io::ErrorKind::WouldBlock {
-                    return Ok(Some(RunStage::Capacity));
-                }
-                return Err(error.into());
-            }
-            worker.validate(spec)?;
-            store.create_run(
+            let created = try_create(
+                root,
+                worker,
+                store,
                 intent.request_id,
                 NamedCreation {
                     run: intent.run.clone(),
                     manifest: manifest.clone(),
                 },
                 *spec.clone(),
+                None,
             )?;
-            return Ok(None);
+            return Ok(created.is_none().then_some(RunStage::Capacity));
         }
         RunSource::Preparation { preparation } => *preparation,
         RunSource::Registry {
@@ -332,12 +389,10 @@ fn advance(
         image::resolve_run(&intent.run, &image.id, &image.defaults).map_err(io::Error::other)?;
     spec.mounts = intent.mounts.clone();
     spec.workspaces = intent.workspaces.clone();
-    if intent.worker.is_some() {
-        worker.validate_image(&spec)?;
-    } else {
-        worker.validate(&spec)?;
-    }
-    store.create_run_on(
+    let created = try_create(
+        root,
+        worker,
+        store,
         intent.request_id,
         NamedCreation {
             run: intent.run.clone(),
@@ -346,7 +401,7 @@ fn advance(
         spec,
         intent.worker,
     )?;
-    Ok(None)
+    Ok(created.is_none().then_some(RunStage::Capacity))
 }
 
 /// A ready child is still owned by a waiting parent, even after its mutable name
@@ -414,6 +469,173 @@ mod tests {
         worker::DriverPaths,
     };
 
+    fn prepared_metadata(root: &Path, image: &str) -> io::Result<()> {
+        let directory = root.join("images").join(image);
+        std::fs::create_dir_all(&directory)?;
+        let artifact =
+            serde_json::json!({"path":"unopened.ext4", "sha256":"0".repeat(64), "size_bytes":1});
+        std::fs::write(
+            directory.join("prepared.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version":2, "architecture":"x86_64", "firecracker_version":"1.17.0",
+                "guest_protocol_version":cell_protocol::VERSION,
+                "kernel":artifact,"runtime":artifact,"application":artifact,
+                "argv":["/app"],"env":{},"process":cell_protocol::ProcessSettings::default()
+            }))?,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (cached, target) in [
+            (true, None),
+            (false, None),
+            (true, Some(crate::domain::NodeId::new())),
+            (false, Some(crate::domain::NodeId::new())),
+        ] {
+            let temporary = tempfile::tempdir()?;
+            let state = temporary.path().join("node");
+            let root = state.as_path();
+            let paths = DriverPaths {
+                cell: "/unused/cell".into(),
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            };
+            let mut worker = Worker::open(
+                root.to_owned(),
+                RuntimeMode::DiagnosticUnjailed,
+                paths.clone(),
+            )?;
+            let images = ImageJobs::open(
+                root.to_owned(),
+                None,
+                RuntimeMode::DiagnosticUnjailed,
+                paths,
+                Default::default(),
+            )?;
+            let mut pulls = PullJobs::open(root, Default::default())?;
+            let mut store = ControllerStore::open(&root.join("controller.db"))?;
+            ArtifactCache::configure(root, None)?;
+            let image = "a".repeat(64);
+            prepared_metadata(root, &image)?;
+            let id = crate::domain::PreparationId::new();
+            let prepared = serde_json::json!({
+                "kind":"ready", "cache_hit":false,
+                "image":{"id":image,"manifest":format!("sha256:{}", "b".repeat(64)),"assets":"fixture",
+                    "defaults":{"entrypoint":["/app"],"command":[],"environment":{},"working_directory":"/","user":"0:0","stop_signal":"SIGTERM"}}
+            });
+            let mut preparation = serde_json::json!({
+                "id":id,"attempt":crate::domain::AttemptId::new(),
+                "request":{"request_id":RequestId::new(),"archive":format!("sha256:{}", "c".repeat(64)),"name":"cached","reference":null},
+                "state":if cached { prepared.clone() } else { serde_json::json!({"kind":"queued"}) },
+                "cleanup":"resources_removed"
+            });
+            let catalog = rusqlite::Connection::open(root.join("images.db"))?;
+            catalog.execute(
+                "INSERT INTO preparations(id,cache_key,record) VALUES(?1,'fixture',?2)",
+                rusqlite::params![id.to_string(), serde_json::to_string(&preparation)?],
+            )?;
+            catalog.execute(
+                "INSERT INTO image_names(name,preparation) VALUES('cached',?1)",
+                [id.to_string()],
+            )?;
+            worker.reserve_auxiliary(Some(Reservations {
+                memory_mib: crate::admission::host_memory()?.0,
+                disk_bytes: 0,
+            }));
+            let request = RequestId::new();
+            let run: RunSpec = serde_json::from_value(serde_json::json!({
+                "name":"waiting","image":"cached","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+            }))?;
+            assert!(matches!(
+                start(
+                    root,
+                    &mut worker,
+                    &mut store,
+                    &images,
+                    request,
+                    run.clone(),
+                    target
+                )?,
+                RunResponse::Pending(_)
+            ));
+            preparation["state"] = prepared;
+            catalog.execute(
+                "UPDATE preparations SET record=?1 WHERE id=?2",
+                rusqlite::params![serde_json::to_string(&preparation)?, id.to_string()],
+            )?;
+            poll(root, &mut worker, &mut store, &images, &mut pulls)?;
+            let retained = store
+                .run_intent(request)?
+                .ok_or("missing waiting image run")?;
+            assert_eq!(
+                retained.state,
+                RunState::Pending {
+                    stage: RunStage::Capacity
+                }
+            );
+            assert_eq!(retained.source, RunSource::Preparation { preparation: id });
+            assert!(store.list()?.is_empty());
+            let cancelled = RequestId::new();
+            let mut other = run.clone();
+            other.name = "cancelled".into();
+            start(
+                root,
+                &mut worker,
+                &mut store,
+                &images,
+                cancelled,
+                other,
+                target,
+            )?;
+            cancel(&mut store, cancelled)?;
+            catalog.execute("DELETE FROM image_names", [])?;
+            drop(store);
+            let mut store = ControllerStore::open(&root.join("controller.db"))?;
+            assert!(matches!(
+                start(root, &mut worker, &mut store, &images, request, run, target)?,
+                RunResponse::Pending(_)
+            ));
+            worker.reserve_auxiliary(Some(Reservations::default()));
+            poll(root, &mut worker, &mut store, &images, &mut pulls)?;
+            if target.is_some() {
+                assert!(
+                    store.creation(request)?.is_none(),
+                    "offline target fell back to local execution"
+                );
+                let retained = store.run_intent(request)?.ok_or("lost selected worker")?;
+                assert_eq!(retained.worker, target);
+                assert_eq!(retained.source, RunSource::Preparation { preparation: id });
+                assert!(store.creation(cancelled)?.is_none());
+                cancel(&mut store, request)?;
+                poll(root, &mut worker, &mut store, &images, &mut pulls)?;
+                assert!(store.list()?.is_empty());
+                continue;
+            }
+            let created = store
+                .creation(request)?
+                .ok_or("capacity release did not create original run")?;
+            assert_eq!(created.instance.spec.image, image);
+            assert_eq!(store.list()?.len(), 1);
+            assert!(store.creation(cancelled)?.is_none());
+            assert_eq!(
+                store
+                    .run_intent(cancelled)?
+                    .ok_or("lost cancellation")?
+                    .state,
+                RunState::Cancelled
+            );
+            assert_eq!(
+                worker.reservations(&store.list()?, None)?.memory_mib,
+                created.instance.spec.reserved_memory_mib()?
+            );
+            assert_eq!(std::fs::read_dir(root.join("attempts"))?.count(), 0);
+        }
+        Ok(())
+    }
+
     #[test]
     fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -443,6 +665,7 @@ mod tests {
             "name":"source", "image":"a".repeat(64), "argv":["/bin/sh"], "env":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
+        prepared_metadata(root.as_path(), &spec.image)?;
         let source = store.create(RequestId::new(), spec.clone())?.instance;
         store.request(source.id, RequestId::new(), OperationKind::Stop)?;
         store.observe(
@@ -494,10 +717,10 @@ mod tests {
             memory_mib: crate::admission::host_memory()?.0,
             disk_bytes: 0,
         }));
-        poll(root.as_path(), &worker, &mut store, &images, &mut pulls)?;
+        poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;
         drop(store);
         let mut store = ControllerStore::open(&path)?;
-        poll(root.as_path(), &worker, &mut store, &images, &mut pulls)?;
+        poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;
         let intent = store.run_intent(request)?.ok_or("missing pending clone")?;
         assert!(matches!(
             intent.state,
@@ -519,7 +742,7 @@ mod tests {
         assert!(matches!(
             start(
                 root.as_path(),
-                &worker,
+                &mut worker,
                 &mut store,
                 &images,
                 request,

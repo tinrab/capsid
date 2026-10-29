@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, io};
 
 /// Stable categories independent of diagnostic wording.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     /// The selected resource does not exist.
@@ -13,6 +13,8 @@ pub enum Category {
     Conflict,
     /// The owner cannot currently admit this operation.
     Busy,
+    /// A finite operation allowance is exhausted, independently of server capacity.
+    QuotaExceeded,
     /// Durable storage has no capacity.
     StorageFull,
     /// Input failed boundary validation.
@@ -26,12 +28,25 @@ pub enum Category {
 }
 
 impl Category {
+    /// Another startup attempt cannot repair an explicit rejection of unchanged intent.
+    pub(crate) fn is_terminal_startup_rejection(self) -> bool {
+        matches!(
+            self,
+            Self::PermissionDenied
+                | Self::InvalidInput
+                | Self::Conflict
+                | Self::NotFound
+                | Self::QuotaExceeded
+        )
+    }
+
     /// HTTP status associated with this category.
     pub fn status(self) -> u16 {
         match self {
             Self::NotFound => 404,
             Self::Conflict => 409,
             Self::Busy => 503,
+            Self::QuotaExceeded => 429,
             Self::StorageFull => 507,
             Self::InvalidInput => 422,
             Self::PermissionDenied => 403,
@@ -44,7 +59,8 @@ impl Category {
         match status {
             404 => Self::NotFound,
             409 => Self::Conflict,
-            429 | 503 => Self::Busy,
+            429 => Self::QuotaExceeded,
+            503 => Self::Busy,
             507 => Self::StorageFull,
             400 | 413 | 415 | 422 => Self::InvalidInput,
             401 | 403 => Self::PermissionDenied,
@@ -57,7 +73,7 @@ impl Category {
         match self {
             Self::NotFound => io::ErrorKind::NotFound,
             Self::Conflict => io::ErrorKind::AlreadyExists,
-            Self::Busy => io::ErrorKind::WouldBlock,
+            Self::Busy | Self::QuotaExceeded => io::ErrorKind::WouldBlock,
             Self::StorageFull => io::ErrorKind::StorageFull,
             Self::InvalidInput => io::ErrorKind::InvalidInput,
             Self::PermissionDenied => io::ErrorKind::PermissionDenied,
@@ -67,6 +83,9 @@ impl Category {
     }
     /// Classify host failures without discarding the original diagnostic.
     pub fn from_io(error: &io::Error) -> Self {
+        if let Some(category) = Self::retained(error) {
+            return category;
+        }
         match error.kind() {
             io::ErrorKind::NotFound => Self::NotFound,
             io::ErrorKind::AlreadyExists => Self::Conflict,
@@ -77,6 +96,27 @@ impl Category {
             io::ErrorKind::TimedOut => Self::TimedOut,
             _ => Self::Internal,
         }
+    }
+
+    /// Recover a typed boundary rejection through bounded transport wrappers.
+    pub(crate) fn retained(mut error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        for _ in 0..16 {
+            if let Some(category) = error
+                .downcast_ref::<BoundaryError>()
+                .and_then(|boundary| boundary.code)
+            {
+                return Some(category);
+            }
+            error = if let Some(inner) = error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+            {
+                inner
+            } else {
+                error.source()?
+            };
+        }
+        None
     }
 }
 
@@ -132,6 +172,7 @@ impl From<crate::store::StoreError> for BoundaryError {
             | StoreError::VolumeNotFound(_) => Category::NotFound,
             StoreError::WorkspaceNotFound(_) => Category::NotFound,
             StoreError::Busy(_) => Category::Busy,
+            StoreError::QuotaExceeded(_) => Category::QuotaExceeded,
             StoreError::Conflict(_) => Category::Conflict,
             StoreError::Io(error) => Category::from_io(error),
             StoreError::Sqlite(error)

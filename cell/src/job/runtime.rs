@@ -2,7 +2,7 @@
 
 use super::{Outcome, RetryPlan, Run, Settings, State};
 use crate::{
-    domain::{DesiredState, ObservedState, RequestId},
+    domain::{DesiredState, ObservedState, RequestId, StartupStage},
     host, management,
     runs::RunError,
     store::{ControllerStore, StoreError},
@@ -80,7 +80,7 @@ fn terminated(
 
 pub(crate) fn poll_all(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &management::Jobs,
 ) -> Result<(), RunError> {
@@ -96,10 +96,28 @@ pub(crate) fn poll_all(
 
 fn poll(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &management::Jobs,
     workload: &Workload,
+) -> Result<(), RunError> {
+    poll_at(
+        root,
+        worker,
+        store,
+        management,
+        workload,
+        &host::boot_time()?,
+    )
+}
+
+fn poll_at(
+    root: &Path,
+    worker: &mut Worker,
+    store: &mut ControllerStore,
+    management: &management::Jobs,
+    workload: &Workload,
+    now: &crate::restart::BootTime,
 ) -> Result<(), RunError> {
     let Some(id) = workload.job else {
         return Ok(());
@@ -121,6 +139,7 @@ fn poll(
                 &run,
                 State::Finished {
                     result: Outcome::Failed {
+                        code: None,
                         attempt: None,
                         reason: reason.clone(),
                     },
@@ -130,17 +149,81 @@ fn poll(
         return Ok(());
     };
     let instance = creation.instance;
-    let now = host::boot_time()?;
     match &run.state {
         State::Pending => {
             if !matches!(replica.state, WorkloadState::Bound { .. }) {
                 return Ok(());
             }
+            write(
+                store,
+                &run,
+                State::Preparing {
+                    attempt: instance.attempt,
+                },
+            )?;
+        }
+        State::Preparing { attempt } => {
+            if *attempt != instance.attempt {
+                return Err(io::Error::other("job preparation no longer owns its attempt").into());
+            }
+            if store.manually_stopped(&instance)? || instance.desired == DesiredState::Absent {
+                write(
+                    store,
+                    &run,
+                    State::Stopping {
+                        attempt: *attempt,
+                        stop: RequestId::internal(),
+                        timed_out: false,
+                    },
+                )?;
+                return Ok(());
+            }
+            let loss = instance
+                .worker
+                .map(|node| store.worker_unavailable(node))
+                .transpose()?
+                .flatten();
+            if loss.is_none()
+                && matches!(
+                    instance.observed,
+                    ObservedState::Pending {
+                        stage: StartupStage::Admission | StartupStage::Preparation,
+                        ..
+                    }
+                )
+            {
+                return Ok(());
+            }
+            // A later startup stage, result, or loss of observation may represent
+            // application execution. Charge it once; uncertainty never selects a retry.
             let mut next = run.clone();
-            next.attempts = 1;
-            next.state = State::Watching {
-                attempt: instance.attempt,
-                started: now.clone(),
+            next.attempts = next
+                .attempts
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Conflict("job attempt counter exhausted".into()))?;
+            next.state = if let Some(loss) = loss {
+                next.unavailability = Some(crate::failure::Uncertainty {
+                    attempt: *attempt,
+                    loss,
+                });
+                State::Unknown {
+                    attempt: *attempt,
+                    reason:
+                        "worker unavailable; execution and application outcome remain uncertain"
+                            .into(),
+                    started: now.clone(),
+                }
+            } else if let ObservedState::Unknown { reason } = &instance.observed {
+                State::Unknown {
+                    attempt: *attempt,
+                    reason: reason.clone(),
+                    started: now.clone(),
+                }
+            } else {
+                State::Watching {
+                    attempt: *attempt,
+                    started: now.clone(),
+                }
             };
             store.observe_job(&run, &next)?;
         }
@@ -172,7 +255,7 @@ fn poll(
                 if !terminated(worker, store, &instance)? {
                     return Ok(());
                 }
-                finish(store, &run, &instance, result, &settings, &now)?;
+                finish(store, &run, &instance, result, &settings, now)?;
                 return Ok(());
             }
             if let Some(node) = instance.worker
@@ -244,7 +327,7 @@ fn poll(
                 write(store,&run,State::Unknown { attempt:*attempt,reason:"job execution stopped without an observed result; retry requires explicit acknowledgement".into(),started:started.clone() })?;
             } else if settings
                 .timeout_ms
-                .is_some_and(|timeout| started.after(timeout).reached_by(&now))
+                .is_some_and(|timeout| started.after(timeout).reached_by(now))
             {
                 write(
                     store,
@@ -297,7 +380,7 @@ fn poll(
                     attempt: Some(*attempt),
                 }
             };
-            finish(store, &run, &instance, result, &settings, &now)?;
+            finish(store, &run, &instance, result, &settings, now)?;
         }
         State::Retrying { plan, .. } => {
             if instance.attempt != plan.attempt {
@@ -333,7 +416,7 @@ fn poll(
                 )?;
                 return Ok(());
             }
-            if !plan.not_before.reached_by(&now) {
+            if !plan.not_before.reached_by(now) {
                 return Ok(());
             }
             if crate::fault::run_blocked(root, "job_retry_scheduled", plan.start)? {
@@ -389,10 +472,7 @@ fn poll(
                     .map_err(RunError::from);
             }
             if instance.worker.is_none()
-                && let Err(error) = worker.admit_restart(
-                    &instance,
-                    worker.reservations(&store.list()?, Some(instance.id))?,
-                )
+                && let Err(error) = worker.admit_restart(&instance, &store.list()?)
             {
                 return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
             }
@@ -411,8 +491,12 @@ fn poll(
             } else {
                 Vec::new()
             };
-            match store.start_job(&run, instance.id, plan, &now, &candidates) {
-                Ok(_) => {}
+            match store.start_job(&run, instance.id, plan, now, &candidates) {
+                Ok(started) => {
+                    if started && instance.worker.is_none() {
+                        worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
+                    }
+                }
                 Err(error @ StoreError::Busy(_)) => {
                     return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
                 }
@@ -423,3 +507,6 @@ fn poll(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

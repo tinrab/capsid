@@ -190,20 +190,67 @@ pub(crate) fn cache_objects(path: &Path) -> Result<Vec<crate::storage::ObjectSpe
     let manifest = read_manifest(path)?;
     [manifest.kernel, manifest.runtime, manifest.application]
         .into_iter()
-        .map(|artifact| {
-            if artifact.path != Path::new(&artifact.sha256) {
-                return Err(ImageError::Invalid(
-                    "cached artifact path must equal its content identity".to_owned(),
-                ));
-            }
-            Ok(crate::storage::ObjectSpec {
-                digest: format!("sha256:{}", artifact.sha256)
-                    .parse()
-                    .map_err(ImageError::Invalid)?,
-                bytes: artifact.size_bytes,
-            })
-        })
+        .map(cache_object)
         .collect()
+}
+
+fn cache_object(artifact: Artifact) -> Result<crate::storage::ObjectSpec, ImageError> {
+    if artifact.path != Path::new(&artifact.sha256) {
+        return Err(ImageError::Invalid(
+            "cached artifact path must equal its content identity".to_owned(),
+        ));
+    }
+    Ok(crate::storage::ObjectSpec {
+        digest: format!("sha256:{}", artifact.sha256)
+            .parse()
+            .map_err(ImageError::Invalid)?,
+        bytes: artifact.size_bytes,
+    })
+}
+
+/// Read cached runtime metadata without bulk artifact reads. The independent
+/// supervisor verifies the bytes before copying or booting any artifact.
+#[cfg(target_os = "linux")]
+pub(crate) fn management_runtime(
+    root: &Path,
+    bytes: &[u8],
+) -> Result<crate::supervisor::ManagementRuntime, ImageError> {
+    let manifest = parse_manifest(bytes)?;
+    let root = fs::canonicalize(root).map_err(|source| ImageError::Io {
+        path: root.to_owned(),
+        source,
+    })?;
+    let asset = |artifact| {
+        let object = cache_object(artifact)?;
+        let input = root.join(object.digest.hex());
+        let path = fs::canonicalize(&input).map_err(|source| ImageError::Io {
+            path: input,
+            source,
+        })?;
+        if !path.starts_with(&root) {
+            return Err(ImageError::Invalid(
+                "management artifact symlink escapes its cached directory".into(),
+            ));
+        }
+        let metadata = fs::metadata(&path).map_err(|source| ImageError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if !metadata.is_file() || object.bytes == 0 || metadata.len() != object.bytes {
+            return Err(ImageError::Invalid(
+                "management artifact size or file type does not match".into(),
+            ));
+        }
+        Ok::<_, ImageError>(crate::preparation::assets::Asset {
+            path,
+            sha256: object.digest.hex().to_owned(),
+            size_bytes: object.bytes,
+        })
+    };
+    Ok(crate::supervisor::ManagementRuntime {
+        kernel: asset(manifest.kernel)?,
+        runtime: asset(manifest.runtime)?,
+    })
 }
 
 /// Runtime features declared by schema-validated metadata, before artifact verification.
@@ -694,6 +741,70 @@ mod tests {
         assert!(matches!(
             PreparedImage::load(&path),
             Err(ImageError::Io { .. })
+        ));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = fixture(root.path())?;
+        let image = PreparedImage::load(&path)?;
+        let bytes = image.transfer_manifest()?;
+        fs::write(&path, &bytes)?;
+        fs::rename(
+            root.path().join("data"),
+            root.path().join(image.kernel.sha256()),
+        )?;
+        let runtime = management_runtime(root.path(), &bytes)?;
+        assert_eq!(runtime.kernel.sha256, image.kernel.sha256());
+        assert_eq!(runtime.kernel.size_bytes, image.kernel.size_bytes());
+        runtime.kernel.verify()?;
+        PreparedImage::load(&path)?;
+        fs::write(&runtime.kernel.path, b"changed test fixture")?;
+        management_runtime(root.path(), &bytes)?;
+        assert!(runtime.kernel.verify().is_err());
+        assert!(PreparedImage::load(&path).is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn management_metadata_refuses_artifact_symlinks_outside_its_cached_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let path = fixture(root.path())?;
+        let image = PreparedImage::load(&path)?;
+        let bytes = image.transfer_manifest()?;
+        fs::rename(root.path().join("data"), outside.path().join("data"))?;
+        std::os::unix::fs::symlink(
+            outside.path().join("data"),
+            root.path().join(image.kernel.sha256()),
+        )?;
+        assert!(matches!(
+            management_runtime(root.path(), &bytes),
+            Err(ImageError::Invalid(_))
+        ));
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn management_metadata_rejects_paths_outside_the_named_content_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let path = fixture(root.path())?;
+        let image = PreparedImage::load(&path)?;
+        fs::write(&path, image.transfer_manifest()?)?;
+        let mut manifest = read_manifest(&path)?;
+        manifest.kernel.path = "../data".into();
+        fs::write(&path, serde_json::to_vec(&manifest)?)?;
+        assert!(matches!(
+            management_runtime(root.path(), &serde_json::to_vec(&manifest)?),
+            Err(ImageError::Invalid(_))
         ));
         Ok(())
     }

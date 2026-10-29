@@ -38,6 +38,9 @@ impl ControllerStore {
                         .clone()
                         .or_else(|| Some("waiting for retry backoff or group admission".into())),
                     JobState::Unknown { reason, .. } => Some(reason.clone()),
+                    JobState::Preparing { .. } => {
+                        Some("waiting for worker admission or preparation".into())
+                    }
                     JobState::Pending if member.slot.is_none() => Some(
                         if group.state == State::Active {
                             "waiting for job-group admission"

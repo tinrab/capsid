@@ -65,6 +65,45 @@ impl LaunchEnvironment {
         &self.values
     }
 
+    /// Apply host-selected proxy settings before validating or handing off launch
+    /// input. Erase replaced values because they may have come from managed secrets.
+    pub(crate) fn configure_proxy(
+        &mut self,
+        endpoint: &str,
+        private: Option<&crate::private_network::Attachment>,
+    ) {
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "NO_PROXY",
+            "no_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "CELL_BROKER_URL",
+        ] {
+            if let Some(mut old) = self.values.remove(key) {
+                old.zeroize();
+            }
+        }
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            self.values.insert(key.into(), format!("http://{endpoint}"));
+        }
+        let mut bypass = std::collections::BTreeSet::from(["172.30.0.1"]);
+        for permission in private.into_iter().flat_map(|attachment| &attachment.allow) {
+            bypass.insert(permission.service.as_str());
+        }
+        let bypass = bypass.into_iter().collect::<Vec<_>>().join(",");
+        for key in ["NO_PROXY", "no_proxy"] {
+            self.values.insert(key.into(), bypass.clone());
+        }
+        self.values.insert(
+            "CELL_BROKER_URL".into(),
+            format!("http://{endpoint}/broker"),
+        );
+    }
+
     /// Validate the complete application input and actual encoded guest frame.
     /// The fixed-length attempt UUID has the same wire size as a real attempt.
     pub(crate) fn validate_launch(

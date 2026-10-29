@@ -393,6 +393,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
     let control = store.autoscale(workload.id)?.ok_or("missing policy")?;
     store.begin_queue_retirement(&control, &workload, &target(&workload, &instance), &time(1))?;
     let specification = Spec {
+        failover: workload.failover,
         template: store.workload_revision(workload.revision)?.spec,
         replicas: 2,
         autoscale: None,

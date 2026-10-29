@@ -175,7 +175,7 @@ impl Source {
         let (command, membership) = tokio::task::spawn_blocking(move || {
             let command = WorkerJournal::open(&root.join("worker.db"))
                 .map_err(io::Error::other)?
-                .secret_execution_command(&selected)?;
+                .accepted_execution_command(&selected)?;
             let membership = super::worker::load_membership(&root)?;
             Ok::<_, io::Error>((command, membership))
         })
@@ -208,7 +208,7 @@ impl Source {
         let current = tokio::task::spawn_blocking(move || {
             WorkerJournal::open(&root.join("worker.db"))
                 .map_err(io::Error::other)?
-                .secret_execution_command(&selected)
+                .accepted_execution_command(&selected)
         })
         .await
         .map_err(io::Error::other)??;

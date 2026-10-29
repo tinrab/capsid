@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::time::Duration;
 
 use libp2p::{Multiaddr, PeerId, StreamProtocol, multiaddr::Protocol};
@@ -156,6 +157,24 @@ pub(crate) struct Validated {
 }
 
 impl Config {
+    /// Explicit transport addresses, including relay hops and advertised listeners.
+    /// Identify responses and other remotely learned addresses are excluded.
+    pub fn ip_addresses(&self) -> BTreeSet<IpAddr> {
+        self.listen
+            .iter()
+            .chain(&self.advertise)
+            .chain(&self.relays)
+            .chain(self.peers.iter().flat_map(|peer| &peer.addresses))
+            .flat_map(|address| {
+                address.iter().filter_map(|part| match part {
+                    Protocol::Ip4(ip) => Some(IpAddr::V4(ip)),
+                    Protocol::Ip6(ip) => Some(IpAddr::V6(ip).to_canonical()),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn has_priority(&self) -> bool {
         self.management
             .as_ref()

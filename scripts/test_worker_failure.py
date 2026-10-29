@@ -176,6 +176,7 @@ def main():
         )
         path.write_text(
             f'name = "{name}"\nkind = "{"job" if job else "service"}"\nimage = "base"\nreplicas = {2 if port else 1}\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\ncommand = ["-c", {json.dumps(command)}]\n'
+            + ('failover = "replace_unreachable"\n' if not job else "")
             + (f'publish = ["127.0.0.1:{port}:8080"]\n' if port else "")
             + ('[[mounts]]\nvolume = "data"\ntarget = "/data"\n' if stateful else "")
             + '[environment]\nVALUE = "available"\n[resources]\ncpu = 1\nmemory = "128MiB"\nwritable = "32MiB"\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'

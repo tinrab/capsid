@@ -138,7 +138,7 @@ pub(crate) fn inspect(
 
 pub(crate) fn poll(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &crate::management::Jobs,
 ) -> Result<(), RunError> {
@@ -172,7 +172,7 @@ pub(crate) fn poll(
 
 fn poll_replica(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &crate::management::Jobs,
     workload: &Workload,

@@ -47,6 +47,7 @@ pub(super) fn accept_template(
     super::templates::admit_source(connection, selection)?;
     if !matches!(revision.spec.source, crate::workload::Source::Template(_))
         || !matches!(revision.spec.placement, crate::workload::Placement::Local)
+        || spec.egress != revision.spec.egress
         || spec.mounts != revision.mounts
         || spec.workspaces != revision.workspaces
     {
@@ -188,6 +189,13 @@ impl ControllerStore {
             |row| row.get::<_, String>(0),
         )?)?;
         let workload = workloads::find(&tx, &revision.workload.to_string())?;
+        if let AcquisitionState::Ready { resolved, .. } = &state
+            && resolved.egress != revision.spec.egress
+        {
+            return Err(StoreError::Conflict(
+                "resolved egress differs from its workload revision".into(),
+            ));
+        }
         let mut current = read(&tx, expected.revision)?;
         if workload.state == Lifecycle::Active
             && &current == expected

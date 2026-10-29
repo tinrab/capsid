@@ -85,6 +85,9 @@ pub(super) fn dispatch(
         Action::NetworkCreate(value) => Some(value.request_id),
         Action::NetworkRemove(_, value) => Some(*value),
         Action::SecretPut(value) => Some(value.request_id),
+        Action::EgressPut(value) => Some(value.request_id),
+        Action::EgressRemove(value) => Some(value.request_id),
+        Action::EgressRevoke(_, value) => Some(value.request_id),
         Action::Deploy(value) => Some(value.request_id),
         Action::WorkloadRemove(_, value) => Some(value.request_id),
         Action::WorkloadRollback(_, value) => Some(value.request_id),
@@ -313,6 +316,62 @@ pub(super) fn dispatch(
             )?)
         }
         Action::Secrets => encode(store.secrets()?),
+        Action::EgressPut(request) => encode(store.put_egress(
+            request.request_id,
+            &request.name,
+            request.expected,
+            request.definition,
+        )?),
+        Action::EgressRemove(request) => {
+            encode(store.remove_egress(request.request_id, request.reference)?)
+        }
+        Action::EgressList(after) => encode(store.egress_entries(after.as_deref())?),
+        Action::EgressNamed(name) => encode(store.egress_named(&name)?.ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                "network configuration not found".into(),
+            )
+        })?),
+        Action::EgressRevision(reference) => encode(store.egress_revision(reference)?),
+        Action::EgressGrant(id) => encode(store.egress_grant(id)?),
+        Action::EgressInspection(id) => {
+            let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+            encode(store.inspect_egress_grant(id, now)?)
+        }
+        Action::EgressStatus(target) => {
+            crate::domain::validate_instance_selector(&target)?;
+            let instance = store.get(&target)?;
+            let grant = store
+                .egress_grant_for_attempt(instance.attempt)?
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "no restricted-network grant issued for the current attempt",
+                    )
+                })?;
+            if grant.scope.instance != instance.id || grant.scope.attempt != instance.attempt {
+                return Err(
+                    io::Error::other("network grant does not match the current execution").into(),
+                );
+            }
+            let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+            encode(store.inspect_egress_grant(grant.id, now)?)
+        }
+        Action::EgressOperations(id, filter, after) => {
+            encode(store.egress_operations(id, filter, after)?)
+        }
+        Action::EgressLocal(request) => {
+            egress::local_owner(worker, store, &request.handle)?;
+            let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+            encode(store.egress_request(&request.handle, request.action, now)?)
+        }
+        Action::EgressRevoke(id, request) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
+            encode(store.revoke_egress_grant(request.request_id, id, now)?)
+        }
         Action::Secret(name) => encode(
             store
                 .secret(&name)?
@@ -612,6 +671,7 @@ pub(super) fn dispatch(
                 && store.run_intent(request.request_id)?.is_none()
             {
                 crate::cluster::require_worker(root, node)?;
+                crate::cluster::egress::require(root, node, request.run.egress)?;
                 if !request.run.secret_environment.is_empty() {
                     crate::cluster::require_secret_worker(root, node)?;
                 }
@@ -642,6 +702,7 @@ pub(super) fn dispatch(
             store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if let Some(node) = request.worker {
                 crate::cluster::require_worker(root, node)?;
+                crate::cluster::egress::require(root, node, request.spec.egress)?;
                 if request.spec.private_network.is_some() {
                     crate::cluster::private_services::require(root, node)?;
                 }
@@ -790,8 +851,9 @@ pub(super) fn dispatch(
             )?;
             manifest.verify(root, &config.firecracker)?;
             crate::checkpoint::quota::reserve(root, manifest.stored_bytes())?;
-            worker.admit_restart(&instance, worker.reservations(&store.list()?, None)?)?;
+            worker.admit_restart(&instance, &store.list()?)?;
             let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
+            worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
             let operation = store
                 .operation_for_request(request.request_id, instance.id, OperationKind::Start)?
                 .ok_or_else(|| {
@@ -858,6 +920,7 @@ pub(super) fn dispatch(
             }
             if let Some(node) = instance.worker {
                 crate::cluster::require_worker(root, node)?;
+                crate::cluster::egress::require(root, node, instance.spec.egress)?;
                 if instance.spec.private_network.is_some() {
                     crate::cluster::private_services::require(root, node)?;
                 }

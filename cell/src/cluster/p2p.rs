@@ -378,6 +378,7 @@ impl Network {
                 "insufficient host memory for peer networking",
             ));
         }
+        crate::egress::protection::publish(root, [], None)?;
         let mut runtime = Runtime::start(identity, config, None).map_err(io::Error::other)?;
         let handle = runtime.handle();
         let incoming = runtime.take_incoming().map_err(io::Error::other)?;

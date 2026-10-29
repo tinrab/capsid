@@ -1,7 +1,11 @@
 # Worker failure and stateless capacity
 
-Cluster services can regain stateless capacity on another worker after their
-current worker becomes unavailable. Cell keeps the old execution records until
+Cluster services retain their original execution when their worker becomes
+unreachable. Reconnecting reconciles that execution instead of replacing it.
+To opt into stateless replacement, set `failover = "replace_unreachable"` in the
+service declaration. The default is `failover = "retain"`.
+
+With replacement enabled, services can regain capacity on another worker. Cell keeps the old execution records until
 the worker proves removal. A disconnected agent is not evidence that its VMMs
 have stopped.
 
@@ -24,7 +28,7 @@ durable through controller restart.
 
 ## Replacement and cleanup
 
-Automatic replacement applies to a cluster service's current desired revision
+Opt-in replacement applies to a cluster service's current desired revision
 when its running instance has no local volume mounts. Manually stopped or
 retained execution is not restarted. An active rollout or unresolved template
 change keeps its existing ownership and must converge before that replica is
@@ -61,7 +65,7 @@ running observation cannot clear that uncertainty. Fresh terminal worker facts
 can finish the original run; an explicit retry still requires the existing
 uncertainty acknowledgement and termination fencing.
 
-Controller schema 35 preserves worker-loss incidents, replica retirement causes,
-and job uncertainty markers. Worker journal 21 and the guest runtime are
-unchanged. Earlier controllers refuse upgraded state. This does not make
+Controller schema 58 retains the explicit failover selection and prevents older
+controllers from applying automatic replacement to a retained service. Workload
+capability 9 includes this policy. Earlier controllers refuse upgraded state. This does not make
 local storage replicated or establish exactly-once application effects.

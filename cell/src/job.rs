@@ -7,7 +7,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 /// Capability for finite jobs and independently replayable run results.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 3;
 /// Capability for worker-placed finite jobs with retained attempt completions.
 pub const REMOTE_VERSION: u32 = 1;
 
@@ -18,7 +18,7 @@ pub enum RetryPolicy {
     /// One execution, without automatic retries.
     #[default]
     Never,
-    /// Retry only known failures, up to the run's attempt budget.
+    /// Retry known failures up to the budget, excluding terminal startup rejections.
     OnFailure,
 }
 
@@ -32,7 +32,7 @@ pub struct Settings {
     pub max_attempts: u16,
     /// Initial exponential retry delay, capped at sixty seconds.
     pub backoff_ms: u64,
-    /// Optional startup/execution deadline for each attempt, excluding capacity waits.
+    /// Optional boot/execution deadline, excluding admission and preparation waits.
     pub timeout_ms: Option<u64>,
 }
 impl Default for Settings {
@@ -63,7 +63,10 @@ impl Settings {
     }
     /// Retry a known failure without resetting the budget after a successful interval.
     pub fn permits_retry(&self, result: &Outcome, attempts: u16) -> bool {
-        self.retry == RetryPolicy::OnFailure && attempts < self.max_attempts && result.failed()
+        self.retry == RetryPolicy::OnFailure
+            && attempts < self.max_attempts
+            && result.failed()
+            && !matches!(result, Outcome::Failed {code: Some(code), ..} if code.is_terminal_startup_rejection())
     }
     /// Bounded exponential delay after the given completed attempt count.
     pub fn delay_ms(&self, attempts: u16) -> u64 {
@@ -90,6 +93,9 @@ pub enum Outcome {
         attempt: Option<AttemptId>,
         /// Original bounded diagnostic.
         reason: String,
+        /// Classified startup or boundary failure, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<crate::error::Category>,
     },
     /// An attempt's deadline elapsed; execution termination has been confirmed.
     TimedOut {
@@ -126,7 +132,12 @@ pub(crate) fn known(instance: &crate::domain::Instance) -> Option<Outcome> {
             attempt: instance.attempt,
             outcome: *outcome,
         }),
-        ObservedState::Failed { reason, stage } => Some(Outcome::Failed {
+        ObservedState::Failed {
+            reason,
+            stage,
+            code,
+        } => Some(Outcome::Failed {
+            code: *code,
             attempt: Some(instance.attempt),
             reason: format!("{stage:?}: {reason}").chars().take(8192).collect(),
         }),
@@ -159,11 +170,16 @@ pub struct RetryPlan {
 pub enum State {
     /// Initial image acquisition or instance creation is pending.
     Pending,
+    /// An accepted attempt is waiting for worker admission or preparation.
+    Preparing {
+        /// Reserved attempt; its execution budget has not been consumed.
+        attempt: AttemptId,
+    },
     /// Observe the same attempt; successful completion never schedules another.
     Watching {
         /// Actual boot being observed.
         attempt: AttemptId,
-        /// Start of the attempt's startup/execution budget.
+        /// First observation past worker preparation, anchoring the execution budget.
         started: BootTime,
     },
     /// Preserve uncertain execution without launching anything new.
@@ -210,7 +226,8 @@ pub struct Run {
     pub workload: WorkloadId,
     /// Immutable input for this run.
     pub revision: RevisionId,
-    /// Started attempts in this run; zero while an explicit retry is waiting.
+    /// Attempts observed past preparation or with uncertain execution. Waiting
+    /// preparation does not consume this count, including on automatic retries.
     pub attempts: u16,
     /// Last known failure while waiting for a permitted retry.
     pub last_failure: Option<Outcome>,
@@ -237,6 +254,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_startup_rejections_do_not_spend_the_remaining_retry_budget() {
+        use crate::error::Category;
+        let settings = Settings {
+            retry: RetryPolicy::OnFailure,
+            max_attempts: 3,
+            ..Settings::default()
+        };
+        for (code, retry) in [
+            (Category::PermissionDenied, false),
+            (Category::InvalidInput, false),
+            (Category::Conflict, false),
+            (Category::NotFound, false),
+            (Category::QuotaExceeded, false),
+            (Category::Busy, true),
+            (Category::StorageFull, true),
+            (Category::TimedOut, true),
+            (Category::Internal, true),
+        ] {
+            let result = Outcome::Failed {
+                attempt: Some(AttemptId::new()),
+                reason: "same diagnostic".into(),
+                code: Some(code),
+            };
+            assert_eq!(settings.permits_retry(&result, 1), retry, "{code:?}");
+        }
+    }
+
+    #[test]
     fn retries_stop_at_the_run_budget_and_never_retry_success_or_cancellation() {
         let settings = Settings {
             retry: RetryPolicy::OnFailure,
@@ -244,6 +289,7 @@ mod tests {
             ..Settings::default()
         };
         let failed = Outcome::Failed {
+            code: None,
             attempt: None,
             reason: "launch failed".into(),
         };

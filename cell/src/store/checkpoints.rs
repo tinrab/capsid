@@ -479,6 +479,7 @@ impl ControllerStore {
             )?;
             let mut operation: Operation = serde_json::from_str(&value)?;
             operation.state = OperationState::Failed {
+                code: None,
                 reason: error.clone(),
             };
             tx.execute(
@@ -531,6 +532,7 @@ impl ControllerStore {
                 )?;
                 let mut operation: Operation = serde_json::from_str(&value)?;
                 operation.state = OperationState::Failed {
+                    code: None,
                     reason: record.last_error.clone().unwrap_or_default(),
                 };
                 tx.execute(

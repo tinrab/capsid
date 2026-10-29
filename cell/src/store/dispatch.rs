@@ -126,14 +126,29 @@ impl ControllerStore {
         attempt: crate::domain::AttemptId,
         command: NonZeroU64,
     ) -> Result<Instance, StoreError> {
+        let instance = self.accepted_execution_instance(node, id, attempt, command)?;
+        if instance.spec.secret_environment.is_empty() {
+            return Err(StoreError::Conflict(
+                "execution has no managed secret environment".into(),
+            ));
+        }
+        Ok(instance)
+    }
+
+    pub(crate) fn accepted_execution_instance(
+        &self,
+        node: NodeId,
+        id: InstanceId,
+        attempt: crate::domain::AttemptId,
+        command: NonZeroU64,
+    ) -> Result<Instance, StoreError> {
         let instance = self.get(&id.to_string())?;
         if instance.worker != Some(node)
             || instance.attempt != attempt
             || instance.desired != crate::domain::DesiredState::Running
-            || instance.spec.secret_environment.is_empty()
         {
             return Err(StoreError::Conflict(
-                "secret delivery does not belong to the current running worker attempt".into(),
+                "delivery does not belong to the current running worker attempt".into(),
             ));
         }
         let assignment = assignment(&self.connection, id)?

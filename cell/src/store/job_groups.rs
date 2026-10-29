@@ -652,6 +652,7 @@ mod tests {
         let mut finished = first.run.clone();
         finished.state = crate::job::State::Finished {
             result: crate::job::Outcome::Failed {
+                code: None,
                 attempt: None,
                 reason: "image acquisition failed before VM creation".into(),
             },

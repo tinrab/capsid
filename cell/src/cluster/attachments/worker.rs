@@ -426,7 +426,18 @@ async fn serve(
     ticket: Ticket,
     management: crate::worker::ManagementHandle,
 ) -> io::Result<()> {
-    let id = ticket.id;
+    // Claim transport capacity before any guest side effect. A ticket that cannot
+    // obtain a stream expires unclaimed, so the controller knows it never started.
+    let member = load_membership(root)?;
+    let mut channel = transport::attachment_connect(
+        &member.cluster,
+        (&member.certificate.certificate, &member.key),
+        &Claim {
+            session,
+            ticket: ticket.id,
+        },
+    )
+    .await?;
     let directory = root.to_owned();
     let prepared = tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket))
         .await
@@ -435,21 +446,15 @@ async fn serve(
         busy: error.kind() == io::ErrorKind::AlreadyExists,
         message: error.to_string().chars().take(2048).collect(),
     });
-    let member = load_membership(root)?;
-    let channel = transport::attachment_connect(
-        &member.cluster,
-        (&member.certificate.certificate, &member.key),
-        &Claim {
-            session,
-            ticket: id,
-            failure,
-        },
-    )
-    .await?;
-    let Some(channel) = channel else {
-        return Ok(());
-    };
-    transfer(root, prepared?, channel, management).await
+    super::direct::write(&mut channel, &super::direct::Handshake { failure }).await?;
+    match prepared {
+        Ok(prepared) => transfer(root, prepared, channel, management).await,
+        Err(error) => {
+            // Dropping a peer tunnel can discard its buffered final frame.
+            let _ = tokio::time::timeout(Duration::from_secs(2), channel.shutdown()).await;
+            Err(error)
+        }
+    }
 }
 
 pub(super) async fn transfer<

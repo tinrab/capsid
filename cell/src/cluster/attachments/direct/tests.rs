@@ -218,8 +218,7 @@ async fn delegation_certificate_binds_cluster_worker_instance_attempt_ticket_act
 }
 
 #[tokio::test]
-async fn direct_tickets_claim_once_bind_worker_session_and_release_the_scope_only_after_close()
--> Result {
+async fn direct_tickets_claim_once_and_retain_scope_until_the_closed_response_drains() -> Result {
     let fixture = Fixture::new()?;
     let broker = Arc::new(Broker::default());
     let released = Arc::new(AtomicBool::new(false));
@@ -253,8 +252,44 @@ async fn direct_tickets_claim_once_bind_worker_session_and_release_the_scope_onl
     let usage = serde_json::to_value(broker.usage()?)?;
     assert_eq!(usage["delegated_streams"], 1);
     assert_eq!(usage["controller_streams"], 0);
+    let cancel = broker
+        .entries
+        .lock()
+        .map_err(|_| "lock")?
+        .get(&value.ticket.id)
+        .ok_or("missing ticket")?
+        .cancel
+        .clone();
     request.action = Action::Close;
     broker.direct_apply(&request, true)?;
+    assert!(!released.load(Ordering::Acquire));
+    assert!(
+        !cancel.is_cancelled(),
+        "completion must not truncate queued TLS data"
+    );
+    let deadline = broker
+        .entries
+        .lock()
+        .map_err(|_| "lock")?
+        .get(&value.ticket.id)
+        .ok_or("missing draining ticket")?
+        .deadline;
+    broker.direct_apply(&request, true)?;
+    assert_eq!(
+        broker
+            .entries
+            .lock()
+            .map_err(|_| "lock")?
+            .get(&value.ticket.id)
+            .ok_or("missing draining ticket")?
+            .deadline,
+        deadline
+    );
+    request.action = Action::Check;
+    assert!(broker.direct_apply(&request, true).is_err());
+    request.action = Action::Claim;
+    assert!(broker.direct_apply(&request, true).is_err());
+    tokio::time::timeout(Duration::from_secs(4), cancel.cancelled()).await?;
     assert!(released.load(Ordering::Acquire));
     assert!(broker.direct_apply(&request, true).is_err());
     broker.shutdown().await;
@@ -348,8 +383,9 @@ async fn a_valid_control_check_can_take_five_seconds_without_expiring_its_active
     assert!(!released.load(Ordering::Acquire));
     request.action = Action::Close;
     broker.direct_apply(&request, true)?;
-    assert!(released.load(Ordering::Acquire));
+    assert!(!released.load(Ordering::Acquire));
     broker.shutdown().await;
+    assert!(released.load(Ordering::Acquire));
     Ok(())
 }
 

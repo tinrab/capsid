@@ -278,16 +278,25 @@ pub(super) async fn wait_run(
             cell::runs::RunResponse::Pending(intent) => match intent.state {
                 RunState::Pending { stage } => {
                     if previous != Some(stage) {
-                        eprintln!(
-                            "run request {request}: {}",
-                            match stage {
-                                cell::domain::RunStage::Capacity => "waiting for local capacity",
-                                cell::domain::RunStage::Queued => "queued",
-                                cell::domain::RunStage::Resolving => "resolving",
-                                cell::domain::RunStage::Transferring => "transferring",
-                                cell::domain::RunStage::Preparing => "preparing",
-                            }
-                        );
+                        if stage == cell::domain::RunStage::Capacity
+                            && let Some(worker) = intent.worker
+                        {
+                            eprintln!(
+                                "run request {request}: waiting for capacity on worker {worker}"
+                            );
+                        } else {
+                            eprintln!(
+                                "run request {request}: {}",
+                                match stage {
+                                    cell::domain::RunStage::Capacity =>
+                                        "waiting for local capacity",
+                                    cell::domain::RunStage::Queued => "queued",
+                                    cell::domain::RunStage::Resolving => "resolving",
+                                    cell::domain::RunStage::Transferring => "transferring",
+                                    cell::domain::RunStage::Preparing => "preparing",
+                                }
+                            );
+                        }
                         previous = Some(stage);
                     }
                 }

@@ -30,6 +30,7 @@ pub(crate) use dispatch::recovery_ownership;
 mod autoscale;
 mod autoscale_queue;
 mod checkpoints;
+mod egress;
 mod execution;
 pub(crate) mod job_groups;
 mod jobs;
@@ -91,6 +92,9 @@ pub enum StoreError {
     /// Admission can be retried after existing work releases capacity.
     #[error("{0}")]
     Busy(&'static str),
+    /// An execution's cumulative or concurrent allowance has been exhausted.
+    #[error("{0}")]
+    QuotaExceeded(&'static str),
     /// The request conflicts with durable state or a previous use of its ID.
     #[error("{0}")]
     Conflict(String),
@@ -115,7 +119,14 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
     Ok(connection)
 }
 
-/// Controller schema 39 retains workspace intent, quota identities, grants, and cleanup receipts.
+/// Controller schema 58 makes replacement of unreachable services explicit.
+/// It retains classified startup failures and job results.
+/// It retains typed startup waiting diagnostics.
+/// It retains job preparation separately from execution budgets.
+/// It indexes bounded network-operation inspection.
+/// It fences grant issuance after confirmed attempt termination.
+/// It retains immutable broker routes and their managed-secret selections.
+/// It retains workspace intent, quota identities, grants, and cleanup receipts.
 /// It retains job-group queues, admission ownership, and replay receipts.
 /// It retains private network identities, service addresses, and mutation receipts.
 /// It retains encrypted secret revisions and replay receipts.
@@ -126,8 +137,11 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// It retains the registry-3 credential recovery fence.
 /// It retains durable management-guest grants.
 /// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 50;
-/// Node journal 26 retains explicit filesystem features for named-volume provisioning.
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 58;
+/// Node journal 31 retains classified startup failures.
+/// It retains typed startup waiting diagnostics.
+/// It fences immutable restricted-network selections from older workers.
+/// It retains explicit filesystem features for named-volume provisioning.
 /// It retains controller-owned group identity for resource accounting.
 /// It fences supervisor-owned private network helpers and cleanup.
 /// It retains managed environment handoff semantics.
@@ -135,7 +149,7 @@ pub const CONTROLLER_SCHEMA_VERSION: u32 = 50;
 /// It retains accepted volume catalogues and removal tombstones.
 /// It fences executables that could discard helper launch ownership.
 /// It retains formatter, completion, disk, and volume cleanup proof.
-pub const WORKER_SCHEMA_VERSION: u32 = 28;
+pub const WORKER_SCHEMA_VERSION: u32 = 31;
 const WORKER_AUTHORITY_BINDING_VERSION: u32 = 10;
 
 /// Identity of independently retained accepted controller history.
@@ -776,14 +790,16 @@ impl ControllerStore {
             let state = match (&operation.action, &observation) {
                 (
                     OperationKind::Create | OperationKind::Start,
-                    ObservedState::Failed { reason, .. },
+                    ObservedState::Failed { reason, code, .. },
                 ) => Some(OperationState::Failed {
+                    code: *code,
                     reason: reason.clone(),
                 }),
                 (
                     OperationKind::Create | OperationKind::Start,
                     ObservedState::Stopped { outcome: None },
                 ) => Some(OperationState::Failed {
+                    code: None,
                     reason: "execution stopped before application launch could be confirmed"
                         .to_owned(),
                 }),
@@ -996,6 +1012,7 @@ fn request_in_transaction(
         instance.startup_workspaces = workspaces::startup_mounts(transaction, id)?;
         instance.observed = ObservedState::Pending {
             stage: StartupStage::Admission,
+            reason: None,
         };
         if !instance.spec.restart.is_never() {
             match origin {

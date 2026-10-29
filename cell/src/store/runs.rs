@@ -61,6 +61,7 @@ impl ControllerStore {
             }
             return Ok(old);
         }
+        egress::validate_selection(&tx, run.egress)?;
         if let Some((accepted_run, accepted_source)) = pools::launch_source(&tx, request)? {
             if run != accepted_run || source != accepted_source {
                 return Err(StoreError::Conflict(
@@ -219,7 +220,9 @@ impl ControllerStore {
         self.create_with_input(request, spec, None, worker, None)
     }
 
-    pub(crate) fn create_run_on(
+    /// Construct accepted intent directly for store and recovery fixtures.
+    #[cfg(test)]
+    pub(crate) fn create_test_run_on(
         &mut self,
         request: RequestId,
         input: NamedCreation,
@@ -227,6 +230,18 @@ impl ControllerStore {
         worker: Option<crate::domain::NodeId>,
     ) -> Result<Creation, StoreError> {
         self.create_with_input(request, spec, Some(input), worker, None)
+    }
+
+    /// Recheck a selected worker and reserve capacity in the creation transaction.
+    pub(crate) fn create_targeted_run(
+        &mut self,
+        request: RequestId,
+        input: NamedCreation,
+        spec: InstanceSpec,
+        worker: crate::domain::NodeId,
+        candidates: &[crate::placement::Candidate],
+    ) -> Result<Creation, StoreError> {
+        self.create_with_input(request, spec, Some(input), Some(worker), Some(candidates))
     }
 
     /// Choose a worker and reserve its immutable instance limits in one commit.
@@ -245,7 +260,7 @@ impl ControllerStore {
         request: RequestId,
         spec: InstanceSpec,
         input: Option<NamedCreation>,
-        worker: Option<crate::domain::NodeId>,
+        target: Option<crate::domain::NodeId>,
         candidates: Option<&[crate::placement::Candidate]>,
     ) -> Result<Creation, StoreError> {
         let transaction = self
@@ -256,21 +271,35 @@ impl ControllerStore {
             None => CreationLookup::Resolved(&spec),
         };
         if let Some(creation) = find_creation(&transaction, request, lookup)? {
-            if candidates.is_none() && creation.instance.worker != worker {
+            if (candidates.is_none() || target.is_some()) && creation.instance.worker != target {
                 return Err(StoreError::Conflict(
                     "request ID was already used for another worker".into(),
                 ));
             }
             return Ok(creation);
         }
+        if input
+            .as_ref()
+            .is_some_and(|input| input.run.egress != spec.egress)
+        {
+            return Err(StoreError::Conflict(
+                "resolved egress differs from its creation input".into(),
+            ));
+        }
+        egress::validate_selection(&transaction, spec.egress)?;
+        if target.is_some() {
+            validate_mounts(&transaction, &spec.mounts, target)?;
+        }
         let worker = match candidates {
             Some(candidates) => Some(crate::placement::select(
                 &transaction,
                 request,
                 &spec,
-                candidates,
+                candidates
+                    .iter()
+                    .filter(|candidate| target.is_none_or(|node| candidate.node == node)),
             )?),
-            None => worker,
+            None => target,
         };
         if let Some(node) = worker {
             drain::admit(&transaction, node)?;
@@ -288,11 +317,14 @@ impl ControllerStore {
             ));
         }
         private_network::validate_attachment(&transaction, spec.private_network.as_ref())?;
-        validate_mounts(&transaction, &spec.mounts, worker)?;
+        if target.is_none() {
+            validate_mounts(&transaction, &spec.mounts, worker)?;
+        }
         workspaces::declarations::validate(&transaction, &spec.workspaces, &spec.mounts)?;
         let intent = find_intent(&transaction, request)?;
         if intent.as_ref().is_some_and(|intent| {
-            intent.mounts != spec.mounts
+            intent.run.egress != spec.egress
+                || intent.mounts != spec.mounts
                 || intent.workspaces != spec.workspaces
                 || intent.worker != worker
         }) {
@@ -365,6 +397,7 @@ impl ControllerStore {
             desired: DesiredState::Running,
             observed: ObservedState::Pending {
                 stage: StartupStage::Admission,
+                reason: None,
             },
             operation: OperationId::new(),
         };

@@ -1,5 +1,9 @@
 # cell
 
+This is a fresh project, no need for backwards compatibility.
+You can change anything.
+It's important to implement good design early on.
+
 ## Rust development
 
 Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) when writing or reviewing Rust code.

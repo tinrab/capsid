@@ -10,6 +10,31 @@ use crate::{
 
 /// State required to reconcile a VM, without granting controller authority.
 pub trait IntentStore {
+    /// Current acknowledged-intent sequence for enrolled authority requests.
+    fn accepted_command(&self, _instance: &Instance) -> io::Result<std::num::NonZeroU64> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this runtime has no enrolled command sequence",
+        ))
+    }
+    /// Confirm ledger cleanup only after local process/network termination proof.
+    fn finish_egress(&mut self, _owner: crate::egress::grants::Scope) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this runtime cannot confirm restricted network cleanup",
+        ))
+    }
+    /// Resolve restricted access from accepted intent, never guest-supplied scope.
+    fn launch_egress_grant(
+        &mut self,
+        _instance: &Instance,
+        _node: crate::domain::NodeId,
+    ) -> io::Result<crate::egress::grants::Handle> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this runtime cannot issue restricted network grants",
+        ))
+    }
     /// Immutable template source used only when preparing a fresh private disk.
     fn template_source(&self, _instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {
         Ok(None)
@@ -71,6 +96,46 @@ pub trait IntentStore {
 }
 
 impl IntentStore for ControllerStore {
+    fn finish_egress(&mut self, owner: crate::egress::grants::Scope) -> io::Result<()> {
+        let now = i64::try_from(crate::host::unix_millis()?).map_err(io::Error::other)?;
+        ControllerStore::confirm_egress_termination(self, &owner, now).map_err(io::Error::other)
+    }
+    fn launch_egress_grant(
+        &mut self,
+        instance: &Instance,
+        node: crate::domain::NodeId,
+    ) -> io::Result<crate::egress::grants::Handle> {
+        let accepted = self
+            .get(&instance.id.to_string())
+            .map_err(io::Error::other)?;
+        if accepted.attempt != instance.attempt
+            || accepted.spec != instance.spec
+            || accepted.worker.is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "network handoff requires the accepted local attempt",
+            ));
+        }
+        let scope = crate::egress::grants::Scope {
+            cluster: None,
+            node,
+            instance: instance.id,
+            attempt: instance.attempt,
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
+        let grant = self
+            .ensure_egress_grant(scope, now)
+            .map_err(|error| crate::error::BoundaryError::from(error).into_io())?;
+        Ok(crate::egress::grants::Handle {
+            grant: grant.id,
+            scope: grant.scope,
+            generation: grant.generation,
+        })
+    }
     fn template_source(&self, instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {
         self.template_launch_source(instance)
             .map_err(io::Error::other)
@@ -161,6 +226,9 @@ impl IntentStore for ControllerStore {
 }
 
 impl IntentStore for WorkerJournal {
+    fn accepted_command(&self, instance: &Instance) -> io::Result<std::num::NonZeroU64> {
+        self.accepted_execution_command(instance)
+    }
     fn management_busy(&self, id: InstanceId) -> io::Result<bool> {
         WorkerJournal::management_busy(self, id)
     }

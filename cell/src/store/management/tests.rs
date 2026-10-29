@@ -72,6 +72,7 @@ impl Fixture {
             attachment_version: Some(1),
             private_network_version: None,
             secret_environment_version: None,
+            restricted_egress_version: None,
             execution_version: Some(crate::execution::VERSION),
             execution_error: None,
             id: node,

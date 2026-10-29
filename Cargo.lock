@@ -503,6 +503,7 @@ dependencies = [
  "cell-registry",
  "futures-util",
  "goblin",
+ "hickory-resolver",
  "http-body-util",
  "hyper",
  "hyper-util",

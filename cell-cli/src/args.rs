@@ -55,6 +55,11 @@ pub(super) enum Commands {
         #[command(subcommand)]
         command: secret::Commands,
     },
+    /// Manage restricted destination policies and fixed-upstream broker routes.
+    Egress {
+        #[command(subcommand)]
+        command: egress::Commands,
+    },
     /// Enroll and run a traffic proxy on the invoking machine.
     Proxy {
         #[command(subcommand)]
@@ -81,6 +86,12 @@ pub(super) enum Commands {
         /// Disable data ingress instead of restoring the saved worker connectivity.
         #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay", "libp2p_ingress"])]
         control_only: bool,
+        /// Public IPv4 recursive DNS server used by guest egress.
+        #[arg(long, default_value = "1.1.1.1")]
+        dns_upstream: std::net::Ipv4Addr,
+        /// Additional public management addresses that guests must not reach.
+        #[arg(long)]
+        egress_deny: Vec<std::net::Ipv4Addr>,
     },
     /// Bootstrap a controller and issue or revoke worker enrollment credentials.
     Cluster {
@@ -122,6 +133,9 @@ pub(super) enum Commands {
     /// Deploy a service or finite job from a local TOML definition.
     Deploy {
         file: PathBuf,
+        /// Pin a restricted policy name or UUID:REVISION instead of file egress.
+        #[arg(long)]
+        egress_policy: Option<String>,
         /// Return after accepting the declaration, before acquisition and launch finish.
         #[arg(short = 'd', long)]
         detach: bool,
@@ -298,6 +312,13 @@ pub(super) enum Commands {
     },
     #[command(hide = true)]
     NetworkGateway {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    #[command(hide = true)]
+    NetworkProxy {
         #[arg(long)]
         state_dir: PathBuf,
         #[arg(long)]
@@ -614,6 +635,7 @@ impl Cli {
             | Commands::PublishService { .. }
             | Commands::Supervise { .. }
             | Commands::NetworkDns { .. }
+            | Commands::NetworkProxy { .. }
             | Commands::KillVmm { .. }
             | Commands::Node {
                 command:
@@ -722,6 +744,9 @@ pub(super) struct RunArgs {
     /// Guest IPv4 internet access. Private attachment is independent.
     #[arg(long, env = "CELL_EGRESS", default_value = "public")]
     pub(super) egress: cell::egress::EgressPolicy,
+    /// Select a restricted policy name or immutable UUID:REVISION before creation.
+    #[arg(long, conflicts_with = "egress")]
+    pub(super) egress_policy: Option<String>,
     #[arg(short = 'd', long)]
     pub(super) detach: bool,
     /// Remove instance-owned files after execution; keep named volumes.

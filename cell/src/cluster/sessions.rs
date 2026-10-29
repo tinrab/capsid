@@ -137,6 +137,17 @@ fn conflict(message: &str) -> io::Error {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
+
+fn execution_pending(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "worker execution session requires reconnection or a fresh heartbeat",
+        )
+    } else {
+        error
+    }
+}
 fn load(connection: &Connection, node: NodeId) -> io::Result<Option<Stored>> {
     let record: Option<String> = connection
         .query_row(
@@ -216,16 +227,27 @@ impl Registry<'_> {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db)?;
-        check_epoch(&tx, epoch)?;
+        check_epoch(&tx, epoch).map_err(execution_pending)?;
         let member = authorize(&tx, peer, super::now()?)?;
+        if session.node != member.node {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "worker execution session belongs to another node",
+            ));
+        }
         if let Some(proxy) = proxy {
             super::proxy::relay::check(&tx, proxy)?;
         }
-        let stored =
-            load(&tx, member.node)?.ok_or_else(|| conflict("worker session is not connected"))?;
-        check_session(&stored, session, epoch, member.node)?;
+        let stored = load(&tx, member.node)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "worker execution session is not connected",
+            )
+        })?;
+        check_session(&stored, session, epoch, member.node).map_err(execution_pending)?;
         let Phase::Connected { last: Some(last) } = &stored.phase else {
-            return Err(conflict(
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         };
@@ -234,7 +256,8 @@ impl Registry<'_> {
             .checked_sub(last.seen_millis)
             .is_some_and(|age| age < LIVE_MILLIS);
         if !fresh {
-            return Err(conflict(
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
                 "worker must publish a fresh heartbeat before execution requests",
             ));
         }
@@ -706,6 +729,7 @@ mod tests {
                     scheduling: None,
                     private_network_version: None,
                     secret_environment_version: None,
+                    restricted_egress_version: None,
                     execution_version: Some(crate::execution::VERSION),
                     execution_error: None,
                     id: self.node,

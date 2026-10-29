@@ -120,6 +120,11 @@ pub async fn serve(
         let mut pool_claims = pools::Pending::default();
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(Message::EgressCredential { request, reply }) => {
+                    let result =
+                        egress::credential_value(&worker, &store, secret_key.as_deref(), &request);
+                    let _ = reply.send(result);
+                }
                 Ok(Message::Attachment {
                     target,
                     attempt,
@@ -228,7 +233,7 @@ pub async fn serve(
                 eprintln!("shared resource reservations: {error}");
             }
             if let Err(error) =
-                crate::runs::poll(&actor_root, &worker, &mut store, &images, &mut pulls)
+                crate::runs::poll(&actor_root, &mut worker, &mut store, &images, &mut pulls)
             {
                 eprintln!("run acquisition: {error}");
             }
@@ -241,7 +246,7 @@ pub async fn serve(
                 eprintln!("revision acquisition: {error}");
             }
             if let Err(error) =
-                crate::workload::runtime::poll(&actor_root, &worker, &mut store, &management)
+                crate::workload::runtime::poll(&actor_root, &mut worker, &mut store, &management)
             {
                 eprintln!("workload reconciliation: {error}");
             }
@@ -261,7 +266,7 @@ pub async fn serve(
                 eprintln!("workspace storage reconciliation: {error}");
             }
             if let Err(error) =
-                crate::job::runtime::poll_all(&actor_root, &worker, &mut store, &management)
+                crate::job::runtime::poll_all(&actor_root, &mut worker, &mut store, &management)
             {
                 eprintln!("job reconciliation: {error}");
             }
@@ -295,7 +300,7 @@ pub async fn serve(
                 eprintln!("autoscale reconciliation: {error}");
             }
             if let Err(error) =
-                crate::restart::runtime::poll(&actor_root, &worker, &mut store, &management)
+                crate::restart::runtime::poll(&actor_root, &mut worker, &mut store, &management)
             {
                 eprintln!("automatic restart: {error}");
             }
@@ -330,6 +335,7 @@ pub async fn serve(
         uploads,
         sessions: Arc::new(Semaphore::new(cell_protocol::session::MAX_ACTIVE)),
         copies: Arc::new(Semaphore::new(cell_protocol::copy::MAX_ACTIVE)),
+        egress_calls: Arc::new(Semaphore::new(16)),
         management_attachments: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         mode,
         cache,
@@ -349,6 +355,26 @@ pub async fn serve(
             post(private_network::remove),
         )
         .route("/v1/secrets", get(secrets::list))
+        .route("/v1/egress", get(egress::list).post(egress::put))
+        .route("/v1/egress/remove", post(egress::remove))
+        .route(
+            "/v1/egress/local",
+            post(egress::local).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/v1/egress/credential",
+            post(egress::credential).layer(DefaultBodyLimit::max(8192)),
+        )
+        .route("/v1/egress/grants/{id}", get(egress::grant))
+        .route("/v1/instances/{target}/egress", get(egress::status))
+        .route("/v1/egress/grants/{id}/inspection", get(egress::inspection))
+        .route("/v1/egress/grants/{id}/operations", get(egress::operations))
+        .route("/v1/egress/grants/{id}/revoke", post(egress::revoke))
+        .route("/v1/egress/names/{name}", get(egress::inspect))
+        .route(
+            "/v1/egress/revisions/{id}/{revision}",
+            get(egress::revision),
+        )
         .route(
             "/v1/secrets/{name}",
             get(secrets::inspect).post(secrets::put),

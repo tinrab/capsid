@@ -138,7 +138,13 @@ pub async fn restore(
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         match &reply.operation.state {
-            OperationState::Failed { reason } => return Err(io::Error::other(reason.clone())),
+            OperationState::Failed { reason, code } => {
+                return Err(cell::error::BoundaryError {
+                    error: reason.clone(),
+                    code: *code,
+                }
+                .into_io());
+            }
             OperationState::Complete if !matches!(reply.checkpoint.state, State::Restoring { attempt, .. } if Some(attempt) == reply.operation.attempt) =>
             {
                 break;

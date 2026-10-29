@@ -442,6 +442,7 @@ pub(super) fn deploy_with_source(
         };
     }
     let declared = spec.clone();
+    super::egress::validate_selection(tx, spec.egress)?;
     if matches!(spec.source, crate::workload::Source::Template(_)) && source.is_none() {
         return Err(StoreError::Conflict(
             "template workloads require source resolution before acceptance".into(),
@@ -491,10 +492,11 @@ pub(super) fn deploy_with_source(
                 old.template_generation = increment(old.template_generation)?;
                 old.generation = increment(old.generation)?;
                 old.update = spec.effective_update();
-            } else if old.desired_replicas != spec.replicas {
+            } else if old.desired_replicas != spec.replicas || old.failover != spec.failover {
                 old.generation = increment(old.generation)?;
             }
             old.desired_replicas = spec.replicas;
+            old.failover = spec.failover;
             old
         }
         Err(StoreError::WorkloadNotFound(_)) => {
@@ -507,6 +509,7 @@ pub(super) fn deploy_with_source(
                 return Err(StoreError::Busy("local workload capacity is full"));
             }
             let workload = Workload {
+                failover: spec.failover,
                 generation: 1,
                 template_generation: 1,
                 update: spec.effective_update(),

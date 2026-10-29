@@ -252,9 +252,11 @@ impl ControllerStore {
         worker: Option<crate::domain::NodeId>,
     ) -> Result<(ServiceId, Vec<Instance>), StoreError> {
         let (network, service, binding) = self.private_source(request, worker)?;
+        let caller = self.get(&request.instance.to_string())?.spec.egress;
         let mut instances = self.list()?;
         instances.sort_by_key(|i| i.id);
         let mut targets = Vec::new();
+        let mut broader = false;
         for instance in instances {
             if instance.worker.is_some() == worker.is_some()
                 && crate::private_network::ready(&instance)
@@ -265,8 +267,15 @@ impl ControllerStore {
                     .as_ref()
                     .is_some_and(|a| a.network == network && a.provide.contains(&binding))
             {
-                targets.push(instance);
+                if caller.covers(&instance.spec.egress) {
+                    targets.push(instance);
+                } else {
+                    broader = true;
+                }
             }
+        }
+        if targets.is_empty() && broader {
+            return Err(broader_backend());
         }
         Ok((service, targets))
     }
@@ -282,6 +291,14 @@ impl ControllerStore {
     ) -> Result<Instance, StoreError> {
         let (network, current, binding) = self.private_source(request, Some(worker))?;
         let instance = self.get(&target.to_string())?;
+        if !self
+            .get(&request.instance.to_string())?
+            .spec
+            .egress
+            .covers(&instance.spec.egress)
+        {
+            return Err(broader_backend());
+        }
         if current != service
             || instance.attempt != attempt
             || !crate::private_network::ready(&instance)
@@ -459,6 +476,10 @@ impl ControllerStore {
         tx.commit()?;
         Ok(network)
     }
+}
+
+fn broader_backend() -> StoreError {
+    StoreError::Conflict("private service backend has broader egress than its caller".into())
 }
 
 #[cfg(test)]
@@ -707,6 +728,7 @@ mod tests {
             caller.attempt,
             ObservedState::Pending {
                 stage: StartupStage::Application,
+                reason: None,
             },
         )?;
         let mut connect = crate::private_network::ConnectRequest {

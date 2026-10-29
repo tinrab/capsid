@@ -887,7 +887,12 @@ mod tests {
         for _ in 0..2 {
             let revision = store.workload_revision(job.revision)?;
             match crate::workload::sources::launch(
-                &root, &worker, &mut store, &revision, launch, false,
+                &root,
+                &mut worker,
+                &mut store,
+                &revision,
+                launch,
+                false,
             ) {
                 Err(crate::runs::RunError::Io(error)) => {
                     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}")

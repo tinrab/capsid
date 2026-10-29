@@ -722,3 +722,39 @@ async fn test_management_stream_reserve_survives_full_application_pool_and_denie
     b.shutdown().await?;
     Ok(())
 }
+
+#[test]
+fn explicit_ip_addresses_include_advertised_listeners_peers_and_relay_hops()
+-> Result<(), Box<dyn std::error::Error>> {
+    let remote = Identity::generate().peer_id();
+    let relay = Identity::generate().peer_id();
+    let mut config = config(
+        "addresses",
+        vec![
+            peer(
+                remote,
+                vec![
+                    format!("/ip4/5.6.7.8/tcp/1234/p2p/{relay}/p2p-circuit/p2p/{remote}")
+                        .parse()?,
+                ],
+            ),
+            peer(
+                relay,
+                vec![format!("/ip4/9.10.11.12/tcp/1234/p2p/{relay}").parse()?],
+            ),
+        ],
+    );
+    config.advertise = vec!["/ip6/::ffff:1.2.3.4/tcp/1234".parse()?];
+    config.relays = vec![format!("/ip4/9.10.11.12/tcp/1234/p2p/{relay}").parse()?];
+    config.validate()?;
+    assert_eq!(
+        config.ip_addresses(),
+        BTreeSet::from([
+            std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
+            std::net::IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
+            std::net::IpAddr::V4(Ipv4Addr::new(5, 6, 7, 8)),
+            std::net::IpAddr::V4(Ipv4Addr::new(9, 10, 11, 12)),
+        ])
+    );
+    Ok(())
+}

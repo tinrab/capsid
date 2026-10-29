@@ -29,6 +29,8 @@ pub(crate) const DIRECT_CAPABILITY: u32 = 4;
 const GLOBAL_LIMIT: usize = 32;
 const NODE_LIMIT: usize = 8;
 const PENDING_TTL: Duration = Duration::from_secs(4);
+/// Bound on worker-side preparation after a claim, including guest command admission.
+pub(super) const PREPARE_TTL: Duration = Duration::from_secs(30);
 pub(super) const PROTOCOL: &str = "cell-worker-attachment-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,7 +131,6 @@ pub(super) struct Poll {
 pub(super) struct Claim {
     pub session: Session,
     pub ticket: Uuid,
-    pub failure: Option<Failure>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +156,8 @@ struct Entry {
     ticket: Ticket,
     session: Option<Session>,
     deadline: Instant,
+    // Set once a worker holds transport for this ticket. Workers prepare only after it.
+    claimed: bool,
     response: Option<oneshot::Sender<io::Result<DuplexStream>>>,
     cancel: CancellationToken,
 }
@@ -301,7 +304,10 @@ impl Broker {
             .values()
             .filter(|e| {
                 !e.ticket.operation.is_data()
-                    && (e.response.is_some() || e.direct.as_ref().is_some_and(|d| !d.claimed))
+                    && (e.response.is_some()
+                        || e.direct
+                            .as_ref()
+                            .is_some_and(|d| d.claim == direct::ClaimState::Pending))
             })
             .count();
         Ok(Usage {
@@ -370,6 +376,7 @@ impl Broker {
                     },
                     session: None,
                     deadline: Instant::now() + PENDING_TTL,
+                    claimed: false,
                     response: Some(response),
                     cancel: cancel.clone(),
                 },
@@ -379,9 +386,31 @@ impl Broker {
             broker: Arc::clone(self),
             id,
         };
-        let stream = tokio::time::timeout(PENDING_TTL, receive).await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "remote attachment timed out; command outcome may be uncertain; retry only with the same attempt and request ID"))?
-            .map_err(io::Error::other)??;
+        let mut receive = receive;
+        let stream = match tokio::time::timeout(PENDING_TTL, &mut receive).await {
+            Ok(result) => result,
+            Err(_) => {
+                // Expiry makes a late claim fail, so an unclaimed ticket never starts.
+                if !self.claimed(id)? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "remote attachment capacity is unavailable; the operation was not started",
+                    ));
+                }
+                tokio::time::timeout(PREPARE_TTL, receive).await.map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "remote attachment timed out; command outcome may be uncertain; retry only with the same attempt and request ID",
+                    )
+                })?
+            }
+        }
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "remote attachment closed before preparation was reported; command outcome may be uncertain",
+            )
+        })??;
         Ok(Channel {
             stream,
             cancelled: Box::pin(cancel.cancelled_owned()),
@@ -439,7 +468,15 @@ impl Broker {
         serde_json::to_vec(&tickets).map_err(io::Error::other)
     }
 
-    pub(super) fn claim(&self, request: Claim) -> io::Result<Option<Claimed>> {
+    fn claimed(&self, id: Uuid) -> io::Result<bool> {
+        let entries = self
+            .entries
+            .lock()
+            .map_err(|_| io::Error::other("attachment broker lock is unavailable"))?;
+        Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
+    }
+
+    pub(super) fn claim(&self, request: Claim) -> io::Result<Claimed> {
         let mut entries = self
             .entries
             .lock()
@@ -465,16 +502,13 @@ impl Broker {
                 "attachment ticket already claimed",
             )
         })?;
-        if let Some(failure) = request.failure {
-            let _ = response.send(Err(failure.error()));
-            return Ok(None);
-        }
-        Ok(Some(Claimed {
+        entry.claimed = true;
+        Ok(Claimed {
             target: entry.ticket.target.clone(),
             access: entry.ticket.operation.access(),
             response,
             cancel: entry.cancel.clone(),
-        }))
+        })
     }
 
     pub(crate) async fn shutdown(&self) {
@@ -710,6 +744,45 @@ mod tests {
         task
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn unclaimed_tickets_fail_as_capacity_and_only_claimed_ones_become_uncertain() -> Result {
+        let broker = Arc::new(Broker::default());
+        let target = target();
+        let selected = session(target.node);
+        let unclaimed = queued(&broker, target.clone()).await;
+        let tickets: Vec<Ticket> =
+            serde_json::from_slice(&broker.poll(selected, true, false, false, true)?)?;
+        tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
+        let error = unclaimed.await?.err().ok_or("expected capacity failure")?;
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(error.to_string().contains("not started"));
+        assert!(
+            broker
+                .claim(Claim {
+                    session: selected,
+                    ticket: tickets[0].id,
+                })
+                .is_err()
+        );
+        let claimed = queued(&broker, target).await;
+        let tickets: Vec<Ticket> =
+            serde_json::from_slice(&broker.poll(selected, true, false, false, true)?)?;
+        let held = broker.claim(Claim {
+            session: selected,
+            ticket: tickets[0].id,
+        })?;
+        tokio::time::advance(PENDING_TTL + Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!claimed.is_finished());
+        tokio::time::advance(PREPARE_TTL).await;
+        let error = claimed.await?.err().ok_or("expected uncertain failure")?;
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("uncertain"));
+        drop(held);
+        broker.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn test_workspace_grant_has_one_owned_data_stream_until_drop() -> Result {
         let broker = Broker::default();
@@ -850,8 +923,7 @@ mod tests {
             broker
                 .claim(Claim {
                     session: session(target.node),
-                    ticket: id,
-                    failure: None
+                    ticket: id
                 })
                 .is_err()
         );
@@ -859,19 +931,15 @@ mod tests {
             broker.poll(session(target.node), true, false, false, true)?,
             b"[]"
         );
-        let claimed = broker
-            .claim(Claim {
-                session: selected,
-                ticket: id,
-                failure: None,
-            })?
-            .ok_or("missing claim")?;
+        let claimed = broker.claim(Claim {
+            session: selected,
+            ticket: id,
+        })?;
         assert!(
             broker
                 .claim(Claim {
                     session: selected,
-                    ticket: id,
-                    failure: None
+                    ticket: id
                 })
                 .is_err()
         );
@@ -899,8 +967,7 @@ mod tests {
             broker
                 .claim(Claim {
                     session: selected,
-                    ticket: tickets[0].id,
-                    failure: None
+                    ticket: tickets[0].id
                 })
                 .is_err()
         );
@@ -938,14 +1005,15 @@ mod tests {
         let selected = session(one.node);
         let tickets: Vec<Ticket> =
             serde_json::from_slice(&broker.poll(selected, true, false, false, true)?)?;
-        broker.claim(Claim {
+        let claimed = broker.claim(Claim {
             session: selected,
             ticket: tickets[0].id,
-            failure: Some(Failure {
-                busy: true,
-                message: "blocked".into(),
-            }),
         })?;
+        let _ = claimed.response.send(Err(Failure {
+            busy: true,
+            message: "blocked".into(),
+        }
+        .error()));
         tokio::task::yield_now().await;
         assert!(tasks.iter().any(|task| task.is_finished()));
         for task in tasks {
@@ -1045,6 +1113,7 @@ mod tests {
             instance.attempt,
             ObservedState::Pending {
                 stage: StartupStage::Boot,
+                reason: None,
             },
         )?;
         let target = Target {
@@ -1058,6 +1127,7 @@ mod tests {
             instance.attempt,
             ObservedState::Pending {
                 stage: StartupStage::Workspaces,
+                reason: None,
             },
         )?;
         check(&store, &target, Access::WorkspaceClient)?;
@@ -1143,8 +1213,7 @@ mod tests {
             broker
                 .claim(Claim {
                     session: legacy,
-                    ticket: new[0].id,
-                    failure: None
+                    ticket: new[0].id
                 })
                 .is_err()
         );
@@ -1198,13 +1267,10 @@ mod tests {
         let pending = queued(&broker, target).await;
         let tickets: Vec<Ticket> =
             serde_json::from_slice(&broker.poll(selected, true, false, false, true)?)?;
-        let claimed = broker
-            .claim(Claim {
-                session: selected,
-                ticket: tickets[0].id,
-                failure: None,
-            })?
-            .ok_or("missing claim")?;
+        let claimed = broker.claim(Claim {
+            session: selected,
+            ticket: tickets[0].id,
+        })?;
         let (wire, _worker) = tokio::io::duplex(64);
         claimed
             .response

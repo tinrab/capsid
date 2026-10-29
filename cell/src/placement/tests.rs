@@ -8,6 +8,81 @@ use crate::{
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("controller.db");
+    let mut store = ControllerStore::open(&path)?;
+    let mut candidates = [candidate(0), candidate(16)];
+    let target = candidates[0].node;
+    let alternative = candidates[1].node;
+    let request = RequestId::new();
+    let (named, spec) = input("selected")?;
+    let source = crate::domain::RunSource::Preparation {
+        preparation: crate::domain::PreparationId::new(),
+    };
+    store.begin_run_on(request, named.run.clone(), source.clone(), Some(target))?;
+    for _ in 0..2 {
+        assert!(matches!(
+            store.create_targeted_run(request, named.clone(), spec.clone(), target, &candidates),
+            Err(StoreError::Busy(_))
+        ));
+        assert!(store.list()?.is_empty());
+        drop(store);
+        store = ControllerStore::open(&path)?;
+        let intent = store.run_intent(request)?.ok_or("lost queued target")?;
+        assert_eq!(intent.worker, Some(target));
+        assert_eq!(intent.source, source);
+    }
+    candidates[0].report.capacity.logical_cpus = 1;
+    let created =
+        store.create_targeted_run(request, named.clone(), spec.clone(), target, &candidates)?;
+    assert_eq!(created.instance.worker, Some(target));
+    let replay = store.create_targeted_run(request, named.clone(), spec.clone(), target, &[])?;
+    assert_eq!(
+        (
+            replay.instance.id,
+            replay.instance.attempt,
+            replay.operation.id
+        ),
+        (
+            created.instance.id,
+            created.instance.attempt,
+            created.operation.id
+        )
+    );
+    assert!(matches!(
+        store.create_targeted_run(request, named, spec, alternative, &[]),
+        Err(StoreError::Conflict(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let target = candidate(0);
+    let (named, mut spec) = input("invalid-storage")?;
+    spec.mounts.push(crate::volume::Mount {
+        volume: crate::domain::VolumeId::new(),
+        target: "/data".into(),
+        read_only: false,
+    });
+    assert!(matches!(
+        store.create_targeted_run(
+            RequestId::new(),
+            named,
+            spec,
+            target.node,
+            std::slice::from_ref(&target)
+        ),
+        Err(StoreError::VolumeNotFound(_))
+    ));
+    assert!(store.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -485,6 +560,7 @@ fn candidate(cpu: usize) -> Candidate {
             id: node,
             private_network_version: None,
             secret_environment_version: None,
+            restricted_egress_version: None,
             execution_version: Some(crate::execution::VERSION),
             execution_error: None,
             boot_id: "test".into(),
@@ -666,11 +742,46 @@ fn labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
 }
 
 #[test]
+fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
+    let blocked = |requested: &InstanceSpec,
+                   workers: &[Candidate]|
+     -> std::result::Result<&'static str, Box<dyn std::error::Error>> {
+        let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+        let (mut run, _) = input("blocked")?;
+        run.run.egress = requested.egress;
+        match store.create_scheduled_run(RequestId::new(), run, requested.clone(), workers) {
+            Err(StoreError::Busy(message)) => Ok(message),
+            other => Err(format!("expected a queued placement: {:?}", other.err()).into()),
+        }
+    };
+    let full = || {
+        let mut worker = candidate(1);
+        worker.report.capacity.logical_cpus = 0;
+        worker
+    };
+    let incapable = || {
+        let mut worker = candidate(1);
+        worker.report.execution_version = None;
+        worker
+    };
+    let (_, spec) = input("blocked")?;
+    let mut public = spec.clone();
+    public.egress = EgressPolicy::Public;
+    assert!(blocked(&spec, &[full()])?.contains("waiting for capacity"));
+    assert!(blocked(&spec, &[incapable()])?.contains("execution runtime"));
+    // One capable but full worker means waiting, even beside an incapable one.
+    assert!(blocked(&spec, &[incapable(), full()])?.contains("waiting for capacity"));
+    assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));
+    assert!(blocked(&spec, &[])?.contains("no online enrolled worker"));
+    Ok(())
+}
+
+#[test]
 fn spreading_accounts_for_already_reserved_manual_instances() -> Result {
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let candidates = [candidate(2), candidate(2)];
     let (run, spec) = input("manual")?;
-    store.create_run_on(RequestId::new(), run, spec, Some(candidates[0].node))?;
+    store.create_test_run_on(RequestId::new(), run, spec, Some(candidates[0].node))?;
     let (run, spec) = input("placed")?;
     assert_eq!(
         store
@@ -700,7 +811,7 @@ fn replica_spreading_precedes_lower_total_cpu_usage() -> Result {
     )?;
     for name in ["other-one", "other-two"] {
         let (run, spec) = input(name)?;
-        store.create_run_on(RequestId::new(), run, spec, Some(candidates[1].node))?;
+        store.create_test_run_on(RequestId::new(), run, spec, Some(candidates[1].node))?;
     }
     let (run, spec) = input("sibling-two")?;
     assert_eq!(

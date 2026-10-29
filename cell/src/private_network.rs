@@ -248,7 +248,8 @@ pub(crate) fn active(instance: &crate::domain::Instance) -> bool {
             instance.observed,
             ObservedState::Running { .. }
                 | ObservedState::Pending {
-                    stage: StartupStage::Application
+                    stage: StartupStage::Application,
+                    ..
                 }
         )
 }
@@ -393,7 +394,8 @@ pub(crate) fn verify_source(
             status.observed,
             ObservedState::Running { .. }
                 | ObservedState::Pending {
-                    stage: StartupStage::Application
+                    stage: StartupStage::Application,
+                    ..
                 }
         )
     {

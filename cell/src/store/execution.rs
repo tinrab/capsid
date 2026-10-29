@@ -169,12 +169,20 @@ impl WorkerJournal {
         let bytes = serde_json::to_vec(command)?;
         // A retained v1 payload must keep its original receipt across upgrade.
         // Group ownership requires v2 and cannot be introduced by a v1 command.
-        let supported = command.protocol == execution::VERSION
+        // Restricted selections require v5, including on otherwise retained input.
+        let retained = command.protocol == 4
             || command.protocol == 3 && command.instance.spec.workspaces.is_empty()
             || command.instance.spec.workspaces.is_empty()
                 && command.instance.startup_workspaces.is_empty()
                 && (command.protocol == 2
                     || command.protocol == 1 && command.instance.job_group.is_none());
+        let supported = command.protocol == execution::VERSION
+            || matches!(command.protocol, 5 | 6)
+            || retained
+                && !matches!(
+                    command.instance.spec.egress,
+                    crate::egress::EgressPolicy::Restricted(_)
+                );
         if !supported
             || bytes.len() > execution::MAX_COMMAND_BYTES
             || command.sequence.get() > i64::MAX as u64
@@ -468,7 +476,7 @@ impl WorkerJournal {
         Ok(intent(&self.connection, id)?.instance)
     }
 
-    pub(crate) fn secret_execution_command(&self, instance: &Instance) -> io::Result<NonZeroU64> {
+    pub(crate) fn accepted_execution_command(&self, instance: &Instance) -> io::Result<NonZeroU64> {
         let accepted = intent(&self.connection, instance.id)?;
         if accepted.instance.attempt != instance.attempt
             || accepted.instance.spec != instance.spec

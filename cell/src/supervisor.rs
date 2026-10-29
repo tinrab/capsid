@@ -21,8 +21,8 @@ use crate::{
     logs::RetainedLog,
 };
 
-/// Snapshot 3 distinguishes unclaimed disks from missing ownership receipts.
-pub const SNAPSHOT_VERSION: u32 = 4;
+/// Snapshot 6 retains classified startup failures.
+pub const SNAPSHOT_VERSION: u32 = 6;
 
 /// Whether preparation could have authorized a host disk writer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +72,9 @@ pub(crate) struct ManagementRuntime {
 /// Trusted host configuration, written before launching the independent service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupervisorConfig {
+    /// Fixed host-only restricted-network authority for this attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restricted_context: Option<crate::egress::gateway::Context>,
     /// Pinned filesystem source for a new cold-boot instance.
     #[serde(default)]
     pub(crate) template: Option<uuid::Uuid>,
@@ -196,6 +199,18 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             "supervisor config has the wrong attempt identity",
         ));
     }
+    match (config.spec.egress, &config.restricted_context) {
+        (crate::egress::EgressPolicy::Restricted(_), Some(context))
+            if context.handle.scope.instance == config.instance
+                && context.handle.scope.attempt == attempt
+                && context.api_socket.is_absolute() => {}
+        (crate::egress::EgressPolicy::Restricted(_), _) | (_, Some(_)) => {
+            return Err(io::Error::other(
+                "restricted supervisor context does not match execution",
+            ));
+        }
+        (_, None) => {}
+    }
     if matches!(config.purpose, Purpose::Files { .. })
         && (!config.spec.published_ports.is_empty()
             || config.spec.egress != crate::egress::EgressPolicy::None
@@ -220,6 +235,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         disk_claims: DiskClaimState::Unclaimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Preparation,
+            reason: None,
         },
     };
     let status_path = directory.join("status.json");
@@ -233,7 +249,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         // Secret bytes arrive only through the inherited anonymous socket.
         host::detach_supervisor_session()?;
     }
-    let launch_environment = if matches!(config.purpose, Purpose::Application)
+    let mut launch_environment = if matches!(config.purpose, Purpose::Application)
         && !config.spec.secret_environment.is_empty()
     {
         let read = || -> io::Result<crate::secrets::LaunchEnvironment> {
@@ -257,6 +273,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             Ok(environment) => Some(environment),
             Err(error) => {
                 snapshot.observed = ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Application,
                     reason: error.to_string(),
                 };
@@ -267,6 +284,19 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     } else {
         None
     };
+    if config.restricted_context.is_some() {
+        let environment = launch_environment
+            .get_or_insert_with(|| crate::secrets::LaunchEnvironment::new(&config.spec.env));
+        environment.configure_proxy(
+            crate::egress::gateway::PROXY_ADDRESS,
+            config.spec.private_network.as_ref(),
+        );
+        environment.validate_launch(
+            &config.spec.argv,
+            &config.spec.process,
+            &config.startup_workspaces,
+        )?;
+    }
     let owned_disks = std::iter::once(crate::disk::Disk::Instance(config.instance))
         .chain(
             config
@@ -280,6 +310,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         Ok(disk) => disk,
         Err(error) => {
             snapshot.observed = ObservedState::Failed {
+                code: None,
                 stage: StartupStage::Preparation,
                 reason: error.to_string(),
             };
@@ -298,6 +329,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         Ok(publications) => publications,
         Err(error) => {
             snapshot.observed = ObservedState::Failed {
+                code: None,
                 stage: StartupStage::Preparation,
                 reason: error.to_string(),
             };
@@ -317,6 +349,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             ObservedState::Stopped { outcome: None }
         } else {
             ObservedState::Failed {
+                code: None,
                 stage: StartupStage::Preparation,
                 reason: error.to_string(),
             }
@@ -334,18 +367,31 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     }
     snapshot.observed = ObservedState::Pending {
         stage: StartupStage::Boot,
+        reason: None,
     };
     startup::record(&directory, attempt, startup::Boundary::FilesReady)?;
     host::atomic_json(&status_path, &snapshot)?;
     let root = vm_root(state, &config);
     let public_egress = config.spec.egress == crate::egress::EgressPolicy::Public;
-    let mut network = if public_egress || config.private_context.is_some() {
+    let mut network = if public_egress
+        || config.private_context.is_some()
+        || config.restricted_context.is_some()
+    {
         let tap_uid = if config.mode == RuntimeMode::Jailed {
             65534
         } else {
             rustix::process::geteuid().as_raw()
         };
-        let setup = if let Some(context) = &config.private_context {
+        let setup = if let Some(context) = &config.restricted_context {
+            crate::egress::NetworkLease::start_restricted(
+                &directory,
+                attempt,
+                config.network.clone(),
+                tap_uid,
+                config.private_context.clone(),
+                context.clone(),
+            )
+        } else if let Some(context) = &config.private_context {
             crate::egress::NetworkLease::start_private(
                 &directory,
                 attempt,
@@ -362,6 +408,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             Err(error) => {
                 drop(publications);
                 snapshot.observed = ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Preparation,
                     reason: error.to_string(),
                 };
@@ -436,6 +483,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 }
             } else {
                 ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Boot,
                     reason: format!("VMM launch: {error}"),
                 }
@@ -614,7 +662,7 @@ fn prepare(
             "image runtime does not support monitored readiness and publication gating; rebuild guest assets and prepare a new image",
         ));
     }
-    if config.spec.egress == crate::egress::EgressPolicy::Public
+    if config.spec.egress != crate::egress::EgressPolicy::None
         && image.egress_version != Some(crate::egress::VERSION)
     {
         return Err(io::Error::other(
@@ -778,7 +826,7 @@ fn prepare(
     };
     let extra = if matches!(config.purpose, Purpose::Files { .. }) {
         " cell.management=files"
-    } else if config.spec.egress == crate::egress::EgressPolicy::Public {
+    } else if config.spec.egress != crate::egress::EgressPolicy::None {
         " cell.egress=public"
     } else {
         ""
@@ -810,8 +858,7 @@ fn prepare(
         ],
         "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")}
     });
-    if config.spec.egress == crate::egress::EgressPolicy::Public || config.private_context.is_some()
-    {
+    if config.spec.egress != crate::egress::EgressPolicy::None || config.private_context.is_some() {
         json["network-interfaces"] = serde_json::json!([{"iface_id":"eth0","host_dev_name":"guest0","guest_mac":"02:fc:00:00:00:02"}]);
     }
     for (index, mount) in config.spec.mounts.iter().enumerate() {
@@ -902,6 +949,7 @@ fn supervise_files(
         if let Some(exit) = child.try_wait()? {
             if !matches!(snapshot.observed, ObservedState::Stopped { .. }) {
                 snapshot.observed = ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Boot,
                     reason: format!("file-management guest exited: {exit}"),
                 };
@@ -1010,6 +1058,7 @@ fn supervise(
         Err(error) => {
             if let Some(status) = child.try_wait()? {
                 snapshot.observed = ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Boot,
                     reason: format!("VMM exited before guest startup: {status}"),
                 };
@@ -1153,6 +1202,7 @@ fn supervise(
                     }
                 } else {
                     ObservedState::Failed {
+                        code: None,
                         stage: StartupStage::Boot,
                         reason: format!("VMM exited during guest startup: {status}"),
                     }
@@ -1214,6 +1264,7 @@ fn supervise(
                         child.kill()?;
                         child.wait()?;
                         snapshot.observed = ObservedState::Failed {
+                            code: None,
                             stage: StartupStage::Application,
                             reason: error.to_string(),
                         };
@@ -1225,6 +1276,7 @@ fn supervise(
                         } else {
                             StartupStage::Workspaces
                         },
+                        reason: None,
                     };
                     publish_observation(&status_path, snapshot, publications)?;
                     persisted_snapshot.clone_from(snapshot);
@@ -1263,6 +1315,7 @@ fn supervise(
                     child.kill()?;
                     child.wait()?;
                     snapshot.observed = ObservedState::Failed {
+                        code: None,
                         stage: StartupStage::Application,
                         reason: message,
                     };
@@ -1284,6 +1337,7 @@ fn supervise(
                     );
                     if !workspace_capable {
                         snapshot.observed = ObservedState::Failed {
+                            code: None,
                             stage: StartupStage::Workspaces,
                             reason: "guest does not support required workspace startup mounts"
                                 .into(),
@@ -1304,6 +1358,7 @@ fn supervise(
                     })
                 ) {
                     snapshot.observed = ObservedState::Failed {
+                        code: None,
                         stage: StartupStage::Application,
                         reason: "guest does not support monitored readiness and publication gating"
                             .into(),
@@ -1323,7 +1378,8 @@ fn supervise(
                         })
                     )
                 {
-                    snapshot.observed = ObservedState::Failed { stage: StartupStage::Application, reason: "guest runtime does not support fresh filesystem-template initialization".into() };
+                    snapshot.observed = ObservedState::Failed {
+code: None, stage: StartupStage::Application, reason: "guest runtime does not support fresh filesystem-template initialization".into() };
                     child.kill()?;
                     child.wait()?;
                     return Ok(());
@@ -1354,6 +1410,7 @@ fn supervise(
                         workspace_blocked = Some(message);
                         snapshot.observed = ObservedState::Pending {
                             stage: StartupStage::Workspaces,
+                            reason: None,
                         };
                     }
                     Ok(GuestResult::State {
@@ -1376,6 +1433,7 @@ fn supervise(
                         child.kill()?;
                         child.wait()?;
                         snapshot.observed = ObservedState::Failed {
+                            code: None,
                             stage: StartupStage::Application,
                             reason: message,
                         };
@@ -1439,6 +1497,7 @@ fn supervise(
             child.wait()?;
             snapshot.observed = if let Some(reason) = workspace_blocked {
                 ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Workspaces,
                     reason: format!("required workspace startup deadline expired: {reason}"),
                 }
@@ -1449,6 +1508,7 @@ fn supervise(
                 }
             } else {
                 ObservedState::Failed {
+                    code: None,
                     stage: StartupStage::Boot,
                     reason: "guest readiness deadline expired".to_owned(),
                 }
@@ -1561,6 +1621,7 @@ mod tests {
         let directory = temporary.path().join("attempts").join(attempt.to_string());
         private_directory(&directory)?;
         let config = SupervisorConfig {
+            restricted_context: None,
             template: None,
             restore: None,
             startup_workspaces: Vec::new(),

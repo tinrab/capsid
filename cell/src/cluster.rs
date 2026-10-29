@@ -18,6 +18,7 @@ use crate::domain::{ClusterId, NodeId, RequestId};
 pub mod agent;
 pub(crate) mod attachments;
 mod dispatch;
+pub(crate) mod egress;
 mod execution;
 pub(crate) mod ingress;
 pub mod outbound;
@@ -25,6 +26,7 @@ mod p2p;
 pub mod peers;
 mod pki;
 pub(crate) mod private_services;
+mod protection;
 pub mod proxy;
 mod recovery;
 mod registry;
@@ -46,6 +48,7 @@ pub(crate) use p2p::{
     configure as install_peer_profile, memory_reservation as peer_memory_reservation,
     normalize_profile as normalize_peer_profile,
 };
+pub(crate) use protection::protected_addresses;
 pub use recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
 pub use transport::Service;
 pub use worker::{join, probe, renew};

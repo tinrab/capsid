@@ -1,6 +1,7 @@
 //! CLI operations for instances.
 
 use super::*;
+use cell::error::{BoundaryError, Category};
 
 pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {
@@ -27,6 +28,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 private_services,
                 allowed_services,
                 egress,
+                egress_policy,
                 detach,
                 auto_remove,
                 restart,
@@ -37,6 +39,10 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 argv,
             } = *args;
             cell::volume::MountRequest::validate_all(&mounts)?;
+            let egress = match egress_policy {
+                Some(selector) => egress::selection(&client, &selector).await?,
+                None => egress,
+            };
             cell::workspace::MountRequest::validate_all(&workspaces)?;
             let private_network =
                 private_network::attachment(&client, network, private_services, allowed_services)
@@ -332,7 +338,9 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         ObservedState::Stopped {
                             outcome: Some(outcome),
                         } => format!("{outcome:?}"),
-                        ObservedState::Failed { stage, reason } => startup_failure(*stage, reason),
+                        ObservedState::Failed { stage, reason, .. } => {
+                            startup_failure(*stage, reason)
+                        }
                         ObservedState::Unknown { reason } => {
                             format!("execution outcome unknown: {reason}")
                         }
@@ -696,22 +704,7 @@ pub(super) async fn wait_operation(
                     operation.instance
                 )));
             }
-            if let ObservedState::Pending { stage } = instance.observed
-                && previous != Some(stage)
-            {
-                eprintln!(
-                    "instance {}: {}",
-                    operation.instance,
-                    match stage {
-                        StartupStage::Admission => "waiting for resources",
-                        StartupStage::Preparation => "preparing instance disks",
-                        StartupStage::Boot => "booting microVM",
-                        StartupStage::Workspaces => "restoring required workspaces",
-                        StartupStage::Application => "starting application",
-                    }
-                );
-                previous = Some(stage);
-            }
+            report_pending(&instance, &mut previous);
         }
         match operation.state {
             OperationState::Complete => {
@@ -720,7 +713,7 @@ pub(super) async fn wait_operation(
                 }
                 return Ok(operation);
             }
-            OperationState::Failed { ref reason } => {
+            OperationState::Failed { ref reason, code } => {
                 if matches!(
                     operation.action,
                     OperationKind::Create | OperationKind::Start
@@ -732,15 +725,25 @@ pub(super) async fn wait_operation(
                                 operation.instance
                             ))
                             .await
-                        && let ObservedState::Failed { stage, reason } = record.observed
+                        && let ObservedState::Failed {
+                            stage,
+                            reason,
+                            code: observed_code,
+                        } = record.observed
                     {
-                        return Err(io::Error::other(startup_failure(stage, &reason)));
+                        return Err(startup_error(stage, &reason, observed_code.or(code)));
                     }
-                    return Err(io::Error::other(format!(
-                        "instance launch failed: {reason}"
-                    )));
+                    return Err(BoundaryError {
+                        error: format!("instance launch failed: {reason}"),
+                        code,
+                    }
+                    .into_io());
                 }
-                return Err(io::Error::other(reason.clone()));
+                return Err(BoundaryError {
+                    error: reason.clone(),
+                    code,
+                }
+                .into_io());
             }
             OperationState::Pending => {}
         }
@@ -822,8 +825,12 @@ pub(super) async fn follow_instance(
                 }
                 return Ok(outcome.map(exit_code).unwrap_or(ExitCode::from(125)));
             }
-            ObservedState::Failed { stage, reason } => {
-                return Err(io::Error::other(startup_failure(stage, &reason)));
+            ObservedState::Failed {
+                stage,
+                reason,
+                code,
+            } => {
+                return Err(startup_error(stage, &reason, code));
             }
             ObservedState::Unknown { reason } => {
                 return Err(io::Error::other(format!(
@@ -844,12 +851,33 @@ pub(super) async fn follow_instance(
     }
 }
 
+pub(super) fn report_pending(instance: &Instance, previous: &mut Option<String>) {
+    if matches!(instance.observed, ObservedState::Pending { .. }) {
+        let message = format!(
+            "instance {} attempt {} operation {}: {}",
+            instance.id, instance.attempt, instance.operation, instance.observed
+        );
+        if previous.as_ref() != Some(&message) {
+            eprintln!("{message}");
+            *previous = Some(message);
+        }
+    }
+}
+
 pub(super) fn startup_failure(stage: StartupStage, reason: &str) -> String {
     match stage {
         StartupStage::Application => format!("application launch failed: {reason}"),
         StartupStage::Boot => format!("guest boot failed: {reason}"),
         _ => format!("instance launch failed at {stage}: {reason}"),
     }
+}
+
+fn startup_error(stage: StartupStage, reason: &str, code: Option<Category>) -> io::Error {
+    BoundaryError {
+        error: startup_failure(stage, reason),
+        code,
+    }
+    .into_io()
 }
 
 pub(super) fn exit_code(outcome: ExitOutcome) -> ExitCode {

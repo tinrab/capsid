@@ -51,6 +51,16 @@ pub(super) async fn connect_bulk(info: &Info) -> io::Result<crate::client::Attac
     connect_protocol(info, super::peers::BULK_PROTOCOL).await
 }
 
+// Guest-driven authority work shares the bounded bulk pool so it cannot consume
+// the peer runtime's reserved heartbeat and lifecycle-control stream capacity.
+fn bulk_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/worker/v1/artifact" | "/worker/v1/attachment" | "/worker/v1/workspace-data"
+    ) || path == super::egress::PATH
+        || path == super::egress::CREDENTIAL_PATH
+}
+
 async fn connect_protocol(info: &Info, protocol: &str) -> io::Result<crate::client::Attachment> {
     let peer = match info.control_destination()? {
         crate::node::Destination::Tcp { endpoint } => {
@@ -98,14 +108,26 @@ pub struct Service {
 }
 
 #[derive(Clone)]
-struct Operations(Arc<Semaphore>);
+struct Operations {
+    general: Arc<Semaphore>,
+    egress: Arc<Semaphore>,
+}
+
+impl Default for Operations {
+    fn default() -> Self {
+        Self {
+            general: Arc::new(Semaphore::new(32)),
+            egress: Arc::new(Semaphore::new(8)),
+        }
+    }
+}
 
 impl Default for Service {
     fn default() -> Self {
         Self {
             attachments: Arc::default(),
             listener: Mutex::new(None),
-            operations: Operations(Arc::new(Semaphore::new(32))),
+            operations: Operations::default(),
             execution: Arc::new(OnceLock::new()),
             peer_streams: Mutex::new(JoinSet::new()),
             peer_stop: tokio_util::sync::CancellationToken::new(),
@@ -118,7 +140,7 @@ impl Operations {
         &self,
         operation: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
-        let permit = Arc::clone(&self.0).try_acquire_owned().map_err(|_| {
+        let permit = Arc::clone(&self.general).try_acquire_owned().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "cluster control operations are at capacity",
@@ -132,7 +154,7 @@ impl Operations {
         .map_err(io::Error::other)?
     }
     async fn drain(&self) {
-        let _guard = Arc::clone(&self.0).acquire_many_owned(32).await;
+        let _guard = Arc::clone(&self.general).acquire_many_owned(32).await;
     }
 }
 
@@ -488,6 +510,7 @@ async fn start(
             "controller peer key differs from its retained cluster identity",
         ));
     }
+    crate::egress::protection::publish(&root, [], None)?;
     let mut network = super::p2p::Network::start(&root, &identity.info)?;
     let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity)?));
     let listener = if identity.info.control_transport == super::ControlTransport::Libp2p {

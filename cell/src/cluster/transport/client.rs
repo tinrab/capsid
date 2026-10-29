@@ -6,7 +6,7 @@ pub(in crate::cluster) async fn attachment_connect(
     info: &Info,
     credentials: (&str, &str),
     claim: &crate::cluster::attachments::Claim,
-) -> io::Result<Option<TokioIo<hyper::upgrade::Upgraded>>> {
+) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
     let config = Arc::new(pki::client(info, Some(credentials))?);
     tokio::time::timeout(Duration::from_secs(3), async {
         let stream = connect_bulk(info).await?;
@@ -32,9 +32,6 @@ pub(in crate::cluster) async fn attachment_connect(
             .send_request(request)
             .await
             .map_err(io::Error::other)?;
-        if claim.failure.is_some() && response.status() == StatusCode::OK {
-            return Ok(None);
-        }
         if response.status() != StatusCode::SWITCHING_PROTOCOLS
             || response
                 .headers()
@@ -50,7 +47,7 @@ pub(in crate::cluster) async fn attachment_connect(
             .await
             .map_err(io::Error::other)?;
         drop(task);
-        Ok(Some(TokioIo::new(upgraded)))
+        Ok(TokioIo::new(upgraded))
     })
     .await
     .map_err(|_| {
@@ -79,7 +76,11 @@ pub(in crate::cluster) async fn request_bytes(
     path: &str,
     body: &impl Serialize,
 ) -> io::Result<Vec<u8>> {
-    let limit = if path == "/worker/v1/execution"
+    let egress =
+        path == super::super::egress::PATH || path == super::super::egress::CREDENTIAL_PATH;
+    let limit = if egress {
+        super::super::egress::BODY_LIMIT
+    } else if path == "/worker/v1/execution"
         || path == "/worker/v1/secret-environment"
         || path == "/proxy/v1/routes"
         || path == "/proxy/v1/close"
@@ -97,7 +98,7 @@ pub(in crate::cluster) async fn request_bytes(
     }
     let config = Arc::new(pki::client(info, credentials)?);
     tokio::time::timeout(REQUEST_TIMEOUT, async {
-        let stream = if path == "/worker/v1/artifact" {
+        let stream = if bulk_path(path) {
             connect_bulk(info).await?
         } else {
             connect(info).await?
@@ -107,34 +108,60 @@ pub(in crate::cluster) async fn request_bytes(
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(io::Error::other)?;
-        let _task = Task(tokio::spawn(async move {
-            let _ = connection.await;
-        }));
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("host", "cell-cluster")
-            .header("connection", "close")
-            .header("content-type", "application/json")
-            .body(Full::new(Bytes::from(body)))
-            .map_err(io::Error::other)?;
-        let response = sender
-            .send_request(request)
-            .await
-            .map_err(io::Error::other)?;
-        let status = response.status();
-        let bytes = Limited::new(response.into_body(), limit)
-            .collect()
-            .await
-            .map_err(io::Error::other)?
-            .to_bytes();
-        if status != StatusCode::OK {
-            return Err(crate::error::BoundaryError::response(
-                status.as_u16(),
-                &bytes,
-            ));
-        }
-        Ok(bytes.to_vec())
+        let operation = async {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "cell-cluster")
+                .header("connection", "close")
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(body)))
+                .map_err(io::Error::other)?;
+            let response = sender
+                .send_request(request)
+                .await
+                .map_err(io::Error::other)?;
+            drop(sender);
+            let status = response.status();
+            if path == super::super::egress::CREDENTIAL_PATH
+                && status == StatusCode::OK
+                && (response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok())
+                    != Some("application/octet-stream")
+                    || response
+                        .headers()
+                        .get("x-cell-credential-version")
+                        .and_then(|value| value.to_str().ok())
+                        != Some("1"))
+            {
+                return Err(io::Error::other("invalid enrolled credential response"));
+            }
+            let response_limit = if egress {
+                if path == super::super::egress::CREDENTIAL_PATH {
+                    4096
+                } else {
+                    super::super::egress::RESPONSE_LIMIT
+                }
+            } else {
+                limit
+            };
+            let bytes = Limited::new(response.into_body(), response_limit)
+                .collect()
+                .await
+                .map_err(io::Error::other)?
+                .to_bytes();
+            if status != StatusCode::OK {
+                return Err(crate::error::BoundaryError::response(
+                    status.as_u16(),
+                    &bytes,
+                ));
+            }
+            Ok(bytes.to_vec())
+        };
+        let (_, result) = tokio::join!(connection, operation);
+        result
     })
     .await
     .map_err(|_| {

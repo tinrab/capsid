@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Capability for deployment and uniform replica inspection.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 mod http;
 pub use http::{Http, HttpInspection};
@@ -284,6 +284,9 @@ fn public_egress() -> EgressPolicy {
 /// A complete launch definition. It contains no caller-selected host paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
+    /// Explicit replacement of an unreachable cluster service. Defaults to retention.
+    #[serde(default, skip_serializing_if = "FailoverPolicy::is_retain")]
+    pub failover: FailoverPolicy,
     /// Optional controller-owned connection scaling policy, independent of the template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoscale: Option<crate::autoscale::Policy>,
@@ -342,6 +345,24 @@ impl std::fmt::Display for Source {
             Self::Image(image) => write!(output, "image={image}"),
             Self::Template(template) => write!(output, "template={template}"),
         }
+    }
+}
+
+/// Service behavior when its worker cannot be reached. Neither choice proves termination.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailoverPolicy {
+    /// Preserve the original execution and reconcile it when the worker reconnects.
+    #[default]
+    Retain,
+    /// Replace stateless capacity while retaining the old owner's cleanup debt.
+    /// Both executions may exist until the old worker confirms termination.
+    ReplaceUnreachable,
+}
+
+impl FailoverPolicy {
+    fn is_retain(&self) -> bool {
+        *self == Self::Retain
     }
 }
 
@@ -421,6 +442,14 @@ pub struct Template {
 impl Spec {
     /// Validate count and template before admission or side effects.
     pub fn validate(&self) -> io::Result<()> {
+        if self.failover == FailoverPolicy::ReplaceUnreachable
+            && (self.kind != Kind::Service || !matches!(self.placement, Placement::Cluster { .. }))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "replace_unreachable failover requires a cluster service",
+            ));
+        }
         if let Some(policy) = &self.autoscale {
             policy.validate(&self.template)?;
             if self.replicas < policy.min_replicas || self.replicas > policy.max_replicas {
@@ -675,6 +704,9 @@ pub enum RetirementPhase {
 /// Declarative identity and its current immutable revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
+    /// Explicit replacement of an unreachable cluster service. Defaults to retention.
+    #[serde(default, skip_serializing_if = "FailoverPolicy::is_retain")]
+    pub failover: FailoverPolicy,
     /// Accepted desired configuration generation.
     #[serde(default = "initial_generation")]
     pub generation: u64,

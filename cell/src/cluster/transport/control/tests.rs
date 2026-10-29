@@ -43,7 +43,7 @@ fn fixture() -> std::result::Result<
     let context = Context {
         root: Arc::new(root.path().to_owned()),
         identity: Arc::new(identity),
-        operations: Operations(Arc::new(Semaphore::new(32))),
+        operations: Operations::default(),
         epoch,
         execution: Arc::new(OnceLock::new()),
         attachments: Arc::default(),

@@ -146,6 +146,10 @@ identity!(
     AttemptId,
     "Identity of one VM boot. Never reused for another execution."
 );
+identity!(
+    EgressGrantId,
+    "Identity of one attempt's restricted-network authority."
+);
 identity!(OperationId, "Identity of an observable durable mutation.");
 identity!(
     ReplicaId,
@@ -239,6 +243,59 @@ impl fmt::Display for StartupStage {
     }
 }
 
+/// A bounded startup diagnostic that contains no credentials or upstream text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingReason {
+    /// CPU promises exceed current host capacity.
+    #[error("worker CPU capacity is unavailable")]
+    CpuCapacity,
+    /// Guest and helper memory cannot currently be reserved.
+    #[error("worker memory capacity is unavailable")]
+    MemoryCapacity,
+    /// Writable storage and cleanup headroom cannot currently be reserved.
+    #[error("worker writable disk capacity is unavailable")]
+    DiskCapacity,
+    /// Shared helper ownership cannot currently be inspected.
+    #[error("shared resource reservations are unavailable")]
+    ReservationsUnavailable,
+    /// Another admission dependency is temporarily at capacity.
+    #[error("worker resource capacity is unavailable")]
+    ResourceCapacity,
+    /// The current attempt is waiting for its authenticated authority.
+    #[error("authenticated controller authority is unavailable")]
+    AuthorityUnavailable,
+    /// Managed environment delivery cannot currently complete.
+    #[error("managed secret delivery is unavailable")]
+    SecretDeliveryUnavailable,
+    /// Preparation is waiting for another temporary dependency.
+    #[error("instance preparation is temporarily unavailable")]
+    PreparationUnavailable,
+}
+
+impl PendingReason {
+    pub(crate) fn into_io(self) -> io::Error {
+        io::Error::new(io::ErrorKind::WouldBlock, self)
+    }
+
+    pub(crate) fn from_io(mut error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        for _ in 0..16 {
+            if let Some(reason) = error.downcast_ref::<Self>() {
+                return Some(*reason);
+            }
+            error = if let Some(inner) = error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::get_ref)
+            {
+                inner
+            } else {
+                error.source()?
+            };
+        }
+        None
+    }
+}
+
 /// Last authoritative execution observation. Unknown is distinct from an exit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -247,6 +304,9 @@ pub enum ObservedState {
     Pending {
         /// Current startup stage.
         stage: StartupStage,
+        /// Current temporary blocker, cleared when startup advances.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<PendingReason>,
     },
     /// Application launched successfully.
     Running {
@@ -265,6 +325,9 @@ pub enum ObservedState {
     Failed {
         /// Stage at which startup failed.
         stage: StartupStage,
+        /// Classified boundary rejection, when the owner supplied one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<crate::error::Category>,
         /// Failure diagnostic, excluding secret values.
         reason: String,
     },
@@ -282,7 +345,13 @@ pub enum ObservedState {
 impl fmt::Display for ObservedState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Pending { stage } => write!(f, "waiting for {stage}"),
+            Self::Pending { stage, reason } => {
+                write!(f, "waiting for {stage}")?;
+                if let Some(reason) = reason {
+                    write!(f, ": {reason}")?;
+                }
+                Ok(())
+            }
             Self::Running {
                 application_ready: true,
                 ..
@@ -307,7 +376,7 @@ impl fmt::Display for ObservedState {
             Self::Stopped { outcome: None } => {
                 f.write_str("application stopped; exit status is unknown")
             }
-            Self::Failed { stage, reason } => write!(f, "{stage} failed: {reason}"),
+            Self::Failed { stage, reason, .. } => write!(f, "{stage} failed: {reason}"),
             Self::Unknown { reason } => write!(f, "execution outcome is unknown: {reason}"),
             Self::Deleting => f.write_str("removal is waiting for resource cleanup"),
             Self::Removed => f.write_str("resources removed"),
@@ -409,17 +478,33 @@ impl InstanceSpec {
 
     /// Conservative host reservation, including optional resolver and kernel state.
     pub(crate) fn reserved_memory_mib(&self) -> io::Result<u64> {
-        Ok(u64::from(self.resources.memory_mib)
-            + 128
-            + crate::private_network::gateway_memory_mib(self.private_network.is_some())
-            + if self.egress == crate::egress::EgressPolicy::Public
-                || self.private_network.is_some()
-            {
-                crate::egress::Budget::load()?.memory_mib()
-            } else {
-                0
-            })
+        reserved_memory_mib(&self.resources, self.egress, self.private_network.is_some())
     }
+}
+
+/// Supervisor and VMM process overhead beyond guest memory.
+const SUPERVISOR_MEMORY_MIB: u64 = 128;
+
+/// Per-execution host memory: guest, supervisor, and attempt-owned network helpers.
+/// Node-shared peer runtime and authority overhead is charged once by the worker.
+pub(crate) fn reserved_memory_mib(
+    resources: &ResourceLimits,
+    egress: crate::egress::EgressPolicy,
+    private_network: bool,
+) -> io::Result<u64> {
+    Ok(u64::from(resources.memory_mib)
+        + SUPERVISOR_MEMORY_MIB
+        + crate::private_network::gateway_memory_mib(private_network)
+        + if egress != crate::egress::EgressPolicy::None || private_network {
+            crate::egress::Budget::load()?.memory_mib()
+        } else {
+            0
+        }
+        + if matches!(egress, crate::egress::EgressPolicy::Restricted(_)) {
+            crate::egress::gateway::MEMORY_MIB
+        } else {
+            0
+        })
 }
 
 /// Original named-image launch request, compared before resolving mutable names.
@@ -838,6 +923,9 @@ pub enum OperationState {
     Failed {
         /// Operator-facing diagnostic.
         reason: String,
+        /// Classified startup or boundary failure, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<crate::error::Category>,
     },
 }
 
@@ -956,7 +1044,7 @@ pub(crate) fn accepts_observation(
         {
             return false;
         }
-        (ObservedState::Pending { stage: old }, ObservedState::Pending { stage: new })
+        (ObservedState::Pending { stage: old, .. }, ObservedState::Pending { stage: new, .. })
             if new < old =>
         {
             return false;

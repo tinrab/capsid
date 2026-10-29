@@ -12,7 +12,6 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     domain::AttemptId,
     host,
-    image::PreparedImage,
     management::{self, Jobs},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
     store::WorkerJournal,
@@ -482,7 +481,8 @@ fn load_runtime(root: &std::path::Path, intent: &Intent) -> io::Result<Option<Ma
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };
-    let path = root.join("images").join(id).join("prepared.json");
+    let directory = root.join("images").join(id);
+    let path = directory.join("prepared.json");
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(&path)?
@@ -493,16 +493,9 @@ fn load_runtime(root: &std::path::Path, intent: &Intent) -> io::Result<Option<Ma
             "management runtime manifest identity differs from its grant",
         ));
     }
-    let image = PreparedImage::load(&path).map_err(io::Error::other)?;
-    let asset = |input: &crate::image::VerifiedArtifact| crate::preparation::assets::Asset {
-        path: input.path().into(),
-        sha256: input.sha256().into(),
-        size_bytes: input.size_bytes(),
-    };
-    Ok(Some(ManagementRuntime {
-        kernel: asset(&image.kernel),
-        runtime: asset(&image.runtime),
-    }))
+    crate::image::management_runtime(&directory, &bytes)
+        .map(Some)
+        .map_err(io::Error::other)
 }
 
 #[cfg(test)]

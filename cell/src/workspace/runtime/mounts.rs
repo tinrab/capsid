@@ -236,7 +236,7 @@ impl Jobs {
                         Action::Probe | Action::Inspect => None,
                     };
                     if let Some(name) = name {
-                        crate::fault::workspace_reply(
+                        crate::fault::reply(
                             &directory,
                             name,
                             &selected.attachment.execution.id.to_string(),

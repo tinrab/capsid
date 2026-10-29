@@ -1,6 +1,16 @@
 //! Cluster HTTP routing with authorization beside each operation.
 
 use super::*;
+
+struct SecretBytes {
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+impl AsRef<[u8]> for SecretBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
 mod workspaces;
 
 pub(super) async fn handle(
@@ -10,10 +20,7 @@ pub(super) async fn handle(
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
-    let bulk = matches!(
-        path.as_str(),
-        "/worker/v1/artifact" | "/worker/v1/attachment" | "/worker/v1/workspace-data"
-    );
+    let bulk = bulk_path(&path);
     if !traffic_class_allows(context.transport_protocol, bulk) {
         let mut response = Response::new(Full::new(Bytes::from_static(
             b"request uses the wrong management traffic class",
@@ -94,12 +101,37 @@ pub(super) async fn handle(
     let artifact = path == "/worker/v1/artifact";
     let execution_request = path == "/worker/v1/execution";
     let secret_environment = path == "/worker/v1/secret-environment";
+    let egress_request =
+        path == super::super::egress::PATH || path == super::super::egress::CREDENTIAL_PATH;
+    let credential_response = path == super::super::egress::CREDENTIAL_PATH;
+    #[cfg(feature = "fault-injection")]
+    let grant_reply_root = (egress_request && !credential_response).then(|| Arc::clone(&root));
+    #[cfg(feature = "fault-injection")]
+    let termination_reply = Arc::new(OnceLock::new());
+    #[cfg(feature = "fault-injection")]
+    let termination_binding = Arc::clone(&termination_reply);
+    let egress_permit = if egress_request {
+        match Arc::clone(&operations.egress).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                let mut response = Response::new(Full::new(Bytes::from_static(
+                    b"network authority capacity exhausted",
+                )));
+                *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+                return Ok(response);
+            }
+        }
+    } else {
+        None
+    };
     let private_services = path == "/worker/v1/private";
     let proxy_request = path == "/proxy/v1/routes"
         || path == "/proxy/v1/close"
         || path == "/proxy/v1/relay"
         || path == "/proxy/v1/outbound";
-    let limit = if execution_request || proxy_request || secret_environment {
+    let limit = if egress_request {
+        super::super::egress::BODY_LIMIT
+    } else if execution_request || proxy_request || secret_environment {
         crate::cluster::dispatch::EXECUTION_BODY_LIMIT
     } else {
         BODY_LIMIT
@@ -114,6 +146,7 @@ pub(super) async fn handle(
                         || proxy_request
                         || direct_attachment
                         || secret_environment
+                        || egress_request
                         || private_services
                     {
                         if method != Method::POST {
@@ -141,6 +174,16 @@ pub(super) async fn handle(
                             )
                         })?;
                         let body = body.to_bytes().to_vec();
+                        #[cfg(feature = "fault-injection")]
+                        if egress_request
+                            && !credential_response
+                            && let Ok(request) =
+                                serde_json::from_slice::<super::super::egress::Request>(&body)
+                            && let super::super::egress::Action::Terminated { owner, .. } =
+                                request.action
+                        {
+                            let _ = termination_binding.set(owner.attempt);
+                        }
                         let request = if private_services {
                             crate::cluster::dispatch::Request::PrivateServices { peer, epoch, body }
                         } else if direct_attachment {
@@ -156,6 +199,13 @@ pub(super) async fn handle(
                                 epoch,
                                 body,
                                 closing: path == "/proxy/v1/close",
+                            }
+                        } else if egress_request {
+                            crate::cluster::dispatch::Request::Egress {
+                                peer,
+                                epoch,
+                                body,
+                                credential: credential_response,
                             }
                         } else if secret_environment {
                             crate::cluster::dispatch::Request::SecretEnvironment {
@@ -295,6 +345,11 @@ pub(super) async fn handle(
         }
         Err(_) => Err(io::Error::other("cluster request exceeds its size limit")),
     };
+    #[cfg(feature = "fault-injection")]
+    let result = match grant_reply_root {
+        Some(root) => grant_reply(&root, result, termination_reply.get().copied()).await,
+        None => result,
+    };
     let (status, bytes) = match result {
         Ok(bytes) => (StatusCode::OK, bytes),
         Err(error) => (
@@ -303,17 +358,70 @@ pub(super) async fn handle(
             format!("{error}").into_bytes(),
         ),
     };
-    let mut response = Response::new(Full::new(Bytes::from(bytes)));
+    let bytes = if egress_request {
+        Bytes::from_owner(SecretBytes {
+            bytes: zeroize::Zeroizing::new(bytes),
+            _permit: egress_permit,
+        })
+    } else {
+        Bytes::from(bytes)
+    };
+    let mut response = Response::new(Full::new(bytes));
     *response.status_mut() = status;
     response.headers_mut().insert(
         "content-type",
-        axum::http::HeaderValue::from_static(if artifact && status == StatusCode::OK {
-            "application/octet-stream"
-        } else {
-            "application/json"
-        }),
+        axum::http::HeaderValue::from_static(
+            if (artifact || credential_response) && status == StatusCode::OK {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            },
+        ),
     );
+    if credential_response {
+        response.headers_mut().insert(
+            "x-cell-credential-version",
+            axum::http::HeaderValue::from_static("1"),
+        );
+        response.headers_mut().insert(
+            "cache-control",
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
     Ok(response)
+}
+
+#[cfg(feature = "fault-injection")]
+async fn grant_reply(
+    root: &Path,
+    result: io::Result<Vec<u8>>,
+    termination: Option<crate::domain::AttemptId>,
+) -> io::Result<Vec<u8>> {
+    let bytes = result?;
+    // Only a committed launch returns a Handle. Accounting replies have another
+    // shape, and raw credentials never enter this test-only decoder.
+    if let Ok(handle) = serde_json::from_slice::<crate::egress::grants::Handle>(&bytes) {
+        crate::fault::reject_egress_launch(root, handle.scope.attempt).await?;
+        crate::fault::delay_reply(
+            root,
+            "egress_launch_delayed",
+            &handle.scope.attempt.to_string(),
+        )
+        .await?;
+        crate::fault::reply(
+            root,
+            "egress_launch_reply",
+            &handle.scope.attempt.to_string(),
+        )
+        .await?;
+    } else if bytes == b"null"
+        && let Some(attempt) = termination
+    {
+        // Termination is the only metadata action returning a null success.
+        // Hold its acknowledgement after the durable cleanup transaction.
+        crate::fault::reply(root, "egress_termination_reply", &attempt.to_string()).await?;
+    }
+    Ok(bytes)
 }
 
 fn traffic_class_allows(protocol: Option<&str>, bulk: bool) -> bool {
@@ -335,7 +443,10 @@ async fn attachment(
         attachments: broker,
         ..
     } = context;
-    use crate::cluster::attachments::{Claim, PROTOCOL, Poll};
+    use crate::cluster::attachments::{
+        Claim, PREPARE_TTL, PROTOCOL, Poll,
+        direct::{Handshake, read},
+    };
     if request.method() != Method::POST {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -370,7 +481,7 @@ async fn attachment(
         )
     } else {
         let claim: Claim = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if claim.failure.is_none() && !upgrading {
+        if !upgrading {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "attachment requires the worker upgrade protocol",
@@ -392,7 +503,7 @@ async fn attachment(
                 epoch,
                 |report| {
                     if let Some(claim) = claim {
-                        Ok((Vec::new(), selected.claim(claim)?))
+                        Ok((Vec::new(), Some(selected.claim(claim)?)))
                     } else {
                         Ok((
                             selected.poll(
@@ -420,8 +531,33 @@ async fn attachment(
     let cancel = claimed.cancel.clone();
     broker.tasks.spawn(async move {
         let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(3), upgrade).await else {
+            let _ = claimed.response.send(Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "worker attachment upgrade failed; the operation was not started",
+            )));
             return;
         };
+        let mut wire = TokioIo::new(upgraded);
+        // The worker claims transport before preparing, then reports the preparation result.
+        let handshake = tokio::select! {
+            _=cancel.cancelled()=>return,
+            result=tokio::time::timeout(PREPARE_TTL, read::<Handshake>(&mut wire))=>result,
+        };
+        let handshake = match handshake.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())) {
+            Ok(handshake) => handshake,
+            Err(error) => {
+                eprintln!("remote attachment {} {}: preparation report: {error}", target.node, target.attempt);
+                let _ = claimed.response.send(Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "worker attachment closed before preparation was reported; command outcome may be uncertain",
+                )));
+                return;
+            }
+        };
+        if let Some(failure) = handshake.failure {
+            let _ = claimed.response.send(Err(failure.error()));
+            return;
+        }
         let (channel, mut relay) = tokio::io::duplex(8192);
         if claimed.response.send(Ok(channel)).is_err() {
             return;
@@ -456,7 +592,6 @@ async fn attachment(
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         };
-        let mut wire = TokioIo::new(upgraded);
         let result = tokio::select! {
             _=cancel.cancelled()=>Ok(()),
             result=monitor=>result,
@@ -490,6 +625,20 @@ mod traffic_class_tests {
 
     #[test]
     fn peer_management_paths_cannot_cross_control_and_bulk_classes() {
+        for path in [
+            super::super::super::egress::PATH,
+            super::super::super::egress::CREDENTIAL_PATH,
+        ] {
+            assert!(bulk_path(path));
+            assert!(!traffic_class_allows(
+                Some(super::super::super::peers::CONTROL_PROTOCOL),
+                bulk_path(path)
+            ));
+            assert!(traffic_class_allows(
+                Some(super::super::super::peers::BULK_PROTOCOL),
+                bulk_path(path)
+            ));
+        }
         assert!(traffic_class_allows(None, false));
         assert!(traffic_class_allows(None, true));
         assert!(traffic_class_allows(

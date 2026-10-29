@@ -82,7 +82,7 @@ fn ready(instance: &crate::domain::Instance) -> bool {
 
 pub(super) fn poll(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &crate::management::Jobs,
     workload: &Workload,
@@ -146,7 +146,7 @@ pub(super) fn poll(
 
 fn advance(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     management: &crate::management::Jobs,
     workload: &Workload,

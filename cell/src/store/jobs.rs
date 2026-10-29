@@ -63,7 +63,9 @@ pub(super) fn removed(connection: &Connection, workload: &Workload) -> Result<()
         let mut run = read(connection, id)?;
         if !matches!(run.state, State::Finished { .. } | State::Unknown { .. }) {
             let attempt = match &run.state {
-                State::Watching { attempt, .. } | State::Stopping { attempt, .. } => Some(*attempt),
+                State::Preparing { attempt }
+                | State::Watching { attempt, .. }
+                | State::Stopping { attempt, .. } => Some(*attempt),
                 State::Retrying { plan, .. } => Some(plan.attempt),
                 _ => None,
             };
@@ -98,13 +100,22 @@ pub(super) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
         .optional()?;
     if let Some(instance) = instance {
         let instance: crate::domain::Instance = serde_json::from_str(&instance)?;
-        if let State::Watching { started, .. } = &run.state
-            && let ObservedState::Unknown { reason } = &instance.observed
+        if let ObservedState::Unknown { reason } = &instance.observed
+            && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
+            let started = if let State::Watching { started, .. } = &run.state {
+                started.clone()
+            } else {
+                run.attempts = run
+                    .attempts
+                    .checked_add(1)
+                    .ok_or_else(|| StoreError::Conflict("job attempt counter exhausted".into()))?;
+                crate::host::boot_time()?
+            };
             run.state = State::Unknown {
                 attempt: instance.attempt,
                 reason: reason.clone(),
-                started: started.clone(),
+                started,
             };
         } else if !matches!(run.state, State::Stopping { .. } | State::Retrying { .. })
             && let Some(result) = crate::job::known(&instance)
@@ -415,13 +426,8 @@ impl ControllerStore {
         )?;
         let current = super::find_instance(&tx, instance)?;
         let mut next = run.clone();
-        next.attempts = next
-            .attempts
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Conflict("job attempt counter exhausted".into()))?;
-        next.state = State::Watching {
+        next.state = State::Preparing {
             attempt: current.attempt,
-            started: now.clone(),
         };
         save(&tx, &next)?;
         tx.commit()?;
@@ -456,8 +462,14 @@ mod tests {
     }
 
     #[test]
-    fn dormant_group_retry_reacquires_cpu_and_memory_without_spending_attempts() -> Result {
-        for (cpu, memory, prior_attempts) in [(1, 4096, 0), (4, 800, 1)] {
+    fn dormant_group_retry_reacquires_capacity_without_spending_attempts() -> Result {
+        for (axis, cpu, memory, prior_attempts) in [
+            ("cpu", 1, 4096, 0),
+            ("memory", 4, 800, 1),
+            ("disk", 4, 4096, 1),
+            ("peer", 4, 1050, 1),
+            ("authority", 4, 1050, 1),
+        ] {
             let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
             let node = crate::domain::NodeId::new();
             let (_, workload, instance) = setup_on(&mut store, true, Some(node))?;
@@ -526,7 +538,26 @@ mod tests {
                 &store.connection,
                 &store.get(&instance.id.to_string())?
             )?);
-            let candidates = capacity(node, cpu, memory)?;
+            let mut candidates = capacity(node, cpu, memory)?;
+            match axis {
+                "disk" => {
+                    candidates[0].report.capacity.storage_available_bytes =
+                        (512 + 2 * u64::from(instance.spec.resources.writable_mib) - 1)
+                            * 1024
+                            * 1024
+                }
+                "peer" => {
+                    candidates[0].report.peer_network = Some(cell_p2p::MemoryReservation {
+                        version: cell_p2p::MEMORY_RESERVATION_VERSION,
+                        memory_mib: 64,
+                    })
+                }
+                "authority" => {
+                    candidates[0].report.restricted_egress_version =
+                        Some(crate::cluster::egress::VERSION)
+                }
+                _ => {}
+            }
             let State::Retrying { plan, .. } = &run.state else {
                 return Err("missing retry plan".into());
             };
@@ -547,7 +578,7 @@ mod tests {
             store.request(peer.id, RequestId::new(), OperationKind::Remove)?;
             store.observe(peer.id, peer.attempt, ObservedState::Removed)?;
             assert!(store.start_job(&run, instance.id, plan, &now, &candidates)?);
-            assert_eq!(store.job_run("batch", run.id)?.attempts, prior_attempts + 1);
+            assert_eq!(store.job_run("batch", run.id)?.attempts, prior_attempts);
         }
         Ok(())
     }
@@ -602,7 +633,7 @@ mod tests {
             serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
         )?;
         let instance = store
-            .create_run_on(
+            .create_test_run_on(
                 workload.replicas[0].run_request,
                 crate::domain::NamedCreation {
                     run,
@@ -857,7 +888,13 @@ mod tests {
             store.get(&instance.id.to_string())?.attempt,
             started.attempt
         );
-        assert_eq!(store.job_run("batch", run.id)?.attempts, 1);
+        assert_eq!(store.job_run("batch", run.id)?.attempts, 0);
+        assert_eq!(
+            store.job_run("batch", run.id)?.state,
+            State::Preparing {
+                attempt: started.attempt
+            }
+        );
         Ok(())
     }
 

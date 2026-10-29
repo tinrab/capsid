@@ -28,10 +28,15 @@ use crate::{
     host,
 };
 
+pub(super) mod protection;
+
 const BLOCKED: &str = include_str!("../../../network/blocked4.nft");
 const INSTANCE_POLICY: &str = include_str!("../../../network/egress.nft");
 const SLOTS: u16 = 16384;
 const MAX_OUTPUT: u64 = 512 * 1024;
+
+/// Persisted namespace, helper, and firewall ownership contract.
+pub const LEASE_VERSION: u32 = 4;
 
 /// Check node networking prerequisites without changing global configuration.
 pub fn preflight() -> io::Result<()> {
@@ -130,6 +135,12 @@ impl NetworkOptions {
 #[serde(deny_unknown_fields)]
 struct Lease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    restricted: Option<super::gateway::Context>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    node_addresses: Vec<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy: Option<ProcessIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     private_context: Option<crate::private_network::Context>,
     #[serde(default = "default_public", skip_serializing_if = "is_public")]
     public_egress: bool,
@@ -175,7 +186,7 @@ fn address(slot: u16, suffix: u8) -> Ipv4Addr {
     Ipv4Addr::from(u32::from(Ipv4Addr::new(100, 127, 0, 0)) + offset)
 }
 
-fn blocked_networks() -> io::Result<Vec<Ipv4Net>> {
+pub(super) fn blocked_networks() -> io::Result<Vec<Ipv4Net>> {
     let value = BLOCKED
         .split_once("= {")
         .and_then(|(_, s)| s.split_once('}'))
@@ -253,6 +264,8 @@ fn occupied_subnets() -> io::Result<Vec<Ipv4Net>> {
 
 /// Supervisor-owned network. Close only before VMM spawn or after confirmed exit.
 pub struct NetworkLease {
+    proxy: Option<Child>,
+    proxy_log: Option<thread::JoinHandle<io::Result<()>>>,
     gateway: Option<Child>,
     gateway_log: Option<thread::JoinHandle<io::Result<()>>>,
     parent: File,
@@ -273,7 +286,7 @@ impl NetworkLease {
         options: NetworkOptions,
         tap_uid: u32,
     ) -> io::Result<Self> {
-        Self::start_mode(directory, attempt, options, tap_uid, None, true)
+        Self::start_mode(directory, attempt, options, tap_uid, None, true, None)
     }
     /// Attach private services using the same attempt-owned namespace lifecycle.
     pub fn start_private(
@@ -287,8 +300,44 @@ impl NetworkLease {
         if context.attempt != attempt {
             return Err(io::Error::other("private namespace attempt mismatch"));
         }
-        Self::start_mode(directory, attempt, options, tap_uid, Some(context), public)
+        Self::start_mode(
+            directory,
+            attempt,
+            options,
+            tap_uid,
+            Some(context),
+            public,
+            None,
+        )
     }
+
+    /// Prepare host-mediated HTTP access while denying all guest forwarding.
+    pub fn start_restricted(
+        directory: &Path,
+        attempt: AttemptId,
+        options: NetworkOptions,
+        tap_uid: u32,
+        private_context: Option<crate::private_network::Context>,
+        context: super::gateway::Context,
+    ) -> io::Result<Self> {
+        if context.handle.scope.attempt != attempt
+            || private_context.as_ref().is_some_and(|private| {
+                private.attempt != attempt || private.instance != context.handle.scope.instance
+            })
+        {
+            return Err(io::Error::other("restricted namespace attempt mismatch"));
+        }
+        Self::start_mode(
+            directory,
+            attempt,
+            options,
+            tap_uid,
+            private_context,
+            false,
+            Some(context),
+        )
+    }
+
     fn start_mode(
         directory: &Path,
         attempt: AttemptId,
@@ -296,22 +345,46 @@ impl NetworkLease {
         tap_uid: u32,
         private_context: Option<crate::private_network::Context>,
         public: bool,
+        restricted: Option<super::gateway::Context>,
     ) -> io::Result<Self> {
+        let upstream = public || restricted.is_some();
         options.validate()?;
-        preflight_mode(public)?;
+        let root = directory
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("invalid network attempt directory"))?;
+        match super::protection::read(root) {
+            Ok(addresses) if addresses.contains(&options.dns_upstream) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "network DNS upstream is protected",
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Standalone network owners use the same helper contract as Cell roles.
+                super::protection::publish(
+                    root,
+                    options.protected_addresses.iter().copied(),
+                    Some(options.dns_upstream),
+                )?;
+            }
+            Err(error) => return Err(error),
+        }
+        preflight_mode(upstream)?;
         if fs::read_dir("/proc/self/task")?.count() != 1 {
             return Err(io::Error::other(
                 "network creation requires the single-threaded VM supervisor",
             ));
         }
-        if public && fs::read_to_string("/proc/sys/net/ipv4/ip_forward")?.trim() != "1" {
+        if upstream && fs::read_to_string("/proc/sys/net/ipv4/ip_forward")?.trim() != "1" {
             return Err(io::Error::other(
                 "public egress requires node IPv4 forwarding to be enabled",
             ));
         }
         command(&[], &["dnsmasq", "--version"], None)?;
         let parent = File::open("/proc/thread-self/ns/net")?;
-        let occupied = if public {
+        let occupied = if upstream {
             occupied_subnets()?
         } else {
             Vec::new()
@@ -336,7 +409,7 @@ impl NetworkLease {
                 Ok(socket) => {
                     // Recheck while holding the slot. A former owner may have
                     // died and left its table after the first observation.
-                    if public
+                    if upstream
                         && occupied_subnets()?.iter().any(|net| {
                             net.contains(&subnet.network()) || subnet.contains(&net.network())
                         })
@@ -354,7 +427,10 @@ impl NetworkLease {
             io::Error::other("no free non-overlapping egress /30 subnet in 100.127.0.0/16")
         })?;
         let lease = Lease {
-            schema_version: if private_context.is_some() { 2 } else { 1 },
+            schema_version: LEASE_VERSION,
+            restricted,
+            node_addresses: Vec::new(),
+            proxy: None,
             private_context,
             public_egress: public,
             gateway: None,
@@ -368,6 +444,8 @@ impl NetworkLease {
         };
         host::atomic_json(&directory.join("network.json"), &lease)?;
         let mut network = Self {
+            proxy: None,
+            proxy_log: None,
             gateway: None,
             gateway_log: None,
             parent,
@@ -383,6 +461,7 @@ impl NetworkLease {
         unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
         network.checkpoint("network_namespace")?;
         network.configure(tap_uid)?;
+        protection::refresh(&network)?;
         Ok(network)
     }
 
@@ -413,7 +492,7 @@ impl NetworkLease {
 
     fn configure(&mut self, tap_uid: u32) -> io::Result<()> {
         let mut protected_addresses = String::new();
-        if self.lease.public_egress {
+        if self.lease.public_egress || self.lease.restricted.is_some() {
             let interface = self.lease.interface();
             let owner = self.lease.owner();
             // Linux ignores IFLA_IFALIAS on initial creation. Keep both ends private
@@ -508,6 +587,8 @@ impl NetworkLease {
             if protected.len() > 1024 {
                 return Err(io::Error::other("too many protected node addresses"));
             }
+            self.lease.node_addresses = protected.iter().copied().collect();
+            host::atomic_json(&self.directory.join("network.json"), &self.lease)?;
             let protected = protected
                 .iter()
                 .map(ToString::to_string)
@@ -528,6 +609,7 @@ impl NetworkLease {
                 iifname \"{interface}\" ip saddr != {} drop;
                 iifname \"{interface}\" ip daddr @blocked4 drop;
                 iifname \"{interface}\" ip daddr @protected4 drop;
+                oifname \"{interface}\" ip saddr @protected4 drop;
                 iifname \"{interface}\" oifname != \"{uplink}\" drop;
                 iifname \"{interface}\" ct state invalid drop;
                 oifname \"{interface}\" ct state != {{ established, related }} drop;
@@ -623,7 +705,11 @@ impl NetworkLease {
             }
             policy
         } else {
-            Budget::load()?.policy(include_str!("../../../network/private.nft"))
+            let mut policy = Budget::load()?.policy(include_str!("../../../network/private.nft"));
+            if self.lease.restricted.is_some() {
+                policy.push_str("\nadd rule inet cell_private input iifname \"guest0\" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 3128 accept\nadd rule inet cell_private input iifname \"uplink0\" ct state established,related accept\n");
+            }
+            policy
         };
         command(&[], &["nft", "-f", "-"], Some(&policy))?;
         self.checkpoint("network_instance_policy")?;
@@ -718,7 +804,64 @@ impl NetworkLease {
             }
             self.checkpoint("network_gateway_ready")?;
         }
+        if self.lease.restricted.is_some() {
+            self.start_proxy()?;
+        }
         Ok(())
+    }
+
+    fn start_proxy(&mut self) -> io::Result<()> {
+        let root = self
+            .directory
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("invalid attempt path"))?;
+        let child = Command::new(std::env::current_exe()?)
+            .arg("network-proxy")
+            .arg("--state-dir")
+            .arg(root)
+            .arg("--attempt")
+            .arg(self.lease.attempt.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        self.proxy = Some(child);
+        let child = self
+            .proxy
+            .as_mut()
+            .ok_or_else(|| io::Error::other("proxy child missing"))?;
+        self.lease.proxy = Some(host::process_identity(child.id())?);
+        self.proxy_log = Some(crate::supervisor::capture(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("missing proxy stdout"))?,
+            child
+                .stderr
+                .take()
+                .ok_or_else(|| io::Error::other("missing proxy stderr"))?,
+            self.directory.join("proxy-log.json"),
+        ));
+        host::atomic_json(&self.directory.join("network.json"), &self.lease)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::net::TcpStream::connect_timeout(
+            &super::gateway::PROXY_ADDRESS
+                .parse()
+                .map_err(io::Error::other)?,
+            Duration::from_millis(20),
+        )
+        .is_err()
+        {
+            self.check()?;
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "restricted proxy startup deadline expired",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.checkpoint("network_proxy_ready")
     }
 
     /// Mark the point after which kernel resources require VMM termination proof.
@@ -728,6 +871,11 @@ impl NetworkLease {
 
     /// Fail the VM when its trusted resolver disappears.
     pub fn check(&mut self) -> io::Result<()> {
+        if let Some(child) = &mut self.proxy
+            && child.try_wait()?.is_some()
+        {
+            return Err(io::Error::other("restricted proxy exited"));
+        }
         if let Some(child) = &mut self.gateway
             && child.try_wait()?.is_some()
         {
@@ -756,6 +904,34 @@ impl NetworkLease {
     pub fn close(&mut self) -> io::Result<()> {
         if self.closed {
             return Ok(());
+        }
+        if let Some(child) = &mut self.proxy {
+            host::atomic_json(&self.directory.join("proxy-stop.json"), &true)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    child.wait()?;
+                    if !status.success() {
+                        return Err(io::Error::other(
+                            "restricted proxy cleanup remains uncertain",
+                        ));
+                    }
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    child.kill()?;
+                    child.wait()?;
+                    return Err(io::Error::other(
+                        "restricted proxy cleanup deadline expired",
+                    ));
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            self.proxy.take();
+        }
+        if let Some(log) = self.proxy_log.take() {
+            log.join()
+                .map_err(|_| io::Error::other("proxy log capture failed"))??;
         }
         if let Some(mut child) = self.gateway.take() {
             if child.try_wait()?.is_none() {
@@ -797,7 +973,16 @@ impl Drop for NetworkLease {
     fn drop(&mut self) {
         if self.before_vmm {
             let _ = self.close();
-        } else {
+        }
+        // A failed graceful close still owns its children. Never detach them.
+        if !self.closed {
+            if let Some(mut child) = self.proxy.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Some(log) = self.proxy_log.take() {
+                let _ = log.join();
+            }
             if let Some(mut child) = self.gateway.take() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -821,7 +1006,10 @@ pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if lease.attempt != attempt || !matches!(lease.schema_version, 1 | 2) || lease.slot >= SLOTS {
+    if lease.attempt != attempt
+        || !(1..=LEASE_VERSION).contains(&lease.schema_version)
+        || lease.slot >= SLOTS
+    {
         return Err(io::Error::other("invalid network lease ownership"));
     }
     if lease.host_boot_id != host::boot_id()? {
@@ -829,6 +1017,18 @@ pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
     }
     if host::process_is_live(&lease.supervisor)? {
         return Err(io::Error::other("network supervisor remains live"));
+    }
+    if let Some(proxy) = &lease.proxy {
+        host::terminate_process(proxy)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while host::process_is_live(proxy)? {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "restricted proxy termination remains uncertain",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
     if let Some(gateway) = &lease.gateway {
         host::terminate_process(gateway)?;
@@ -856,7 +1056,7 @@ pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
 }
 
 fn cleanup_lease(lease: &Lease, checkpoint_directory: Option<&Path>) -> io::Result<()> {
-    if !lease.public_egress {
+    if !lease.public_egress && lease.restricted.is_none() {
         return Ok(());
     }
     if File::open("/proc/thread-self/ns/net")?.metadata()?.ino() != lease.parent_namespace {
@@ -969,10 +1169,87 @@ fn helper_lease(root: &Path, attempt: AttemptId) -> io::Result<Lease> {
         || lease.host_boot_id != host::boot_id()?
         || !host::process_is_live(&lease.supervisor)?
         || rustix::process::getppid().map(|p| p.as_raw_pid() as u32) != Some(lease.supervisor.pid)
+        || File::open("/proc/thread-self/ns/net")?.metadata()?.ino()
+            != File::open(format!("/proc/{}/ns/net", lease.supervisor.pid))?
+                .metadata()?
+                .ino()
     {
         return Err(io::Error::other("DNS supervisor ownership changed"));
     }
     Ok(lease)
+}
+
+/// Run the restricted HTTP helper in the already installed attempt namespace.
+/// The synchronous CLI entry point establishes ownership before creating a runtime.
+pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
+    use super::gateway::Authority as _;
+
+    let lease = helper_lease(root, attempt)?;
+    let context = lease
+        .restricted
+        .ok_or_else(|| io::Error::other("proxy has no restricted context"))?;
+    if context.handle.scope.attempt != attempt || lease.public_egress {
+        return Err(io::Error::other("invalid restricted proxy owner"));
+    }
+    for (resource, limit) in [
+        (
+            rustix::process::Resource::As,
+            super::gateway::MEMORY_MIB * 1024 * 1024,
+        ),
+        (rustix::process::Resource::Nofile, 512),
+        (rustix::process::Resource::Core, 0),
+    ] {
+        let inherited = rustix::process::getrlimit(resource);
+        rustix::process::setrlimit(
+            resource,
+            rustix::process::Rlimit {
+                current: Some(inherited.current.map_or(limit, |value| value.min(limit))),
+                maximum: Some(inherited.maximum.map_or(limit, |value| value.min(limit))),
+            },
+        )?;
+    }
+    let directory = root.join("attempts").join(attempt.to_string());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let authority = std::sync::Arc::new(super::gateway::LocalAuthority::new(
+                context.api_socket,
+                context.handle,
+            ));
+            // Disk preparation can outlive initial authority. Renew the same grant,
+            // preserving cumulative charges, before binding the guest listener.
+            authority
+                .request(super::grants::Action::Renew {
+                    request_id: crate::domain::RequestId::new(),
+                })
+                .await?;
+            authority.request(super::grants::Action::Snapshot).await?;
+            let resolver = super::resolver::Resolver::new(&lease.options, &lease.node_addresses)?
+                .with_node_protection(root)?;
+            let listener = tokio::net::TcpListener::bind(super::gateway::PROXY_ADDRESS).await?;
+            let stop = tokio_util::sync::CancellationToken::new();
+            let serving = super::gateway::serve(listener, resolver, authority, stop.clone());
+            tokio::pin!(serving);
+            let stopping = async {
+                loop {
+                    match fs::metadata(directory.join("proxy-stop.json")) {
+                        Ok(_) => return Ok::<_, io::Error>(()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            };
+            tokio::select! {
+                result = &mut serving => result,
+                result = stopping => {
+                    stop.cancel();
+                    let cleanup = serving.await;
+                    result.and(cleanup)
+                }
+            }
+        })
 }
 /// Run the source-scoped TCP gateway in its supervisor-owned namespace.
 pub fn run_gateway(root: &Path, attempt: AttemptId) -> io::Result<()> {

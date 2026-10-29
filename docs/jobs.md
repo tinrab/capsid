@@ -76,13 +76,21 @@ timeout_ms = 60000
 `max_attempts` includes the first attempt and accepts 1 through 16.
 `backoff_ms` accepts 100 through 60000 and defaults to 1000. The delay doubles
 after each failure and stops increasing at 60000 ms. Optional `timeout_ms`
-accepts 100 through 86400000. It includes startup after the attempt is bound,
-but excludes acquisition and waiting for replacement capacity. The deadline
+accepts 100 through 86400000. The clock starts when the controller observes
+progress beyond worker preparation, including guest boot. Acquisition,
+admission, disk preparation, and temporary network-authority waits consume
+neither the execution deadline nor another application attempt. Inspection
+reports these accepted attempts as `preparing`. An uncertain execution still
+consumes an attempt and requires explicit acknowledgement before retry. The deadline
 causes a stop using the normal grace period; it is not an instantaneous kill.
 A timeout result requires confirmed VM termination.
 
 Only confirmed failures select automatic retry. Success and cancellation never
-do. A new attempt requires actual termination of the previous VM, exclusive
+do. Explicit startup rejections with `permission_denied`, `invalid_input`,
+`conflict`, `not_found`, or `quota_exceeded` finish the run even with
+`retry = "on-failure"`. Attempt, operation, and job inspection retain the failure
+code when known. Temporary authority-session and capacity waits remain pending.
+A new attempt requires actual termination of the previous VM, exclusive
 disk ownership, completed management work, available history space, and resource
 admission. Waiting for those conditions consumes no attempt. Private files and
 named volumes survive retries. Applications must account for effects from prior

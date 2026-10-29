@@ -36,6 +36,106 @@ struct Fixture {
     delivery: Delivery,
 }
 
+#[test]
+fn retained_restricted_commands_keep_receipts_after_failure_diagnostics_upgrade() -> Result {
+    for version in [5, 6] {
+        let mut f = Fixture::new()?;
+        f.delivery.command.protocol = version;
+        if version == 6 {
+            f.delivery.command.instance.observed = ObservedState::Pending {
+                stage: StartupStage::Admission,
+                reason: Some(crate::domain::PendingReason::ResourceCapacity),
+            };
+        }
+        f.delivery.command.instance.spec.egress =
+            crate::egress::EgressPolicy::Restricted(crate::egress::access::Reference {
+                id: uuid::Uuid::new_v4(),
+                revision: NonZeroU64::MIN,
+            });
+        let expected = execution::command_receipt(&f.delivery.command)?;
+        assert_eq!(f.journal.accept_execution(&f.delivery)?, expected);
+        let path = f.root.path().join("worker/worker.db");
+        drop(f.journal);
+        Connection::open(&path)?.pragma_update(
+            None,
+            "user_version",
+            if version == 5 { 29 } else { 30 },
+        )?;
+        f.journal = WorkerJournal::open(&path)?;
+        assert_eq!(f.journal.accept_execution(&f.delivery)?, expected);
+        f.delivery.command.protocol = execution::VERSION;
+        f.delivery.command.sequence = next(f.delivery.command.sequence)?;
+        f.delivery.command.instance.desired = DesiredState::Stopped;
+        f.delivery.command.instance.operation = OperationId::new();
+        f.journal.accept_execution(&f.delivery)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observation_order() -> Result
+{
+    use crate::domain::PendingReason;
+    let mut f = Fixture::new()?;
+    f.journal.accept_execution(&f.delivery)?;
+    let instance = &f.delivery.command.instance;
+    let memory = ObservedState::Pending {
+        stage: StartupStage::Admission,
+        reason: Some(PendingReason::MemoryCapacity),
+    };
+    f.journal
+        .observe_execution(instance.id, instance.attempt, memory.clone())?;
+    let first = f.journal.execution_observations()?.remove(0);
+    f.journal
+        .observe_execution(instance.id, instance.attempt, memory)?;
+    assert_eq!(
+        f.journal.execution_observations()?.remove(0).sequence,
+        first.sequence
+    );
+    let disk = ObservedState::Pending {
+        stage: StartupStage::Admission,
+        reason: Some(PendingReason::DiskCapacity),
+    };
+    f.journal
+        .observe_execution(instance.id, instance.attempt, disk.clone())?;
+    let changed = f.journal.execution_observations()?.remove(0);
+    assert!(changed.sequence > first.sequence);
+    drop(f.journal);
+    f.journal = WorkerJournal::open(&f.root.path().join("worker/worker.db"))?;
+    let retained = f.journal.execution_observations()?.remove(0);
+    assert_eq!(retained.sequence, changed.sequence);
+    assert_eq!(retained.instance.observed, disk);
+    let encoded = serde_json::to_vec(&retained)?;
+    assert_eq!(
+        serde_json::from_slice::<Observation>(&encoded)?
+            .instance
+            .observed,
+        disk
+    );
+    Ok(())
+}
+
+#[test]
+fn retained_v4_commands_keep_receipts_but_cannot_introduce_restricted_policy() -> Result {
+    let mut f = Fixture::new()?;
+    f.delivery.command.protocol = 4;
+    let receipt = f.journal.accept_execution(&f.delivery)?;
+    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
+    let mut f = Fixture::new()?;
+    f.delivery.command.protocol = 4;
+    f.delivery.command.instance.spec.egress =
+        crate::egress::EgressPolicy::Restricted(crate::egress::access::Reference {
+            id: uuid::Uuid::new_v4(),
+            revision: NonZeroU64::MIN,
+        });
+    assert!(f.journal.accept_execution(&f.delivery).is_err());
+    assert_eq!(f.journal.execution_receipt()?, None);
+    f.delivery.command.protocol = execution::VERSION;
+    let current = f.journal.accept_execution(&f.delivery)?;
+    assert_eq!(f.journal.execution_receipt()?, Some(current));
+    Ok(())
+}
+
 impl Fixture {
     fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
@@ -148,7 +248,7 @@ fn secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -
     f.journal.accept_execution(&f.delivery)?;
     let instance = f.delivery.command.instance.clone();
     assert_eq!(
-        f.journal.secret_execution_command(&instance)?,
+        f.journal.accepted_execution_command(&instance)?,
         f.delivery.command.sequence
     );
     for mismatch in 0..4 {
@@ -161,16 +261,16 @@ fn secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -
             }
             _ => other.id = InstanceId::new(),
         }
-        assert!(f.journal.secret_execution_command(&other).is_err());
+        assert!(f.journal.accepted_execution_command(&other).is_err());
     }
     let mut stopped = f.delivery.clone();
     stopped.command.sequence = next(stopped.command.sequence)?;
     stopped.command.instance.desired = DesiredState::Stopped;
     f.journal.accept_execution(&stopped)?;
-    assert!(f.journal.secret_execution_command(&instance).is_err());
+    assert!(f.journal.accepted_execution_command(&instance).is_err());
     assert!(
         f.journal
-            .secret_execution_command(&stopped.command.instance)
+            .accepted_execution_command(&stopped.command.instance)
             .is_err()
     );
     Ok(())
@@ -280,6 +380,7 @@ fn a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_attemp
         instance: original.id,
         observed: ObservedState::Pending {
             stage: StartupStage::Admission,
+            reason: None,
         },
     });
     assert!(f.journal.accept_execution(&start).is_err());

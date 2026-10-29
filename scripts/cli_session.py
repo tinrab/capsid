@@ -71,7 +71,7 @@ class CliSession:
             check=False,
             env=self.environment,
         )
-        if result.returncode != expected:
+        if expected is not None and result.returncode != expected:
             raise AssertionError(
                 f"cell {' '.join(map(str, argv))} exited {result.returncode}:\n{result.stdout}\n{result.stderr}"
             )

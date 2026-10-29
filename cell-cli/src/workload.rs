@@ -122,11 +122,15 @@ pub(super) fn require_source(health: &serde_json::Value, spec: &Spec) -> io::Res
 pub async fn deploy(
     client: &Client,
     file: &Path,
+    egress_policy: Option<&str>,
     detach: bool,
     request_id: Option<RequestId>,
     json: bool,
 ) -> io::Result<ExitCode> {
-    let spec = read_spec(file)?;
+    let mut spec = read_spec(file)?;
+    if let Some(selector) = egress_policy {
+        spec.egress = crate::egress::selection(client, selector).await?;
+    }
     if spec.http.is_some() {
         let health: serde_json::Value = client.get("/v1/health").await?;
         if health
@@ -450,6 +454,7 @@ async fn job_submission(
 
 async fn wait_job(client: &Client, target: &str, id: JobRunId) -> io::Result<JobRun> {
     let deadline = Instant::now() + Duration::from_secs(300);
+    let mut previous = None;
     loop {
         let run: JobRun = client.get(&format!("{}/runs/{id}", path(target)?)).await?;
         if matches!(
@@ -458,16 +463,45 @@ async fn wait_job(client: &Client, target: &str, id: JobRunId) -> io::Result<Job
         ) {
             return Ok(run);
         }
+        if matches!(run.state, JobState::Pending | JobState::Preparing { .. }) {
+            let inspection: Inspection = client.get(&path(target)?).await?;
+            if let JobState::Preparing { attempt } = &run.state
+                && let Some(instance) = &inspection.instance
+                && instance.attempt == *attempt
+            {
+                crate::instances::report_pending(instance, &mut previous);
+            } else if let Some(message) = pending_placement(&run, &inspection.workload)
+                && previous.as_ref() != Some(&message)
+            {
+                eprintln!("{message}");
+                previous = Some(message);
+            }
+        }
         if Instant::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!(
-                    "job run {id} is still pending; execution continues, use workload wait --run {id} to observe it"
+                    "job run {id} is still pending; use workload wait --run {id} to observe it"
                 ),
             ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+fn pending_placement(run: &JobRun, workload: &Workload) -> Option<String> {
+    if workload.job != Some(run.id) || !matches!(run.state, JobState::Pending) {
+        return None;
+    }
+    let replica = workload
+        .replicas
+        .iter()
+        .find(|replica| replica.state == State::Pending)?;
+    let reason = replica.blocked.as_deref()?;
+    Some(format!(
+        "job run {} workload {} request {}: waiting for placement: {}",
+        run.id, workload.id, replica.run_request, reason
+    ))
 }
 
 fn job_exit(run: &JobRun) -> io::Result<ExitCode> {
@@ -514,6 +548,7 @@ fn show_job(run: &JobRun, json: bool) -> io::Result<()> {
 fn job_state_name(state: &JobState) -> &'static str {
     match state {
         JobState::Pending => "pending",
+        JobState::Preparing { .. } => "preparing",
         JobState::Watching { .. } => "running",
         JobState::Stopping {
             timed_out: true, ..
@@ -830,6 +865,46 @@ fn state_name(state: &State) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_pending_placement_identifies_the_original_run_and_tracks_changed_blockers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let mut store = cell::store::ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut workload = store.deploy_workload(
+            RequestId::new(),
+            serde_json::from_value(serde_json::json!({
+                "name":"pending", "kind":"job", "image":"fixture", "egress":"none"
+            }))?,
+        )?;
+        let id = workload.job.ok_or("missing finite run")?;
+        let mut run = store.job_run(&workload.id.to_string(), id)?;
+        assert!(pending_placement(&run, &workload).is_none());
+        workload.replicas[0].blocked = Some("worker CPU capacity is unavailable".into());
+        let first = pending_placement(&run, &workload).ok_or("missing CPU diagnostic")?;
+        for identity in [
+            id.to_string(),
+            workload.id.to_string(),
+            workload.replicas[0].run_request.to_string(),
+        ] {
+            assert!(first.contains(&identity));
+        }
+        assert_eq!(pending_placement(&run, &workload), Some(first.clone()));
+        workload.replicas[0].blocked =
+            Some("no compatible online worker supports finite jobs".into());
+        assert_ne!(pending_placement(&run, &workload), Some(first));
+        workload.job = Some(JobRunId::new());
+        assert!(
+            pending_placement(&run, &workload).is_none(),
+            "new run supplied an old observer's diagnostic"
+        );
+        workload.job = Some(id);
+        run.state = JobState::Preparing {
+            attempt: cell::domain::AttemptId::new(),
+        };
+        assert!(pending_placement(&run, &workload).is_none());
+        Ok(())
+    }
 
     #[test]
     fn replica_counts_are_outside_template_equality_and_flat_parsing_remains_strict()

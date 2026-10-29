@@ -1,0 +1,291 @@
+use super::*;
+use crate::domain::{AgentId, AgentTag, NodeId, PendingReason};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+struct Fixture {
+    source: Source,
+    jobs: mpsc::Receiver<Job>,
+    owner: Scope,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let node = NodeId::new();
+        let (sender, jobs) = mpsc::channel(4);
+        Self {
+            source: Source {
+                root: PathBuf::from("/unused"),
+                sender,
+                shared: Arc::new(Mutex::new(State {
+                    session: Some(Session {
+                        node,
+                        agent: AgentTag {
+                            id: AgentId::new(),
+                            generation: NonZeroU64::MIN,
+                        },
+                        controller_epoch: NonZeroU64::MIN,
+                    }),
+                    pending: HashMap::new(),
+                    cleaned: VecDeque::new(),
+                    retry: HashMap::new(),
+                })),
+            },
+            jobs,
+            owner: Scope {
+                cluster: None,
+                node,
+                instance: InstanceId::new(),
+                attempt: AttemptId::new(),
+            },
+        }
+    }
+
+    fn work(&self, launch: bool) -> Work {
+        if launch {
+            Work::Launch {
+                instance: self.owner.instance,
+                attempt: self.owner.attempt,
+                command: NonZeroU64::MIN,
+            }
+        } else {
+            Work::Cleanup {
+                owner: self.owner.clone(),
+                proof: Termination {
+                    instance: self.owner.instance,
+                    attempt: self.owner.attempt,
+                    host_boot_id: "fixture".into(),
+                    supervisor: None,
+                    cleanup: crate::domain::CleanupState::TerminationConfirmed,
+                },
+            }
+        }
+    }
+
+    fn inject(&self, launch: bool, result: io::Result<Vec<u8>>) -> Result {
+        let (sender, reply) = oneshot::channel();
+        sender.send(result).map_err(|_| "response channel closed")?;
+        self.source
+            .shared
+            .lock()
+            .map_err(|_| "state poisoned")?
+            .pending
+            .insert(
+                self.work(launch).key(),
+                Pending {
+                    deadline: Instant::now() + Duration::from_secs(3),
+                    reply,
+                    stop: CancellationToken::new(),
+                },
+            );
+        Ok(())
+    }
+}
+
+#[test]
+fn explicit_launch_rejections_preserve_categories_without_remote_diagnostic_text() -> Result {
+    for code in [
+        Category::PermissionDenied,
+        Category::InvalidInput,
+        Category::Conflict,
+        Category::NotFound,
+        Category::QuotaExceeded,
+    ] {
+        let fixture = Fixture::new();
+        let error = BoundaryError::response(
+            code.status(),
+            &serde_json::to_vec(&BoundaryError::new(code, "sensitive upstream diagnostic"))?,
+        );
+        fixture.inject(true, Err(io::Error::other(error)))?;
+        let rejected = fixture
+            .source
+            .poll(fixture.work(true))
+            .err()
+            .ok_or("rejection was lost")?;
+        assert_eq!(Category::retained(&rejected), Some(code));
+        assert!(!rejected.to_string().contains("sensitive"));
+        let state = fixture.source.shared.lock().map_err(|_| "state poisoned")?;
+        assert!(state.retry.is_empty() && state.pending.is_empty() && state.cleaned.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn temporary_launch_errors_recover_the_same_request_after_backoff() -> Result {
+    for code in [
+        Category::Busy,
+        Category::TimedOut,
+        Category::StorageFull,
+        Category::Internal,
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.inject(true, Err(BoundaryError::new(code, "temporary").into_io()))?;
+        let key = fixture.work(true).key();
+        let pending = fixture
+            .source
+            .poll(fixture.work(true))
+            .err()
+            .ok_or("unexpected admission")?;
+        assert_eq!(
+            PendingReason::from_io(&pending),
+            Some(PendingReason::AuthorityUnavailable)
+        );
+        assert!(fixture.source.poll(fixture.work(true)).is_err());
+        assert!(fixture.jobs.try_recv().is_err());
+        fixture
+            .source
+            .shared
+            .lock()
+            .map_err(|_| "state poisoned")?
+            .retry
+            .clear();
+        assert!(fixture.source.poll(fixture.work(true)).is_err());
+        let request = fixture.jobs.try_recv()?;
+        assert_eq!(request.work.key(), key);
+        request
+            .reply
+            .send(Ok(b"same grant".to_vec()))
+            .map_err(|_| "receiver ended")?;
+        assert_eq!(fixture.source.poll(fixture.work(true))?, b"same grant");
+    }
+    Ok(())
+}
+
+#[test]
+fn cleanup_rejection_retains_work_until_positive_acknowledgement() -> Result {
+    let mut fixture = Fixture::new();
+    let key = fixture.work(false).key();
+    fixture.inject(
+        false,
+        Err(BoundaryError::new(Category::PermissionDenied, "stale session").into_io()),
+    )?;
+    assert!(fixture.source.poll(fixture.work(false)).is_err());
+    {
+        let mut state = fixture.source.shared.lock().map_err(|_| "state poisoned")?;
+        assert!(state.cleaned.is_empty());
+        assert!(state.retry.contains_key(&key));
+        state.retry.clear();
+    }
+    assert!(fixture.source.poll(fixture.work(false)).is_err());
+    let request = fixture.jobs.try_recv()?;
+    assert_eq!(request.work.key(), key);
+    request
+        .reply
+        .send(Ok(b"null".to_vec()))
+        .map_err(|_| "receiver ended")?;
+    assert_eq!(fixture.source.poll(fixture.work(false))?, b"null");
+    assert_eq!(fixture.source.poll(fixture.work(false))?, b"null");
+    assert!(fixture.jobs.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn termination_cancels_inflight_launches_without_cancelling_a_newer_attempt() -> Result {
+    let mut fixture = Fixture::new();
+    let current_attempt = AttemptId::new();
+    let newer = || Work::Launch {
+        instance: fixture.owner.instance,
+        attempt: current_attempt,
+        command: NonZeroU64::MIN,
+    };
+    assert!(fixture.source.poll(fixture.work(true)).is_err());
+    let old = fixture.jobs.try_recv()?;
+    assert!(fixture.source.poll(newer()).is_err());
+    let current = fixture.jobs.try_recv()?;
+    let proof = WorkerRecord {
+        instance: fixture.owner.instance,
+        attempt: fixture.owner.attempt,
+        host_boot_id: "fixture".into(),
+        supervisor: None,
+        observed: crate::domain::ObservedState::Stopped { outcome: None },
+        cleanup: crate::domain::CleanupState::TerminationConfirmed,
+    };
+    assert!(
+        fixture
+            .source
+            .finish(fixture.owner.clone(), proof.clone())
+            .is_err()
+    );
+    assert!(old.stop.is_cancelled());
+    assert!(!current.stop.is_cancelled());
+    assert!(old.reply.send(Ok(b"late grant".to_vec())).is_err());
+    current
+        .reply
+        .send(Ok(b"current grant".to_vec()))
+        .map_err(|_| "current launch cancelled")?;
+    assert_eq!(fixture.source.poll(newer())?, b"current grant");
+    let cleanup = fixture.jobs.try_recv()?;
+    assert_eq!(cleanup.work.key(), fixture.work(false).key());
+    cleanup
+        .reply
+        .send(Ok(b"null".to_vec()))
+        .map_err(|_| "cleanup cancelled")?;
+    fixture.source.finish(fixture.owner.clone(), proof)?;
+    assert!(fixture.jobs.try_recv().is_err());
+    Ok(())
+}
+
+#[test]
+fn termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_session() -> Result {
+    let fixture = Fixture::new();
+    fixture.inject(true, Ok(b"ready grant".to_vec()))?;
+    {
+        let mut state = fixture.source.shared.lock().map_err(|_| "state poisoned")?;
+        state.session = None;
+        state.retry.insert(
+            fixture.work(true).key(),
+            Instant::now() + Duration::from_secs(1),
+        );
+    }
+    let mut proof = WorkerRecord {
+        instance: fixture.owner.instance,
+        attempt: fixture.owner.attempt,
+        host_boot_id: "fixture".into(),
+        supervisor: None,
+        observed: crate::domain::ObservedState::Stopped { outcome: None },
+        cleanup: crate::domain::CleanupState::Pending,
+    };
+    assert!(
+        fixture
+            .source
+            .finish(fixture.owner.clone(), proof.clone())
+            .is_err()
+    );
+    assert_eq!(
+        fixture
+            .source
+            .shared
+            .lock()
+            .map_err(|_| "state poisoned")?
+            .pending
+            .len(),
+        1
+    );
+    proof.cleanup = crate::domain::CleanupState::TerminationConfirmed;
+    assert!(fixture.source.finish(fixture.owner.clone(), proof).is_err());
+    let state = fixture.source.shared.lock().map_err(|_| "state poisoned")?;
+    assert!(state.pending.is_empty() && state.retry.is_empty() && state.cleaned.is_empty());
+    Ok(())
+}
+
+#[test]
+fn unclassified_transport_errors_and_lost_responses_remain_pending() -> Result {
+    let fixture = Fixture::new();
+    fixture.inject(
+        true,
+        Err(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "lost response",
+        )),
+    )?;
+    let error = fixture
+        .source
+        .poll(fixture.work(true))
+        .err()
+        .ok_or("transport failure admitted")?;
+    assert_eq!(
+        PendingReason::from_io(&error),
+        Some(PendingReason::AuthorityUnavailable)
+    );
+    Ok(())
+}

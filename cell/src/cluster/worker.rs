@@ -212,6 +212,8 @@ fn prepare_enrollment(
                 name.to_str(),
                 Some(
                     "daemon.lock"
+                        | "network-protected.json"
+                        | "network-protected.lock"
                         | "worker.db"
                         | "worker.db-wal"
                         | "worker.db-shm"
@@ -315,6 +317,8 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
                 name.to_str(),
                 Some(
                     "daemon.lock"
+                        | "network-protected.json"
+                        | "network-protected.lock"
                         | "worker.db"
                         | "worker.db-wal"
                         | "worker.db-shm"

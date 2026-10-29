@@ -39,6 +39,7 @@ url = "2"
 futures-util = "0.3"
 hyper = "1"
 hyper-util = "0.1"
+hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio"] }
 http-body-util = "0.1"
 tokio-util = "0.7"
 rusqlite = "0.40"

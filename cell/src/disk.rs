@@ -806,7 +806,8 @@ fn legacy_formatter_complete(snapshot: &supervisor::Snapshot) -> bool {
                 ..
             }
             | crate::domain::ObservedState::Pending {
-                stage: crate::domain::StartupStage::Boot | crate::domain::StartupStage::Application
+                stage: crate::domain::StartupStage::Boot | crate::domain::StartupStage::Application,
+                ..
             }
             | crate::domain::ObservedState::Running { .. }
     )
@@ -986,7 +987,7 @@ fn check_legacy(root: &Path, disk: Disk, claim: Option<AttemptId>) -> io::Result
         if snapshot.attempt != config.attempt
             || !matches!(
                 snapshot.schema_version,
-                1 | 2 | supervisor::SNAPSHOT_VERSION
+                1 | 2 | 4 | 5 | supervisor::SNAPSHOT_VERSION
             )
         {
             return Err(io::Error::other(
@@ -1207,6 +1208,7 @@ mod tests {
             disk_claims: supervisor::DiskClaimState::Claimed,
             observed: crate::domain::ObservedState::Pending {
                 stage: crate::domain::StartupStage::Preparation,
+                reason: None,
             },
         };
         assert!(!preparation_terminated(root.path(), instance, &snapshot)?);

@@ -259,7 +259,7 @@ fn advance(
 /// Parent reconciliation retains creation authority after acquisition completes.
 pub(crate) fn launch(
     root: &Path,
-    worker: &Worker,
+    worker: &mut Worker,
     store: &mut ControllerStore,
     revision: &Revision,
     request: RequestId,
@@ -304,18 +304,16 @@ pub(crate) fn launch(
             worker.validate(&spec)?;
             if replacement || template.is_some() {
                 crate::fault::service_capacity(root, request)?;
-                worker.admit_replacement(
-                    &spec.resources,
-                    spec.egress,
-                    spec.private_network.is_some(),
-                    &store.list()?,
-                )?;
             }
-            Ok(Some(store.create_run(
-                request,
-                NamedCreation { run, manifest },
-                spec,
-            )?))
+            worker.admit_replacement(
+                &spec.resources,
+                spec.egress,
+                spec.private_network.is_some(),
+                &store.list()?,
+            )?;
+            let creation = store.create_run(request, NamedCreation { run, manifest }, spec)?;
+            worker.reserve_attempt(&creation.instance)?;
+            Ok(Some(creation))
         }
         super::Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;

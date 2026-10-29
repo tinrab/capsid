@@ -171,12 +171,8 @@ impl Jobs {
                         } else {
                             "workspace_delete_reply"
                         };
-                        crate::fault::workspace_reply(
-                            &directory,
-                            name,
-                            &selected.workspace.id.to_string(),
-                        )
-                        .await?;
+                        crate::fault::reply(&directory, name, &selected.workspace.id.to_string())
+                            .await?;
                     }
                     Ok(result)
                 })

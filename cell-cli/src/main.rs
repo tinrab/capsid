@@ -43,6 +43,7 @@ mod checkpoint;
 mod cluster;
 mod context;
 mod copy;
+mod egress;
 mod forward;
 mod job_group;
 mod output;
@@ -139,6 +140,9 @@ fn main() -> ExitCode {
             Commands::NetworkGateway { state_dir, attempt } => {
                 cell::egress::run_gateway(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
             }
+            Commands::NetworkProxy { state_dir, attempt } => {
+                cell::egress::run_proxy(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
+            }
             Commands::NetworkDns { state_dir, attempt } => {
                 cell::egress::run_dns(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
             }
@@ -205,6 +209,8 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             relay,
             libp2p_ingress,
             control_only,
+            dns_upstream,
+            egress_deny,
         } => {
             let paths = DriverPaths {
                 cell: std::env::current_exe()?,
@@ -240,6 +246,10 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                 paths,
                 node_labels,
                 connectivity,
+                cell::egress::NetworkOptions {
+                    dns_upstream,
+                    protected_addresses: egress_deny,
+                },
             )
             .await?;
             return Ok(ExitCode::SUCCESS);
@@ -545,16 +555,26 @@ async fn run_selected(
         }
         Commands::Deploy {
             file,
+            egress_policy,
             detach,
             request_id,
             json,
         } => {
-            return workload::deploy(&client, &file, detach, request_id, json).await;
+            return workload::deploy(
+                &client,
+                &file,
+                egress_policy.as_deref(),
+                detach,
+                request_id,
+                json,
+            )
+            .await;
         }
         Commands::Workload { command } => return workload::execute(&client, command).await,
         Commands::JobGroup { command } => return job_group::execute(&client, command).await,
         Commands::Workspace { command } => return workspace::execute(&client, command).await,
         Commands::Secret { command } => return secret::execute(&client, command).await,
+        Commands::Egress { command } => return egress::execute(&client, command).await,
         Commands::Scale {
             target,
             replicas,
@@ -597,6 +617,7 @@ async fn run_selected(
         | Commands::FormatPrivateDisk { .. }
         | Commands::PrepareVolume { .. }
         | Commands::NetworkDns { .. }
+        | Commands::NetworkProxy { .. }
         | Commands::NetworkGateway { .. } => {
             return Err(io::Error::other("invalid asynchronous entry point"));
         }

@@ -22,6 +22,7 @@ pub(crate) const VERSION: u32 = 3;
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const CERT_TTL: i64 = 60;
+const DRAIN: Duration = Duration::from_secs(3);
 // A valid check may use the full control request budget after its polling delay.
 const LEASE: Duration =
     super::super::transport::REQUEST_TIMEOUT.saturating_add(Duration::from_secs(2));
@@ -152,10 +153,17 @@ impl Delegation {
 pub(super) struct EntryState {
     plan: Plan,
     fingerprint: String,
-    pub(super) claimed: bool,
+    pub(super) claim: ClaimState,
     limit: Instant,
     _scope: Box<dyn Send>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimState {
+    Pending,
+    Serving,
+    Draining,
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::cluster) enum Action {
@@ -284,12 +292,13 @@ impl Broker {
                 ticket: retained,
                 session: None,
                 deadline: Instant::now() + pending,
+                claimed: false,
                 response: None,
                 cancel: self.stop.child_token(),
                 direct: Some(EntryState {
                     plan,
                     fingerprint: cluster::digest(cert.der()),
-                    claimed: false,
+                    claim: ClaimState::Pending,
                     limit,
                     _scope: scope,
                 }),
@@ -357,7 +366,7 @@ impl Broker {
         }
         match request.action {
             Action::Claim => {
-                if state.claimed {
+                if state.claim != ClaimState::Pending {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "attachment grant already claimed",
@@ -366,12 +375,12 @@ impl Broker {
                 if !ready {
                     return Ok(Reply { ready: false });
                 }
-                state.claimed = true;
+                state.claim = ClaimState::Serving;
                 entry.session = Some(request.session);
                 entry.deadline = (Instant::now() + LEASE).min(state.limit);
             }
             Action::Check => {
-                if !state.claimed || !ready {
+                if state.claim != ClaimState::Serving || !ready {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "attachment grant is unclaimed or no longer authorized",
@@ -379,11 +388,20 @@ impl Broker {
                 }
                 entry.deadline = (Instant::now() + LEASE).min(state.limit);
             }
-            Action::Close => {
-                if let Some(entry) = entries.remove(&request.ticket) {
-                    entry.cancel.cancel();
+            Action::Close => match state.claim {
+                ClaimState::Pending => {
+                    if let Some(entry) = entries.remove(&request.ticket) {
+                        entry.cancel.cancel();
+                    }
                 }
-            }
+                ClaimState::Serving => {
+                    // The control reply can overtake queued TLS close_notify
+                    // on the data path. Retain ownership while that tail drains.
+                    state.claim = ClaimState::Draining;
+                    entry.deadline = entry.deadline.min(Instant::now() + DRAIN);
+                }
+                ClaimState::Draining => {}
+            },
         }
         Ok(Reply { ready })
     }

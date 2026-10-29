@@ -345,7 +345,15 @@ fn diagnostic(error: &io::Error) -> String {
 /// Artifact installation requires a Tokio multi-thread runtime.
 pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<()> {
     let connectivity = super::outbound::Connectivity::load(&root)?;
-    serve_with_connectivity(root, mode, paths, Default::default(), connectivity).await
+    serve_with_connectivity(
+        root,
+        mode,
+        paths,
+        Default::default(),
+        connectivity,
+        Default::default(),
+    )
+    .await
 }
 
 /// Run an enrolled worker with an explicit direct or outbound data path.
@@ -356,7 +364,9 @@ pub async fn serve_with_connectivity(
     paths: DriverPaths,
     labels: std::collections::BTreeMap<String, String>,
     connectivity: super::outbound::Connectivity,
+    network_options: crate::egress::NetworkOptions,
 ) -> io::Result<()> {
+    network_options.validate()?;
     let endpoint = match connectivity {
         super::outbound::Connectivity::Direct(endpoint) => Some(endpoint),
         _ => None,
@@ -371,6 +381,12 @@ pub async fn serve_with_connectivity(
         ));
     }
     let membership = load_membership(&root)?;
+    host::atomic_json(&root.join("worker-connectivity.json"), &connectivity)?;
+    crate::egress::protection::publish(
+        &root,
+        network_options.protected_addresses.iter().copied(),
+        Some(network_options.dns_upstream),
+    )?;
     let network = if matches!(connectivity, super::outbound::Connectivity::Libp2p) {
         super::p2p::Network::start_data(&root, &membership.cluster)?
     } else {
@@ -397,7 +413,6 @@ pub async fn serve_with_connectivity(
         renew_locked(&root).await?;
     }
     let membership = load_membership(&root)?;
-    host::atomic_json(&root.join("worker-connectivity.json"), &connectivity)?;
     let mut client = ClientState::open(&root)?;
     let mut record = Record {
         cluster: membership.cluster.id,
@@ -414,6 +429,7 @@ pub async fn serve_with_connectivity(
     let status_path = root.join("agent-status.json");
     host::atomic_json(&status_path, &record)?;
     let secret_source = super::secret_environment::Source::new(root.clone())?;
+    let egress = super::egress::Task::start(root.clone()).await?;
     let workspace_gateway = crate::workspace::gateway::Service::start(
         root.clone(),
         mode,
@@ -423,11 +439,13 @@ pub async fn serve_with_connectivity(
         let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
         drop(kvm.create_vm().map_err(io::Error::other)?);
         let mut worker = Worker::open(root.clone(), mode, paths)?;
+        worker.configure_network(network_options)?;
         worker.configure_workspace_gateway(workspace_gateway.handle());
         if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
         worker.configure_remote_secret_source(secret_source.clone());
+        worker.configure_remote_egress(egress.source());
         crate::worker::Runtime::start(worker)
     })();
     let worker = match startup {
@@ -493,6 +511,7 @@ pub async fn serve_with_connectivity(
         if let Some(ingress)=&ingress { ingress.check()?; }
         if let Some(private)=&private { private.check()?; }
         if let Some(peer)=&peer { peer.check()?; }
+        egress.check()?;
         if connectivity.ingress() { report.attachment_version=Some(super::attachments::DIRECT_CAPABILITY); }
         report.ingress=match connectivity {
             super::outbound::Connectivity::ControlOnly => None,
@@ -517,6 +536,7 @@ pub async fn serve_with_connectivity(
         execution.update(result.as_ref().ok().map(|ack|(ack.session,ack.volume_version == Some(crate::remote_volumes::VERSION))));
         attachments.update(result.as_ref().ok().map(|ack|ack.session));
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
+        egress.source().update(result.as_ref().ok().map(|ack|ack.session));
         workspace_gateway.update(result.as_ref().ok().map(|ack|ack.session));
         if let Some(private)=&private { private.update(result.as_ref().ok().map(|ack|ack.session)); }
         match result {
@@ -581,6 +601,7 @@ pub async fn serve_with_connectivity(
     };
     result
         .and(outbound_result)
+        .and(egress.shutdown().await)
         .and(private_result)
         .and(peer_result)
 }
@@ -656,6 +677,7 @@ mod tests {
             scheduling: None,
             private_network_version: None,
             secret_environment_version: None,
+            restricted_egress_version: None,
             execution_version: Some(crate::execution::VERSION),
             execution_error: None,
             id: node,
@@ -680,7 +702,7 @@ mod tests {
         let (root, service, worker, mut report) = fixture(1800).await?;
         report.scheduling = Some(crate::node::Scheduling {
             history_version: None,
-            jobs_version: Some(crate::job::VERSION),
+            jobs_version: Some(crate::job::REMOTE_VERSION),
             version: crate::workload::PLACEMENT_VERSION,
             labels: Default::default(),
             public_egress: false,

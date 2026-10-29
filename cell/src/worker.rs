@@ -13,8 +13,8 @@ use std::{
 use crate::{
     admission::{Reservations, UploadAllocation, UploadBudget},
     domain::{
-        AttemptId, CleanupState, DesiredState, Instance, InstanceSpec, ObservedState, StartupStage,
-        WorkerRecord,
+        AttemptId, CleanupState, DesiredState, Instance, InstanceSpec, ObservedState,
+        PendingReason, StartupStage, WorkerRecord,
     },
     fault, host, image,
     store::{ControllerStore, WorkerJournal},
@@ -47,6 +47,7 @@ pub struct Worker {
     private_catalog:
         std::collections::BTreeMap<crate::domain::NetworkId, crate::private_network::Network>,
     remote_secret_source: Option<crate::cluster::secret_environment::Source>,
+    remote_egress: Option<crate::cluster::egress::Source>,
     secret_key: Option<std::sync::Arc<crate::secrets::HostKey>>,
     root: PathBuf,
     mode: RuntimeMode,
@@ -103,6 +104,9 @@ impl Worker {
             .then_some(crate::private_network::VERSION),
             secret_environment_version: (self.mode == RuntimeMode::DiagnosticUnjailed)
                 .then_some(crate::secrets::ENVIRONMENT_VERSION),
+            restricted_egress_version: (self.remote_egress.is_some()
+                && crate::egress::preflight().is_ok())
+            .then_some(crate::cluster::egress::VERSION),
             ingress: None,
             remote_volume_version: None,
             management_version: Some(crate::remote_management::VERSION),
@@ -171,6 +175,7 @@ impl Worker {
             private_gateway_kind: Default::default(),
             private_catalog: Default::default(),
             remote_secret_source: None,
+            remote_egress: None,
             secret_key: None,
             root,
             mode,
@@ -216,11 +221,30 @@ impl Worker {
             Some(source) => source.fetch(instance),
             None => store.launch_environment(instance, self.secret_key.as_deref()),
         }
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock
+                && !crate::error::Category::retained(&error)
+                    .is_some_and(crate::error::Category::is_terminal_startup_rejection)
+            {
+                PendingReason::SecretDeliveryUnavailable.into_io()
+            } else {
+                error
+            }
+        })
+    }
+
+    pub(crate) fn configure_remote_egress(&mut self, source: crate::cluster::egress::Source) {
+        self.remote_egress = Some(source);
     }
 
     /// Set node-selected resolver and protected destinations before serving requests.
     pub fn configure_network(&mut self, options: crate::egress::NetworkOptions) -> io::Result<()> {
         options.validate()?;
+        crate::egress::protection::publish(
+            &self.root,
+            options.protected_addresses.iter().copied(),
+            Some(options.dns_upstream),
+        )?;
         self.network = options;
         Ok(())
     }
@@ -237,7 +261,12 @@ impl Worker {
                 + Reservations {
                     memory_mib: self
                         .peer_network
-                        .map_or(0, |reservation| reservation.memory_mib),
+                        .map_or(0, |reservation| reservation.memory_mib)
+                        + if self.remote_egress.is_some() {
+                            crate::cluster::egress::MEMORY_MIB
+                        } else {
+                            0
+                        },
                     disk_bytes: 0,
                 },
         )
@@ -277,6 +306,15 @@ impl Worker {
         all: &[Instance],
     ) -> io::Result<()> {
         let config = crate::cluster::normalize_peer_profile(config)?;
+        let extra_protection = config.ip_addresses().into_iter().filter_map(|ip| match ip {
+            std::net::IpAddr::V4(ip) => Some(ip),
+            _ => None,
+        });
+        crate::egress::protection::publish(
+            &self.root,
+            extra_protection,
+            Some(self.network.dns_upstream),
+        )?;
         let reservation = config.memory_reservation().map_err(io::Error::other)?;
         let previous = self.peer_network;
         let extra = reservation
@@ -329,16 +367,9 @@ impl Worker {
         all: &[Instance],
     ) -> io::Result<()> {
         crate::retention::admit_metadata(&self.root)?;
-        let needed = u64::from(resources.memory_mib)
-            + 128
-            + crate::private_network::gateway_memory_mib(private_network)
-            + if egress == crate::egress::EgressPolicy::Public || private_network {
-                crate::egress::Budget::load()?.memory_mib()
-            } else {
-                0
-            };
+        self.admit_cpus(resources, all, None)?;
         self.admit_capacity(
-            needed,
+            crate::domain::reserved_memory_mib(resources, egress, private_network)?,
             self.reservations(all, None)?,
             u64::from(resources.writable_mib),
         )
@@ -357,8 +388,75 @@ impl Worker {
         )
     }
 
-    /// Application promises used by every admission path. Existing backing
-    /// files already consume free disk; pending allocations still need space.
+    /// A journal reservation precedes preparation and every external launch.
+    /// Unadmitted intent owns no compute; missing recovery proof stays reserved.
+    fn holds_reservation(&self, instance: &Instance) -> io::Result<bool> {
+        if let Some(record) = self
+            .journal
+            .get(instance.attempt)
+            .map_err(io::Error::other)?
+        {
+            if record.instance != instance.id || record.attempt != instance.attempt {
+                return Err(io::Error::other(
+                    "resource reservation changed instance owner",
+                ));
+            }
+            return Ok(record.cleanup == CleanupState::Pending);
+        }
+        if matches!(
+            instance.observed,
+            ObservedState::Pending {
+                stage: StartupStage::Admission,
+                ..
+            } | ObservedState::Failed {
+                stage: StartupStage::Admission,
+                ..
+            }
+        ) {
+            return self
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string())
+                .join("launch.intent")
+                .try_exists();
+        }
+        Ok(true)
+    }
+
+    /// Commit the capacity claim before preparation, serialized by the worker actor.
+    pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> io::Result<()> {
+        if let Some(record) = self
+            .journal
+            .get(instance.attempt)
+            .map_err(io::Error::other)?
+        {
+            if record.instance != instance.id
+                || record.attempt != instance.attempt
+                || record.cleanup != CleanupState::Pending
+            {
+                return Err(io::Error::other(
+                    "terminated or foreign attempt cannot acquire resources",
+                ));
+            }
+            return Ok(());
+        }
+        self.journal
+            .save(&WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: self.boot.clone(),
+                supervisor: None,
+                observed: ObservedState::Pending {
+                    stage: StartupStage::Preparation,
+                    reason: None,
+                },
+                cleanup: CleanupState::Pending,
+            })
+            .map_err(io::Error::other)
+    }
+
+    /// Held application promises used by every admission path. Existing backing
+    /// files already consume free disk; queued intent does not reserve resources.
     pub(crate) fn reservations(
         &self,
         instances: &[Instance],
@@ -373,45 +471,29 @@ impl Worker {
             {
                 continue;
             }
-            let record = self
-                .journal
-                .get(instance.attempt)
-                .map_err(io::Error::other)?;
-            if record
-                .as_ref()
-                .is_some_and(|record| record.cleanup != CleanupState::Pending)
-            {
+            if !self.holds_reservation(instance)? {
                 continue;
             }
-            if record.is_some()
-                || matches!(
-                    instance.observed,
-                    ObservedState::Pending { .. }
-                        | ObservedState::Running { .. }
-                        | ObservedState::Unknown { .. }
-                )
-            {
-                let path = self
-                    .root
-                    .join("instances")
-                    .join(instance.id.to_string())
-                    .join("private.ext4");
-                let allocated = match fs::symlink_metadata(path) {
-                    Ok(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
-                    Ok(_) => {
-                        return Err(io::Error::other(
-                            "instance writable backing is not a regular file",
-                        ));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-                    Err(error) => return Err(error),
-                };
-                resources += Reservations {
-                    memory_mib: instance.spec.reserved_memory_mib()?,
-                    disk_bytes: (u64::from(instance.spec.resources.writable_mib) * 1024 * 1024)
-                        .saturating_sub(allocated),
-                };
-            }
+            let path = self
+                .root
+                .join("instances")
+                .join(instance.id.to_string())
+                .join("private.ext4");
+            let allocated = match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
+                Ok(_) => {
+                    return Err(io::Error::other(
+                        "instance writable backing is not a regular file",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+                Err(error) => return Err(error),
+            };
+            resources += Reservations {
+                memory_mib: instance.spec.reserved_memory_mib()?,
+                disk_bytes: (u64::from(instance.spec.resources.writable_mib) * 1024 * 1024)
+                    .saturating_sub(allocated),
+            };
         }
         Ok(resources)
     }
@@ -444,7 +526,17 @@ impl Worker {
 
     /// Validate a resolved specification at the API boundary before durable creation.
     pub(crate) fn validate_egress(&self, policy: crate::egress::EgressPolicy) -> io::Result<()> {
-        if policy == crate::egress::EgressPolicy::Public {
+        if matches!(policy, crate::egress::EgressPolicy::Restricted(_))
+            && self.remote_egress.is_none()
+            && (self.private_api.is_none()
+                || self.private_gateway_kind != crate::private_network::GatewayKind::ControllerApi)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "restricted egress requires an authenticated network authority adapter",
+            ));
+        }
+        if policy != crate::egress::EgressPolicy::None {
             crate::egress::preflight()?;
         }
         Ok(())
@@ -594,7 +686,10 @@ impl Worker {
         let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(value)
                 if value.attempt == instance.attempt
-                    && matches!(value.schema_version, 1 | 2 | supervisor::SNAPSHOT_VERSION) =>
+                    && matches!(
+                        value.schema_version,
+                        1 | 2 | 4 | 5 | supervisor::SNAPSHOT_VERSION
+                    ) =>
             {
                 Some(value)
             }
@@ -616,7 +711,7 @@ impl Worker {
                 || final_snapshot.host_boot_id != observed.host_boot_id
                 || !matches!(
                     final_snapshot.schema_version,
-                    1 | 2 | supervisor::SNAPSHOT_VERSION
+                    1 | 2 | 4 | 5 | supervisor::SNAPSHOT_VERSION
                 )
             {
                 return Err(io::Error::other(
@@ -632,6 +727,12 @@ impl Worker {
             .journal
             .get(instance.attempt)
             .map_err(io::Error::other)?;
+        if journal
+            .as_ref()
+            .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
+        {
+            self.finish_egress(instance, store)?;
+        }
         if let Some(record) = &mut journal
             && record.host_boot_id != self.boot
         {
@@ -667,6 +768,7 @@ impl Worker {
             });
             if record.cleanup == CleanupState::Pending {
                 self.confirm_stopped(instance, &snapshot)?;
+                self.finish_egress(instance, store)?;
             }
             let _disk = crate::disk::DiskLease::begin_removal(
                 &self.root,
@@ -736,6 +838,13 @@ impl Worker {
         if let Some(snapshot) = &snapshot {
             let valid_boot = snapshot.host_boot_id == self.boot;
             if valid_boot {
+                if !host::process_is_live(&snapshot.supervisor)?
+                    && matches!(snapshot.vmm, VmmState::Running { .. })
+                {
+                    // A dead supervisor cannot enforce guest/network lifetime.
+                    // Stop its owned VMM while keeping the application unknown.
+                    self.stop(instance, &directory)?;
+                }
                 let owned_service = self.service_owns(instance, snapshot)?;
                 if owned_service && self.live(&Some(snapshot.clone()))? {
                     fault::checkpoint(&self.root, "worker_adopting", instance.attempt)?;
@@ -768,6 +877,8 @@ impl Worker {
                 store.observe(instance.id, instance.attempt, observed)?;
             }
         }
+        // An unknown application result does not prevent collecting execution
+        // resources and fencing its grant once termination is actually proven.
         if !journal
             .as_ref()
             .is_some_and(|record| record.cleanup != CleanupState::Pending)
@@ -775,14 +886,18 @@ impl Worker {
                 instance.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             ) || snapshot.as_ref().is_some_and(|snapshot| {
-                matches!(
-                    snapshot.observed,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                )
+                matches!(instance.observed, ObservedState::Unknown { .. })
+                    || matches!(
+                        snapshot.observed,
+                        ObservedState::Stopped { .. }
+                            | ObservedState::Failed { .. }
+                            | ObservedState::Unknown { .. }
+                    )
             }))
             && !self.live(&snapshot)?
         {
             self.confirm_stopped(instance, &snapshot)?;
+            self.finish_egress(instance, store)?;
             journal = self
                 .journal
                 .get(instance.attempt)
@@ -840,6 +955,7 @@ impl Worker {
             }
             if !termination_confirmed {
                 self.confirm_stopped(instance, &snapshot)?;
+                self.finish_egress(instance, store)?;
             }
             if !matches!(
                 instance.observed,
@@ -878,46 +994,49 @@ impl Worker {
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
         {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                let pending = ObservedState::Pending {
+                    stage: match instance.observed {
+                        ObservedState::Pending { stage, .. } => stage,
+                        _ => StartupStage::Admission,
+                    },
+                    reason: Some(
+                        PendingReason::from_io(&error).unwrap_or(PendingReason::ResourceCapacity),
+                    ),
+                };
+                if instance.observed != pending {
+                    store.observe(instance.id, instance.attempt, pending)?;
+                }
+                return Ok(());
+            }
             store.observe(
                 instance.id,
                 instance.attempt,
                 ObservedState::Failed {
+                    code: crate::error::Category::retained(&error),
                     stage: StartupStage::Admission,
                     reason: error.to_string(),
                 },
             )?;
             return Ok(());
         }
-        self.journal
-            .save(&WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: self.boot.clone(),
-                supervisor: None,
-                observed: ObservedState::Pending {
-                    stage: StartupStage::Preparation,
-                },
-                cleanup: CleanupState::Pending,
-            })
-            .map_err(io::Error::other)?;
+        self.reserve_attempt(instance)?;
         fault::checkpoint(&self.root, "worker_reserved", instance.attempt)?;
         if let Err(error) = self.prepare_and_launch(instance, store) {
             if error.kind() == io::ErrorKind::WouldBlock
+                && !crate::error::Category::retained(&error)
+                    .is_some_and(crate::error::Category::is_terminal_startup_rejection)
                 && !directory.join("launch.intent").exists()
             {
-                if !matches!(
-                    instance.observed,
-                    ObservedState::Pending {
-                        stage: StartupStage::Preparation
-                    }
-                ) {
-                    store.observe(
-                        instance.id,
-                        instance.attempt,
-                        ObservedState::Pending {
-                            stage: StartupStage::Preparation,
-                        },
-                    )?;
+                let pending = ObservedState::Pending {
+                    stage: StartupStage::Preparation,
+                    reason: Some(
+                        PendingReason::from_io(&error)
+                            .unwrap_or(PendingReason::PreparationUnavailable),
+                    ),
+                };
+                if instance.observed != pending {
+                    store.observe(instance.id, instance.attempt, pending)?;
                 }
                 return Ok(());
             }
@@ -928,6 +1047,7 @@ impl Worker {
                 }
             } else {
                 ObservedState::Failed {
+                    code: crate::error::Category::retained(&error),
                     stage: StartupStage::Preparation,
                     reason: error.to_string(),
                 }
@@ -1001,11 +1121,49 @@ impl Worker {
         Ok(true)
     }
 
+    fn finish_egress(&self, instance: &Instance, store: &mut impl IntentStore) -> io::Result<()> {
+        if matches!(
+            instance.spec.egress,
+            crate::egress::EgressPolicy::Restricted(_)
+        ) {
+            let scope = crate::egress::grants::Scope {
+                cluster: None,
+                node: self.journal.node_id().map_err(io::Error::other)?,
+                instance: instance.id,
+                attempt: instance.attempt,
+            };
+            if let Some(source) = &self.remote_egress {
+                let proof = self
+                    .journal
+                    .get(instance.attempt)
+                    .map_err(io::Error::other)?
+                    .ok_or_else(|| io::Error::other("network cleanup ownership proof missing"))?;
+                source.finish(scope, proof)?;
+            } else {
+                store.finish_egress(scope)?;
+            }
+        }
+        Ok(())
+    }
+
     fn confirm_stopped(
         &mut self,
         instance: &Instance,
         snapshot: &Option<Snapshot>,
     ) -> io::Result<()> {
+        if snapshot.is_none()
+            && self
+                .journal
+                .get(instance.attempt)
+                .map_err(io::Error::other)?
+                .is_some_and(|record| {
+                    record.cleanup == CleanupState::Pending && record.supervisor.is_some()
+                })
+        {
+            return Err(io::Error::other(
+                "supervisor metadata missing; recorded execution termination remains unconfirmed",
+            ));
+        }
         if self.live(snapshot)? {
             return Err(io::Error::other("execution is still live"));
         }
@@ -1132,26 +1290,21 @@ impl Worker {
         Ok(())
     }
 
-    fn reserved_cpus(&self, all: &[Instance]) -> io::Result<u64> {
+    fn reserved_cpus(
+        &self,
+        all: &[Instance],
+        exclude: Option<crate::domain::InstanceId>,
+    ) -> io::Result<u64> {
         let local = self.journal.node_id().map_err(io::Error::other)?;
         let mut cpus = 0u64;
         for instance in all {
-            if instance.worker != Some(local) || instance.observed == ObservedState::Removed {
+            if instance.worker.is_some_and(|node| node != local)
+                || Some(instance.id) == exclude
+                || instance.observed == ObservedState::Removed
+            {
                 continue;
             }
-            if instance.job_group.is_some()
-                && matches!(
-                    instance.observed,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                )
-                && self
-                    .journal
-                    .get(instance.attempt)
-                    .map_err(io::Error::other)?
-                    .is_some_and(|record| {
-                        record.instance == instance.id && record.cleanup != CleanupState::Pending
-                    })
-            {
+            if !self.holds_reservation(instance)? {
                 continue;
             }
             cpus = cpus.saturating_add(u64::from(instance.spec.resources.vcpus));
@@ -1159,15 +1312,23 @@ impl Worker {
         Ok(cpus)
     }
 
-    fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
-        if instance.worker.is_some() {
-            let cpus = self.reserved_cpus(all)?;
-            if cpus > std::thread::available_parallelism()?.get() as u64 {
-                return Err(io::Error::other(
-                    "worker CPU admission refused: accepted allocations exceed logical CPUs",
-                ));
-            }
+    fn admit_cpus(
+        &self,
+        resources: &crate::domain::ResourceLimits,
+        all: &[Instance],
+        exclude: Option<crate::domain::InstanceId>,
+    ) -> io::Result<()> {
+        let cpus = self
+            .reserved_cpus(all, exclude)?
+            .saturating_add(u64::from(resources.vcpus));
+        if cpus > std::thread::available_parallelism()?.get() as u64 {
+            return Err(PendingReason::CpuCapacity.into_io());
         }
+        Ok(())
+    }
+
+    fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
+        self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
         self.admit_resources(
             &instance.spec,
@@ -1235,16 +1396,13 @@ impl Worker {
     }
 
     /// Keep capacity pressure from creating a stream of failed restart attempts.
-    pub(crate) fn admit_restart(
-        &self,
-        instance: &Instance,
-        reserved: Reservations,
-    ) -> io::Result<()> {
+    pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
         crate::retention::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
+        self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_resources(
             &instance.spec,
-            reserved,
+            self.reservations(all, Some(instance.id))?,
             if crate::restart::unallocated_admission(instance) {
                 u64::from(instance.spec.resources.writable_mib)
             } else {
@@ -1271,7 +1429,9 @@ impl Worker {
     }
 
     fn admit_capacity(&self, needed: u64, reserved: Reservations, disk_mib: u64) -> io::Result<()> {
-        let auxiliary = self.auxiliary().ok_or_else(|| io::Error::other("shared resource reservations are unavailable; retry after node state can be inspected"))?;
+        let auxiliary = self
+            .auxiliary()
+            .ok_or_else(|| PendingReason::ReservationsUnavailable.into_io())?;
         let (total_memory, available_memory) = crate::admission::host_memory()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
@@ -1281,16 +1441,12 @@ impl Worker {
         if !(shared + publications).fits_memory(total_memory, needed)
             || !Reservations::default().fits_memory(available_memory, needed)
         {
-            return Err(io::Error::other(
-                "insufficient unreserved host memory, including supervisor overhead and host headroom",
-            ));
+            return Err(PendingReason::MemoryCapacity.into_io());
         }
         let disk = rustix::fs::statvfs(&self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
         if !shared.fits_disk(available, disk_mib.saturating_mul(1024 * 1024)) {
-            return Err(io::Error::other(
-                "insufficient writable disk capacity, including cleanup headroom",
-            ));
+            return Err(PendingReason::DiskCapacity.into_io());
         }
         Ok(())
     }
@@ -1298,23 +1454,31 @@ impl Worker {
     fn prepare_and_launch(
         &mut self,
         instance: &Instance,
-        store: &impl IntentStore,
+        store: &mut impl IntentStore,
     ) -> io::Result<()> {
         // Resolve before the durable external-spawn authorization. A missing
         // key or value cannot make a never-launched attempt look uncertain.
         let environment = self.launch_environment(instance, store)?;
-        match &environment {
-            Some(environment) => environment.validate_launch(
-                &instance.spec.argv,
-                &instance.spec.process,
-                &instance.startup_workspaces,
-            )?,
-            None => crate::secrets::LaunchEnvironment::new(&instance.spec.env).validate_launch(
-                &instance.spec.argv,
-                &instance.spec.process,
-                &instance.startup_workspaces,
-            )?,
+        let mut validation = crate::secrets::LaunchEnvironment::new(
+            environment
+                .as_ref()
+                .map_or(&instance.spec.env, |environment| environment.expose()),
+        );
+        if matches!(
+            instance.spec.egress,
+            crate::egress::EgressPolicy::Restricted(_)
+        ) {
+            validation.configure_proxy(
+                crate::egress::gateway::PROXY_ADDRESS,
+                instance.spec.private_network.as_ref(),
+            );
         }
+        validation.validate_launch(
+            &instance.spec.argv,
+            &instance.spec.process,
+            &instance.startup_workspaces,
+        )?;
+        drop(validation);
         let directory = self
             .root
             .join("attempts")
@@ -1349,6 +1513,31 @@ impl Worker {
             })
             .transpose()?;
         let config = SupervisorConfig {
+            restricted_context: if matches!(
+                instance.spec.egress,
+                crate::egress::EgressPolicy::Restricted(_)
+            ) {
+                Some(crate::egress::gateway::Context {
+                    api_socket: self
+                        .remote_egress
+                        .as_ref()
+                        .map(|source| source.socket())
+                        .or_else(|| self.private_api.clone())
+                        .ok_or_else(|| {
+                            io::Error::other("restricted gateway authority endpoint is unavailable")
+                        })?,
+                    handle: if let Some(source) = &self.remote_egress {
+                        source.launch(instance, store.accepted_command(instance)?)?
+                    } else {
+                        store.launch_egress_grant(
+                            instance,
+                            self.journal.node_id().map_err(io::Error::other)?,
+                        )?
+                    },
+                })
+            } else {
+                None
+            },
             template: store.template_source(instance.id)?,
             restore: store.checkpoint_restore_source(instance.id, instance.attempt)?,
             startup_workspaces: instance.startup_workspaces.clone(),
@@ -1507,6 +1696,423 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mut worker, spec, _) = admission_fixture()?;
+        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let instance = store.create(RequestId::new(), spec)?.instance;
+        worker.reserve_auxiliary(None);
+        for _ in 0..3 {
+            let current = store.get(&instance.id.to_string())?;
+            worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+            let pending = store.get(&instance.id.to_string())?;
+            assert_eq!(pending.attempt, instance.attempt);
+            assert_eq!(
+                pending.observed,
+                ObservedState::Pending {
+                    stage: StartupStage::Admission,
+                    reason: Some(PendingReason::ReservationsUnavailable),
+                }
+            );
+            assert!(worker.journal.get(instance.attempt)?.is_none());
+            assert!(
+                !worker
+                    .root
+                    .join("attempts")
+                    .join(instance.attempt.to_string())
+                    .exists()
+            );
+            assert!(worker.children.is_empty());
+        }
+        store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+        let current = store.get(&instance.id.to_string())?;
+        worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Stopped { outcome: None }
+        );
+        store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
+        let current = store.get(&instance.id.to_string())?;
+        worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Removed
+        );
+        worker.reserve_auxiliary(Some(Reservations::default()));
+        let current = store.get(&instance.id.to_string())?;
+        worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Removed
+        );
+        assert!(worker.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn permanent_admission_failure_is_not_hidden_by_capacity_pressure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mut worker, spec, path) = admission_fixture()?;
+        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let instance = store.create(RequestId::new(), spec)?.instance;
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        manifest
+            .as_object_mut()
+            .ok_or("missing manifest object")?
+            .remove("readiness_version");
+        fs::write(path, serde_json::to_vec(&manifest)?)?;
+        worker.reserve_auxiliary(None);
+        worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
+        assert!(matches!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Failed {
+                stage: StartupStage::Admission,
+                ..
+            }
+        ));
+        assert!(worker.journal.get(instance.attempt)?.is_none());
+        assert!(worker.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mut worker, mut spec, _) = admission_fixture()?;
+        spec.secret_environment.insert(
+            "TOKEN".into(),
+            crate::domain::SecretReference {
+                id: uuid::Uuid::new_v4(),
+                revision: std::num::NonZeroU64::MIN,
+            },
+        );
+        let path = root.path().join("controller.db");
+        let mut store = ControllerStore::open(&path)?;
+        let instance = store.create(RequestId::new(), spec)?.instance;
+        store.observe(
+            instance.id,
+            instance.attempt,
+            ObservedState::Pending {
+                stage: StartupStage::Preparation,
+                reason: Some(PendingReason::AuthorityUnavailable),
+            },
+        )?;
+        worker.reserve_auxiliary(None);
+        let current = store.get(&instance.id.to_string())?;
+        worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Pending {
+                stage: StartupStage::Preparation,
+                reason: Some(PendingReason::ReservationsUnavailable),
+            }
+        );
+        drop(store);
+        let mut store = ControllerStore::open(&path)?;
+        let retained = store.get(&instance.id.to_string())?;
+        assert_eq!(retained.attempt, instance.attempt);
+        assert_eq!(
+            retained.observed,
+            ObservedState::Pending {
+                stage: StartupStage::Preparation,
+                reason: Some(PendingReason::ReservationsUnavailable),
+            }
+        );
+        worker.reserve_auxiliary(Some(Reservations::default()));
+        worker.reconcile_one(&retained, std::slice::from_ref(&retained), &mut store)?;
+        assert_eq!(
+            store.get(&instance.id.to_string())?.observed,
+            ObservedState::Pending {
+                stage: StartupStage::Preparation,
+                reason: Some(PendingReason::SecretDeliveryUnavailable),
+            }
+        );
+        assert!(
+            !worker
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string())
+                .join("launch.intent")
+                .exists()
+        );
+        assert!(worker.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn startup_rejection_category_survives_operation_completion_and_controller_reopen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, _worker, spec, _) = admission_fixture()?;
+        let path = root.path().join("classified.db");
+        let mut store = ControllerStore::open(&path)?;
+        let creation = store.create(RequestId::new(), spec)?;
+        let instance = &creation.instance;
+        let code = crate::error::Category::PermissionDenied;
+        store.observe(
+            instance.id,
+            instance.attempt,
+            ObservedState::Failed {
+                stage: StartupStage::Preparation,
+                reason: "sanitized rejection".into(),
+                code: Some(code),
+            },
+        )?;
+        drop(store);
+        let store = ControllerStore::open(&path)?;
+        assert!(matches!(store.operation(creation.operation.id)?.state,
+            crate::domain::OperationState::Failed { code: Some(retained), .. } if retained == code));
+        let retained = store.get(&instance.id.to_string())?;
+        assert!(matches!(crate::job::known(&retained),
+            Some(crate::job::Outcome::Failed { code: Some(retained), .. }) if retained == code));
+        assert!(
+            matches!(store.attempts(&instance.id.to_string())?[0].observed,
+            ObservedState::Failed { code: Some(retained), .. } if retained == code)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reopen()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (root, mut worker, mut spec, _) = admission_fixture()?;
+        spec.secret_environment.insert(
+            "TOKEN".into(),
+            crate::domain::SecretReference {
+                id: uuid::Uuid::new_v4(),
+                revision: std::num::NonZeroU64::MIN,
+            },
+        );
+        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        spec.name = "queued-first".into();
+        let first = store.create(RequestId::new(), spec.clone())?.instance;
+        spec.name = "queued-second".into();
+        let second = store.create(RequestId::new(), spec)?.instance;
+        let queued = [first.clone(), second.clone()];
+        assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
+        worker.reserve_auxiliary(Some(Reservations {
+            memory_mib: crate::admission::host_memory()?.0,
+            disk_bytes: 0,
+        }));
+        for instance in &queued {
+            worker.reconcile_one(instance, &queued, &mut store)?;
+            assert!(worker.journal.get(instance.attempt)?.is_none());
+        }
+        worker.reserve_auxiliary(Some(Reservations::default()));
+        worker.reconcile_one(&first, &queued, &mut store)?;
+        let retained = store.get(&first.id.to_string())?;
+        assert_eq!(retained.attempt, first.attempt);
+        assert!(matches!(
+            retained.observed,
+            ObservedState::Pending {
+                stage: StartupStage::Preparation,
+                reason: Some(PendingReason::SecretDeliveryUnavailable)
+            }
+        ));
+        assert_eq!(
+            worker.reservations(&queued, None)?.memory_mib,
+            first.spec.reserved_memory_mib()?
+        );
+        let paths = worker.paths.clone();
+        let state = worker.root.clone();
+        drop(worker);
+        let worker = Worker::open(state, RuntimeMode::DiagnosticUnjailed, paths)?;
+        assert_eq!(
+            worker.reservations(&queued, None)?.memory_mib,
+            first.spec.reserved_memory_mib()?
+        );
+        assert!(worker.journal.get(second.attempt)?.is_none());
+        assert!(worker.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stays_reserved()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, mut worker, mut spec, metadata) = admission_fixture()?;
+        spec.name = "invalid-readiness".into();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&metadata)?)?;
+        manifest
+            .as_object_mut()
+            .ok_or("invalid manifest")?
+            .remove("readiness_version");
+        fs::write(metadata, serde_json::to_vec(&manifest)?)?;
+        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        let instance = store.create(RequestId::new(), spec)?.instance;
+        worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
+        let failed = store.get(&instance.id.to_string())?;
+        assert!(matches!(
+            failed.observed,
+            ObservedState::Failed {
+                stage: StartupStage::Admission,
+                ..
+            }
+        ));
+        assert!(worker.journal.get(failed.attempt)?.is_none());
+        assert_eq!(
+            worker.reservations(std::slice::from_ref(&failed), None)?,
+            Reservations::default()
+        );
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&failed), None)?,
+            0
+        );
+        let directory = worker
+            .root
+            .join("attempts")
+            .join(failed.attempt.to_string());
+        supervisor::private_directory(&directory)?;
+        fs::write(
+            directory.join("launch.intent"),
+            "uncertain process creation",
+        )?;
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&failed), None)?,
+            u64::from(failed.spec.resources.vcpus)
+        );
+        assert_eq!(
+            worker
+                .reservations(std::slice::from_ref(&failed), None)?
+                .memory_mib,
+            failed.spec.reserved_memory_mib()?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_local_cpu_claims_block_new_starts_until_confirmed_termination()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, mut worker, mut spec, _) = admission_fixture()?;
+        spec.name = "cpu-candidate".into();
+        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        let candidate = store.create(RequestId::new(), spec)?.instance;
+        let count = std::thread::available_parallelism()?.get() / 32 + 1;
+        let mut all = vec![candidate.clone()];
+        for _ in 0..count {
+            let mut owner = candidate.clone();
+            owner.id = crate::domain::InstanceId::new();
+            owner.attempt = AttemptId::new();
+            owner.spec.resources.vcpus = 32;
+            all.push(owner);
+        }
+        worker.admit(&candidate, &all)?;
+        for owner in &all[1..] {
+            worker.reserve_attempt(owner)?;
+        }
+        let error = worker
+            .admit(&candidate, &all)
+            .err()
+            .ok_or("local CPU overcommit admitted")?;
+        assert_eq!(
+            PendingReason::from_io(&error),
+            Some(PendingReason::CpuCapacity)
+        );
+        for owner in &mut all[1..] {
+            owner.observed = ObservedState::Stopped { outcome: None };
+        }
+        assert!(
+            worker.admit(&candidate, &all).is_err(),
+            "an observation released an unproven execution"
+        );
+        for owner in &all[1..] {
+            let mut record = worker
+                .journal
+                .get(owner.attempt)?
+                .ok_or("missing resource claim")?;
+            record.cleanup = CleanupState::TerminationConfirmed;
+            worker.journal.save(&record)?;
+            assert!(
+                worker.reserve_attempt(owner).is_err(),
+                "terminated claim resurrected"
+            );
+        }
+        worker.admit(&candidate, &all)?;
+        Ok(())
+    }
+
+    #[test]
+    fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn std::error::Error>> {
+        let (_root, mut worker, mut spec, _) = admission_fixture()?;
+        worker.reserve_auxiliary(None);
+        let error = worker
+            .admit_capacity(0, Reservations::default(), 0)
+            .err()
+            .ok_or("unknown reservations admitted")?;
+        assert_eq!(
+            PendingReason::from_io(&error),
+            Some(PendingReason::ReservationsUnavailable)
+        );
+        assert_eq!(
+            worker
+                .admit_capacity(0, Reservations::default(), 0)
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        worker.reserve_auxiliary(Some(Reservations::default()));
+        let full = Reservations {
+            memory_mib: crate::admission::host_memory()?.0 + 1,
+            disk_bytes: 0,
+        };
+        let error = worker
+            .admit_capacity(0, full, 0)
+            .err()
+            .ok_or("memory overcommit admitted")?;
+        assert_eq!(
+            PendingReason::from_io(&error),
+            Some(PendingReason::MemoryCapacity)
+        );
+        assert_eq!(
+            worker.admit_capacity(0, full, 0).err().map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(
+            worker
+                .admit_capacity(0, Reservations::default(), u64::MAX)
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        let error = worker
+            .admit_capacity(0, Reservations::default(), u64::MAX)
+            .err()
+            .ok_or("disk overcommit admitted")?;
+        assert_eq!(
+            PendingReason::from_io(&error),
+            Some(PendingReason::DiskCapacity)
+        );
+        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        spec.name = "capacity".into();
+        let mut instance = store.create(RequestId::new(), spec)?.instance;
+        instance.worker = Some(worker.journal.node_id()?);
+        instance.spec.resources.vcpus = 32;
+        let count = std::thread::available_parallelism()?.get() / 32 + 1;
+        let all: Vec<_> = (0..count)
+            .map(|_| {
+                let mut allocation = instance.clone();
+                allocation.id = crate::domain::InstanceId::new();
+                allocation.attempt = AttemptId::new();
+                allocation
+            })
+            .collect();
+        for allocation in &all {
+            worker.reserve_attempt(allocation)?;
+        }
+        assert_eq!(
+            worker.admit(&instance, &all).err().map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        let error = worker
+            .admit(&instance, &all)
+            .err()
+            .ok_or("CPU overcommit admitted")?;
+        assert_eq!(
+            PendingReason::from_io(&error),
+            Some(PendingReason::CpuCapacity)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::collections::BTreeSet;
@@ -1618,7 +2224,8 @@ mod tests {
         assert!(matches!(
             pending.observed,
             ObservedState::Pending {
-                stage: StartupStage::Preparation
+                stage: StartupStage::Preparation,
+                reason: Some(PendingReason::SecretDeliveryUnavailable),
             }
         ));
         assert_eq!(pending.attempt, instance.attempt);
@@ -1758,6 +2365,15 @@ mod tests {
         Ok(())
     }
 
+    struct TestProcess(Child);
+
+    impl Drop for TestProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     fn uncreated_attempt(
         egress: crate::egress::EgressPolicy,
     ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot), Box<dyn std::error::Error>> {
@@ -1809,6 +2425,7 @@ mod tests {
             disk_claims: supervisor::DiskClaimState::Unclaimed,
             observed: ObservedState::Pending {
                 stage: StartupStage::Boot,
+                reason: None,
             },
         };
         Ok((temporary, worker, instance, snapshot))
@@ -1835,8 +2452,10 @@ mod tests {
         assert_eq!(private.reserved_memory_mib()? - public, 64);
 
         let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
+        snapshot.supervisor = host::process_identity(process.0.id())?;
         snapshot.vmm = VmmState::Running {
-            process: host::process_identity(std::process::id())?,
+            process: snapshot.supervisor.clone(),
         };
         snapshot.observed = ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(0)),
@@ -1855,6 +2474,8 @@ mod tests {
                 .memory_mib,
             public
         );
+        process.0.kill()?;
+        process.0.wait()?;
         snapshot.vmm = VmmState::Exited { code: Some(0) };
         host::atomic_json(&path, &snapshot)?;
         worker.reconcile(&mut store)?;
@@ -1886,6 +2507,133 @@ mod tests {
     }
 
     #[test]
+    fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for vmm in [
+            None,
+            Some(VmmState::Starting),
+            Some(VmmState::Running {
+                process: host::process_identity(std::process::id())?,
+            }),
+            Some(VmmState::Exited { code: None }),
+        ] {
+            let (_files, mut worker, instance, mut snapshot) =
+                uncreated_attempt(crate::egress::EgressPolicy::Public)?;
+            let terminated = matches!(vmm, Some(VmmState::Exited { .. }));
+            snapshot.observed = ObservedState::Unknown {
+                reason: "network owner interrupted application execution".into(),
+            };
+            let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+            store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
+            let directory = worker
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string());
+            if let Some(vmm) = vmm {
+                if matches!(vmm, VmmState::Running { .. }) {
+                    snapshot.supervisor = host::process_identity(std::process::id())?;
+                }
+                snapshot.vmm = vmm;
+                host::atomic_json(&directory.join("status.json"), &snapshot)?;
+            } else {
+                // Missing metadata is not evidence that a previously admitted
+                // execution stopped, even if its launch intent also vanished.
+                fs::remove_file(directory.join("launch.intent"))?;
+                worker.journal.save(&WorkerRecord {
+                    instance: instance.id,
+                    attempt: instance.attempt,
+                    host_boot_id: worker.boot.clone(),
+                    supervisor: Some(snapshot.supervisor.clone()),
+                    observed: snapshot.observed.clone(),
+                    cleanup: CleanupState::Pending,
+                })?;
+            }
+            worker.reconcile(&mut store)?;
+            let retained = store.get(&instance.id.to_string())?;
+            assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
+            let record = worker
+                .journal
+                .get(instance.attempt)?
+                .ok_or("missing owner")?;
+            assert_eq!(
+                record.cleanup,
+                if terminated {
+                    CleanupState::TerminationConfirmed
+                } else {
+                    CleanupState::Pending
+                }
+            );
+            assert_eq!(
+                worker
+                    .reservations(std::slice::from_ref(&retained), None)?
+                    .memory_mib,
+                if terminated {
+                    0
+                } else {
+                    retained.spec.reserved_memory_mib()?
+                }
+            );
+            assert_eq!(retained.attempt, instance.attempt);
+            assert!(worker.children.is_empty());
+            if terminated {
+                assert_eq!(retained.observed, snapshot.observed);
+                worker.reconcile(&mut store)?;
+                assert_eq!(
+                    store.get(&instance.id.to_string())?.observed,
+                    snapshot.observed
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_files, mut worker, instance, mut snapshot) =
+            uncreated_attempt(crate::egress::EgressPolicy::Public)?;
+        let mut child = TestProcess(Command::new("sleep").arg("30").spawn()?);
+        snapshot.vmm = VmmState::Running {
+            process: host::process_identity(child.0.id())?,
+        };
+        snapshot.observed = ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        };
+        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
+        let directory = worker
+            .root
+            .join("attempts")
+            .join(instance.attempt.to_string());
+        host::atomic_json(&directory.join("status.json"), &snapshot)?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            worker.reconcile(&mut store)?;
+            if child.0.try_wait()?.is_some() && worker.instance_terminated(&instance)? {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("orphaned VMM termination was not confirmed".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let retained = store.get(&instance.id.to_string())?;
+        assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
+        assert_eq!(retained.desired, DesiredState::Running);
+        assert_eq!(retained.attempt, instance.attempt);
+        assert!(directory.join("stop.json").exists());
+        assert_eq!(
+            worker
+                .reservations(std::slice::from_ref(&retained), None)?
+                .memory_mib,
+            0
+        );
+        assert!(worker.children.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn test_group_cpu_reservation_requires_current_attempt_termination_proof()
     -> Result<(), Box<dyn std::error::Error>> {
         let (_files, mut worker, mut instance, _snapshot) =
@@ -1896,7 +2644,7 @@ mod tests {
             outcome: Some(cell_protocol::ExitOutcome::Code(0)),
         };
         assert_eq!(
-            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
             u64::from(instance.spec.resources.vcpus)
         );
         let mut record = WorkerRecord {
@@ -1909,21 +2657,24 @@ mod tests {
         };
         worker.journal.save(&record)?;
         assert_eq!(
-            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
             u64::from(instance.spec.resources.vcpus)
         );
         record.cleanup = CleanupState::TerminationConfirmed;
         worker.journal.save(&record)?;
-        assert_eq!(worker.reserved_cpus(std::slice::from_ref(&instance))?, 0);
+        assert_eq!(
+            worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
+            0
+        );
         instance.job_group = None;
         assert_eq!(
-            worker.reserved_cpus(std::slice::from_ref(&instance))?,
-            u64::from(instance.spec.resources.vcpus)
+            worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
+            0
         );
         instance.job_group = Some(crate::domain::JobGroupId::new());
         instance.attempt = AttemptId::new();
         assert_eq!(
-            worker.reserved_cpus(std::slice::from_ref(&instance))?,
+            worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
             u64::from(instance.spec.resources.vcpus)
         );
         Ok(())
@@ -1979,6 +2730,67 @@ mod tests {
             store.get(&instance.id.to_string())?.observed,
             snapshot.observed
         );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_supervisor_metadata_keeps_stop_and_removal_ownership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for action in [OperationKind::Stop, OperationKind::Remove] {
+            let (_files, mut worker, instance, _snapshot) =
+                uncreated_attempt(crate::egress::EgressPolicy::None)?;
+            let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
+            let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+            let directory = worker
+                .root
+                .join("attempts")
+                .join(instance.attempt.to_string());
+            fs::remove_file(directory.join("launch.intent"))?;
+            let private = worker.root.join("instances").join(instance.id.to_string());
+            supervisor::private_directory(&private)?;
+            fs::write(private.join("private.ext4"), "retain execution data")?;
+            worker.journal.save(&WorkerRecord {
+                instance: instance.id,
+                attempt: instance.attempt,
+                host_boot_id: worker.boot.clone(),
+                supervisor: Some(host::process_identity(process.0.id())?),
+                observed: ObservedState::Unknown {
+                    reason: "supervisor metadata disappeared".into(),
+                },
+                cleanup: CleanupState::Pending,
+            })?;
+            if action == OperationKind::Remove {
+                store.observe(
+                    instance.id,
+                    instance.attempt,
+                    ObservedState::Stopped { outcome: None },
+                )?;
+            }
+            store.request(instance.id, RequestId::new(), action)?;
+            for supervisor_live in [true, false] {
+                if !supervisor_live {
+                    process.0.kill()?;
+                    process.0.wait()?;
+                }
+                worker.reconcile(&mut store)?;
+                assert_eq!(
+                    worker
+                        .journal
+                        .get(instance.attempt)?
+                        .ok_or("missing owner")?
+                        .cleanup,
+                    CleanupState::Pending
+                );
+                assert_eq!(
+                    fs::read_to_string(private.join("private.ext4"))?,
+                    "retain execution data"
+                );
+                assert_ne!(
+                    store.get(&instance.id.to_string())?.observed,
+                    ObservedState::Removed
+                );
+            }
+        }
         Ok(())
     }
 
@@ -2184,6 +2996,7 @@ mod tests {
             disk_claims: supervisor::DiskClaimState::Legacy,
             observed: ObservedState::Pending {
                 stage: StartupStage::Boot,
+                reason: None,
             },
         };
         assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());

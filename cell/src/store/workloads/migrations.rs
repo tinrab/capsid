@@ -48,6 +48,7 @@ pub(in crate::store) fn migrate_replicas(connection: &Connection) -> Result<(), 
             rollout: old.rollout,
         };
         let workload = Workload {
+            failover: crate::workload::FailoverPolicy::Retain,
             generation: 1,
             template_generation: 1,
             update: settings,

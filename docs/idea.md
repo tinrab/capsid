@@ -18,6 +18,7 @@ Relevant projects to research:
 - thirdparty/celld
 - thirdparty/kubernetes
 - thirdparty/SPACE
+- boat.dev: https://docs.boat.dev/quickstart
 
 I want Firecracker, at least initially, but in the future, we might also support Docker and also with gVisor and other stuff.
 

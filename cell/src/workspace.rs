@@ -24,6 +24,7 @@ pub(crate) fn client_ready(instance: &crate::domain::Instance) -> bool {
         crate::domain::ObservedState::Running { .. }
             | crate::domain::ObservedState::Pending {
                 stage: crate::domain::StartupStage::Workspaces,
+                ..
             }
     )
 }

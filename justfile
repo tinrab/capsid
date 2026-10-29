@@ -225,6 +225,17 @@ test-outbound *args:
 test-outbound-private *args:
     {{ python }} scripts/test_private_workers.py --outbound "$@"
 
+# Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
+[positional-arguments]
+test-egress-proxy *args:
+    cargo build --locked --package cell --example egress_proxy --jobs 4
+    {{ python }} scripts/test_egress_proxy.py "$@"
+
+# Exercise restricted networking and broker lifecycles; preparation faults need a fault-injection build.
+[positional-arguments]
+test-restricted-network *args:
+    {{ python }} scripts/test_restricted_network.py "$@"
+
 # Qualify accepted worker intent with a local probe and real VMs.
 [positional-arguments]
 test-worker-intent *args:
