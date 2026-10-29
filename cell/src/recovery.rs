@@ -256,7 +256,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         "SELECT id,record FROM preparations",
     )?;
     let mut blockers = Vec::new();
-    let remote_instances = remote::inspect(&root, controller_schema, &mut blockers)?;
+    let remote_instances = remote::inspect(&root, &mut blockers)?;
     let boot = host::boot_id()?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
@@ -335,11 +335,6 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
     let mut remote_volumes = Vec::new();
     for volume in volumes {
         if let Some(node) = volume.worker {
-            if controller_schema < 33 {
-                return Err(io::Error::other(
-                    "remote volume ownership requires controller schema 33 or newer",
-                ));
-            }
             if volume.state != crate::volume::VolumeState::Removed {
                 if volume.state != crate::volume::VolumeState::Ready {
                     blockers.push(Blocker::RemoteVolume {
@@ -454,7 +449,7 @@ impl RecordKey for Preparation {
 
 fn records<T: DeserializeOwned + RecordKey>(
     path: &Path,
-    maximum: u32,
+    expected: u32,
     sql: &str,
 ) -> io::Result<(u32, Vec<T>)> {
     regular(path)?;
@@ -463,7 +458,7 @@ fn records<T: DeserializeOwned + RecordKey>(
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(io::Error::other)?;
-    if version == 0 || version > maximum {
+    if version != expected {
         return Err(io::Error::other(format!(
             "unsupported recovery database schema {version}: {}",
             path.display()

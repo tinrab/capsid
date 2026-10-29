@@ -4,6 +4,7 @@ use super::{
     Role, digest,
     registry::{Registry, authorize},
 };
+use crate::node::Capability;
 use crate::{
     domain::{AgentTag, NodeId},
     node::Inspection,
@@ -54,8 +55,8 @@ pub(super) struct Disconnect {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Ack {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volume_version: Option<u32>,
+    /// The controller accepted the worker's volume catalogue capability.
+    pub volumes: bool,
     pub protocol: u32,
     pub session: Session,
     pub sequence: NonZeroU64,
@@ -445,10 +446,7 @@ impl Registry<'_> {
         let previous = last.as_ref().map_or(0, |v| v.sequence.get());
         if request.sequence.get() == previous && last.as_ref().is_some_and(|v| v.sha == sha) {
             return Ok(Ack {
-                volume_version: request
-                    .report
-                    .remote_volume_version
-                    .filter(|version| *version == crate::remote_volumes::VERSION),
+                volumes: request.report.has(Capability::RemoteVolumes),
                 protocol: VERSION,
                 session: request.session,
                 sequence: request.sequence,
@@ -470,10 +468,7 @@ impl Registry<'_> {
         save(&tx, member.node, &stored)?;
         tx.commit().map_err(db)?;
         Ok(Ack {
-            volume_version: request
-                .report
-                .remote_volume_version
-                .filter(|version| *version == crate::remote_volumes::VERSION),
+            volumes: request.report.has(Capability::RemoteVolumes),
             protocol: VERSION,
             session: request.session,
             sequence: request.sequence,
@@ -500,7 +495,7 @@ impl Registry<'_> {
         match &stored.phase {
             Phase::Disconnected { sequence, .. } if *sequence == request.sequence => {
                 return Ok(Ack {
-                    volume_version: None,
+                    volumes: false,
                     protocol: VERSION,
                     session: request.session,
                     sequence: request.sequence,
@@ -526,7 +521,7 @@ impl Registry<'_> {
         save(&tx, member.node, &stored)?;
         tx.commit().map_err(db)?;
         Ok(Ack {
-            volume_version: None,
+            volumes: false,
             protocol: VERSION,
             session: request.session,
             sequence: request.sequence,
@@ -638,28 +633,6 @@ mod tests {
         );
         Ok(())
     }
-    #[test]
-    fn volume_negotiation_preserves_older_heartbeat_acknowledgements() -> Result {
-        let fixture = Fixture::new()?;
-        let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
-        let epoch = registry.next_controller_epoch()?;
-        let hello = fixture.hello();
-        let connected = registry.connect(&fixture.peer, &hello, epoch, fixture.current)?;
-        let plain = fixture.report(connected.session, &hello.boot_id, 1)?;
-        let ack = registry.heartbeat(&fixture.peer, &plain, epoch, fixture.current, 100)?;
-        let wire = serde_json::to_value(&ack)?;
-        assert!(wire.get("volume_version").is_none());
-        assert_eq!(serde_json::from_value::<Ack>(wire)?.volume_version, None);
-        let mut capable = fixture.report(connected.session, &hello.boot_id, 2)?;
-        capable.report.remote_volume_version = Some(crate::remote_volumes::VERSION);
-        assert_eq!(
-            registry
-                .heartbeat(&fixture.peer, &capable, epoch, fixture.current, 101)?
-                .volume_version,
-            Some(crate::remote_volumes::VERSION)
-        );
-        Ok(())
-    }
     struct Fixture {
         root: tempfile::TempDir,
         identity: super::super::Identity,
@@ -720,17 +693,8 @@ mod tests {
                 report: Inspection {
                     peer_network: None,
                     ingress: None,
-                    remote_volume_version: None,
-                    management_version: None,
-                    remote_copy_version: None,
-                    workspace_data_version: None,
-                    workspace_storage_version: None,
-                    attachment_version: None,
                     scheduling: None,
-                    private_network_version: None,
-                    secret_environment_version: None,
-                    restricted_egress_version: None,
-                    execution_version: Some(crate::execution::VERSION),
+                    capabilities: [Capability::Execution].into(),
                     execution_error: None,
                     id: self.node,
                     boot_id: boot.into(),
@@ -968,41 +932,6 @@ mod tests {
         assert_eq!(
             registry.nodes(second_epoch, 103)?[0].availability,
             Availability::Online
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn version_one_registry_migrates_atomically_without_changing_accepted_credentials() -> Result {
-        let fixture = Fixture::new()?;
-        let path = fixture.root.path().join("cluster/registry.db");
-        let connection = Connection::open(&path)?;
-        connection.execute_batch("DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays;DROP TABLE proxy_fences;DROP TABLE proxy_routes;DROP TABLE credential_recoveries;DROP TABLE controller_epoch;DROP TABLE worker_sessions;CREATE TABLE worker_sessions(unrecognized TEXT);PRAGMA user_version=1;")?;
-        assert!(Registry::open(&fixture.root.path().join("cluster"), &fixture.identity).is_err());
-        assert_eq!(
-            connection.query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name='controller_epoch'",
-                [],
-                |r| r.get::<_, i32>(0)
-            )?,
-            0
-        );
-        assert_eq!(
-            connection.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            1
-        );
-        connection.execute_batch("DROP TABLE worker_sessions")?;
-        drop(connection);
-        let registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
-        assert_eq!(
-            registry.authenticate(&fixture.peer, fixture.current)?.node,
-            fixture.node
-        );
-        assert_eq!(
-            registry
-                .connection
-                .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-            super::super::REGISTRY_SCHEMA_VERSION
         );
         Ok(())
     }

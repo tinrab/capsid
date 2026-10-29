@@ -61,15 +61,6 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             cell::secrets::validate_name(&name)?;
             let health: serde_json::Value = client.get("/v1/health").await?;
             if health
-                .get("managed_secret_version")
-                .and_then(serde_json::Value::as_u64)
-                != Some(u64::from(cell::secrets::MANAGEMENT_VERSION))
-            {
-                return Err(io::Error::other(
-                    "selected daemon does not support managed secrets; upgrade the daemon",
-                ));
-            }
-            if health
                 .get("managed_secret_key_configured")
                 .and_then(serde_json::Value::as_bool)
                 != Some(true)
@@ -132,18 +123,4 @@ pub fn parse_bindings(values: Vec<String>) -> io::Result<cell::secrets::Bindings
     }
     cell::secrets::validate_bindings(&bindings, &Default::default())?;
     Ok(bindings)
-}
-
-pub async fn require_environment_support(client: &Client) -> io::Result<()> {
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("secret_environment_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(cell::secrets::ENVIRONMENT_VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support managed secret environments in its current runtime mode",
-        ));
-    }
-    Ok(())
 }

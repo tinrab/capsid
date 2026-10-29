@@ -509,7 +509,7 @@ Automatic acquisition and explicit offline behavior are implemented. Broader gli
 
 ## Real-image compatibility and filesystem metadata
 
-The repository now locks upstream Alpine, Debian trixie slim, and distroless base Debian 13 nonroot images in [compatibility.json](../compatibility.json). The lock records immutable registry roots and selected Linux amd64 manifests. Upstream provenance is the [Debian official image](https://hub.docker.com/_/debian) and [Google distroless project](https://github.com/GoogleContainerTools/distroless). The VM reports establish compatibility for the locked inputs and exercised applications.
+The repository now locks upstream Alpine, Debian trixie slim, and distroless base Debian 13 nonroot images in a since-removed compatibility lock. The lock records immutable registry roots and selected Linux amd64 manifests. Upstream provenance is the [Debian official image](https://hub.docker.com/_/debian) and [Google distroless project](https://github.com/GoogleContainerTools/distroless). The VM reports establish compatibility for the locked inputs and exercised applications.
 
 `scripts/build_compat_fixtures.py --fetch` acquires missing pinned bases through the existing native registry reader. Subsequent builds verify the cached content without registry access. The host does not unpack base layers or run their executables. Alpine retains its selected upstream manifest. Debian and distroless append one layer containing the repository-owned probe and metadata fixtures, while preserving their base filesystem layers and user defaults.
 

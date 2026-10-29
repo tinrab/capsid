@@ -1,7 +1,7 @@
 //! Loopback listener with one authorized API attachment for each TCP connection.
 
 use cell::{
-    client::{Client, TCP_ATTACHMENT_VERSION},
+    client::Client,
     domain::{DesiredState, Instance, ObservedState},
 };
 use std::{
@@ -45,16 +45,6 @@ pub async fn resolve(client: &Client, target: &str, guest: NonZeroU16) -> io::Re
     {
         return Err(io::Error::other(
             "forward requires an instance name or UUID",
-        ));
-    }
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("tcp_attachment_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(TCP_ATTACHMENT_VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support TCP attachments; upgrade the daemon",
         ));
     }
     let instance: Instance = client.get(&format!("/v1/instances/{target}")).await?;

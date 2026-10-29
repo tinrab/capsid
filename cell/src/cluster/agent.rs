@@ -6,6 +6,7 @@ use super::{
     transport,
     worker::{load_membership, renew_locked},
 };
+use crate::node::Capability;
 use crate::{
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     host,
@@ -512,7 +513,7 @@ pub async fn serve_with_connectivity(
         if let Some(private)=&private { private.check()?; }
         if let Some(peer)=&peer { peer.check()?; }
         egress.check()?;
-        if connectivity.ingress() { report.attachment_version=Some(super::attachments::DIRECT_CAPABILITY); }
+        if connectivity.ingress() { report.capabilities.insert(Capability::DirectAttachments); }
         report.ingress=match connectivity {
             super::outbound::Connectivity::ControlOnly => None,
             super::outbound::Connectivity::Direct(endpoint) => Some(crate::node::Ingress::Direct {
@@ -533,7 +534,7 @@ pub async fn serve_with_connectivity(
             _=interrupt.recv()=>break,
             result=client.tick(report)=>result,
         };
-        execution.update(result.as_ref().ok().map(|ack|(ack.session,ack.volume_version == Some(crate::remote_volumes::VERSION))));
+        execution.update(result.as_ref().ok().map(|ack|(ack.session,ack.volumes)));
         attachments.update(result.as_ref().ok().map(|ack|ack.session));
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
         egress.source().update(result.as_ref().ok().map(|ack|ack.session));
@@ -668,17 +669,8 @@ mod tests {
         let report = Inspection {
             peer_network: None,
             ingress: None,
-            remote_volume_version: None,
-            management_version: None,
-            remote_copy_version: None,
-            workspace_data_version: None,
-            workspace_storage_version: None,
-            attachment_version: None,
             scheduling: None,
-            private_network_version: None,
-            secret_environment_version: None,
-            restricted_egress_version: None,
-            execution_version: Some(crate::execution::VERSION),
+            capabilities: [Capability::Execution].into(),
             execution_error: None,
             id: node,
             boot_id: host::boot_id()?,
@@ -713,7 +705,7 @@ mod tests {
         client.tick(report.clone()).await?;
         super::super::require_worker(root.path(), report.id)?;
         super::super::require_job_worker(root.path(), report.id)?;
-        report.execution_version = Some(crate::execution::VERSION + 1);
+        report.capabilities.remove(&Capability::Execution);
         client.tick(report.clone()).await?;
         assert!(super::super::require_worker(root.path(), report.id).is_err());
         assert!(super::super::require_job_worker(root.path(), report.id).is_err());

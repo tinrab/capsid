@@ -12,7 +12,6 @@ use crate::{
     logs::RetainedLog,
 };
 
-const SCHEMA: u32 = 14;
 const MAX_ACTIVE: i64 = execution::ACTIVE_CAPACITY;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -34,26 +33,11 @@ fn conflict(reason: &str) -> io::Error {
 }
 
 pub(super) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreError> {
-    let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_head' AND type='table')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists && version < SCHEMA {
-        return Ok(None);
-    }
-    if !exists {
-        return Err(StoreError::Conflict(
-            "worker execution history is missing".into(),
-        ));
-    }
     let tables: i64 = connection.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('execution_head','execution_intents','execution_attempts','execution_outbox')",
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('execution_head','execution_intents','execution_attempts','execution_outbox','execution_retired_attempts')",
         [], |r| r.get(0),
     )?;
-    let retired: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='execution_retired_attempts')",[],|r|r.get(0))?;
-    if tables != 4 || version >= 18 && !retired {
+    if tables != 5 {
         return Err(StoreError::Conflict(
             "worker execution projection is incomplete".into(),
         ));
@@ -199,7 +183,7 @@ impl WorkerJournal {
         let cluster = node::read_cluster(&tx).map_err(io::Error::other)?;
         let (agent, epoch) = agent::read(&tx).map_err(io::Error::other)?;
         if cluster.as_ref().map(|v| v.0) != Some(delivery.cluster)
-            || node::read_identity(&tx).map_err(io::Error::other)? != Some(delivery.node)
+            || node::read_identity(&tx).map_err(io::Error::other)? != delivery.node
             || agent != Some(delivery.agent)
             || epoch != delivery.controller_epoch.get()
         {

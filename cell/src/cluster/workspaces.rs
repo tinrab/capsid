@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
 use super::{registry::Registry, sessions::Session, worker::load_membership};
+use crate::node::Capability;
 use crate::workspace::data::{self, Source};
 
 #[derive(Serialize, Deserialize)]
@@ -28,7 +29,7 @@ pub(super) fn execute(
 ) -> io::Result<(Vec<u8>, Source, crate::domain::NodeId)> {
     let request: Request = serde_json::from_slice(body).map_err(io::Error::other)?;
     registry.with_execution(peer, request.session, epoch, |report| {
-        if report.workspace_data_version != Some(data::VERSION) {
+        if !report.has(Capability::WorkspaceData) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "source worker has no workspace data capability",

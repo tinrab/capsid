@@ -23,20 +23,11 @@ use crate::{
     workload::{Lifecycle, Publication, PublicationTarget, State, Workload},
 };
 
-/// Stable publication ownership and route acknowledgement capability.
+/// Publisher configuration, route, and snapshot format, including fenced
+/// route-set acknowledgement.
 pub const VERSION: u32 = 1;
-
-/// A route acknowledgement accounts for every captured old-target handshake.
-pub const FENCING_VERSION: u32 = 1;
-
-/// Bounded target sets with generation acknowledgement and per-attempt counts.
-pub const ROUTE_SET_VERSION: u32 = 2;
 /// Complete, timestamped connection accounting for local autoscaling.
 pub const METRICS_VERSION: u32 = 1;
-/// Publisher snapshots contain the complete acknowledged route set.
-pub(crate) const SNAPSHOT_VERSION: u32 = 3;
-/// Local HTTP request accounting and bounded activation.
-pub const HTTP_VERSION: u32 = 1;
 
 mod http;
 pub(crate) mod wire;
@@ -141,10 +132,8 @@ fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
         return Ok(Publication {
             sampled_at: snapshot.metrics.map(|metrics| metrics.collected_at),
             http: snapshot.http,
-            route_set_version: snapshot.route_set_version,
             generation: Some(snapshot.generation),
             targets: snapshot.targets,
-            route_fencing_version: snapshot.route_fencing_version,
             bound: snapshot.bound,
             process: Some(snapshot.process),
             connections: snapshot.connections,
@@ -154,10 +143,8 @@ fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
     Ok(Publication {
         sampled_at: None,
         http: None,
-        route_set_version: None,
         generation: None,
         targets: Vec::new(),
-        route_fencing_version: None,
         bound: false,
         process: None,
         connections: BTreeMap::new(),
@@ -204,7 +191,6 @@ fn desired_route(
     root: &Path,
     id: WorkloadId,
     mut targets: Vec<PublicationTarget>,
-    route_sets: bool,
 ) -> io::Result<()> {
     let path = directory(root, id).join("route.json");
     let old = match Route::read(&path) {
@@ -212,27 +198,8 @@ fn desired_route(
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    if !route_sets
-        && (targets.len() > 1
-            || old
-                .as_ref()
-                .is_some_and(|route| route.version == ROUTE_SET_VERSION))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "publisher route-set capability is pending or unsupported",
-        ));
-    }
     targets.sort_by_key(|target| (target.instance, target.attempt, target.revision));
-    let version = if route_sets {
-        ROUTE_SET_VERSION
-    } else {
-        VERSION
-    };
-    if old
-        .as_ref()
-        .is_some_and(|old| old.targets == targets && old.version == version)
-    {
+    if old.as_ref().is_some_and(|old| old.targets == targets) {
         return Ok(());
     }
     let generation = old.map_or(Ok(0), |old| {
@@ -241,7 +208,7 @@ fn desired_route(
             .ok_or_else(|| io::Error::other("publisher route generation exhausted"))
     })?;
     Route {
-        version,
+        version: VERSION,
         generation,
         targets,
     }
@@ -258,7 +225,6 @@ pub(crate) fn acknowledged(root: &Path, id: WorkloadId) -> io::Result<Option<Pub
     let publication = inspect(root, id)?;
     Ok((publication.bound
         && publication.error.is_none()
-        && publication.route_fencing_version == Some(FENCING_VERSION)
         && publication.generation == Some(route.generation)
         && publication.targets == route.targets)
         .then_some(publication))
@@ -285,41 +251,11 @@ pub(crate) fn withdrawn(
     }
     let publication = inspect(root, id)?;
     if publication.process.is_some() {
-        return Ok((publication.route_fencing_version == Some(FENCING_VERSION)
-            && publication.generation == Some(route.generation)
+        return Ok((publication.generation == Some(route.generation)
             && publication.targets == route.targets)
             .then_some(publication));
     }
     Ok(stopped(root, id)?.then_some(publication))
-}
-
-/// Reject a known incompatible live producer before accepting count mutations.
-pub(crate) fn validate_scaling(root: &Path, workload: &Workload, count: u16) -> io::Result<()> {
-    if workload.desired_replicas == count || !workload.managed_publications {
-        return Ok(());
-    }
-    let publication = inspect(root, workload.id)?;
-    if publication.process.is_some()
-        && (publication.route_fencing_version != Some(FENCING_VERSION)
-            || count > 1 && publication.route_set_version != Some(ROUTE_SET_VERSION))
-    {
-        return Err(io::Error::other(
-            "service publisher lacks safe scaling capabilities; wait for publisher recovery with the upgraded executable",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_ingress(root: &Path, workload: &Workload) -> io::Result<()> {
-    if let Some(snapshot) = read_snapshot(root, workload.id)?
-        && alive(&snapshot)?
-        && snapshot.ingress_version != Some(crate::cluster::ingress::VERSION)
-    {
-        return Err(io::Error::other(
-            "service publisher lacks direct worker ingress; upgrade its independent publisher before moving published replicas to workers",
-        ));
-    }
-    Ok(())
 }
 
 /// Controller-owned bootstrap handles; established publishers survive this owner.
@@ -499,7 +435,7 @@ impl Jobs {
         {
             self.children.push(
                 Command::new(&self.cell)
-                    .arg("publish-service")
+                    .args(["internal", "publish-service"])
                     .arg("--state-dir")
                     .arg(&self.root)
                     .arg("--workload")
@@ -511,13 +447,7 @@ impl Jobs {
             );
             self.retries.insert(workload.id, Instant::now());
         }
-        let capabilities = inspect(&self.root, workload.id)?;
-        desired_route(
-            &self.root,
-            workload.id,
-            ready.clone(),
-            capabilities.route_set_version == Some(ROUTE_SET_VERSION),
-        )?;
+        desired_route(&self.root, workload.id, ready.clone())?;
         crate::cluster::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
@@ -655,14 +585,11 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     }
     crate::ports::validate(&config.ports)?;
     host::detach_supervisor_session()?;
-    crate::fault::publisher_checkpoint(&root, "publisher_claimed", id)?;
+    crate::fault::checkpoint(&root, "publisher_claimed", id)?;
     let mut snapshot = Snapshot {
         http: None,
         metrics: None,
-        ingress_version: Some(crate::cluster::ingress::VERSION),
-        route_set_version: Some(ROUTE_SET_VERSION),
-        route_fencing_version: Some(FENCING_VERSION),
-        version: SNAPSHOT_VERSION,
+        version: VERSION,
         workload: id,
         host_boot_id: host::boot_id()?,
         process: host::process_identity(std::process::id())?,
@@ -696,7 +623,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                     publications = Some(ports);
                     snapshot.bound = true;
                     snapshot.error = None;
-                    crate::fault::publisher_checkpoint(&root, "publisher_bound", id)?;
+                    crate::fault::checkpoint(&root, "publisher_bound", id)?;
                 }
                 Err(e) => {
                     snapshot.error = Some(e.to_string().chars().take(8192).collect());
@@ -778,11 +705,11 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         }
         if snapshot != previous {
             host::atomic_json(&dir.join("status.json"), &snapshot)?;
-            crate::fault::publisher_checkpoint(&root, "publisher_route_applied", id)?;
+            crate::fault::checkpoint(&root, "publisher_route_applied", id)?;
         }
         thread::sleep(Duration::from_millis(25));
     }
-    crate::fault::publisher_checkpoint(&root, "publisher_stopping", id)?;
+    crate::fault::checkpoint(&root, "publisher_stopping", id)?;
     drop(publications);
     snapshot.http = None;
     snapshot.bound = false;
@@ -811,7 +738,7 @@ mod tests {
     #[test]
     fn route_generations_reject_backwards_and_same_generation_target_changes() {
         let current = Route {
-            version: ROUTE_SET_VERSION,
+            version: VERSION,
             generation: 4,
             targets: vec![target()],
         };
@@ -840,7 +767,7 @@ mod tests {
         );
         assert!(
             !Route {
-                version: ROUTE_SET_VERSION + 1,
+                version: VERSION + 1,
                 generation: 5,
                 ..current.clone()
             }
@@ -853,42 +780,17 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, Vec::new(), true)?;
+        desired_route(root.path(), id, Vec::new())?;
         let path = directory(root.path(), id).join("route.json");
         let initial = Route::read(&path)?;
         let selected = vec![target()];
-        desired_route(root.path(), id, selected.clone(), true)?;
+        desired_route(root.path(), id, selected.clone())?;
         let changed = Route::read(&path)?;
         assert_eq!(changed.generation, initial.generation + 1);
-        desired_route(root.path(), id, selected, true)?;
+        desired_route(root.path(), id, selected)?;
         assert_eq!(Route::read(&path)?, changed);
-        desired_route(root.path(), id, Vec::new(), true)?;
+        desired_route(root.path(), id, Vec::new())?;
         assert_eq!(Route::read(&path)?.generation, changed.generation + 1);
-        Ok(())
-    }
-
-    #[test]
-    fn route_sets_require_capability_without_changing_a_legacy_route() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        let first = target();
-        let second = target();
-        desired_route(root.path(), id, vec![first.clone()], false)?;
-        let path = directory(root.path(), id).join("route.json");
-        let legacy = fs::read(&path)?;
-        assert!(
-            desired_route(root.path(), id, vec![first.clone(), second.clone()], false)
-                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
-        );
-        assert_eq!(fs::read(&path)?, legacy);
-        desired_route(root.path(), id, vec![first.clone(), second.clone()], true)?;
-        let route = Route::read(&path)?;
-        assert_eq!(route.version, ROUTE_SET_VERSION);
-        desired_route(root.path(), id, vec![second, first], true)?;
-        assert_eq!(Route::read(&path)?, route);
-        assert!(desired_route(root.path(), id, Vec::new(), false).is_err());
-        assert_eq!(Route::read(&path)?, route);
         Ok(())
     }
 
@@ -897,7 +799,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, vec![target()], true)?;
+        desired_route(root.path(), id, vec![target()])?;
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let now = crate::restart::BootTime {
             boot_id: host::boot_id()?,
@@ -909,10 +811,7 @@ mod tests {
                 version: METRICS_VERSION,
                 collected_at: now.clone(),
             }),
-            ingress_version: None,
-            route_set_version: Some(ROUTE_SET_VERSION),
-            route_fencing_version: Some(FENCING_VERSION),
-            version: SNAPSHOT_VERSION,
+            version: VERSION,
             workload: id,
             host_boot_id: now.boot_id.clone(),
             process: host::process_identity(std::process::id())?,
@@ -946,7 +845,7 @@ mod tests {
             collected_at: now.clone(),
         });
         host::atomic_json(&path, &snapshot)?;
-        desired_route(root.path(), id, Vec::new(), true)?;
+        desired_route(root.path(), id, Vec::new())?;
         assert!(connection_sample(root.path(), id, &now, &now).is_err());
         Ok(())
     }
@@ -957,15 +856,12 @@ mod tests {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, vec![target(), target()], true)?;
+        desired_route(root.path(), id, vec![target(), target()])?;
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            ingress_version: None,
-            version: SNAPSHOT_VERSION,
-            route_set_version: Some(ROUTE_SET_VERSION),
-            route_fencing_version: Some(FENCING_VERSION),
+            version: VERSION,
             workload: id,
             host_boot_id: host::boot_id()?,
             process: host::process_identity(std::process::id())?,
@@ -1002,43 +898,22 @@ mod tests {
             },
         )?;
         assert!(acknowledged(root.path(), id)?.is_none());
-        // A legacy producer can match membership and generation without having
-        // the captured-handshake guarantee needed to retire an old VM.
-        let selected = route.targets[0].clone();
-        Route {
-            version: VERSION,
-            generation: route.generation + 2,
-            targets: vec![selected.clone()],
-        }
-        .write(&directory(root.path(), id).join("route.json"))?;
-        let mut legacy = serde_json::json!({"version":1,"workload":id,"host_boot_id":host::boot_id()?,
-            "process":host::process_identity(std::process::id())?,"generation":route.generation+2,
-            "bound":true,"target":selected,"connections":{},"error":null});
-        host::atomic_json(&path, &legacy)?;
-        assert!(acknowledged(root.path(), id)?.is_none());
-        legacy["route_fencing_version"] = serde_json::json!(FENCING_VERSION);
-        host::atomic_json(&path, &legacy)?;
-        assert!(acknowledged(root.path(), id)?.is_some());
         Ok(())
     }
 
     #[test]
-    fn withdrawal_requires_fencing_but_can_acknowledge_an_unbound_recovering_publisher()
-    -> io::Result<()> {
+    fn withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let id = WorkloadId::new();
         let removed = target();
         supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, Vec::new(), true)?;
+        desired_route(root.path(), id, Vec::new())?;
         let route = Route::read(&directory(root.path(), id).join("route.json"))?;
         let path = directory(root.path(), id).join("status.json");
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            ingress_version: None,
-            version: SNAPSHOT_VERSION,
-            route_set_version: Some(ROUTE_SET_VERSION),
-            route_fencing_version: Some(FENCING_VERSION),
+            version: VERSION,
             workload: id,
             host_boot_id: host::boot_id()?,
             process: host::process_identity(std::process::id())?,
@@ -1048,10 +923,6 @@ mod tests {
             connections: BTreeMap::from([(removed.attempt, 2)]),
             error: Some("listener bind failed".into()),
         };
-        let legacy = serde_json::json!({"version":1,"workload":id,"host_boot_id":snapshot.host_boot_id,
-            "process":snapshot.process,"generation":route.generation,"bound":false,"target":null,"connections":{},"error":"listener bind failed"});
-        host::atomic_json(&path, &legacy)?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
         host::atomic_json(&path, &snapshot)?;
         assert_eq!(
             withdrawn(root.path(), id, &[removed.instance])?
@@ -1061,7 +932,7 @@ mod tests {
             Some(&2)
         );
         assert!(acknowledged(root.path(), id)?.is_none());
-        desired_route(root.path(), id, vec![removed.clone()], true)?;
+        desired_route(root.path(), id, vec![removed.clone()])?;
         assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
         Ok(())
     }
@@ -1073,9 +944,9 @@ mod tests {
         let id = WorkloadId::new();
         let removed = target();
         supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, vec![removed.clone()], true)?;
+        desired_route(root.path(), id, vec![removed.clone()])?;
         assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
-        desired_route(root.path(), id, Vec::new(), true)?;
+        desired_route(root.path(), id, Vec::new())?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)

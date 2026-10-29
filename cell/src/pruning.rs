@@ -218,17 +218,12 @@ impl Pruner {
                     let request_id = request.request_id;
                     let (sender, receiver) = mpsc::channel();
                     thread::spawn(move || {
-                        let result =
-                            crate::fault::prune_checkpoint(&root, "prune_planned", request_id)
-                                .and_then(|()| delete(&root, prepared))
-                                .and_then(|state| {
-                                    crate::fault::prune_checkpoint(
-                                        &root,
-                                        "prune_deleted",
-                                        request_id,
-                                    )?;
-                                    Ok(Outcome::Complete(state))
-                                });
+                        let result = crate::fault::checkpoint(&root, "prune_planned", request_id)
+                            .and_then(|()| delete(&root, prepared))
+                            .and_then(|state| {
+                                crate::fault::checkpoint(&root, "prune_deleted", request_id)?;
+                                Ok(Outcome::Complete(state))
+                            });
                         let _ = sender.send(result);
                     });
                     self.work = Some(Work { request, receiver });
@@ -358,7 +353,7 @@ fn prepare(
     mut roots: Roots,
     request_id: RequestId,
 ) -> io::Result<Prepared> {
-    crate::fault::prune_checkpoint(root, "prune_collecting", request_id)?;
+    crate::fault::checkpoint(root, "prune_collecting", request_id)?;
     // Configs also protect uncertain/orphan supervisors absent from normal listings.
     for entry in entries(&root.join("attempts"))? {
         if entry

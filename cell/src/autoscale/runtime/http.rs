@@ -139,11 +139,10 @@ mod tests {
         crate::supervisor::private_directory(&directory)?;
         crate::host::atomic_json(
             &directory.join("route.json"),
-            &serde_json::json!({"version":2,"generation":1,"targets":[]}),
+            &serde_json::json!({"version":crate::publication::VERSION,"generation":1,"targets":[]}),
         )?;
-        let mut snapshot = serde_json::json!({"version":3,"workload":workload.id,"host_boot_id":now.boot_id,
+        let mut snapshot = serde_json::json!({"version":crate::publication::VERSION,"workload":workload.id,"host_boot_id":now.boot_id,
             "process":crate::host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
-            "route_set_version":2,"route_fencing_version":1,"ingress_version":1,
             "metrics":{"version":1,"collected_at":now},
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         crate::host::atomic_json(&directory.join("status.json"), &snapshot)?;

@@ -8,9 +8,6 @@ use uuid::Uuid;
 
 use crate::domain::SecretReference;
 
-/// Restricted policy catalogue contract, independent of guest network wiring.
-pub const VERSION: u32 = 1;
-
 #[cfg(test)]
 mod tests;
 

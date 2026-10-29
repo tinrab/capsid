@@ -125,7 +125,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
     let path = directory.join("guard.json");
     host::atomic_json(&path, &record)?;
     let child = Command::new(std::env::current_exe()?)
-        .arg("prepare-image-worker")
+        .args(["internal", "prepare-image-worker"])
         .arg("--state-dir")
         .arg(root)
         .arg("--id")

@@ -193,6 +193,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
     replay = subprocess.run(
         [
             session.cell,
+            "internal",
             "network-proxy",
             "--state-dir",
             execution_state,

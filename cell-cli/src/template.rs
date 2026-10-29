@@ -9,7 +9,7 @@ use std::{
 use cell::{
     client::Client,
     domain::RequestId,
-    template::{CreateRequest, Inspection, RemoveRequest, State, VERSION},
+    template::{CreateRequest, Inspection, RemoveRequest, State},
 };
 use clap::Subcommand;
 
@@ -44,22 +44,7 @@ pub enum Commands {
     },
 }
 
-pub async fn require(client: &Client) -> io::Result<()> {
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("template_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support filesystem templates",
-        ));
-    }
-    Ok(())
-}
-
 pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
-    require(client).await?;
     match command {
         Commands::Create {
             name,

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{io, num::NonZeroU64};
 
 use super::{ControllerStore, StoreError, WorkerJournal};
+use crate::node::Capability;
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     node::Inspection,
@@ -200,8 +201,8 @@ fn admit(
         .worker
         .ok_or_else(|| StoreError::Conflict("management requires an assigned worker".into()))?;
     if report.id != node
-        || report.management_version != Some(protocol::VERSION)
-        || report.execution_version != Some(crate::execution::VERSION)
+        || !report.has(Capability::Management)
+        || !report.has(Capability::Execution)
     {
         return Err(StoreError::Conflict(
             "worker does not support durable management intent".into(),
@@ -447,14 +448,13 @@ impl ControllerStore {
 }
 
 pub(super) fn check_worker_tables(connection: &Connection) -> Result<(), StoreError> {
-    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let exists:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_management' AND type='table')",[],|row|row.get(0))?;
-    if version >= 19 && !exists {
+    if !exists {
         return Err(StoreError::Conflict(
             "worker management projection is missing".into(),
         ));
     }
-    if version >= 20 && connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_management WHERE json_type(record,'$.started') IS NULL OR json_type(record,'$.started') NOT IN ('true','false'))",[],|row|row.get::<_,bool>(0))? {
+    if connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_management WHERE json_type(record,'$.started') IS NULL OR json_type(record,'$.started') NOT IN ('true','false'))",[],|row|row.get::<_,bool>(0))? {
         return Err(StoreError::Conflict("worker management launch ownership is missing or invalid".into()));
     }
     Ok(())
@@ -462,8 +462,7 @@ pub(super) fn check_worker_tables(connection: &Connection) -> Result<(), StoreEr
 
 pub(super) fn initialize_worker(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS execution_management(id TEXT PRIMARY KEY,instance TEXT NOT NULL,record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS execution_management_instance ON execution_management(instance);
-        UPDATE execution_management SET record=json_set(record,'$.started',json('false')) WHERE json_type(record,'$.started') IS NULL;")?;
+        CREATE INDEX IF NOT EXISTS execution_management_instance ON execution_management(instance);")?;
     Ok(())
 }
 
@@ -473,7 +472,6 @@ pub(super) struct Local {
     pub state: State,
     pub receipt: Option<cell_protocol::copy::Receipt>,
     pub confirmed: bool,
-    #[serde(default)]
     pub started: bool,
 }
 

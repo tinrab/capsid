@@ -157,7 +157,6 @@ def main():
                 "--upgrade-boundary",
                 "controller_ready",
             ],
-            "compatibility": [*base, "scripts/test_compatibility.py", *local_input],
             "node-networking-current": [
                 *base,
                 "scripts/test_remote_ingress.py",

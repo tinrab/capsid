@@ -100,16 +100,6 @@ fn request_id(value: Option<RequestId>, json: bool) -> RequestId {
 }
 
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("job_group_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(cell::job_group::VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support finite job groups",
-        ));
-    }
     match command {
         Commands::Create {
             name,
@@ -137,10 +127,6 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             json,
         } => {
             let spec = crate::workload::read_spec(&file)?;
-            crate::workload::require_source(&health, &spec)?;
-            if !spec.secret_environment.is_empty() {
-                crate::secret::require_environment_support(client).await?;
-            }
             let response: cell::workload::Inspection = client
                 .post(
                     &format!("{}/submit", path(&target)?),

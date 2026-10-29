@@ -1,5 +1,6 @@
 //! An enrolled agent keeps reconciling accepted work during controller outages.
 
+use crate::node::Capability;
 use std::{
     io,
     sync::{Arc, Mutex, mpsc},
@@ -121,7 +122,7 @@ impl Runtime {
 fn inspect(worker: &Worker) -> io::Result<Inspection> {
     let mut report = worker.inspect_node()?;
     if crate::volume_jobs::check_backend(&worker.root).is_ok() {
-        report.remote_volume_version = Some(crate::remote_volumes::VERSION);
+        report.capabilities.insert(Capability::RemoteVolumes);
     }
     Ok(report)
 }

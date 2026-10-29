@@ -14,15 +14,8 @@ use crate::{
     volume::MountRequest,
 };
 
-/// Capability for deployment and uniform replica inspection.
-pub const VERSION: u32 = 9;
-
 mod http;
 pub use http::{Http, HttpInspection};
-/// Local finite jobs may pin a reusable filesystem template before queue admission.
-pub const TEMPLATE_JOB_VERSION: u32 = 1;
-/// Local services pin filesystem templates across scaling, updates, and rollback.
-pub const TEMPLATE_SERVICE_VERSION: u32 = 1;
 /// Opt-in placement on enrolled workers with transactional resource promises.
 pub const PLACEMENT_VERSION: u32 = 1;
 /// Bound the local declarative reconciliation queue independently of run admission.
@@ -57,9 +50,6 @@ pub struct ScaleRequest {
     /// New desired count.
     pub replicas: u16,
 }
-
-/// Capability for immutable revision replacement and explicit pinned rollback.
-pub const UPDATE_VERSION: u32 = 4;
 
 pub(crate) fn same_bindings(left: &[PublishedPort], right: &[PublishedPort]) -> bool {
     left.len() == right.len()
@@ -900,20 +890,16 @@ pub struct PublicationTarget {
 
 /// Independent publication ownership, visible even before image acquisition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "PublicationWire", into = "PublicationWire")]
+#[serde(deny_unknown_fields)]
 pub struct Publication {
     /// Boot-relative collection time from the live publisher, absent while recovering.
     pub sampled_at: Option<crate::restart::BootTime>,
     /// HTTP request accounting when this publisher uses explicit HTTP mode.
     pub http: Option<HttpInspection>,
-    /// Multi-target route protocol supported by the actual live publisher.
-    pub route_set_version: Option<u32>,
     /// Last acknowledged generation; an error can invalidate its target set.
     pub generation: Option<u64>,
-    /// Canonical acknowledged membership, including normalized legacy responses.
+    /// Canonical acknowledged membership.
     pub targets: Vec<PublicationTarget>,
-    /// Safe acknowledgement of captured handshakes, absent in older publishers.
-    pub route_fencing_version: Option<u32>,
     /// All requested host listeners are held by the publisher.
     pub bound: bool,
     /// Publisher process identity, checked against the current boot.
@@ -922,69 +908,6 @@ pub struct Publication {
     pub connections: BTreeMap<crate::domain::AttemptId, u32>,
     /// Bounded blocked or recovery diagnostic.
     pub error: Option<String>,
-}
-
-// Older APIs supply `target`; it is derived from the canonical set when writing.
-#[derive(Serialize, Deserialize)]
-struct PublicationWire {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sampled_at: Option<crate::restart::BootTime>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    http: Option<HttpInspection>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    route_set_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    generation: Option<u64>,
-    #[serde(default)]
-    targets: Option<Vec<PublicationTarget>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    route_fencing_version: Option<u32>,
-    bound: bool,
-    process: Option<crate::domain::ProcessIdentity>,
-    target: Option<PublicationTarget>,
-    connections: BTreeMap<crate::domain::AttemptId, u32>,
-    error: Option<String>,
-}
-
-impl From<PublicationWire> for Publication {
-    fn from(wire: PublicationWire) -> Self {
-        Self {
-            sampled_at: wire.sampled_at,
-            http: wire.http,
-            targets: wire
-                .targets
-                .unwrap_or_else(|| wire.target.into_iter().collect()),
-            route_set_version: wire.route_set_version,
-            generation: wire.generation,
-            route_fencing_version: wire.route_fencing_version,
-            bound: wire.bound,
-            process: wire.process,
-            connections: wire.connections,
-            error: wire.error,
-        }
-    }
-}
-
-impl From<Publication> for PublicationWire {
-    fn from(value: Publication) -> Self {
-        let target = match value.targets.as_slice() {
-            [target] => Some(target.clone()),
-            _ => None,
-        };
-        Self {
-            sampled_at: value.sampled_at,
-            http: value.http,
-            target,
-            targets: Some(value.targets),
-            route_set_version: value.route_set_version,
-            generation: value.generation,
-            route_fencing_version: value.route_fencing_version,
-            bound: value.bound,
-            process: value.process,
-            connections: value.connections,
-            error: value.error,
-        }
-    }
 }
 
 /// Declaration status plus authoritative launch and instance observations.
@@ -1043,38 +966,6 @@ pub(crate) mod runtime;
 pub(crate) mod sources;
 #[cfg(target_os = "linux")]
 pub(crate) mod updates;
-
-#[cfg(test)]
-mod publication_tests {
-    use super::*;
-
-    #[test]
-    fn legacy_api_membership_is_normalized_and_single_target_alias_is_derived()
-    -> Result<(), serde_json::Error> {
-        let first = PublicationTarget {
-            revision: RevisionId::new(),
-            instance: InstanceId::new(),
-            attempt: crate::domain::AttemptId::new(),
-        };
-        let legacy = serde_json::json!({"route_fencing_version":1,"bound":true,"process":null,"target":first,"connections":{},"error":null});
-        let mut publication: Publication = serde_json::from_value(legacy)?;
-        assert_eq!(publication.targets, vec![first.clone()]);
-        assert_eq!(
-            serde_json::to_value(&publication)?["target"],
-            serde_json::to_value(&first)?
-        );
-        publication.targets.push(PublicationTarget {
-            instance: InstanceId::new(),
-            attempt: crate::domain::AttemptId::new(),
-            ..first
-        });
-        let wire = serde_json::to_value(&publication)?;
-        assert!(wire["target"].is_null());
-        assert_eq!(wire["targets"].as_array().map(Vec::len), Some(2));
-        assert_eq!(serde_json::from_value::<Publication>(wire)?, publication);
-        Ok(())
-    }
-}
 
 #[cfg(test)]
 mod source_tests {

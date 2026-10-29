@@ -1,11 +1,11 @@
 //! Desired configuration and uniform replica incarnations share one transaction.
 
 use super::{
-    StoreError, begin_rollout, created, find, find_intent, insert_launch, manual_stop, revision,
-    save, save_intent,
+    StoreError, begin_rollout, created, find_intent, insert_launch, manual_stop, revision,
+    save_intent,
 };
 use crate::{
-    domain::{ReplicaId, RequestId, RevisionId},
+    domain::{ReplicaId, RequestId},
     workload::{
         DesiredSelection, Lifecycle, Replica, RetirementPhase, State, Template, UpdateStrategy,
         Workload,
@@ -376,66 +376,6 @@ pub(super) fn start_rollout(
                 run_request: RequestId::new(),
             },
             workload.update.clone(),
-        )?;
-    }
-    Ok(())
-}
-
-/// Old receipt selections remain historical and cannot reset a later count.
-pub(crate) fn migrate_scaling(connection: &Connection) -> Result<(), StoreError> {
-    let records = connection
-        .prepare("SELECT record FROM workloads WHERE json_extract(record,'$.generation') IS NULL")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for record in records {
-        let mut workload: Workload = serde_json::from_str(&record)?;
-        let desired = revision(connection, workload.revision)?;
-        workload.update = desired.spec.update.clone();
-        for replica in &mut workload.replicas {
-            replica.generation = if replica.revision == workload.revision {
-                1
-            } else {
-                0
-            };
-            if let Some(rollout) = &mut replica.rollout {
-                rollout.generation = 1;
-                rollout.previous_generation = 0;
-                if rollout.selection.revision == workload.revision {
-                    workload.update = rollout.settings.clone();
-                }
-            }
-        }
-        save(connection, &workload)?;
-    }
-    let requests=connection.prepare("SELECT request,record FROM workload_requests WHERE json_extract(record,'$.kind') IN ('deploy','rollback') AND json_extract(record,'$.selection') IS NULL")?
-        .query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
-    for (id, record) in requests {
-        let mut value: serde_json::Value = serde_json::from_str(&record)?;
-        let workload = find(
-            connection,
-            value["workload"]
-                .as_str()
-                .ok_or_else(|| StoreError::Conflict("legacy receipt has no workload".into()))?,
-        )?;
-        let revision: RevisionId = serde_json::from_value(value["revision"].clone())?;
-        let launch: RequestId = serde_json::from_value(value["run_request"].clone())?;
-        let current = revision == workload.revision
-            && workload.replicas.iter().any(|replica| {
-                replica.run_request == launch
-                    || replica
-                        .rollout
-                        .as_ref()
-                        .is_some_and(|rollout| rollout.selection.run_request == launch)
-            });
-        value["selection"] = serde_json::to_value(DesiredSelection {
-            revision,
-            replicas: 1,
-            generation: if current { 1 } else { 0 },
-            template_generation: if current { 1 } else { 0 },
-        })?;
-        connection.execute(
-            "UPDATE workload_requests SET record=?1 WHERE request=?2",
-            params![serde_json::to_string(&value)?, id],
         )?;
     }
     Ok(())

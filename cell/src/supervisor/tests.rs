@@ -1,0 +1,66 @@
+use super::*;
+
+#[test]
+fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let attempt = AttemptId::new();
+    let directory = temporary.path().join("attempts").join(attempt.to_string());
+    private_directory(&directory)?;
+    let config = SupervisorConfig {
+        restricted_context: None,
+        template: None,
+        restore: None,
+        startup_workspaces: Vec::new(),
+        private_context: None,
+        publisher: None,
+        require_existing_disk: false,
+        purpose: Purpose::Application,
+        network: Default::default(),
+        instance: InstanceId::new(),
+        attempt,
+        spec: InstanceSpec {
+            workspaces: Vec::new(),
+            private_network: None,
+            secret_environment: Default::default(),
+            restart: Default::default(),
+            auto_remove: false,
+            mounts: Vec::new(),
+            egress: Default::default(),
+            published_ports: Vec::new(),
+            name: "cancelled".to_owned(),
+            image: "unused".to_owned(),
+            argv: vec!["/app/hello".to_owned()],
+            env: Default::default(),
+            process: Default::default(),
+            resources: Default::default(),
+        },
+        mode: RuntimeMode::DiagnosticUnjailed,
+        firecracker: "/does/not/exist/firecracker".into(),
+        jailer: "/does/not/exist/jailer".into(),
+    };
+    host::atomic_json(&directory.join("supervisor.json"), &config)?;
+    host::atomic_json(
+        &directory.join("stop.json"),
+        &StopIntent {
+            requested_ms: host::unix_millis()?,
+            grace_ms: 0,
+        },
+    )?;
+    run(temporary.path(), attempt)?;
+    let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+    assert!(matches!(snapshot.vmm, VmmState::Exited { code: None }));
+    assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
+    assert!(run(temporary.path(), attempt).is_err());
+    Ok(())
+}
+
+#[test]
+fn shared_directories_are_rejected_without_changing_their_permissions() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let shared = directory.path().join("shared");
+    fs::create_dir(&shared)?;
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o755))?;
+    assert!(private_directory(&shared).is_err());
+    assert_eq!(fs::metadata(shared)?.permissions().mode() & 0o777, 0o755);
+    Ok(())
+}

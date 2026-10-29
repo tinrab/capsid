@@ -105,13 +105,6 @@ impl Runtime {
                 }
             }
         };
-        if target.is_some() {
-            crate::publication::validate_scaling(
-                root,
-                &workload,
-                target.unwrap_or(workload.desired_replicas),
-            )?;
-        }
         store
             .observe_autoscale(workload.generation, control, target, now)
             .map_err(io::Error::other)?;

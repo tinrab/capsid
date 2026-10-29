@@ -77,20 +77,6 @@ impl Handle {
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
     }
 
-    pub(crate) async fn try_open(&self) -> io::Result<Stream> {
-        let permit = Arc::clone(&self.capacity)
-            .try_acquire_owned()
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "multiplex stream capacity reached",
-                )
-            })?;
-        tokio::time::timeout(Duration::from_secs(3), self.open_with_permit(permit))
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
-    }
-
     async fn open_with_permit(&self, permit: OwnedSemaphorePermit) -> io::Result<Stream> {
         let (send, receive) = oneshot::channel();
         self.requests

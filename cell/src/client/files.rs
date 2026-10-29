@@ -250,6 +250,7 @@ impl Client {
                 .method(Method::POST)
                 .uri(resource)
                 .header("Host", "cell")
+                .header(crate::api::VERSION_HEADER, crate::api::VERSION)
                 .header("Connection", "upgrade")
                 .header("Upgrade", "cell-files-v1")
                 .header(crate::cluster::attachments::direct::HEADER, "1")

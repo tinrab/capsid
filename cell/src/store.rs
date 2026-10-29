@@ -119,38 +119,10 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
     Ok(connection)
 }
 
-/// Controller schema 58 makes replacement of unreachable services explicit.
-/// It retains classified startup failures and job results.
-/// It retains typed startup waiting diagnostics.
-/// It retains job preparation separately from execution budgets.
-/// It indexes bounded network-operation inspection.
-/// It fences grant issuance after confirmed attempt termination.
-/// It retains immutable broker routes and their managed-secret selections.
-/// It retains workspace intent, quota identities, grants, and cleanup receipts.
-/// It retains job-group queues, admission ownership, and replay receipts.
-/// It retains private network identities, service addresses, and mutation receipts.
-/// It retains encrypted secret revisions and replay receipts.
-/// It retains worker-loss incidents and uncertain job markers.
-/// It retains node drain policies, receipts, and rollout ownership.
-/// It retains immutable worker ownership for named volumes.
-/// It retains cluster services with direct ingress publications.
-/// It retains the registry-3 credential recovery fence.
-/// It retains durable management-guest grants.
-/// It retains the offline-recovery fence and formatter-aware disk ownership.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 58;
-/// Node journal 31 retains classified startup failures.
-/// It retains typed startup waiting diagnostics.
-/// It fences immutable restricted-network selections from older workers.
-/// It retains explicit filesystem features for named-volume provisioning.
-/// It retains controller-owned group identity for resource accounting.
-/// It fences supervisor-owned private network helpers and cleanup.
-/// It retains managed environment handoff semantics.
-/// It retains the enrolled worker or proxy role independently of credentials.
-/// It retains accepted volume catalogues and removal tombstones.
-/// It fences executables that could discard helper launch ownership.
-/// It retains formatter, completion, disk, and volume cleanup proof.
-pub const WORKER_SCHEMA_VERSION: u32 = 31;
-const WORKER_AUTHORITY_BINDING_VERSION: u32 = 10;
+/// Controller database format. Any other format is rejected; there are no upgrades.
+pub const CONTROLLER_SCHEMA_VERSION: u32 = 1;
+/// Node journal format. Any other format is rejected; there are no upgrades.
+pub const WORKER_SCHEMA_VERSION: u32 = 1;
 
 /// Identity of independently retained accepted controller history.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,40 +137,18 @@ impl AuthorityEpoch {
 }
 
 fn worker_authority(connection: &Connection) -> Result<Option<AuthorityEpoch>, StoreError> {
-    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > WORKER_SCHEMA_VERSION {
-        return Err(StoreError::Conflict(format!(
-            "unsupported worker database schema {version}"
-        )));
-    }
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='controller_authority')",
-        [], |row|row.get(0),
-    )?;
-    if !exists {
-        if version >= WORKER_AUTHORITY_BINDING_VERSION {
-            return Err(StoreError::Authority(
-                "worker authority binding is missing".to_owned(),
-            ));
-        }
-        return Ok(None);
-    }
-    let value = connection
+    let missing = || StoreError::Authority("worker authority binding is missing".to_owned());
+    connection
         .query_row(
             "SELECT epoch FROM controller_authority WHERE id=1",
             [],
             |row| row.get::<_, Option<String>>(0),
         )
-        .optional()?;
-    match value {
-        Some(value) => value
-            .map(|value| AuthorityEpoch::from_record(&value))
-            .transpose(),
-        None if version >= WORKER_AUTHORITY_BINDING_VERSION => Err(StoreError::Authority(
-            "worker authority binding is missing".to_owned(),
-        )),
-        None => Ok(None),
-    }
+        .optional()
+        .map_err(|_| missing())?
+        .ok_or_else(missing)?
+        .map(|value| AuthorityEpoch::from_record(&value))
+        .transpose()
 }
 
 /// Check independent worker ownership before opening or migrating controller state.
@@ -215,6 +165,16 @@ pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
         Ok(_) => {}
     }
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 0 {
+        // A journal that was never initialized holds no ownership or binding.
+        return Ok(());
+    }
+    if version != WORKER_SCHEMA_VERSION {
+        return Err(StoreError::Conflict(format!(
+            "unsupported worker database schema {version}"
+        )));
+    }
     node::read_identity(&connection)?;
     node::read_cluster(&connection)?;
     node::read_role(&connection)?;

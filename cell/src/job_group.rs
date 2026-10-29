@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId};
 
-/// Group management and controller-owned admission capability.
-pub const VERSION: u32 = 1;
 /// Bound retained groups, including removed identities and their replay receipts.
 pub const MAX_GROUPS: usize = 128;
 /// Bound retained membership and output references per group.

@@ -210,6 +210,7 @@ def main():
         subprocess.run(
             [
                 session.cell,
+                "internal",
                 "kill-vmm",
                 "--state-dir",
                 root,

@@ -28,6 +28,11 @@ mod workspaces;
 
 const UPLOAD_CONCURRENCY: u32 = 2;
 
+/// Local API contract shared by the CLI, roles, and helpers built from this crate.
+pub const VERSION: u32 = 1;
+/// Request header naming the caller's API version. A different version is rejected.
+pub const VERSION_HEADER: &str = "x-cell-api";
+
 use std::{
     fs::{self, File},
     io,

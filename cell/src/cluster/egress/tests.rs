@@ -70,8 +70,7 @@ impl Fixture {
                     "id":node, "boot_id":boot_id, "architecture":"x86_64",
                     "operating_system":"linux", "runtime":"firecracker",
                     "diagnostic_unjailed":true,
-                    "execution_version":crate::execution::VERSION,
-                    "restricted_egress_version":VERSION,
+                    "capabilities":["execution", "restricted_egress"],
                     "capacity": {
                         "logical_cpus":2, "memory_total_mib":2048,
                         "memory_available_mib":1024, "storage_total_bytes":4096,

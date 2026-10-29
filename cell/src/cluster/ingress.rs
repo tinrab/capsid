@@ -1,6 +1,7 @@
 //! Direct publisher-to-worker traffic, authorized by short-lived port certificates.
 
 use super::{Endpoint, Identity, Info, now, pki, private_read, worker::load_membership};
+use crate::node::Capability;
 use crate::{
     domain::{
         AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RevisionId,
@@ -45,8 +46,7 @@ pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
         ingress.available()
             && ingress.version() == VERSION
             && ingress.validate().is_ok()
-            && (ingress.relay().is_none()
-                || report.attachment_version == Some(super::attachments::DIRECT_CAPABILITY))
+            && (ingress.relay().is_none() || report.has(Capability::DirectAttachments))
     })
 }
 

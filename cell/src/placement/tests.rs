@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::Capability;
 use crate::{
     domain::{DesiredState, NamedCreation, OperationKind, RunSpec},
     node::{Capacity, Scheduling},
@@ -256,8 +257,11 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
         allow: vec![],
     });
     let mut worker = candidate(2);
-    for version in [None, Some(crate::private_network::VERSION + 1)] {
-        worker.report.private_network_version = version;
+    {
+        worker
+            .report
+            .capabilities
+            .remove(&Capability::PrivateNetworks);
         assert!(matches!(
             select(
                 &connection,
@@ -268,7 +272,10 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
             Err(StoreError::Busy(_))
         ));
     }
-    worker.report.private_network_version = Some(crate::private_network::VERSION);
+    worker
+        .report
+        .capabilities
+        .insert(Capability::PrivateNetworks);
     worker.report.ingress = None;
     assert!(matches!(
         select(
@@ -327,8 +334,11 @@ fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result
         },
     );
     let mut worker = candidate(2);
-    for version in [None, Some(crate::secrets::ENVIRONMENT_VERSION + 1)] {
-        worker.report.secret_environment_version = version;
+    {
+        worker
+            .report
+            .capabilities
+            .remove(&Capability::SecretEnvironment);
         assert!(matches!(
             select(
                 &connection,
@@ -339,7 +349,10 @@ fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result
             Err(StoreError::Busy(_))
         ));
     }
-    worker.report.secret_environment_version = Some(crate::secrets::ENVIRONMENT_VERSION);
+    worker
+        .report
+        .capabilities
+        .insert(Capability::SecretEnvironment);
     assert_eq!(
         select(
             &connection,
@@ -506,7 +519,10 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
         connected: true,
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.attachment_version = Some(crate::cluster::attachments::DIRECT_CAPABILITY);
+    worker
+        .report
+        .capabilities
+        .insert(Capability::DirectAttachments);
     assert_eq!(
         select(&connection, request, &spec, std::slice::from_ref(&worker))?,
         worker.node
@@ -551,17 +567,8 @@ fn candidate(cpu: usize) -> Candidate {
         report: Inspection {
             peer_network: None,
             ingress: None,
-            remote_volume_version: Some(crate::remote_volumes::VERSION),
-            management_version: None,
-            remote_copy_version: None,
-            workspace_data_version: None,
-            workspace_storage_version: None,
-            attachment_version: None,
+            capabilities: [Capability::RemoteVolumes, Capability::Execution].into(),
             id: node,
-            private_network_version: None,
-            secret_environment_version: None,
-            restricted_egress_version: None,
-            execution_version: Some(crate::execution::VERSION),
             execution_error: None,
             boot_id: "test".into(),
             architecture: "x86_64".into(),
@@ -719,7 +726,9 @@ fn labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
             "available" => worker.report.capacity.memory_available_mib = 767,
             "disk" => worker.report.capacity.storage_available_bytes = (512 + 31) * 1024 * 1024,
             "arch" => worker.report.architecture = "aarch64".into(),
-            "execution" => worker.report.execution_version = None,
+            "execution" => {
+                worker.report.capabilities.remove(&Capability::Execution);
+            }
             "scheduling" => worker.report.scheduling = None,
             "egress" => requested.egress = EgressPolicy::Public,
             _ => unreachable!(),
@@ -761,7 +770,7 @@ fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Res
     };
     let incapable = || {
         let mut worker = candidate(1);
-        worker.report.execution_version = None;
+        worker.report.capabilities.remove(&Capability::Execution);
         worker
     };
     let (_, spec) = input("blocked")?;

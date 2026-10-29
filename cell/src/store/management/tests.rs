@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::Capability;
 use crate::{
     domain::{CleanupState, ClusterId, OperationKind, RequestId, WorkerRecord},
     execution::{Command, Delivery},
@@ -64,16 +65,13 @@ impl Fixture {
         let report = Inspection {
             peer_network: None,
             ingress: None,
-            remote_volume_version: None,
-            management_version: Some(protocol::VERSION),
-            remote_copy_version: Some(1),
-            workspace_data_version: None,
-            workspace_storage_version: None,
-            attachment_version: Some(1),
-            private_network_version: None,
-            secret_environment_version: None,
-            restricted_egress_version: None,
-            execution_version: Some(crate::execution::VERSION),
+            capabilities: [
+                Capability::Management,
+                Capability::RemoteCopy,
+                Capability::Attachments,
+                Capability::Execution,
+            ]
+            .into(),
             execution_error: None,
             id: node,
             boot_id: "test".into(),
@@ -521,7 +519,9 @@ fn old_capability_insufficient_memory_and_disk_refuse_before_upload_binding() ->
     for failure in 0..3 {
         let mut report = f.report.clone();
         match failure {
-            0 => report.management_version = None,
+            0 => {
+                report.capabilities.remove(&Capability::Management);
+            }
             1 => report.capacity.memory_total_mib = 512,
             _ => report.capacity.storage_available_bytes = 512 * 1024 * 1024,
         }
@@ -789,27 +789,6 @@ fn management_channel_requires_a_live_grant_and_never_authorizes_application_exe
     check(&f.source, &target, Access::Management)?;
     f.source.close_management(lease.intent.id)?;
     assert!(check(&f.source, &target, Access::Management).is_err());
-    Ok(())
-}
-
-#[test]
-fn preceding_worker_projection_migrates_unlaunched_grants_without_inventing_a_launch() -> Result {
-    let mut f = Fixture::new()?;
-    let (_, lease) = f.grant()?;
-    f.worker.connection.execute(
-        "UPDATE execution_management SET record=json_remove(record,'$.started')",
-        [],
-    )?;
-    f.worker
-        .connection
-        .pragma_update(None, "user_version", 19)?;
-    drop(f.worker);
-    f.worker = WorkerJournal::open(&f.root.path().join("worker.db"))?;
-    assert!(!f.worker.management_started(lease.intent.id)?);
-    assert!(f.worker.management_busy(lease.intent.instance)?);
-    f.worker.start_management(lease.intent.id)?;
-    assert!(f.worker.management_started(lease.intent.id)?);
-    assert!(super::super::open_version(&f.root.path().join("worker.db"), 19).is_err());
     Ok(())
 }
 

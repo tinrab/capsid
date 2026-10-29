@@ -211,13 +211,7 @@ fn poll_replica(
             }
             if workload.managed_publications && !revision.spec.publish.is_empty() {
                 let publication = crate::publication::inspect(root, workload.id)?;
-                if !publication.bound
-                    || workload.desired_replicas > 1
-                        && (publication.route_set_version
-                            != Some(crate::publication::ROUTE_SET_VERSION)
-                            || publication.route_fencing_version
-                                != Some(crate::publication::FENCING_VERSION))
-                {
+                if !publication.bound {
                     store.block_replica(
                         workload.id,
                         replica.id,

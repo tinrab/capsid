@@ -315,7 +315,7 @@ impl Jobs {
                         }
                         self.launches.insert(volume.id, Instant::now());
                         let child = Command::new(&self.cell)
-                            .arg("prepare-volume")
+                            .args(["internal", "prepare-volume"])
                             .arg("--state-dir")
                             .arg(&self.root)
                             .arg("--id")

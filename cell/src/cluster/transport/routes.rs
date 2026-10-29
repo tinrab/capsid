@@ -1,6 +1,7 @@
 //! Cluster HTTP routing with authorization beside each operation.
 
 use super::*;
+use crate::node::Capability;
 
 struct SecretBytes {
     bytes: zeroize::Zeroizing<Vec<u8>>,
@@ -508,13 +509,10 @@ async fn attachment(
                         Ok((
                             selected.poll(
                                 session,
-                                report.remote_copy_version == Some(cell_protocol::copy::VERSION),
-                                report.management_version
-                                    == Some(crate::remote_management::VERSION),
-                                report.workspace_storage_version
-                                    == Some(cell_protocol::workspace::VERSION),
-                                report.workspace_data_version
-                                    == Some(crate::workspace::data::VERSION),
+                                report.has(Capability::RemoteCopy),
+                                report.has(Capability::Management),
+                                report.has(Capability::WorkspaceStorage),
+                                report.has(Capability::WorkspaceData),
                             )?,
                             None,
                         ))

@@ -6,8 +6,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Capability for finite jobs and independently replayable run results.
-pub const VERSION: u32 = 3;
 /// Capability for worker-placed finite jobs with retained attempt completions.
 pub const REMOTE_VERSION: u32 = 1;
 

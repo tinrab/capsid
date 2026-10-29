@@ -20,7 +20,7 @@ use cell::{
     preparation::{self, CatalogEntry, ImportRequest, Preparation, PreparationState},
     pruning::{PruneOperation, PruneRequest, PruneState},
     store::Creation,
-    supervisor::{self, RuntimeMode},
+    supervisor::RuntimeMode,
     worker::DriverPaths,
 };
 use cell_protocol::{ExecState, ExitOutcome, GuestResult};
@@ -31,6 +31,7 @@ use args::*;
 mod images;
 mod installation;
 mod instances;
+mod internal;
 mod local_service;
 mod private_network;
 mod volumes;
@@ -53,7 +54,6 @@ mod proxy;
 mod secret;
 mod template;
 mod terminal;
-mod tunnel;
 mod workload;
 
 fn main() -> ExitCode {
@@ -92,83 +92,7 @@ fn main() -> ExitCode {
                     Ok(ExitCode::SUCCESS)
                 }
             }
-            Commands::PrepareImage { state_dir, id } => {
-                preparation::run(state_dir, *id).map(|()| ExitCode::SUCCESS)
-            }
-            Commands::PrepareImageWorker {
-                state_dir,
-                id,
-                owner_pid,
-                owner_start_ticks,
-            } => preparation::run_worker(
-                state_dir,
-                *id,
-                cell::domain::ProcessIdentity {
-                    pid: *owner_pid,
-                    start_ticks: *owner_start_ticks,
-                },
-            )
-            .map(|()| ExitCode::SUCCESS),
-            Commands::FormatPrivateDisk {
-                state_dir,
-                instance,
-                attempt,
-                staging,
-                owner_pid,
-                owner_start_ticks,
-            } => cell::formatter::run(
-                state_dir,
-                *instance,
-                *attempt,
-                *staging,
-                cell::domain::ProcessIdentity {
-                    pid: *owner_pid,
-                    start_ticks: *owner_start_ticks,
-                },
-            )
-            .map(|()| ExitCode::SUCCESS),
-            Commands::PrepareVolume { state_dir, id } => {
-                cell::volume_jobs::run_worker(state_dir, *id).map(|()| ExitCode::SUCCESS)
-            }
-            Commands::PublishService {
-                state_dir,
-                workload,
-            } => cell::publication::run(state_dir, *workload).map(|()| ExitCode::SUCCESS),
-            Commands::Supervise { state_dir, attempt } => {
-                supervisor::run(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
-            }
-            Commands::NetworkGateway { state_dir, attempt } => {
-                cell::egress::run_gateway(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
-            }
-            Commands::NetworkProxy { state_dir, attempt } => {
-                cell::egress::run_proxy(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
-            }
-            Commands::NetworkDns { state_dir, attempt } => {
-                cell::egress::run_dns(state_dir, *attempt).map(|()| ExitCode::SUCCESS)
-            }
-            Commands::KillVmm { state_dir, attempt } => {
-                let result = (|| -> io::Result<()> {
-                    let snapshot: supervisor::Snapshot = cell::host::read_json(
-                        &state_dir
-                            .join("attempts")
-                            .join(attempt.to_string())
-                            .join("status.json"),
-                    )?;
-                    if snapshot.attempt != *attempt
-                        || snapshot.host_boot_id != cell::host::boot_id()?
-                    {
-                        return Err(io::Error::other(
-                            "VMM identity does not belong to this boot attempt",
-                        ));
-                    }
-                    if let supervisor::VmmState::Running { process } = snapshot.vmm {
-                        cell::host::terminate_process(&process)
-                    } else {
-                        Err(io::Error::other("attempt has no running VMM"))
-                    }
-                })();
-                result.map(|()| ExitCode::SUCCESS)
-            }
+            Commands::Internal { command } => internal::run(command),
             Commands::Doctor { storage_path, json } => doctor(storage_path.clone(), *json),
             _ => tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -191,10 +115,6 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
     match cli.command {
         Commands::Peer { command } => {
             peer::run(command).await?;
-            return Ok(ExitCode::SUCCESS);
-        }
-        Commands::Tunnel { command } => {
-            tunnel::run(command, cli.context.as_deref(), cli.socket.as_deref()).await?;
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Proxy { command } => {
@@ -586,7 +506,6 @@ async fn run_selected(
         }
         Commands::Version { .. }
         | Commands::Peer { .. }
-        | Commands::Tunnel { .. }
         | Commands::Up { .. }
         | Commands::Proxy { .. }
         | Commands::Worker { .. }
@@ -609,16 +528,7 @@ async fn run_selected(
         | Commands::Context { .. }
         | Commands::Transport { .. }
         | Commands::Ssh { .. }
-        | Commands::PublishService { .. }
-        | Commands::Supervise { .. }
-        | Commands::KillVmm { .. }
-        | Commands::PrepareImage { .. }
-        | Commands::PrepareImageWorker { .. }
-        | Commands::FormatPrivateDisk { .. }
-        | Commands::PrepareVolume { .. }
-        | Commands::NetworkDns { .. }
-        | Commands::NetworkProxy { .. }
-        | Commands::NetworkGateway { .. } => {
+        | Commands::Internal { .. } => {
             return Err(io::Error::other("invalid asynchronous entry point"));
         }
     }

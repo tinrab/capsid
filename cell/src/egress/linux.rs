@@ -36,7 +36,7 @@ const SLOTS: u16 = 16384;
 const MAX_OUTPUT: u64 = 512 * 1024;
 
 /// Persisted namespace, helper, and firewall ownership contract.
-pub const LEASE_VERSION: u32 = 4;
+pub const LEASE_VERSION: u32 = 1;
 
 /// Check node networking prerequisites without changing global configuration.
 pub fn preflight() -> io::Result<()> {
@@ -715,7 +715,7 @@ impl NetworkLease {
         self.checkpoint("network_instance_policy")?;
         command(&[], &["ip", "link", "set", "guest0", "up"], None)?;
         let mut dns = Command::new(std::env::current_exe()?)
-            .arg("network-dns")
+            .args(["internal", "network-dns"])
             .arg("--state-dir")
             .arg(
                 self.directory
@@ -761,7 +761,7 @@ impl NetworkLease {
         self.checkpoint("network_dns_ready")?;
         if self.lease.private_context.is_some() {
             let mut child = Command::new(std::env::current_exe()?)
-                .arg("network-gateway")
+                .args(["internal", "network-gateway"])
                 .arg("--state-dir")
                 .arg(
                     self.directory
@@ -817,7 +817,7 @@ impl NetworkLease {
             .and_then(Path::parent)
             .ok_or_else(|| io::Error::other("invalid attempt path"))?;
         let child = Command::new(std::env::current_exe()?)
-            .arg("network-proxy")
+            .args(["internal", "network-proxy"])
             .arg("--state-dir")
             .arg(root)
             .arg("--attempt")
@@ -1006,10 +1006,7 @@ pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if lease.attempt != attempt
-        || !(1..=LEASE_VERSION).contains(&lease.schema_version)
-        || lease.slot >= SLOTS
-    {
+    if lease.attempt != attempt || lease.schema_version != LEASE_VERSION || lease.slot >= SLOTS {
         return Err(io::Error::other("invalid network lease ownership"));
     }
     if lease.host_boot_id != host::boot_id()? {

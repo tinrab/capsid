@@ -6,7 +6,7 @@ use std::{
 };
 
 use cell::{
-    autoscale::{Action, Mutation, VERSION},
+    autoscale::{Action, Mutation},
     client::Client,
     domain::RequestId,
     workload::Inspection,
@@ -49,22 +49,7 @@ pub struct Selection {
     json: bool,
 }
 
-pub async fn require(client: &Client) -> io::Result<()> {
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("autoscale_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support local service autoscaling",
-        ));
-    }
-    Ok(())
-}
-
 pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
-    require(client).await?;
     if let Commands::Queue { command } = command {
         return queue(client, command).await;
     }

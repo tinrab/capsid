@@ -4,6 +4,7 @@ use super::super::{
     Role, now,
     registry::{Registry, authorize_proxy},
 };
+use crate::node::Capability;
 use crate::{
     domain::{AgentTag, NodeId},
     host,
@@ -230,7 +231,7 @@ pub(in crate::cluster) fn execute(
                 return None;
             }
             let report = node.report?;
-            if report.attachment_version != Some(super::super::attachments::DIRECT_CAPABILITY) {
+            if !report.has(Capability::DirectAttachments) {
                 return None;
             }
             let ingress = report.ingress?;
@@ -290,7 +291,7 @@ pub(in crate::cluster) fn select(
             return None;
         }
         let report = node.report?;
-        if report.attachment_version != Some(super::super::attachments::DIRECT_CAPABILITY) {
+        if !report.has(Capability::DirectAttachments) {
             return None;
         }
         let ingress = report.ingress?;

@@ -1,6 +1,7 @@
 //! Ephemeral, attempt-bound channels independent of durable execution delivery.
 
 use super::sessions::Session;
+use crate::node::Capability;
 use crate::{
     domain::{AttemptId, InstanceId, NodeId},
     store::ControllerStore,
@@ -24,8 +25,6 @@ use uuid::Uuid;
 pub(crate) mod direct;
 mod tcp;
 pub(super) mod worker;
-pub(crate) const VERSION: u32 = 1;
-pub(crate) const DIRECT_CAPABILITY: u32 = 4;
 const GLOBAL_LIMIT: usize = 32;
 const NODE_LIMIT: usize = 8;
 const PENDING_TTL: Duration = Duration::from_secs(4);
@@ -647,19 +646,13 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
 pub(crate) fn require_capability(root: &Path, node: NodeId) -> io::Result<()> {
     if super::dispatch::placement_candidates(root, &Default::default())?
         .iter()
-        .any(|n| {
-            n.node == node
-                && matches!(
-                    n.report.attachment_version,
-                    Some(VERSION | DIRECT_CAPABILITY)
-                )
-        })
+        .any(|n| n.node == node && n.report.has(Capability::Attachments))
     {
         return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::NotConnected,
-        "remote attachment requires an online worker advertising attachment_version = 1; upgrade or reconnect that agent",
+        "remote attachment requires an online worker with attachment support",
     ))
 }
 
@@ -668,18 +661,15 @@ pub(crate) fn require_copy(root: &Path, node: NodeId) -> io::Result<()> {
         .iter()
         .any(|n| {
             n.node == node
-                && matches!(
-                    n.report.attachment_version,
-                    Some(VERSION | DIRECT_CAPABILITY)
-                )
-                && n.report.remote_copy_version == Some(cell_protocol::copy::VERSION)
+                && n.report.has(Capability::Attachments)
+                && n.report.has(Capability::RemoteCopy)
         })
     {
         return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::NotConnected,
-        "remote copy requires an online agent advertising remote_copy_version = 1; upgrade or reconnect that worker",
+        "remote copy requires an online worker with copy support",
     ))
 }
 

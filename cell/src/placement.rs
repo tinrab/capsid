@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
+use crate::node::Capability;
 use crate::{
     domain::{Instance, InstanceSpec, NodeId, ObservedState, RequestId},
     egress::EgressPolicy,
@@ -105,9 +106,7 @@ fn select_for<'a>(
             rejected.insert(Rejection::Storage);
             continue;
         }
-        if storage_node.is_some()
-            && candidate.report.remote_volume_version != Some(crate::remote_volumes::VERSION)
-        {
+        if storage_node.is_some() && !candidate.report.has(Capability::RemoteVolumes) {
             rejected.insert(Rejection::Storage);
             continue;
         }
@@ -135,29 +134,26 @@ fn select_for<'a>(
             None => 0,
         };
         let missing = if capabilities.version != 1
-            || candidate.report.execution_version != Some(crate::execution::VERSION)
+            || !candidate.report.has(Capability::Execution)
             || candidate.report.architecture != "x86_64"
             || candidate.report.runtime != "firecracker"
             || candidate.report.operating_system != "linux"
         {
             Some(Rejection::Execution)
-        } else if !spec.workspaces.is_empty()
-            && candidate.report.workspace_data_version != Some(crate::workspace::data::VERSION)
-        {
+        } else if !spec.workspaces.is_empty() && !candidate.report.has(Capability::WorkspaceData) {
             Some(Rejection::Workspaces)
         } else if spec.private_network.is_some()
             && !crate::cluster::private_services::capable(&candidate.report)
         {
             Some(Rejection::PrivateNetwork)
         } else if matches!(spec.egress, EgressPolicy::Restricted(_))
-            && candidate.report.restricted_egress_version != Some(crate::cluster::egress::VERSION)
+            && !candidate.report.has(Capability::RestrictedEgress)
         {
             Some(Rejection::RestrictedEgress)
         } else if spec.egress == EgressPolicy::Public && !capabilities.public_egress {
             Some(Rejection::PublicEgress)
         } else if !spec.secret_environment.is_empty()
-            && candidate.report.secret_environment_version
-                != Some(crate::secrets::ENVIRONMENT_VERSION)
+            && !candidate.report.has(Capability::SecretEnvironment)
         {
             Some(Rejection::SecretEnvironment)
         } else if !spec.published_ports.is_empty()
@@ -172,38 +168,24 @@ fn select_for<'a>(
             continue;
         }
         let memory = |instance: &InstanceSpec| {
-            u64::from(instance.resources.memory_mib)
-                .saturating_add(capabilities.overhead_mib)
-                .saturating_add(crate::private_network::gateway_memory_mib(
-                    instance.private_network.is_some(),
-                ))
-                .saturating_add(
-                    if instance.egress != EgressPolicy::None || instance.private_network.is_some() {
-                        capabilities.public_egress_mib
-                    } else {
-                        0
-                    },
-                )
-                .saturating_add(if matches!(instance.egress, EgressPolicy::Restricted(_)) {
-                    crate::egress::gateway::MEMORY_MIB
-                } else {
-                    0
-                })
+            crate::domain::execution_memory_mib(
+                &instance.resources,
+                instance.egress,
+                instance.private_network.is_some(),
+                capabilities.overhead_mib,
+                capabilities.public_egress_mib,
+            )
         };
         let management =
             crate::store::management_reservations(connection, candidate.node, &candidate.report)?;
         let volumes = crate::store::volumes::reservations(connection, candidate.node)?;
         let mut cpu = u64::from(spec.resources.vcpus);
         let mut ram = memory(spec)
-            .saturating_add(
-                if candidate.report.restricted_egress_version
-                    == Some(crate::cluster::egress::VERSION)
-                {
-                    crate::cluster::egress::MEMORY_MIB
-                } else {
-                    0
-                },
-            )
+            .saturating_add(if candidate.report.has(Capability::RestrictedEgress) {
+                crate::cluster::egress::MEMORY_MIB
+            } else {
+                0
+            })
             .saturating_add(peer_memory)
             .saturating_add(management.0)
             .saturating_add(volumes.0);

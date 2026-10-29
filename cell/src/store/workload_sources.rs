@@ -1,10 +1,10 @@
 //! Revision image ownership shares declaration acceptance and the controller writer.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
-use super::{ControllerStore, StoreError, find_intent, workloads};
+use super::{ControllerStore, StoreError, workloads};
 use crate::{
-    domain::{Instance, RequestId, RevisionId, RunSource, RunState},
+    domain::{RequestId, RevisionId, RunSource},
     workload::{Acquisition, AcquisitionState, Lifecycle, Revision},
 };
 
@@ -81,61 +81,6 @@ pub(super) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
         "INSERT INTO workload_sources(revision,record) VALUES(?1,?2)",
         params![revision.to_string(), serde_json::to_string(&source)?],
     )?;
-    Ok(())
-}
-
-/// Seed old selections from their durable launch, never from today's image alias.
-pub(super) fn migrate(connection: &Connection) -> Result<(), StoreError> {
-    let records = connection.prepare("SELECT r.record FROM workload_revisions r LEFT JOIN workload_sources s ON s.revision=r.id WHERE s.revision IS NULL")?
-        .query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-    for record in records {
-        let revision: Revision = serde_json::from_str(&record)?;
-        let request = revision.run_request.ok_or_else(|| {
-            StoreError::Conflict("revision is missing its durable image acquisition record".into())
-        })?;
-        let instance: Option<String> = connection
-            .query_row(
-                "SELECT record FROM instances WHERE creation_request=?1",
-                [request.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let state = if let Some(instance) = instance {
-            let instance: Instance = serde_json::from_str(&instance)?;
-            match instance.creation_input {
-                Some(input) => AcquisitionState::Ready {
-                    template: None,
-                    manifest: input.manifest,
-                    resolved: Box::new(instance.spec),
-                },
-                None => AcquisitionState::Failed {
-                    reason: "legacy revision has no immutable image receipt".into(),
-                },
-            }
-        } else if let Some(intent) = find_intent(connection, request)? {
-            match intent.state {
-                RunState::Pending { stage } => AcquisitionState::Acquiring {
-                    source: intent.prepared.map_or(intent.source, |preparation| {
-                        RunSource::Preparation { preparation }
-                    }),
-                    stage,
-                },
-                RunState::Failed { reason } => AcquisitionState::Failed { reason },
-                RunState::Cancelled => AcquisitionState::Failed {
-                    reason: "original revision acquisition was cancelled".into(),
-                },
-                RunState::Created { .. } => AcquisitionState::Failed {
-                    reason: "legacy revision creation is missing".into(),
-                },
-            }
-        } else {
-            AcquisitionState::Deferred
-        };
-        insert(connection, revision.id)?;
-        let mut source = read(connection, revision.id)?;
-        source.state = state;
-        save(connection, &source)?;
-    }
     Ok(())
 }
 
@@ -222,10 +167,7 @@ impl ControllerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        domain::{NamedCreation, RunStage},
-        workload::Spec,
-    };
+    use crate::{domain::NamedCreation, workload::Spec};
 
     fn definition() -> Result<Spec, serde_json::Error> {
         serde_json::from_value(
@@ -379,75 +321,6 @@ mod tests {
             store.request_revision_source(first.revision)?.state,
             AcquisitionState::Failed { .. }
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn schema_seventeen_migration_uses_original_launch_and_pending_child_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        let first = store.deploy_workload(RequestId::new(), definition()?)?;
-        let revision = store.workload_revision(first.revision)?;
-        let AcquisitionState::Ready {
-            manifest, resolved, ..
-        } = ready(&revision)?
-        else {
-            unreachable!()
-        };
-        store.create_run(
-            first.replicas[0].run_request,
-            NamedCreation {
-                run: revision.spec.run(revision.id),
-                manifest: manifest.clone(),
-            },
-            *resolved.clone(),
-        )?;
-        let mut other = definition()?;
-        other.name = "pending".into();
-        let second = store.deploy_workload(RequestId::new(), other)?;
-        let second_revision = store.workload_revision(second.revision)?;
-        let child = RunSource::Registry {
-            reference: "example.com/test/app:latest".parse()?,
-            pull_request: RequestId::new(),
-        };
-        store.begin_run(
-            second.replicas[0].run_request,
-            second_revision.spec.run(second_revision.id),
-            child.clone(),
-        )?;
-        for workload in [&first, &second] {
-            store.connection.execute("UPDATE workload_revisions SET record=json_set(record,'$.run_request',?1) WHERE id=?2", params![workload.replicas[0].run_request.to_string(), workload.revision.to_string()])?;
-        }
-        store
-            .connection
-            .execute_batch("DROP TABLE workload_sources; DROP TABLE controller_authority_cursor; PRAGMA user_version=17;")?;
-        drop(store);
-        // Schema 17 predates independent accepted history.
-        std::fs::remove_file(super::super::authority::journal_path(&path))?;
-        let store = ControllerStore::open(&path)?;
-        let migrated = store.revision_source(revision.id)?;
-        assert_eq!(
-            migrated.state,
-            AcquisitionState::Ready {
-                template: None,
-                manifest,
-                resolved
-            }
-        );
-        assert_eq!(
-            store.revision_source(second_revision.id)?.state,
-            AcquisitionState::Acquiring {
-                source: child,
-                stage: RunStage::Queued
-            }
-        );
-        drop(store);
-        assert_eq!(
-            ControllerStore::open(&path)?.revision_source(revision.id)?,
-            migrated
-        );
         Ok(())
     }
 }

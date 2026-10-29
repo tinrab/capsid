@@ -1,5 +1,6 @@
 //! Bounded storage reconciliation outside the controller actor's I/O path.
 
+use crate::node::Capability;
 use std::{
     collections::BTreeMap,
     io,
@@ -206,7 +207,7 @@ fn require_worker(root: &Path, node: crate::domain::NodeId) -> io::Result<()> {
     if crate::cluster::placement_candidates(root, &Default::default())?
         .iter()
         .any(|candidate| {
-            candidate.node == node && candidate.report.workspace_storage_version == Some(VERSION)
+            candidate.node == node && candidate.report.has(Capability::WorkspaceStorage)
         })
     {
         return Ok(());

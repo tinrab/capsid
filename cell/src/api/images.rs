@@ -109,7 +109,7 @@ pub(super) async fn receive_artifact(
         let (writer, file, permit) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             // The promise follows this task even if its async caller cancels.
             let writer = cache.reserve(transfer, vec![reserved], None, WriterKind::Transfer)?;
-            crate::fault::transfer_checkpoint(&root, "upload_reserved", transfer)?;
+            crate::fault::checkpoint(&root, "upload_reserved", transfer)?;
             let temporary = writer.staging()?.join(format!("{artifact_id}.tmp"));
             let file = fs::OpenOptions::new()
                 .write(true)

@@ -8,6 +8,7 @@ use super::{
     transport,
     worker::load_membership,
 };
+use crate::node::Capability;
 use crate::{
     domain::{AttemptId, InstanceId, NodeId, ServiceId},
     private_network::ConnectRequest,
@@ -69,8 +70,7 @@ fn denied(reason: &str) -> io::Error {
 }
 
 pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
-    report.private_network_version == Some(crate::private_network::VERSION)
-        && super::ingress::capable(report)
+    report.has(Capability::PrivateNetworks) && super::ingress::capable(report)
 }
 
 /// Admission uses current advertised reachability, before acquiring images.

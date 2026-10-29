@@ -4,10 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError, find_intent, resolve_mounts, save_intent};
-mod migrations;
-pub(super) use migrations::migrate_replicas;
 mod scaling;
-pub(super) use scaling::migrate_scaling;
 use scaling::{
     desired, increment, reconcile_slots, start_rollout, validate_count, validate_template_change,
 };
@@ -15,8 +12,8 @@ use scaling::{
 use crate::{
     domain::{RequestId, RevisionId, VolumeId, WorkloadId},
     workload::{
-        DesiredSelection, Lifecycle, Replica, Revision, Rollout, Selection, Spec, State,
-        UpdatePhase, UpdateStrategy, Workload,
+        DesiredSelection, Lifecycle, Revision, Rollout, Selection, Spec, State, UpdatePhase,
+        UpdateStrategy, Workload,
     },
 };
 

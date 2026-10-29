@@ -37,42 +37,6 @@ struct Fixture {
 }
 
 #[test]
-fn retained_restricted_commands_keep_receipts_after_failure_diagnostics_upgrade() -> Result {
-    for version in [5, 6] {
-        let mut f = Fixture::new()?;
-        f.delivery.command.protocol = version;
-        if version == 6 {
-            f.delivery.command.instance.observed = ObservedState::Pending {
-                stage: StartupStage::Admission,
-                reason: Some(crate::domain::PendingReason::ResourceCapacity),
-            };
-        }
-        f.delivery.command.instance.spec.egress =
-            crate::egress::EgressPolicy::Restricted(crate::egress::access::Reference {
-                id: uuid::Uuid::new_v4(),
-                revision: NonZeroU64::MIN,
-            });
-        let expected = execution::command_receipt(&f.delivery.command)?;
-        assert_eq!(f.journal.accept_execution(&f.delivery)?, expected);
-        let path = f.root.path().join("worker/worker.db");
-        drop(f.journal);
-        Connection::open(&path)?.pragma_update(
-            None,
-            "user_version",
-            if version == 5 { 29 } else { 30 },
-        )?;
-        f.journal = WorkerJournal::open(&path)?;
-        assert_eq!(f.journal.accept_execution(&f.delivery)?, expected);
-        f.delivery.command.protocol = execution::VERSION;
-        f.delivery.command.sequence = next(f.delivery.command.sequence)?;
-        f.delivery.command.instance.desired = DesiredState::Stopped;
-        f.delivery.command.instance.operation = OperationId::new();
-        f.journal.accept_execution(&f.delivery)?;
-    }
-    Ok(())
-}
-
-#[test]
 fn pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observation_order() -> Result
 {
     use crate::domain::PendingReason;

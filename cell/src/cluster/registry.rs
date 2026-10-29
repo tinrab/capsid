@@ -75,7 +75,19 @@ impl<'a> Registry<'a> {
             CREATE TABLE tokens(hash TEXT PRIMARY KEY,role TEXT NOT NULL,expires INTEGER NOT NULL,node TEXT,csr_hash TEXT,certificate TEXT);
             CREATE TABLE nodes(id TEXT PRIMARY KEY,role TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE certificates(hash TEXT PRIMARY KEY,node TEXT NOT NULL,receipt TEXT UNIQUE NOT NULL,csr_hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
-            PRAGMA user_version=1;").map_err(error)?;
+            CREATE TABLE controller_epoch(id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER NOT NULL CHECK(generation>=0));
+            INSERT INTO controller_epoch VALUES(1,0);
+            CREATE TABLE worker_sessions(node TEXT PRIMARY KEY,record TEXT NOT NULL);
+            CREATE TABLE credential_recoveries(request TEXT PRIMARY KEY,node TEXT NOT NULL,csr_hash TEXT NOT NULL,record TEXT NOT NULL);
+            CREATE TABLE proxy_routes(node TEXT PRIMARY KEY,workload TEXT NOT NULL,record TEXT NOT NULL);
+            CREATE INDEX proxy_route_workload ON proxy_routes(workload);
+            CREATE TABLE proxy_fences(node TEXT PRIMARY KEY,request TEXT NOT NULL,receipt TEXT NOT NULL);
+            CREATE TABLE proxy_relays(node TEXT PRIMARY KEY,record TEXT NOT NULL);
+            CREATE TABLE peer_bindings(node TEXT PRIMARY KEY,peer TEXT NOT NULL UNIQUE,record TEXT NOT NULL);
+            CREATE TABLE peer_binding_receipts(request TEXT PRIMARY KEY,node TEXT NOT NULL,hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
+            CREATE TABLE retired_peer_keys(peer TEXT PRIMARY KEY,node TEXT NOT NULL);").map_err(error)?;
+        tx.pragma_update(None, "user_version", super::REGISTRY_SCHEMA_VERSION)
+            .map_err(error)?;
         tx.execute(
             "INSERT INTO identity VALUES(1,?1,?2)",
             params![
@@ -98,7 +110,7 @@ impl<'a> Registry<'a> {
         if !metadata.file_type().is_file() {
             return Err(io::Error::other("cluster registry must be a regular file"));
         }
-        let mut connection =
+        let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .map_err(error)?;
         connection
@@ -110,7 +122,7 @@ impl<'a> Registry<'a> {
         let version: u32 = connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(error)?;
-        if !(1..=super::REGISTRY_SCHEMA_VERSION).contains(&version) {
+        if version != super::REGISTRY_SCHEMA_VERSION {
             return Err(io::Error::other("unsupported cluster registry schema"));
         }
         let (cluster, ca): (String, String) = connection
@@ -124,54 +136,6 @@ impl<'a> Registry<'a> {
             return Err(io::Error::other(
                 "cluster registry and signing identity do not match",
             ));
-        }
-        if version < super::REGISTRY_SCHEMA_VERSION {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(error)?;
-            // Another opener may have completed migration while we waited for its lock.
-            let version: u32 = tx
-                .pragma_query_value(None, "user_version", |r| r.get(0))
-                .map_err(error)?;
-            if !(1..=super::REGISTRY_SCHEMA_VERSION).contains(&version) {
-                return Err(io::Error::other("unsupported cluster registry schema"));
-            }
-            if version == 1 {
-                tx.execute_batch("
-                CREATE TABLE controller_epoch(id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER NOT NULL CHECK(generation>=0));
-                INSERT INTO controller_epoch VALUES(1,0);
-                CREATE TABLE worker_sessions(node TEXT PRIMARY KEY,record TEXT NOT NULL);
-                PRAGMA user_version=2;").map_err(error)?;
-            }
-            if version < 3 {
-                tx.execute_batch("
-                CREATE TABLE credential_recoveries(request TEXT PRIMARY KEY,node TEXT NOT NULL,csr_hash TEXT NOT NULL,record TEXT NOT NULL);
-                PRAGMA user_version=3;").map_err(error)?;
-            }
-            if version < 4 {
-                tx.pragma_update(None, "user_version", 4).map_err(error)?;
-            }
-            if version < 5 {
-                tx.execute_batch("
-                CREATE TABLE proxy_routes(node TEXT PRIMARY KEY,workload TEXT NOT NULL,record TEXT NOT NULL);
-                CREATE INDEX proxy_route_workload ON proxy_routes(workload);
-                PRAGMA user_version=5;").map_err(error)?;
-            }
-            if version < 6 {
-                tx.execute_batch("
-                CREATE TABLE proxy_fences(node TEXT PRIMARY KEY,request TEXT NOT NULL,receipt TEXT NOT NULL);
-                PRAGMA user_version=6;").map_err(error)?;
-            }
-            if version < 7 {
-                tx.execute_batch("CREATE TABLE proxy_relays(node TEXT PRIMARY KEY,record TEXT NOT NULL); PRAGMA user_version=7;").map_err(error)?;
-            }
-            if version < 8 {
-                tx.execute_batch("CREATE TABLE peer_bindings(node TEXT PRIMARY KEY,peer TEXT NOT NULL UNIQUE,record TEXT NOT NULL);
-                    CREATE TABLE peer_binding_receipts(request TEXT PRIMARY KEY,node TEXT NOT NULL,hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
-                    CREATE TABLE retired_peer_keys(peer TEXT PRIMARY KEY,node TEXT NOT NULL);
-                    PRAGMA user_version=8;").map_err(error)?;
-            }
-            tx.commit().map_err(error)?;
         }
         Ok(Self {
             connection,

@@ -1,7 +1,5 @@
 //! Limits for historical application execution, independent of retained disks.
 
-/// Host capability for bounded execution history and recognizable internal requests.
-pub const VERSION: u32 = 1;
 /// Explicit remote grants and durable cleanup receipts for old attempts.
 pub const REMOTE_VERSION: u32 = 1;
 

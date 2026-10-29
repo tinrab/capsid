@@ -1,8 +1,8 @@
 //! Checkpoints present only in the explicit fault-injection test build.
 
-use std::{io, path::Path};
+use std::{fmt::Display, io, path::Path};
 
-use crate::domain::{AttemptId, RequestId};
+use crate::domain::{AttemptId, RequestId, TransferId, WorkloadId};
 
 /// Lose a response after its owner has applied the operation.
 /// The caller's operation deadline also bounds an explicitly held response.
@@ -188,71 +188,38 @@ pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Re
     Ok(false)
 }
 
-pub(crate) fn checkpoint(root: &Path, name: &str, attempt: AttemptId) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    {
-        wait(root, name, serde_json::json!({"attempt":attempt}))?;
-        wait(
-            root,
-            &format!("{name}-{attempt}"),
-            serde_json::json!({"attempt":attempt}),
-        )?;
-    }
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, attempt);
-    Ok(())
+/// An owned identity recorded when a named fault seam is reached.
+pub(crate) trait Subject: Display {
+    /// Field name in the reached record.
+    const KEY: &'static str;
 }
 
-pub(crate) fn transfer_checkpoint(
-    root: &Path,
-    name: &str,
-    transfer: crate::domain::TransferId,
-) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    {
-        wait(root, name, serde_json::json!({"transfer":transfer}))?;
-        wait(
-            root,
-            &format!("{name}-{transfer}"),
-            serde_json::json!({"transfer":transfer}),
-        )?;
-    }
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, transfer);
-    Ok(())
+impl Subject for AttemptId {
+    const KEY: &'static str = "attempt";
 }
 
-pub(crate) fn prune_checkpoint(root: &Path, name: &str, request: RequestId) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    {
-        wait(root, name, serde_json::json!({"request_id":request}))?;
-        wait(
-            root,
-            &format!("{name}-{request}"),
-            serde_json::json!({"request_id":request}),
-        )?;
-    }
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, request);
-    Ok(())
+impl Subject for TransferId {
+    const KEY: &'static str = "transfer";
 }
 
-pub(crate) fn publisher_checkpoint(
-    root: &Path,
-    name: &str,
-    workload: crate::domain::WorkloadId,
-) -> io::Result<()> {
+impl Subject for RequestId {
+    const KEY: &'static str = "request_id";
+}
+
+impl Subject for WorkloadId {
+    const KEY: &'static str = "workload";
+}
+
+/// Pause at a named seam, generally and for this subject, until a test releases it.
+pub(crate) fn checkpoint<S: Subject>(root: &Path, name: &str, subject: S) -> io::Result<()> {
     #[cfg(feature = "fault-injection")]
     {
-        wait(root, name, serde_json::json!({"workload":workload}))?;
-        wait(
-            root,
-            &format!("{name}-{workload}"),
-            serde_json::json!({"workload":workload}),
-        )?;
+        let record = serde_json::json!({ S::KEY: subject.to_string() });
+        wait(root, name, record.clone())?;
+        wait(root, &format!("{name}-{subject}"), record)?;
     }
     #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, workload);
+    let _ = (root, name, subject, S::KEY);
     Ok(())
 }
 

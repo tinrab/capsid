@@ -4,8 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{AttemptId, InstanceId, RequestId};
 
-/// Controller and worker management-intent capability.
-pub const VERSION: u32 = 1;
 /// Helpers, including transfers retaining scratch data, admitted per worker.
 pub const CAPACITY: usize = cell_protocol::copy::MAX_ACTIVE;
 /// Guest memory used by a management boot.

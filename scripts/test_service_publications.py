@@ -194,6 +194,7 @@ def main():
             duplicate = subprocess.run(
                 [
                     str(session.cell),
+                    "internal",
                     "publish-service",
                     "--state-dir",
                     str(root),

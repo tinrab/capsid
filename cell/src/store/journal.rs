@@ -19,26 +19,32 @@ impl WorkerJournal {
     /// Open or initialize a separate local journal database.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let mut connection = open_version(path, WORKER_SCHEMA_VERSION)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: u32 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            transaction.execute_batch(
+                "
+                CREATE TABLE attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+                CREATE TABLE controller_authority(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT);
+                INSERT INTO controller_authority(id,epoch) VALUES(1,NULL);",
+            )?;
+            node::initialize(&transaction)?;
+            agent::initialize(&transaction)?;
+            execution::initialize(&transaction)?;
+            management::initialize_worker(&transaction)?;
+            volumes::initialize(&transaction)?;
+            transaction.pragma_update(None, "user_version", WORKER_SCHEMA_VERSION)?;
+        }
+        transaction.commit()?;
         worker_authority(&connection)?;
-        let identity = node::read_identity(&connection)?;
+        node::read_identity(&connection)?;
         node::read_cluster(&connection)?;
         node::read_role(&connection)?;
         agent::read(&connection)?;
         execution::read(&connection)?;
         management::check_worker_tables(&connection)?;
         volumes::check(&connection)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute_batch("
-            CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS controller_authority(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT);
-            INSERT OR IGNORE INTO controller_authority(id,epoch) VALUES(1,NULL);")?;
-        node::initialize(&transaction, identity)?;
-        agent::initialize(&transaction)?;
-        execution::initialize(&transaction)?;
-        management::initialize_worker(&transaction)?;
-        volumes::initialize(&transaction)?;
-        transaction.pragma_update(None, "user_version", WORKER_SCHEMA_VERSION)?;
-        transaction.commit()?;
         Ok(Self { connection })
     }
 

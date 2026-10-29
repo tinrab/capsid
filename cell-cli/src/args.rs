@@ -45,11 +45,6 @@ pub(super) enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Expose a local HTTP application or declared Cell port through an owned relay.
-    Tunnel {
-        #[command(subcommand)]
-        command: tunnel::Commands,
-    },
     /// Manage encrypted application values without returning plaintext.
     Secret {
         #[command(subcommand)]
@@ -249,87 +244,11 @@ pub(super) enum Commands {
         #[command(subcommand)]
         command: VolumeCommands,
     },
+    /// Helper processes spawned by Cell roles. Not a user interface.
     #[command(hide = true)]
-    PrepareImage {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        id: PreparationId,
-    },
-    #[command(hide = true)]
-    PrepareImageWorker {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        id: PreparationId,
-        #[arg(long)]
-        owner_pid: u32,
-        #[arg(long)]
-        owner_start_ticks: u64,
-    },
-    #[command(hide = true)]
-    FormatPrivateDisk {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        instance: cell::domain::InstanceId,
-        #[arg(long)]
-        attempt: AttemptId,
-        #[arg(long)]
-        staging: cell::domain::DiskStagingId,
-        #[arg(long)]
-        owner_pid: u32,
-        #[arg(long)]
-        owner_start_ticks: u64,
-    },
-    #[command(hide = true)]
-    PrepareVolume {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        id: cell::domain::VolumeId,
-    },
-    #[command(hide = true)]
-    PublishService {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        workload: cell::domain::WorkloadId,
-    },
-    #[command(hide = true)]
-    Supervise {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    #[command(hide = true)]
-    KillVmm {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    #[command(hide = true)]
-    NetworkGateway {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    #[command(hide = true)]
-    NetworkProxy {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    #[command(hide = true)]
-    NetworkDns {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
+    Internal {
+        #[command(subcommand)]
+        command: InternalCommands,
     },
     /// Run a local image or an explicit prepared development fixture.
     Run(Box<RunArgs>),
@@ -607,13 +526,6 @@ pub(super) enum NodeCommands {
 impl Cli {
     pub(super) fn validate_target(&self) -> io::Result<()> {
         let (context, socket) = match &self.command {
-            Commands::Tunnel {
-                command:
-                    tunnel::Commands::Http {
-                        instance: Some(_), ..
-                    },
-            } => (true, true),
-            Commands::Tunnel { .. } => (false, false),
             Commands::Daemon { .. } | Commands::Transport { .. } | Commands::Up { .. } => {
                 (false, true)
             }
@@ -628,15 +540,7 @@ impl Cli {
             | Commands::Proxy { .. }
             | Commands::Worker { .. }
             | Commands::Context { .. }
-            | Commands::PrepareImage { .. }
-            | Commands::PrepareImageWorker { .. }
-            | Commands::FormatPrivateDisk { .. }
-            | Commands::PrepareVolume { .. }
-            | Commands::PublishService { .. }
-            | Commands::Supervise { .. }
-            | Commands::NetworkDns { .. }
-            | Commands::NetworkProxy { .. }
-            | Commands::KillVmm { .. }
+            | Commands::Internal { .. }
             | Commands::Node {
                 command:
                     NodeCommands::Join { .. }
@@ -765,4 +669,81 @@ pub(super) struct RunArgs {
     pub(super) cpus: u8,
     #[arg(last = true)]
     pub(super) argv: Vec<String>,
+}
+
+/// Helper process entry points, each launched with a durable owner record.
+#[derive(Subcommand)]
+pub(super) enum InternalCommands {
+    PrepareImage {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: PreparationId,
+    },
+    PrepareImageWorker {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: PreparationId,
+        #[arg(long)]
+        owner_pid: u32,
+        #[arg(long)]
+        owner_start_ticks: u64,
+    },
+    FormatPrivateDisk {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        instance: cell::domain::InstanceId,
+        #[arg(long)]
+        attempt: AttemptId,
+        #[arg(long)]
+        staging: cell::domain::DiskStagingId,
+        #[arg(long)]
+        owner_pid: u32,
+        #[arg(long)]
+        owner_start_ticks: u64,
+    },
+    PrepareVolume {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        id: cell::domain::VolumeId,
+    },
+    PublishService {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        workload: cell::domain::WorkloadId,
+    },
+    Supervise {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    KillVmm {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    NetworkGateway {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    NetworkProxy {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
+    NetworkDns {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        attempt: AttemptId,
+    },
 }

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::image::PreparedImage;
+use crate::node::Capability;
 use crate::{
     domain::ProcessIdentity,
     supervisor::{Snapshot, VmmState},
@@ -199,7 +200,7 @@ fn begin(
     let mut report = runtime.inspect()?;
     // This fixture drives the unfinished source adapter through the internal API.
     // Production agents continue omitting this capability.
-    report.management_version = Some(protocol::VERSION);
+    report.capabilities.insert(Capability::Management);
     let request = protocol::Request {
         instance: parent.id,
         expected_attempt: parent.attempt,

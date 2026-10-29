@@ -9,6 +9,7 @@ Config should be minimal. You'd be able to run "$ cell proxy", "$ cell node", "$
 The use cases are similar to Kubernetes, isolation for AI agents (similar to https://github.com/perplexityai/SPACE), agents like opencrawl, and anything else you can think about.
 Maybe even have an option to use libp2p for networking and using this tool to build a cryptocurrency on top of it.
 Another example is AI agents swarm: an agent that spawn many other agents, each of which runs a chromium browser and visits websites, then all gather reports, the main agent then processes it and stores it.
+Another example is a possibility of providing support for Raft (with https://github.com/tikv/raft-rs) and enabling building infrastructure pieces, like distributed stores.
 I imagine this tool being sort of a general porpose runnable primitive that you can build stuff on top of it.
 Other similar projects are obviously Kuberentes, Cloudflare's durable objects, or https://github.com/denoland/celld.
 

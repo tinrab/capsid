@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use super::*;
 use crate::cluster::{self, Enrollment, pki};
 use crate::domain::{AgentId, RequestId};
@@ -52,7 +50,7 @@ impl Fixture {
         )?;
         let workload = store.deploy_workload(RequestId::new(), spec)?.id;
         let route = Route {
-            version: crate::publication::ROUTE_SET_VERSION,
+            version: crate::publication::VERSION,
             generation: 1,
             targets: Vec::new(),
         };
@@ -109,10 +107,8 @@ impl Fixture {
         let mut publication = Publication {
             sampled_at: None,
             http: None,
-            route_set_version: Some(crate::publication::ROUTE_SET_VERSION),
             generation: Some(self.route.generation),
             targets: self.route.targets.clone(),
-            route_fencing_version: Some(crate::publication::FENCING_VERSION),
             bound: true,
             process: None,
             connections: BTreeMap::new(),
@@ -475,111 +471,6 @@ fn external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_
     let snapshot = fencing::inspect(&mut registry, fixture.node)?;
     assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&snapshot)).is_err());
     assert!(!fencing::inspect(&mut registry, fixture.node)?.revoked);
-    Ok(())
-}
-
-#[test]
-fn registry_five_migration_retains_proxy_routes_and_adds_empty_fencing_history_atomically() -> Result
-{
-    let mut fixture = Fixture::new()?;
-    let identity: Identity = private_read(&fixture.root.path().join("cluster/identity.json"))?;
-    let poll = fixture.poll();
-    fixture.send(&poll)?;
-    let directory = fixture.root.path().join("cluster");
-    let mut registry = Registry::open(&directory, &identity)?;
-    let before = fencing::inspect(&mut registry, fixture.node)?;
-    registry.connection.execute_batch(
-        "DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
-    )?;
-    drop(registry);
-    let mut registry = Registry::open(&directory, &identity)?;
-    assert_eq!(
-        registry
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-        cluster::REGISTRY_SCHEMA_VERSION
-    );
-    let after = fencing::inspect(&mut registry, fixture.node)?;
-    assert_eq!(before.sha256, after.sha256);
-    assert!(!after.closed && !after.revoked && after.fence.is_none());
-    assert!(!stopped(fixture.root.path(), fixture.workload)?);
-    fixture.send(&poll)?;
-    Ok(())
-}
-
-#[test]
-fn concurrent_registry_openers_recheck_schema_after_acquiring_the_migration_lock() -> Result {
-    let mut fixture = Fixture::new()?;
-    let poll = fixture.poll();
-    fixture.send(&poll)?;
-    let directory = fixture.root.path().join("cluster");
-    let mut registry = Registry::open(&directory, &fixture.identity)?;
-    let before = fencing::inspect(&mut registry, fixture.node)?;
-    registry.connection.execute_batch(
-        "DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays; DROP TABLE proxy_fences; PRAGMA user_version=5;",
-    )?;
-    drop(registry);
-    let gate = Arc::new(std::sync::Barrier::new(9));
-    let mut threads = Vec::new();
-    for _ in 0..8 {
-        let directory = directory.clone();
-        let gate = Arc::clone(&gate);
-        threads.push(std::thread::spawn(move || -> io::Result<()> {
-            let identity: Identity = private_read(&directory.join("identity.json"))?;
-            gate.wait();
-            let registry = Registry::open(&directory, &identity)?;
-            let version: u32 = registry
-                .connection
-                .pragma_query_value(None, "user_version", |r| r.get(0))
-                .map_err(io::Error::other)?;
-            if version != cluster::REGISTRY_SCHEMA_VERSION {
-                return Err(io::Error::other("concurrent migration did not complete"));
-            }
-            Ok(())
-        }));
-    }
-    gate.wait();
-    for thread in threads {
-        thread.join().map_err(|_| "migration opener panicked")??;
-    }
-    let mut registry = Registry::open(&directory, &fixture.identity)?;
-    assert_eq!(
-        fencing::inspect(&mut registry, fixture.node)?.sha256,
-        before.sha256
-    );
-    assert!(!stopped(fixture.root.path(), fixture.workload)?);
-    Ok(())
-}
-
-#[test]
-fn failure_in_the_last_registry_migration_rolls_back_all_earlier_schema_steps() -> Result {
-    let fixture = Fixture::new()?;
-    let directory = fixture.root.path().join("cluster");
-    let registry = Registry::open(&directory, &fixture.identity)?;
-    registry.connection.execute_batch("DROP TABLE peer_binding_receipts;DROP TABLE retired_peer_keys;DROP TABLE peer_bindings;DROP TABLE proxy_relays; DROP TABLE proxy_fences; DROP TABLE proxy_routes; DROP TABLE credential_recoveries; DROP TABLE worker_sessions; DROP TABLE controller_epoch; CREATE TABLE proxy_relays(unrecognized TEXT); PRAGMA user_version=1;")?;
-    assert!(Registry::open(&directory, &fixture.identity).is_err());
-    assert_eq!(
-        registry
-            .connection
-            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-        1
-    );
-    for name in [
-        "proxy_fences",
-        "proxy_routes",
-        "credential_recoveries",
-        "worker_sessions",
-        "controller_epoch",
-    ] {
-        assert_eq!(
-            registry.connection.query_row(
-                "SELECT count(*) FROM sqlite_schema WHERE name=?1",
-                [name],
-                |r| r.get::<_, u32>(0)
-            )?,
-            0
-        );
-    }
     Ok(())
 }
 

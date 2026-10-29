@@ -1,5 +1,6 @@
 //! Worker execution requests run through the existing single controller owner.
 
+use crate::node::Capability;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -168,8 +169,8 @@ pub(crate) fn require_secret_worker(root: &Path, node: NodeId) -> io::Result<()>
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
     let capable: bool = registry.connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND json_extract(record,'$.phase.last.report.secret_environment_version')=?2)",
-        rusqlite::params![node.to_string(), crate::secrets::ENVIRONMENT_VERSION], |row|row.get(0)
+        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND EXISTS(SELECT 1 FROM json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE value='secret_environment'))",
+        [node.to_string()], |row|row.get(0)
     ).map_err(io::Error::other)?;
     if !capable {
         return Err(io::Error::new(
@@ -191,7 +192,7 @@ fn require_capability(root: &Path, node: NodeId, job: bool) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(io::Error::other)?;
-    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND json_extract(record,'$.phase.last.report.execution_version')=?3 AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?4))",rusqlite::params![node.to_string(),job,crate::execution::VERSION,crate::job::REMOTE_VERSION],|r|r.get(0)).map_err(io::Error::other)?;
+    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND EXISTS(SELECT 1 FROM json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE value='execution') AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?3))",rusqlite::params![node.to_string(),job,crate::job::REMOTE_VERSION],|r|r.get(0)).map_err(io::Error::other)?;
     if !allowed || !capable {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -303,7 +304,7 @@ pub(crate) fn execute(
                     )
                 })?;
             registry.with_execution(&peer, request.session, epoch, |report| {
-                if report.secret_environment_version != Some(crate::secrets::ENVIRONMENT_VERSION) {
+                if !report.has(Capability::SecretEnvironment) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "worker has no managed environment capability",
@@ -356,7 +357,7 @@ pub(crate) fn execute(
                     Some(&plan)
                 },
                 |report| {
-                    if report.attachment_version != Some(attachments::DIRECT_CAPABILITY) {
+                    if !report.has(Capability::DirectAttachments) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "worker does not advertise direct attachments",
@@ -390,7 +391,7 @@ pub(crate) fn execute(
             })?;
             registry.with_execution(&peer, request.session, epoch, |report| {
                 let volumes = if let Some(facts) = &request.volumes {
-                    if report.remote_volume_version != Some(crate::remote_volumes::VERSION) {
+                    if !report.has(Capability::RemoteVolumes) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "worker has no volume capability",
@@ -443,7 +444,7 @@ pub(crate) fn execute(
                     ));
                 }
                 let image = if let Some(id) = request.management_image {
-                    if report.management_version != Some(crate::remote_management::VERSION) {
+                    if !report.has(Capability::Management) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "worker has no management image capability",
@@ -497,10 +498,9 @@ pub(crate) fn execute(
                     command,
                 });
                 serde_json::to_vec(&Polled {
-                    private_networks: (report.private_network_version
-                        == Some(crate::private_network::VERSION))
-                    .then(|| store.private_networks().map_err(controller_error))
-                    .transpose()?,
+                    private_networks: (report.has(Capability::PrivateNetworks))
+                        .then(|| store.private_networks().map_err(controller_error))
+                        .transpose()?,
                     volumes,
                     session: request.session,
                     acknowledged,
@@ -516,7 +516,7 @@ pub(crate) fn execute(
             })?;
             registry.with_execution(&peer, request.session, epoch, |report| {
                 let allowed_image = if let Some(id) = request.management {
-                    if report.management_version != Some(crate::remote_management::VERSION) {
+                    if !report.has(Capability::Management) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
                             "worker has no management artifact capability",

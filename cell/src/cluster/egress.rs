@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{registry::Registry, sessions::Session};
 use crate::domain::{AttemptId, CleanupState, InstanceId, ProcessIdentity};
 use crate::egress::grants::{self, Handle, Scope};
+use crate::node::Capability;
 use crate::store::ControllerStore;
 
 /// Authenticated enrolled grant/accounting and raw credential contract.
@@ -36,7 +37,7 @@ pub(crate) fn require(
             && entry
                 .report
                 .as_ref()
-                .is_some_and(|report| report.restricted_egress_version == Some(VERSION))
+                .is_some_and(|report| report.has(Capability::RestrictedEgress))
     }) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -115,7 +116,7 @@ pub(super) fn execute(
     let cluster = registry.identity.info.id;
     let session = request.session;
     registry.with_execution(peer, session, epoch, |report| {
-        if report.restricted_egress_version != Some(VERSION) {
+        if !report.has(Capability::RestrictedEgress) {
             return Err(denied());
         }
         let owner = |scope: &Scope| {

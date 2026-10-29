@@ -425,7 +425,7 @@ uv run --no-project scripts/test_compatibility.py --diagnostic-unjailed --report
 uv run --no-project scripts/test_compat_fixtures.py --report-dir /tmp/cell-compat-fixture-evidence
 ```
 
-Only the initial acquisition needs registry access. Later fixture builds omit `--fetch` and verify cached source blobs. [compatibility.json](../compatibility.json) pins each base and selected Linux amd64 manifest. Debian and distroless receive a repository-owned dynamically linked application probe; their base layers remain opaque on the host. Fixture receipts record the probe source, compiler, ELF interpreter, library requirements, and derived manifest. Changed inputs require a new `--output` directory.
+Only the initial acquisition needs registry access. Later fixture builds omit `--fetch` and verify cached source blobs. Debian and distroless receive a repository-owned dynamically linked application probe; their base layers remain opaque on the host. Fixture receipts record the probe source, compiler, ELF interpreter, library requirements, and derived manifest. Changed inputs require a new `--output` directory.
 
 The VM suite checks actual musl and glibc execution, non-root identity, filesystem metadata, shellless exec, graceful stop, daemon restart, private writes, immutable cached images, and collection. Reports include artifact identities and sizes, guest bundle versions, cache usage, and cold import and warm launch timings. The fixture suite checks repeated offline builds, interrupted receipt publication, and rejection of changed inputs. See [image compatibility](images.md#verified-compatibility) and [recorded results](../verification/phase-2.md#real-image-compatibility-and-filesystem-metadata).
 

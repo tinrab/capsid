@@ -27,8 +27,6 @@ use zeroize::Zeroizing;
 
 pub use crate::domain::SecretReference as Reference;
 
-/// Version of the metadata-only management API with bounded raw value input.
-pub const MANAGEMENT_VERSION: u32 = 1;
 pub(crate) const REQUEST_HEADER: &str = "x-cell-secret-request";
 pub(crate) const EXPECTED_HEADER: &str = "x-cell-secret-expected";
 

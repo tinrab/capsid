@@ -1,199 +1,167 @@
-# Next batch: finish usable Cell connectivity over libp2p
+# Next batch: simplicity and refactoring pass
 
-Run a restricted job and a service on an enrolled worker through direct or
-relayed libp2p connections. Keep management responsive during stalled application
-traffic, recover from interrupted authority, and explain what remains uncertain.
+Make Cell a system that one operator can understand end to end, as
+[docs/idea.md](docs/idea.md) intends. The user should see what is running, who
+owns it, what it can reach, and what happens when a machine disappears. Most
+features exist now. This batch removes accidental complexity instead of adding
+capability.
 
-Libp2p is another way for Cell roles to connect. Placement, enrollment,
-execution ownership, and accounting keep the same meaning across local, TCP,
-and libp2p execution. This follows the small orchestration platform described in
-[docs/idea.md](docs/idea.md).
+Current shape:
+- The `cell` crate alone is about 107k lines. `worker.rs` has 3,005 lines and
+  `api/control.rs` 1,253.
+- There are 72 `*VERSION` constants and about 160 legacy or compatibility paths.
+- About 69 call sites branch on whether a worker is local or enrolled.
+- The CLI has 47 top-level commands, including internal helper processes.
+- Fault-injection hooks have 263 call sites.
 
-## Build on the existing implementation
+## Ground rules
 
-The project already has persistent peer identities, enrollment bindings, direct
-and relay connections, application protocols, and separate management streams.
-Restricted workloads already use attempt-owned HTTP/CONNECT egress and a
-fixed-upstream credential broker through local or remote authority adapters.
+- This is a fresh project. Delete compatibility code, migrations, and old
+  formats instead of preserving them. Existing local state may be discarded.
+- No new features. Keep behavior and guarantees that are already established:
+  - durable intent before side effects;
+  - uncertain outcomes are never replayed;
+  - ownership and cleanup proof before releasing reservations;
+  - restricted egress and broker semantics;
+  - a peer identity or relay never grants management authority.
+- Out of scope: distribution, installation, packaging, docs, release
+  verification, the jailer, and controller HA.
+- Work in small steps. Keep `just test` and `just lint` green after each step.
+  Re-run an affected native scenario only when a behavior path changed.
+- Follow `RUST_STYLE_GUIDE.md`. Prefer deleting code to abstracting it.
 
-Capacity waits retain job and standalone OCI requests before instance creation.
-Explicitly targeted OCI requests retain their selected worker. Existing scenarios
-cover controller restart, worker-role restart, delayed grant replies, cancellation
-during preparation, and queued cancellation. Preserve those behaviors.
+## 1. Remove compatibility baggage
 
-The [implementation checkpoint](.artifacts/restricted-egress/progress.md) records
-the scope of that evidence. Direct and forced-relay partitions beyond grant expiry
-and committed accounting reply loss now pass. Supervisor/proxy loss now fences
-the original execution before explicit replacement. Complete bypass
-protection and jailed execution still need work. Running-guest endpoint updates now
-work for direct, proxy, and broker traffic, while published ports and management
-remain usable. Broader bypass qualification remains open.
+- [x] Replace incremental controller and worker migrations with one current
+  schema per database. Drop `user_version` upgrade paths.
+  Controller, worker journal, and cluster registry each create one schema at version 1 and reject any other; data migrations and the authority journal's schema migration are gone.
+- [x] Remove legacy readers and writers. Examples:
+  - legacy disk and formatter ownership in `disk.rs`;
+  - older network lease formats;
+  - supervisor snapshot schemas `1 | 2 | 4 | 5`;
+  - legacy restart records;
+  - legacy publication routes;
+  - `GatewayKind` fallback to the HTTP API;
+  - copy tickets for older sessions.
+  Removed: legacy disk/formatter ownership and the upgrade refusal, supervisor snapshot 1|2|4|5, lease 1..4, legacy publication routes and snapshots, publisher capability negotiation, controller storage upgrade checks. `GatewayKind` is a local-versus-enrolled split and moves to section 2.
+- [ ] Collapse the per-feature version constants into one cluster protocol
+  version, one guest protocol version, and one on-disk state version. A mismatch
+  is a clear startup error, not a negotiated degradation.
+  Partial: 22 unused feature constants deleted; the CLI's 25 per-feature health checks replaced by one `x-cell-api` header checked by the server; publication uses one `VERSION`. Remaining: per-protocol cluster versions (sessions, ingress, peers, routes, relay, outbound) and guest image manifest feature fields. Collapsing the manifest needs regenerated guest fixtures, because `fixtures/hello` predates private-network support.
+- [x] Replace per-feature capability version fields in node reports
+  (`restricted_egress_version`, `workspace_data_version`,
+  `remote_copy_version`, and others) with one capability set derived from
+  configuration, such as public egress, restricted egress, private networks,
+  and ingress.
+  `node::Capability` set with `Inspection::has`; `Ack.volumes` is a boolean.
+- [x] Delete the tests that only exist to prove old formats remain readable.
+  Also removed the upgrade and compatibility scripts and `compatibility.json`.
 
-## 1. Protect Cell endpoints before opening new connections
+## 2. One execution path
 
-- [x] Derive protected addresses from configured controller, worker, peer, and
-  relay endpoints, including advertised addresses and relay hops. Include local
-  interfaces and operator-supplied protections. Exclude untrusted peer claims.
-- [x] Publish a bounded address snapshot that networking helpers can read
-  without access to controller keys or worker credentials.
-- [x] Update protection for running guests before a role opens a newly
-  configured management listener. Keep old destinations protected while an
-  existing execution may still use them.
-- [x] Apply protection to host forwarding, DNS answers, and proxy and broker
-  connections. Recheck a resolved destination before connecting. Reject
-  conflicting DNS upstream configuration before activating it.
-- [x] Verify ownership before changing existing firewall rules. Failed updates
-  must prevent the new listener from becoming reachable by guests.
-- [x] Close bypasses through IPv4-mapped IPv6, mixed DNS answers, rebinding,
-  post-DNAT destinations, alternate DNS, UDP/QUIC, neighboring guests, and host
-  proxies. Ensure allowed private services cannot forward arbitrary traffic.
-  Report `bypass-local-01`; private backends must not have broader egress than
-  their caller.
+- [ ] Make local mode a controller plus an in-process node over the same worker
+  interface that enrolled workers use. Remove local versus enrolled branches in
+  placement, runs, jobs, workloads, egress, secrets, logs, copy, and recovery.
+- [ ] Make `cell up` start the control, node, and proxy roles in one process,
+  with the same code paths as separate roles.
+- [ ] Features that are currently local-only must work through the shared path,
+  or be explicitly limited by capability, not by a separate implementation.
+  These include template jobs and services, warm pools, scale to zero, and
+  checkpoints.
+- [ ] Give the egress authority, secret delivery, and attachments one adapter
+  each. Remove the paired local store calls and remote source implementations.
 
-Done when a running guest loses access to an address newly configured as a Cell
-endpoint, while authorized exec, logs, files, and published ports keep working.
-Cover both direct guest traffic and proxy or broker requests.
+## 3. Converge on the idea's concepts
 
-Start with `cell-p2p/src/config.rs`, cluster role startup,
-`cell/src/egress/linux.rs`, and `cell/src/egress/resolver.rs`.
+The idea names four user concepts: Template, Sandbox, Job, and Service. Each
+execution attempt is an internal allocation. The current names are instance,
+run, attempt, workload, job group, pool, checkpoint, workspace, publication,
+tunnel, and forward.
 
-## 2. Recover authority and accounting across broken peer paths
+- [ ] Decide and record the mapping, then rename consistently across the API,
+  store, CLI, and code:
+  - instance (or run) becomes sandbox;
+  - attempt becomes allocation;
+  - workload becomes job or service.
+- [ ] Fold job groups into jobs, for example as parallelism or fan-out on one
+  job, unless a distinct concept is clearly required.
+- [ ] Make warm pools a property of a template or service (prepared capacity),
+  not a separate top-level object.
+- [ ] Decide whether checkpoint and restore, workspaces, volumes, tunnels,
+  forward, ssh, contexts, and private networks stay user-facing. Merge or remove
+  overlapping ones; for example, workspaces and volumes, and forward and tunnel.
+  Partial: standalone reverse tunnels (`cell tunnel`, `cell proxy tunnel-*`, about 2,500 lines) removed; `forward` covers local access to declared ports. Kept for now: checkpoints (idea section 7), workspaces versus volumes (shared filesystem trees versus exclusive block devices), ssh and contexts (remote daemon access), private networks.
+- [ ] Reorganize the CLI around these nouns with consistent verbs: create,
+  inspect, list, logs, exec, cp, stop, rm, and wait.
+- [x] Move internal helper processes (`supervise`, `kill-vmm`, `network-*`,
+  `prepare-*`, `format-private-disk`, `publish-service`) under one hidden
+  `cell internal` command.
+  `cell internal NAME`, dispatched in `cell-cli/src/internal.rs`.
+- [ ] Unify observed and pending states and their reasons across sandboxes,
+  jobs, and services. Every waiting state names its cause.
 
-- [x] Interrupt a direct connection beyond authorization expiry. Stop
-  unauthorized egress and reconcile the original attempt before granting new
-  traffic. Repeat through a configured relay with direct access unavailable.
-  Direct and forced-relay native reports are `direct-expiry-01` and
-  `relay-expiry-07` under `.artifacts/restricted-egress/`; both retain the same
-  attempt, grant, spent credit, deadlines, and uncertain mutation through recovery.
-- [x] Recover lost reserve, dispatch, byte-charge, and close replies using the
-  original operation identities. Preserve spent credit and accepted operations'
-  absolute deadlines across reconnect and renewal.
-  `accounting-loss-03` qualifies the gateway/ledger boundary and ledger reopen.
-  `accounting-direct-01`, `accounting-relay-01`, and `accounting-tcp-01` qualify
-  all four committed reply losses through enrolled adapters with counted broker
-  mutations, unchanged deadlines, retained credit, and the original VM/helpers.
-- [x] Distinguish worker-role restart from supervisor or network-helper
-  replacement. Reject obsolete owners and delayed messages before a replacement
-  serves traffic.
-  Role restart retains the VM. Supervisor/proxy loss stops the old attempt;
-  proven cleanup fences its grant before an explicit new attempt. Forced-relay
-  reports are `ownership-supervisor-02` and `ownership-proxy-03`.
-- [x] Retain stop and removal ownership through outages and placement changes.
-  Accept cleanup from the original owner without restoring launch authority.
-  Keep reservations when termination is uncertain.
-  Reports: `cleanup-stop-01`, `cleanup-remove-01`, `cleanup-remove-relay-01`.
-- [x] Preserve uncertainty when an upstream mutation may have been dispatched.
-  Never replay that mutation automatically after reconnect or replacement.
-  Expiry, role restart, accounting reply loss, and supervisor/proxy replacement
-  retain the original uncertain operation and deadline without duplicate dispatch.
+## 4. Simplify connectivity
 
-Done when reconnect completes retained cleanup and permits a new explicit
-request without duplicate launches, duplicate mutations, or replenished credit.
-An unreachable worker must remain distinguishable from a terminated execution.
+- [ ] Keep two transports: TLS over TCP, and libp2p, including relays. Evaluate
+  removing the separate outbound relay worker mode (`Connectivity::Outbound`)
+  in favor of libp2p relays. Fold `ControlOnly` and `Direct` into the transport
+  choice.
+  Evaluated: the outbound relay mode is about 2,500 lines and entangled with the libp2p worker path (`outbound::forward`) and the proxy relay runtime. Removal needs native TCP and relay qualification; deferred.
+- [ ] Use one destination and connector type for control, bulk, and data across
+  controller, worker, and proxy roles.
+- [ ] Unify the polling and direct attachment protocols into one
+  claim-before-prepare handshake.
+- [ ] Reduce peer profile and transport configuration to the minimum.
+  Everything else should be derived defaults.
 
-Use `cell/src/cluster/egress/`, worker journals, and existing `cell-p2p` streams.
-Keep durable operation state in Cell.
+## 5. Module and code structure
 
-## 3. Keep management usable under application pressure
+- [x] Split `worker.rs` into admission, reconciliation, launch, and cleanup
+  modules. Split `supervisor.rs` and `disk.rs` along the same ownership
+  boundaries.
+  `worker.rs` is now 264 lines plus `admission`, `reconcile`, `launch`, and `tests` modules. `supervisor.rs` is split into `prepare` and `monitor`; `disk.rs` into `formatter`; both have separate test modules.
+- [x] Replace the large `api/control.rs` action match with per-resource handler
+  modules. Keep one place that maps errors to API responses.
+  `api/control.rs` keeps the request-ID and checkpoint guards and routes to 13 resource modules under `api/control/`, each receiving an `Owners` borrow.
+- [ ] Organize the store around the user concepts after section 3. Remove
+  per-feature tables that duplicate instance or allocation state.
+- [x] Consolidate repeated resource accounting, such as memory and disk
+  reservations and placement memory, into one admission model shared by
+  controller placement and worker admission.
+  `domain::execution_memory_mib` is the one per-execution formula; placement passes worker-reported overheads.
+- [ ] Reduce fault injection to a small set of named seams behind one trait or
+  module. Remove scattered ad hoc checkpoints that no test uses.
+  Partial: the four checkpoint variants are one generic `fault::checkpoint` keyed by a `Subject` identity. The remaining dedicated seams (`reply`, `delay_reply`, `run_blocked`, capacity and restart hooks) are each used by a scenario.
+- [ ] Collapse error handling onto one error type with retained categories:
+  capacity, authorization, transport, uncertain, invalid, and not found.
+  Replace string matching on error messages.
+  Partial: categories already exist as `error::Category`, and no production code matches on error text (only test assertions do). Still separate: `StoreError`, `ApiError`, `ImageError`, `RunError`.
+- [ ] Remove dead code, unused public items, and single-use abstractions found
+  along the way.
 
-- [x] Bound pending opens, queues, buffers, sockets, and helper memory across
-  direct and relay paths. Include connection setup in operation deadlines.
-  `cell-p2p` priority/runtime tests; `pressure-final-direct` and `-relay`.
-- [x] Preserve reserved capacity for heartbeats, stop, removal, and
-  reconciliation while application streams are stalled or saturated.
-  Stop completes in under 1 s with six stalled data streams; the worker stays online.
-- [x] Collect forwarding tasks after handler completion, failure, timeout,
-  cancellation, and half-close. Release their permits after collection.
-  Stopping releases every peer stream while the clients remain blocked.
-- [x] Preserve idle and absolute deadlines through stream forwarding and relay
-  reconnects. Never extend an accepted operation by retrying its transport.
-  `relay_limits::test_idle_relay_circuit_fails_pending_response_and_recovers_new_operations`,
-  `runtime::test_dispatched_request_is_uncertain_and_never_replayed_after_reconnect`.
-- [x] Report typed capacity, authorization, transport, and uncertain-outcome
-  failures through existing inspection and wait commands. Redact credentials,
-  authorization headers, payloads, and query strings.
-  Attachments claim before preparing; unclaimed tickets fail as "not started".
+## 6. Tests and scenario drivers
 
-Done when stalled application streams cannot prevent stop or removal, and
-closing them returns their stream and helper reservations.
+- [ ] Keep host tests focused on guarantees, not internal formats. Delete tests
+  made obsolete by sections 1 to 5.
+- [ ] Consolidate the Python scenario drivers (`restricted_*.py`,
+  `test_restricted_network.py`, and others) into fewer composable scenarios that
+  share one session, fixture, and peer-path helper.
+- [ ] Make `just test` the single source check. Remove justfile recipes for
+  deleted features.
 
-## 4. Finish admission and resource ownership for the workflow
+## Done when
 
-- [x] Audit initial placement, dormant retries, explicit restart, service
-  replacement, and recovery. Recheck and reserve capacity before every start.
-  Every start path (run, restart policy, job retry, workload source and replacement,
-  explicit start, worker reconcile) calls an `admit_*` check before `reserve_attempt`.
-  Reports `capacity-local-01` and `capacity-libp2p-01`.
-- [x] Include supervisor, networking helpers, peer runtime, and shared authority
-  overhead alongside guest CPU, memory, and private disks. Charge shared
-  overhead once and retain uncertain ownership until confirmed cleanup.
-  `domain::reserved_memory_mib` plus `Worker::auxiliary`.
-- [x] Resolve explicit `--prepared` and resolved-instance creation semantics.
-  Explain how they wait for admission and preserve cancellation.
-  `--prepared` and resolved-instance creation create the instance immediately.
-  The worker holds it at `Pending { Admission }` without allocation or a spent
-  attempt until capacity returns, and stop/remove cancels it before launch
-  (`worker::tests::transient_admission_preserves_attempt_without_allocation_and_allows_cancellation`).
-  Image and template runs instead queue as run intents before instance creation.
-- [x] Keep automatically placed work queued when no compatible worker fits.
-  Explain missing capabilities and unsupported explicit worker choices before
-  spending application retries.
-  Placement records why each candidate was skipped. Blocked work stays queued
-  and says either "waiting for capacity" or which capability no worker offers
-  (`placement::tests::blocked_placement_separates_capacity_waits_from_missing_capabilities`).
-  Explicit worker choices for unsupported jobs fail in `workload/sources.rs` before retries.
-- [ ] Run the complete workload under the jailer. Confirm owned processes and
-  kernel resources are collected before reclaiming reservations.
-  Blocked (2026-10-29): this needs real root and the host systemd manager
-  (`Worker::open` root check, `systemd-run` launches). The development session
-  had neither. The driver also runs fixtures inside a user and network namespace
-  that host-launched jailed VMMs cannot join, so a jailed run needs a root-run
-  driver variant with a host-side fixture network.
-
-Done when a job waits without spending an attempt or execution timeout, starts
-once after capacity returns, and cannot start after cancellation. Distinguish
-observed process exit from confirmed kernel-resource cleanup.
-
-## Deliver one complete local workflow
-
-Complete the sections in order, attaching focused verification to each change.
-Use one finite job and one HTTP service with disposable upstreams and fixture
-credentials. Exercise capacity wait, interrupted authority, recovery, result
-retrieval, revocation, and confirmed cleanup. Include a deliberately uncertain
-upstream operation and show its status through the existing CLI.
-
-Keep this feasible on the development machine:
-
-- Run controller, worker, and optional relay as local processes. Use network
-  namespaces to force relay routing. Record this as single-host evidence.
-- Run native scenarios serially with at most three live VMMs globally, including
-  builders and stopping guests. Prefer 512 MiB guests and 128 MiB private disks.
-- Reuse prepared assets, use four Cargo build jobs, and retain at least 20 GiB
-  free disk. Confirm termination before deleting execution state or reusing
-  reservations.
-- Follow `RUST_STYLE_GUIDE.md` and existing justfile recipes. Run host Rust inside
-  `nix develop` and Python through `uv`. Consult `thirdparty/rust-libp2p` source
-  and examples for transport details, then primary online documentation as needed.
-- Reuse `test-p2p`, `test-p2p-control`, `test-p2p-network`, `test-p2p-cell`, and
-  `test-restricted-network` for affected behavior. Keep
-  `scripts/test_egress_network.py` unchanged. Avoid adding a new test framework.
-- Keep sources stable during builds and native scenarios. Finish with `just lint`
-  and `just verify`; restore a normal build after fault-injection scenarios.
-- Record source, executable, and asset identities with observations in
-  `.artifacts/restricted-egress/`. Close checklist items only for the scope
-  demonstrated by that evidence.
-
-This is a fresh project. Change internal contracts where useful without adding
-unnecessary compatibility layers. A peer identity or relay reservation never
-grants Cell management authority.
-
-## Defer until this workflow is complete
-
-Automatic discovery, public NAT traversal, browser automation, HTTP/3, general
-TCP/UDP policies, transparent TLS interception, provider-specific OAuth or
-signing, billing, multi-tenant permissions, warm pools, controller HA, packaging,
-distribution, and documentation expansion remain separate work.
-
-A cryptocurrency can use libp2p application protocols later. Its ledger,
-transaction validation, and consensus belong to the application. Keep those
-separate from Cell's enrollment and workload control.
+- Every user-visible command and API resource maps to Template, Sandbox, Job,
+  or Service, or to a small set of explicitly justified extras.
+- The idea's single-host workflow and an enrolled-worker workflow run through
+  the same code path.
+- No compatibility readers or migrations remain. Version checks are a handful
+  of constants.
+- The `cell` crate is substantially smaller, and no module mixes unrelated
+  ownership boundaries.
+- `just test` and `just lint` pass. These native scenarios are re-run once and
+  pass:
+  - restricted workloads, local and over libp2p;
+  - the cleanup outage scenario;
+  - the management pressure scenario;
+  - the capacity wait scenario.

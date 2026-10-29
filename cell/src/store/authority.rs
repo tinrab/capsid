@@ -54,7 +54,6 @@ pub(super) fn check_bound_epoch(
 }
 
 const FORMAT: u32 = 1;
-const FIRST_AUTHORITY_SCHEMA: u32 = 25;
 const CHECKPOINT_INTERVAL: i64 = 128;
 const INITIAL_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const CURSOR_TABLE: &str = "controller_authority_cursor";
@@ -65,9 +64,6 @@ pub(crate) fn check_recovery_projection(
     controller: &Path,
 ) -> Result<(), StoreError> {
     let schema: u32 = source.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if schema < FIRST_AUTHORITY_SCHEMA {
-        return Ok(());
-    }
     let path = journal_path(controller);
     crate::recovery::regular(&path)?;
     let connection = Sqlite::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -246,7 +242,7 @@ impl Authority {
         Ok(())
     }
 
-    fn open(path: &Path, source: &mut Sqlite, maximum: u32) -> Result<Self, StoreError> {
+    fn open(path: &Path, source: &mut Sqlite, expected: u32) -> Result<Self, StoreError> {
         let connection =
             Sqlite::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         connection.busy_timeout(Duration::from_secs(5))?;
@@ -255,7 +251,7 @@ impl Authority {
             connection.query_row("SELECT schema FROM authority WHERE id=1", [], |row| {
                 row.get(0)
             })?;
-        if format != FORMAT || !(FIRST_AUTHORITY_SCHEMA..=maximum).contains(&schema) {
+        if format != FORMAT || schema != expected {
             return Err(invalid(format!(
                 "unsupported journal format {format} or controller schema {schema}"
             )));
@@ -438,90 +434,6 @@ impl Authority {
         Ok(next)
     }
 
-    fn migrate(
-        &mut self,
-        source: &mut Sqlite,
-        target: u32,
-        migrate: impl FnOnce(&Sqlite) -> Result<(), StoreError>,
-    ) -> Result<(), StoreError> {
-        if self.schema == target {
-            return Ok(());
-        }
-        if self.schema > target {
-            return Err(invalid("controller schema downgrade is not supported"));
-        }
-        let previous = self.head()?;
-        if cursor(source)?.as_ref() != Some(&previous) {
-            return Err(invalid("cannot migrate a stale controller"));
-        }
-        // DDL cannot be captured by SQLite changesets. Migrate a private copy,
-        // then accept its complete checkpoint before touching the projection.
-        let staging = tempfile::NamedTempFile::new()?;
-        let mut copy = Sqlite::open(staging.path())?;
-        backup(source, &mut copy)?;
-        copy.pragma_update(None, "foreign_keys", true)?;
-        migrate(&copy)?;
-        let schema: u32 = copy.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if schema != target || cursor(&copy)?.as_ref() != Some(&previous) {
-            return Err(invalid(
-                "migration changed history identity or missed its target schema",
-            ));
-        }
-        let content = snapshot(&copy, None)?;
-        let payload = format!(
-            "schema-migration:{}:{target}:{}",
-            self.schema,
-            digest(&content)
-        );
-        let next = Cursor {
-            epoch: previous.epoch.clone(),
-            sequence: previous
-                .sequence
-                .checked_add(1)
-                .ok_or_else(|| invalid("sequence exhausted"))?,
-            digest: chain(target, &previous, payload.as_bytes()),
-        };
-        save_cursor(&copy, &next)?;
-        let bytes = snapshot(&copy, None)?;
-        #[cfg(test)]
-        migration_boundary("before_acceptance")?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (epoch, sequence, saved_digest, schema): (String, i64, String, u32) = tx.query_row(
-            "SELECT epoch,sequence,digest,schema FROM authority WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
-        if (epoch, sequence, saved_digest, schema)
-            != (
-                previous.epoch,
-                previous.sequence,
-                previous.digest,
-                self.schema,
-            )
-        {
-            return Err(invalid("accepted history changed during schema migration"));
-        }
-        tx.execute(
-            "UPDATE snapshot SET sequence=?1,digest=?2,sha256=?3,content=?4 WHERE id=1",
-            params![next.sequence, next.digest, digest(&bytes), bytes],
-        )?;
-        tx.execute(
-            "UPDATE authority SET schema=?1,sequence=?2,digest=?3 WHERE id=1",
-            params![target, next.sequence, next.digest],
-        )?;
-        tx.execute("DELETE FROM accepted", [])?;
-        tx.commit()?;
-        self.schema = target;
-        #[cfg(test)]
-        migration_boundary("after_acceptance")?;
-        self.restore_base(source)?;
-        #[cfg(test)]
-        migration_boundary("after_projection")?;
-        Ok(())
-    }
-
     fn checkpoint(&self, source: &Sqlite) -> Result<(), StoreError> {
         let head = self.head()?;
         let base = self.base()?;
@@ -606,9 +518,7 @@ impl Connection {
             Authority::create(&path, &projection, target)?;
             Authority::open(&path, &mut projection, target)?
         } else {
-            let mut authority = Authority::open(&path, &mut projection, target)?;
-            authority.migrate(&mut projection, target, migrate)?;
-            authority
+            Authority::open(&path, &mut projection, target)?
         };
         let permit = Arc::new(AtomicBool::new(false));
         let poisoned = Arc::new(AtomicBool::new(false));
@@ -772,20 +682,6 @@ impl<'a> Deref for Transaction<'a> {
 }
 
 #[cfg(test)]
-fn migration_boundary(boundary: &str) -> Result<(), StoreError> {
-    let Some(path) = std::env::var_os("CELL_SCHEMA_TEST_PATH") else {
-        return Ok(());
-    };
-    if std::env::var("CELL_SCHEMA_TEST_BOUNDARY").ok().as_deref() == Some(boundary) {
-        fs::write(PathBuf::from(path).with_extension("ready"), b"ready")?;
-        loop {
-            std::thread::park();
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -820,346 +716,6 @@ mod tests {
         backup(source, &mut destination)
     }
 
-    const NEXT_SCHEMA: u32 = CONTROLLER_SCHEMA_VERSION + 1;
-
-    #[test]
-    fn schema_35_history_migrates_to_encrypted_secret_tables_and_rejects_old_readers() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let connection = Connection::open_schema(Sqlite::open(&path)?, &path, 35, |copy| {
-            super::super::migrate_controller(copy)?;
-            copy.execute_batch(
-                "DROP TABLE managed_secret_requests;
-                 DROP TABLE managed_secret_revisions;
-                 DROP TABLE managed_secrets;
-                 DROP TABLE managed_secret_key;
-                 PRAGMA user_version=35;",
-            )?;
-            Ok(())
-        })?;
-        let mut legacy = ControllerStore { connection };
-        let created = legacy.create(RequestId::new(), spec("before-secret-migration"))?;
-        drop(legacy);
-        let store = ControllerStore::open(&path)?;
-        assert_eq!(
-            store.get("before-secret-migration")?.id,
-            created.instance.id
-        );
-        for table in [
-            "managed_secret_key",
-            "managed_secrets",
-            "managed_secret_revisions",
-            "managed_secret_requests",
-        ] {
-            let count: i64 = store.connection.query_row(
-                &format!("SELECT count(*) FROM {table}"),
-                [],
-                |row| row.get(0),
-            )?;
-            assert_eq!(count, 0);
-        }
-        drop(store);
-        assert!(super::super::open_version(&path, 35).is_err());
-        let store = ControllerStore::open(&path)?;
-        assert_eq!(
-            store.get("before-secret-migration")?.id,
-            created.instance.id
-        );
-        Ok(())
-    }
-
-    fn next_schema(copy: &Sqlite) -> std::result::Result<(), StoreError> {
-        copy.execute_batch(
-            "BEGIN IMMEDIATE;
-             CREATE TABLE migration_probe(id INTEGER PRIMARY KEY,value TEXT NOT NULL);
-             INSERT INTO migration_probe VALUES(1,'migrated');",
-        )?;
-        copy.pragma_update(None, "user_version", NEXT_SCHEMA)?;
-        copy.execute_batch("COMMIT")?;
-        Ok(())
-    }
-
-    fn upgraded(path: &Path) -> std::result::Result<ControllerStore, StoreError> {
-        let projection = super::super::open_version(path, NEXT_SCHEMA)?;
-        let connection = Connection::open_schema(projection, path, NEXT_SCHEMA, next_schema)?;
-        Ok(ControllerStore { connection })
-    }
-
-    #[test]
-    fn schema_upgrade_replays_old_history_preserves_receipts_and_recovers_old_or_lost_projection()
-    -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let old = root.path().join("old.db");
-        let mut store = ControllerStore::open(&path)?;
-        let epoch = store.authority_epoch()?;
-        save_database(&store.connection, &old)?;
-        let request = RequestId::new();
-        let created = store.create(request, spec("retained"))?;
-        let stop = RequestId::new();
-        let stopped = store.request(created.instance.id, stop, OperationKind::Stop)?;
-        let sequence = store.connection.authority.head()?.sequence;
-        drop(store);
-        backup(&Sqlite::open(&old)?, &mut Sqlite::open(&path)?)?;
-        let projection = super::super::open_version(&path, NEXT_SCHEMA)?;
-        let mut store = ControllerStore {
-            connection: Connection::open_schema(projection, &path, NEXT_SCHEMA, |copy| {
-                let state: String = copy.query_row(
-                    "SELECT json_extract(record,'$.desired') FROM instances",
-                    [],
-                    |row| row.get(0),
-                )?;
-                assert_eq!(state, "stopped", "replay must precede migration");
-                next_schema(copy)
-            })?,
-        };
-        assert_eq!(store.authority_epoch()?, epoch);
-        assert_eq!(store.connection.authority.head()?.sequence, sequence + 1);
-        assert_eq!(
-            store.create(request, spec("retained"))?.operation.id,
-            created.operation.id
-        );
-        assert_eq!(
-            store
-                .request(created.instance.id, stop, OperationKind::Stop)?
-                .id,
-            stopped.id
-        );
-        let newer = RequestId::new();
-        let after = store.create(newer, spec("after-upgrade"))?;
-        drop(store);
-        // An older executable must reject the newer journal even if its local
-        // projection still has the schema it understands.
-        backup(&Sqlite::open(&old)?, &mut Sqlite::open(&path)?)?;
-        assert!(matches!(
-            ControllerStore::open(&path),
-            Err(StoreError::Authority(_))
-        ));
-        let mut store = upgraded(&path)?;
-        assert_eq!(store.get("retained")?.desired, DesiredState::Stopped);
-        assert_eq!(
-            store.create(newer, spec("after-upgrade"))?.instance.id,
-            after.instance.id
-        );
-        assert_eq!(store.authority_epoch()?, epoch);
-        drop(store);
-        fs::remove_file(&path)?;
-        let mut store = upgraded(&path)?;
-        assert_eq!(
-            store.create(request, spec("retained"))?.instance.id,
-            created.instance.id
-        );
-        assert_eq!(
-            store.create(newer, spec("after-upgrade"))?.operation.id,
-            after.operation.id
-        );
-        assert_eq!(store.query_probe()?, "migrated");
-        Ok(())
-    }
-
-    #[test]
-    fn failed_schema_migration_or_checkpoint_write_preserves_the_original_history() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        let created = store.create(RequestId::new(), spec("retained"))?;
-        let head = store.connection.authority.head()?;
-        drop(store);
-        let projection = super::super::open_version(&path, NEXT_SCHEMA)?;
-        assert!(
-            Connection::open_schema(projection, &path, NEXT_SCHEMA, |copy| {
-                copy.execute_batch("CREATE TABLE partial_schema(id INTEGER PRIMARY KEY)")?;
-                Err(invalid("injected migration failure"))
-            })
-            .is_err()
-        );
-        let store = ControllerStore::open(&path)?;
-        assert_eq!(store.connection.authority.head()?, head);
-        let partial: bool = store.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='partial_schema')",
-            [],
-            |row| row.get(0),
-        )?;
-        assert!(!partial);
-        drop(store);
-        let mut projection = super::super::open_version(&path, NEXT_SCHEMA)?;
-        let mut authority = Authority::open(&journal_path(&path), &mut projection, NEXT_SCHEMA)?;
-        authority
-            .connection
-            .pragma_update(None, "query_only", true)?;
-        assert!(
-            authority
-                .migrate(&mut projection, NEXT_SCHEMA, next_schema)
-                .is_err()
-        );
-        assert_eq!(cursor(&projection)?, Some(head));
-        assert_eq!(
-            projection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-            CONTROLLER_SCHEMA_VERSION
-        );
-        drop(authority);
-        drop(projection);
-        assert_eq!(
-            ControllerStore::open(&path)?.get("retained")?.id,
-            created.instance.id
-        );
-        assert_eq!(upgraded(&path)?.query_probe()?, "migrated");
-        Ok(())
-    }
-
-    #[test]
-    fn accepted_schema_upgrade_recovers_after_projection_installation_failure() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        let request = RequestId::new();
-        let created = store.create(request, spec("retained"))?;
-        let previous = store.connection.authority.head()?;
-        drop(store);
-        let mut projection = super::super::open_version(&path, NEXT_SCHEMA)?;
-        let mut authority = Authority::open(&journal_path(&path), &mut projection, NEXT_SCHEMA)?;
-        drop(projection);
-        let mut projection =
-            Sqlite::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        assert!(
-            authority
-                .migrate(&mut projection, NEXT_SCHEMA, next_schema)
-                .is_err()
-        );
-        assert_eq!(authority.schema, NEXT_SCHEMA);
-        assert_eq!(authority.head()?.sequence, previous.sequence + 1);
-        assert_eq!(cursor(&projection)?, Some(previous));
-        drop(authority);
-        drop(projection);
-        let mut recovered = upgraded(&path)?;
-        assert_eq!(
-            recovered.create(request, spec("retained"))?.instance.id,
-            created.instance.id
-        );
-        assert_eq!(recovered.query_probe()?, "migrated");
-        Ok(())
-    }
-
-    impl ControllerStore {
-        fn query_probe(&self) -> std::result::Result<String, rusqlite::Error> {
-            self.connection
-                .query_row("SELECT value FROM migration_probe WHERE id=1", [], |row| {
-                    row.get(0)
-                })
-        }
-    }
-
-    #[test]
-    fn schema_crash_child() -> Result {
-        let Some(path) = std::env::var_os("CELL_SCHEMA_TEST_PATH") else {
-            return Ok(());
-        };
-        let _store = upgraded(Path::new(&path))?;
-        Err("migration checkpoint was not reached".into())
-    }
-
-    #[test]
-    fn sigkill_during_schema_upgrade_recovers_the_accepted_checkpoint_once() -> Result {
-        use std::{
-            process::{Command, Stdio},
-            time::Instant,
-        };
-        for boundary in ["before_acceptance", "after_acceptance", "after_projection"] {
-            let root = tempfile::tempdir()?;
-            let path = root.path().join("controller.db");
-            let mut original = ControllerStore::open(&path)?;
-            let request = RequestId::new();
-            let created = original.create(request, spec("retained"))?;
-            let epoch = original.authority_epoch()?;
-            let sequence = original.connection.authority.head()?.sequence;
-            drop(original);
-            let mut child = Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "store::authority::tests::schema_crash_child",
-                    "--nocapture",
-                ])
-                .env("CELL_SCHEMA_TEST_PATH", &path)
-                .env("CELL_SCHEMA_TEST_BOUNDARY", boundary)
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
-                .spawn()?;
-            let start = Instant::now();
-            while !path.with_extension("ready").exists() {
-                if let Some(status) = child.try_wait()? {
-                    return Err(format!("child ended before {boundary}: {status}").into());
-                }
-                if start.elapsed() > Duration::from_secs(10) {
-                    child.kill()?;
-                    child.wait()?;
-                    return Err(format!("migration checkpoint timed out: {boundary}").into());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            child.kill()?;
-            child.wait()?;
-            let mut raw = Sqlite::open(&path)?;
-            let authority = Authority::open(&journal_path(&path), &mut raw, NEXT_SCHEMA)?;
-            let accepted = boundary != "before_acceptance";
-            assert_eq!(
-                authority.schema,
-                if accepted {
-                    NEXT_SCHEMA
-                } else {
-                    CONTROLLER_SCHEMA_VERSION
-                }
-            );
-            assert_eq!(authority.head()?.sequence, sequence + i64::from(accepted));
-            drop(authority);
-            drop(raw);
-            let mut recovered = upgraded(&path)?;
-            assert_eq!(recovered.authority_epoch()?, epoch);
-            assert_eq!(
-                recovered.connection.authority.head()?.sequence,
-                sequence + 1
-            );
-            assert_eq!(
-                recovered.create(request, spec("retained"))?.operation.id,
-                created.operation.id
-            );
-            assert_eq!(recovered.query_probe()?, "migrated");
-            drop(recovered);
-            assert_eq!(
-                upgraded(&path)?.connection.authority.head()?.sequence,
-                sequence + 1
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn bound_worker_refuses_a_missing_journal_even_with_a_legacy_controller_snapshot() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let old = root.path().join("legacy.db");
-        let mut store = ControllerStore::open(&path)?;
-        let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
-        worker.bind_authority(&store.authority_epoch()?)?;
-        save_database(&store.connection, &old)?;
-        let legacy = Sqlite::open(&old)?;
-        legacy.execute_batch("DROP TABLE controller_authority_cursor; PRAGMA user_version=24;")?;
-        store.create(RequestId::new(), spec("accepted"))?;
-        drop(store);
-        drop(worker);
-        let mut source = Sqlite::open(&path)?;
-        backup(&legacy, &mut source)?;
-        drop(source);
-        fs::remove_file(journal_path(&path))?;
-        let before = fs::read(&path)?;
-        assert!(matches!(
-            check_controller_binding(root.path()),
-            Err(StoreError::Authority(_))
-        ));
-        assert_eq!(before, fs::read(&path)?);
-        assert!(!journal_path(&path).exists());
-        Ok(())
-    }
-
     #[test]
     fn worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result {
         let root = tempfile::tempdir()?;
@@ -1177,45 +733,6 @@ mod tests {
             super::super::worker_authority(&worker.connection)?,
             Some(first.authority_epoch()?)
         );
-        Ok(())
-    }
-
-    #[test]
-    fn legacy_worker_migration_preserves_execution_records_and_binds_before_reuse() -> Result {
-        let root = tempfile::tempdir()?;
-        let worker_path = root.path().join("worker.db");
-        let original = crate::domain::WorkerRecord {
-            instance: crate::domain::InstanceId::new(),
-            attempt: crate::domain::AttemptId::new(),
-            host_boot_id: "previous-boot".to_owned(),
-            supervisor: None,
-            observed: ObservedState::Stopped { outcome: None },
-            cleanup: crate::domain::CleanupState::TerminationConfirmed,
-        };
-        let legacy = Sqlite::open(&worker_path)?;
-        legacy.execute_batch("CREATE TABLE attempts(id TEXT PRIMARY KEY,record TEXT NOT NULL); PRAGMA user_version=9;")?;
-        legacy.execute(
-            "INSERT INTO attempts VALUES(?1,?2)",
-            params![
-                original.attempt.to_string(),
-                serde_json::to_string(&original)?
-            ],
-        )?;
-        drop(legacy);
-        check_controller_binding(root.path())?;
-        assert!(!root.path().join("controller.db").exists());
-        let store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let mut worker = WorkerJournal::open(&worker_path)?;
-        assert_eq!(
-            serde_json::to_value(worker.get(original.attempt)?)?,
-            serde_json::to_value(Some(&original))?
-        );
-        worker.bind_authority(&store.authority_epoch()?)?;
-        check_controller_binding(root.path())?;
-        let version: u32 = worker
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, super::super::WORKER_SCHEMA_VERSION);
         Ok(())
     }
 
@@ -1350,38 +867,6 @@ mod tests {
             Err(StoreError::Authority(_))
         ));
         assert!(!journal_path(&path).exists());
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_authority_is_rejected_before_schema_or_data_migration() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        store.create(RequestId::new(), spec("accepted"))?;
-        drop(store);
-        let raw = Sqlite::open(&path)?;
-        raw.execute_batch("PRAGMA user_version=24; DROP INDEX instances_current_attempt;")?;
-        drop(raw);
-        let journal = Sqlite::open(journal_path(&path))?;
-        journal.execute("DELETE FROM accepted", [])?;
-        drop(journal);
-        assert!(matches!(
-            ControllerStore::open(&path),
-            Err(StoreError::Authority(_))
-        ));
-        let raw = Sqlite::open(&path)?;
-        let version: u32 = raw.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(
-            version, 24,
-            "invalid history must be refused before migration"
-        );
-        let index: bool = raw.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='instances_current_attempt')",
-            [],
-            |row| row.get(0),
-        )?;
-        assert!(!index);
         Ok(())
     }
 

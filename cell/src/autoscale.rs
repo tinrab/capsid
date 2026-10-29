@@ -17,8 +17,6 @@ mod inspection;
 pub mod queue;
 pub use inspection::ExecutionLifecycle;
 
-/// Explicit policy and controller API capability.
-pub const VERSION: u32 = 4;
 /// Samples older than this cannot authorize a scaling decision.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 

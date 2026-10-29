@@ -37,10 +37,6 @@ mod tests;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
-/// HTTP upgrade capability for authorized guest TCP attachments.
-pub const TCP_ATTACHMENT_VERSION: u32 = 2;
-/// Private administrator HTTP upgrade for the selected daemon's peer data runtime.
-pub const PEER_DATA_VERSION: u32 = 1;
 pub(crate) const PEER_DATA_UPGRADE: &str = "cell-peer-data-v1";
 
 /// Byte stream for a local or delegated guest attachment.
@@ -158,6 +154,7 @@ impl Client {
                     .method(Method::GET)
                     .uri(path)
                     .header("Host", "cell")
+                    .header(crate::api::VERSION_HEADER, crate::api::VERSION)
                     .header("Connection", "upgrade")
                     .header("Upgrade", protocol)
                     .header(crate::cluster::attachments::direct::HEADER, "1")
@@ -345,6 +342,7 @@ impl Client {
                     .method(method)
                     .uri(path)
                     .header("Host", "cell")
+                    .header(crate::api::VERSION_HEADER, crate::api::VERSION)
                     .header("X-Cell-Transfer", self.transfer.to_string())
                     .header(crate::cluster::attachments::direct::HEADER, "1")
                     .header("Content-Type", "application/json")

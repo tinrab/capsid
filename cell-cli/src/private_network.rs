@@ -53,16 +53,6 @@ pub(super) async fn attachment(
     let Some(target) = target else {
         return Ok(None);
     };
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("private_network_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(cell::private_network::VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support private networking",
-        ));
-    }
     let network: cell::private_network::Network =
         client.get(&format!("/v1/networks/{target}")).await?;
     let attachment = cell::private_network::Attachment {

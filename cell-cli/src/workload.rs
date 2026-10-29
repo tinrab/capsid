@@ -101,24 +101,6 @@ pub(super) fn read_spec(path: &Path) -> io::Result<Spec> {
     Ok(spec)
 }
 
-pub(super) fn require_source(health: &serde_json::Value, spec: &Spec) -> io::Result<()> {
-    let (capability, version) = match spec.kind {
-        cell::workload::Kind::Job => ("template_job_version", cell::workload::TEMPLATE_JOB_VERSION),
-        cell::workload::Kind::Service => (
-            "template_service_version",
-            cell::workload::TEMPLATE_SERVICE_VERSION,
-        ),
-    };
-    if matches!(spec.source, cell::workload::Source::Template(_))
-        && health.get(capability).and_then(serde_json::Value::as_u64) != Some(u64::from(version))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support this template-backed workload kind",
-        ));
-    }
-    Ok(())
-}
-
 pub async fn deploy(
     client: &Client,
     file: &Path,
@@ -130,88 +112,6 @@ pub async fn deploy(
     let mut spec = read_spec(file)?;
     if let Some(selector) = egress_policy {
         spec.egress = crate::egress::selection(client, selector).await?;
-    }
-    if spec.http.is_some() {
-        let health: serde_json::Value = client.get("/v1/health").await?;
-        if health
-            .get("http_publication_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(1)
-        {
-            return Err(io::Error::other(
-                "selected daemon does not support local HTTP publications",
-            ));
-        }
-    }
-    if spec.autoscale.is_some() {
-        crate::autoscale::require(client).await?;
-    }
-    if !spec.secret_environment.is_empty() {
-        crate::secret::require_environment_support(client).await?;
-    }
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    require_source(&health, &spec)?;
-    if spec.private_network.is_some()
-        && health
-            .get("private_network_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(cell::private_network::VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support private networking",
-        ));
-    }
-    if matches!(spec.placement, cell::workload::Placement::Cluster { .. })
-        && spec.kind == cell::workload::Kind::Job
-        && health
-            .get("remote_job_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(cell::job::REMOTE_VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support worker-placed finite jobs; upgrade the daemon",
-        ));
-    }
-    if matches!(spec.placement, cell::workload::Placement::Cluster { .. })
-        && health
-            .get("workload_placement_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(cell::workload::PLACEMENT_VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support cluster workload placement; upgrade the daemon",
-        ));
-    }
-    if spec.kind == cell::workload::Kind::Job
-        && health
-            .get("job_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(cell::job::VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support finite jobs; upgrade the daemon",
-        ));
-    }
-    if health
-        .get("workload_update_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(cell::workload::UPDATE_VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon does not support revision-aware service deployment; upgrade the daemon",
-        ));
-    }
-    if spec.readiness.is_some() {
-        let health: serde_json::Value = client.get("/v1/health").await?;
-        if health
-            .get("readiness_version")
-            .and_then(serde_json::Value::as_u64)
-            != Some(u64::from(cell_protocol::readiness::VERSION))
-        {
-            return Err(io::Error::other(
-                "selected daemon does not support readiness; upgrade the daemon",
-            ));
-        }
     }
     let request_id = request_id.unwrap_or_default();
     if !json {
@@ -240,7 +140,6 @@ pub async fn scale(
     request_id: Option<RequestId>,
     json: bool,
 ) -> io::Result<ExitCode> {
-    compatible(client).await?;
     if replicas > cell::workload::MAX_REPLICAS {
         return Err(io::Error::other("service replicas must be 0..16"));
     }
@@ -266,22 +165,7 @@ pub async fn scale(
     Ok(ExitCode::SUCCESS)
 }
 
-async fn compatible(client: &Client) -> io::Result<()> {
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("workload_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(cell::workload::VERSION))
-    {
-        return Err(io::Error::other(
-            "selected daemon has an incompatible workload protocol; upgrade the client and daemon together",
-        ));
-    }
-    Ok(())
-}
-
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
-    compatible(client).await?;
     let result = match command {
         Commands::Autoscale { command } => {
             crate::autoscale::execute(client, command).await?;

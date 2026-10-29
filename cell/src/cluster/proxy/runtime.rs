@@ -119,7 +119,7 @@ fn validate(
         || snapshot.cluster != member.cluster.id
         || snapshot.node != member.certificate.member.node
         || !snapshot.route.valid()
-        || snapshot.route.version != crate::publication::ROUTE_SET_VERSION
+        || snapshot.route.version != crate::publication::VERSION
         || snapshot.ingress.len() != snapshot.route.targets.len()
         || previous.is_some_and(|old| {
             old.workload != snapshot.workload

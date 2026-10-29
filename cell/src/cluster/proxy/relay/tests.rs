@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::Capability;
 use crate::{
     cluster::{
         self, Enrollment, pki,
@@ -71,17 +72,15 @@ impl Fixture {
                     version: cluster::ingress::VERSION,
                     endpoint: "127.0.0.1:45556".parse()?,
                 }),
-                remote_volume_version: None,
-                management_version: Some(crate::remote_management::VERSION),
-                remote_copy_version: Some(cell_protocol::copy::VERSION),
-                workspace_data_version: None,
-                workspace_storage_version: None,
-                attachment_version: Some(cluster::attachments::DIRECT_CAPABILITY),
+                capabilities: [
+                    Capability::Management,
+                    Capability::RemoteCopy,
+                    Capability::Attachments,
+                    Capability::DirectAttachments,
+                    Capability::Execution,
+                ]
+                .into(),
                 scheduling: None,
-                private_network_version: None,
-                secret_environment_version: None,
-                restricted_egress_version: None,
-                execution_version: Some(crate::execution::VERSION),
                 execution_error: None,
                 id: worker,
                 boot_id,
@@ -324,7 +323,10 @@ fn relay_selection_never_falls_back_after_configuration_and_requires_live_capabl
     f.send(&poll)?;
     assert!(select(&registry, f.worker)?.is_some());
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.report.report.attachment_version = Some(1);
+    f.report
+        .report
+        .capabilities
+        .remove(&Capability::DirectAttachments);
     registry.heartbeat(
         &f.worker_peer,
         &f.report,

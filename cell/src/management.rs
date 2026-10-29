@@ -406,7 +406,7 @@ impl Jobs {
         ) {
             Ok(snapshot)
                 if snapshot.attempt == id
-                    && matches!(snapshot.schema_version, 2 | supervisor::SNAPSHOT_VERSION) =>
+                    && snapshot.schema_version == supervisor::SNAPSHOT_VERSION =>
             {
                 Ok(Some(snapshot))
             }
@@ -482,7 +482,7 @@ impl Jobs {
             let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
                 Ok(snapshot)
                     if snapshot.attempt == id
-                        && matches!(snapshot.schema_version, 2 | supervisor::SNAPSHOT_VERSION) =>
+                        && snapshot.schema_version == supervisor::SNAPSHOT_VERSION =>
                 {
                     Some(snapshot)
                 }

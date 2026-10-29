@@ -18,9 +18,9 @@ use crate::cluster::attachments::{self, Broker, Operation, Target};
 use crate::domain::{
     AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
 };
+use crate::node::Capability;
 use crate::store::ControllerStore;
 
-pub(crate) const VERSION: u32 = 1;
 pub(crate) const PROTOCOL: &str = "cell-workspace-v1";
 pub(crate) const GLOBAL_LIMIT: usize = 128;
 pub(crate) const NODE_LIMIT: usize = 64;
@@ -29,9 +29,7 @@ pub(crate) fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
     attachments::require_capability(root, node)?;
     if crate::cluster::placement_candidates(root, &Default::default())?
         .iter()
-        .any(|candidate| {
-            candidate.node == node && candidate.report.workspace_data_version == Some(VERSION)
-        })
+        .any(|candidate| candidate.node == node && candidate.report.has(Capability::WorkspaceData))
     {
         return Ok(());
     }

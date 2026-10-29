@@ -5,20 +5,6 @@ use crate::domain::{AgentId, AgentTag};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(super) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), StoreError> {
-    let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agent_state')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists && version < 13 {
-        return Ok((None, 0));
-    }
-    if !exists {
-        return Err(StoreError::Conflict(
-            "worker agent history is missing".into(),
-        ));
-    }
     let row: Option<(i64, Option<String>, i64)> = connection
         .query_row(
             "SELECT generation,agent,controller_epoch FROM agent_state WHERE id=1",
@@ -47,10 +33,10 @@ pub(super) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
 }
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS agent_state(id INTEGER PRIMARY KEY CHECK(id=1),
+    connection.execute_batch("CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1),
         generation INTEGER NOT NULL CHECK(generation>=0),agent TEXT,controller_epoch INTEGER NOT NULL CHECK(controller_epoch>=0),
         CHECK((generation=0 AND agent IS NULL) OR (generation>0 AND agent IS NOT NULL)));
-        INSERT OR IGNORE INTO agent_state VALUES(1,0,NULL,0);")?;
+        INSERT INTO agent_state VALUES(1,0,NULL,0);")?;
     Ok(())
 }
 
@@ -128,7 +114,7 @@ mod tests {
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn generation_and_controller_fence_survive_reopen_and_legacy_migration() -> Result {
+    fn generation_and_controller_fence_survive_reopen() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().join("worker.db");
         let mut journal = WorkerJournal::open(&path)?;
@@ -137,19 +123,6 @@ mod tests {
             &"a".repeat(64),
             crate::cluster::Role::Worker,
         )?;
-        let node = journal.node_id()?;
-        drop(journal);
-        let connection = Connection::open(&path)?;
-        connection.execute_batch("DROP TABLE agent_state;PRAGMA user_version=12;INSERT INTO attempts VALUES('retained','opaque retained execution history');")?;
-        drop(connection);
-        let mut journal = WorkerJournal::open(&path)?;
-        assert_eq!(journal.node_id()?, node);
-        assert_eq!(
-            journal
-                .connection
-                .query_row("SELECT record FROM attempts", [], |r| r.get::<_, String>(0))?,
-            "opaque retained execution history"
-        );
         let (first, epoch) = journal.begin_agent()?;
         assert_eq!((first.generation.get(), epoch), (1, 0));
         journal.accept_controller_epoch(std::num::NonZeroU64::new(4).ok_or("zero")?)?;

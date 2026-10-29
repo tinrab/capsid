@@ -1,5 +1,10 @@
 //! Listener setup, actor ownership, reconciliation, and shutdown.
 
+use axum::{
+    extract::Request,
+    middleware::{self, Next},
+};
+
 use super::*;
 
 /// Serve a protected Unix socket; shutdown leaves independent VMs running.
@@ -38,7 +43,6 @@ pub async fn serve(
     crate::cluster::check_standalone(&root)?;
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
-    crate::disk::check_application_upgrade(&root)?;
     let mut store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
     store.recover_pool_waiters().map_err(io::Error::other)?;
     if let Some(key) = &secret_key {
@@ -80,7 +84,6 @@ pub async fn serve(
     let mut publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
     let mut volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode)?;
     let mut pulls = PullJobs::open(&root, options.registry)?;
-    images.check_storage_upgrade()?;
     worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
     let mut pruner = Pruner::open(&root)?;
     pruner.recover(&store, &mut images)?;
@@ -504,6 +507,7 @@ pub async fn serve(
         .route("/v1/instances/{target}/logs", get(logs))
         .route("/v1/operations/{id}", get(operation))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn(require_version))
         .with_state(state);
     let result = axum::serve(listener, app.into_make_service_with_connect_info::<PeerSocket>()).with_graceful_shutdown(async {
         let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -524,4 +528,19 @@ pub async fn serve(
         .map_err(|_| io::Error::other("control worker panicked"))?;
     drop(lock);
     result
+}
+
+/// Reject callers built against a different API. Internal callers may omit the header.
+async fn require_version(request: Request, next: Next) -> Response {
+    let version = request.headers().get(VERSION_HEADER);
+    if version.is_some_and(|value| value.to_str().ok() != Some(&VERSION.to_string())) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "client and daemon API versions differ; use one build for both"
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }

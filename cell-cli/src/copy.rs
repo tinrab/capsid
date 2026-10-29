@@ -58,17 +58,7 @@ pub(crate) async fn run(
     };
     let instance: Instance = client.get(&crate::instance_path(target)?).await?;
     let selected_attempt = attempt.unwrap_or(instance.attempt);
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    let pinned = health
-        .get("copy_attempt_version")
-        .and_then(serde_json::Value::as_u64)
-        == Some(1);
-    if !pinned && (attempt.is_some() || instance.worker.is_some()) {
-        return Err(io::Error::other(
-            "selected controller does not support attempt-bound copy; upgrade it before remote copy or --attempt",
-        ));
-    }
-    let expected_attempt = pinned.then_some(selected_attempt);
+    let expected_attempt = Some(selected_attempt);
     let resource = format!("{}/files", crate::instance_path(&instance.id.to_string())?);
     eprintln!(
         "copy request {request_id} instance {} attempt {selected_attempt}",

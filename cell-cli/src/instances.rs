@@ -53,9 +53,6 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             let environment = parse_environment(environment)?;
             let secret_environment = secret::parse_bindings(secret_environment)?;
             cell::secrets::validate_bindings(&secret_environment, &environment)?;
-            if !secret_environment.is_empty() {
-                secret::require_environment_support(&client).await?;
-            }
             cell::ports::validate(&published_ports)?;
             cell::restart::validate(restart, auto_remove)?;
             let readiness = match (readiness_http, readiness_file) {
@@ -65,73 +62,12 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             };
             if let Some(probe) = &readiness {
                 probe.validate()?;
-                let health: serde_json::Value = client.get("/v1/health").await?;
-                if health
-                    .get("readiness_version")
-                    .and_then(serde_json::Value::as_u64)
-                    != Some(u64::from(cell_protocol::readiness::VERSION))
-                {
-                    return Err(io::Error::other(
-                        "selected daemon does not support readiness; upgrade the daemon",
-                    ));
-                }
-            }
-            if !restart.is_never() {
-                let health: serde_json::Value = client.get("/v1/health").await?;
-                if health
-                    .get("restart_version")
-                    .and_then(serde_json::Value::as_u64)
-                    != Some(u64::from(cell::restart::VERSION))
-                {
-                    return Err(io::Error::other(
-                        "selected daemon does not support automatic restart; upgrade the daemon",
-                    ));
-                }
-            }
-            if auto_remove {
-                let health: serde_json::Value = client.get("/v1/health").await?;
-                if health
-                    .get("auto_remove_version")
-                    .and_then(serde_json::Value::as_u64)
-                    != Some(u64::from(cell::domain::AUTO_REMOVE_VERSION))
-                {
-                    return Err(io::Error::other(
-                        "selected daemon does not support automatic removal; upgrade the daemon",
-                    ));
-                }
-            }
-            if egress == cell::egress::EgressPolicy::Public {
-                let health: serde_json::Value = client.get("/v1/health").await?;
-                if health
-                    .get("egress_version")
-                    .and_then(serde_json::Value::as_u64)
-                    != Some(u64::from(cell::egress::VERSION))
-                {
-                    return Err(io::Error::other(
-                        "selected daemon does not support public egress; upgrade the daemon",
-                    ));
-                }
-            }
-            if !published_ports.is_empty() {
-                let health: serde_json::Value = client.get("/v1/health").await?;
-                if health
-                    .get("tcp_forwarding_version")
-                    .and_then(serde_json::Value::as_u64)
-                    != Some(u64::from(cell_protocol::forwarding::VERSION))
-                {
-                    return Err(io::Error::other(
-                        "selected daemon does not support TCP publications; upgrade the daemon",
-                    ));
-                }
             }
             let resources = ResourceLimits {
                 vcpus: cpus,
                 memory_mib,
                 writable_mib,
             };
-            if template.is_some() {
-                template::require(&client).await?;
-            }
             let creation: Creation = match (prepared, image, template) {
                 (Some(path), None, None) => {
                     if entrypoint.is_some() {
@@ -436,27 +372,9 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             let selected: Instance = client.get(&path).await?;
             let path = instance_path(&selected.id.to_string())?;
             let selected_attempt = attempt.unwrap_or(selected.attempt);
-            let health: serde_json::Value = client.get("/v1/health").await?;
-            let pinned = health
-                .get("exec_attempt_version")
-                .and_then(serde_json::Value::as_u64)
-                == Some(1);
-            if !pinned && (attempt.is_some() || selected.worker.is_some()) {
-                return Err(io::Error::other(
-                    "selected controller does not support attempt-bound exec; upgrade it before remote exec or --attempt",
-                ));
-            }
-            let expected_attempt = pinned.then_some(selected_attempt);
-            let attempt_query = if pinned {
-                format!("&attempt={selected_attempt}")
-            } else {
-                String::new()
-            };
-            let status_path = if pinned {
-                format!("{path}/exec/{request_id}?attempt={selected_attempt}")
-            } else {
-                format!("{path}/exec/{request_id}")
-            };
+            let expected_attempt = Some(selected_attempt);
+            let attempt_query = format!("&attempt={selected_attempt}");
+            let status_path = format!("{path}/exec/{request_id}?attempt={selected_attempt}");
             let mut overrides = cell_protocol::ExecOverrides {
                 user,
                 working_directory,

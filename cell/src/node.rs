@@ -1,8 +1,38 @@
 //! Node identity and observed host capacity, independent of cluster enrollment.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::domain::NodeId;
+
+/// One feature a node supports in its current configuration and runtime mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    /// Accepted-intent execution transport.
+    Execution,
+    /// Reverse attachment channels for exec, logs, and copy.
+    Attachments,
+    /// TCP attachments and delegated proxy destinations through worker ingress.
+    DirectAttachments,
+    /// Running-instance copy over attempt-bound channels.
+    RemoteCopy,
+    /// Durable management boots for stopped-instance operations.
+    Management,
+    /// Worker-owned local block volumes.
+    RemoteVolumes,
+    /// Attempt-bound control RPCs to a workspace storage service.
+    WorkspaceStorage,
+    /// Execution-scoped workspace data streams.
+    WorkspaceData,
+    /// Private service networks.
+    PrivateNetworks,
+    /// Ephemeral managed environment delivery.
+    SecretEnvironment,
+    /// Restricted egress through an authenticated network authority.
+    RestrictedEgress,
+}
 
 /// The selected standalone node. Capacity is an observation, not a reservation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,42 +40,15 @@ pub struct Inspection {
     /// Host memory promised to the configured peer runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_network: Option<cell_p2p::MemoryReservation>,
-    /// Authenticated execution-scoped workspace streams with reserved control capacity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_data_version: Option<u32>,
-    /// Attempt-bound control RPCs to a guest workspace storage service.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_storage_version: Option<u32>,
-    /// Private services supported by this configured local worker, absent when unavailable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network_version: Option<u32>,
-    /// Ephemeral managed environment delivery supported by this worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret_environment_version: Option<u32>,
-    /// Attempt grants and raw broker credential delivery over enrolled control.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restricted_egress_version: Option<u32>,
-    /// Durable worker-owned local block volume lifecycle.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_volume_version: Option<u32>,
+    /// Features this node can execute. Every role is built from one version of Cell.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub capabilities: BTreeSet<Capability>,
     /// Configured worker data path, with explicit readiness for outbound connections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingress: Option<Ingress>,
-    /// Durable management boots, absent until the worker implements the lifecycle.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub management_version: Option<u32>,
-    /// Running-instance copy over attempt-bound worker channels.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remote_copy_version: Option<u32>,
-    /// Attachment capability: 1 supports reverse channels; 4 adds TCP and peer proxy destinations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attachment_version: Option<u32>,
     /// Placement capabilities, absent on workers that predate scheduling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduling: Option<Scheduling>,
-    /// Optional accepted-intent transport supported by the running worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_version: Option<u32>,
     /// Most recent execution-channel failure while host reporting remains live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_error: Option<String>,
@@ -63,6 +66,13 @@ pub struct Inspection {
     pub diagnostic_unjailed: bool,
     /// Host capacity observed while handling this inspection.
     pub capacity: Capacity,
+}
+
+impl Inspection {
+    /// Whether this node advertises a capability.
+    pub fn has(&self, capability: Capability) -> bool {
+        self.capabilities.contains(&capability)
+    }
 }
 
 /// An explicit host transport destination, independent of role and operation authority.

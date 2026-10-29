@@ -162,7 +162,6 @@ fn upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capa
     assert!(reopened.bind_copy(first, replacement.id, &action).is_err());
     reopened.bind_copy(first, original.id, &action)?;
     reopened.bind_copy(RequestId::new(), replacement.id, &action)?;
-    assert!(open_version(&path, 5).is_err());
     Ok(())
 }
 use crate::domain::ResourceLimits;
@@ -578,24 +577,7 @@ fn creation_retry_survives_database_reopen_without_allocating_another_attempt()
     let path = dir.path().join("controller.db");
     let request = RequestId::new();
     let first = ControllerStore::open(&path)?.create(request, spec("hello"))?;
-    // A pre-feature record has no original named input to reconstruct.
-    let legacy = Connection::open(&path)?;
-    legacy.execute(
-        "UPDATE instances SET record=json_remove(record,'$.creation_input')",
-        [],
-    )?;
-    legacy.pragma_update(None, "user_version", 1)?;
-    legacy.execute_batch("DROP TABLE controller_authority_cursor")?;
-    drop(legacy);
-    std::fs::remove_file(authority::journal_path(&path))?;
     let mut reopened = ControllerStore::open(&path)?;
-    assert_eq!(
-        reopened
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-        CONTROLLER_SCHEMA_VERSION
-    );
-    assert!(matches!(open(&path), Err(StoreError::Conflict(_))));
     let retry = reopened.create(request, spec("hello"))?;
     assert_eq!(
         (
@@ -610,11 +592,6 @@ fn creation_retry_survives_database_reopen_without_allocating_another_attempt()
         )
     );
     assert_eq!(reopened.list()?.len(), 1);
-    assert!(retry.instance.creation_input.is_none());
-    assert!(matches!(
-        reopened.creation_for_run(request, &named("hello")?.run),
-        Err(StoreError::Conflict(_))
-    ));
     assert!(matches!(
         reopened.create(request, spec("other")),
         Err(StoreError::Conflict(_))
@@ -837,48 +814,6 @@ fn start_archives_outcomes_and_retry_never_changes_a_later_attempt()
             .request(original.id, request, OperationKind::Start)?
             .attempt,
         Some(second.attempt)
-    );
-    Ok(())
-}
-
-#[test]
-fn legacy_operation_attempts_are_migrated_before_the_first_restart()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
-    let mut store = ControllerStore::open(&path)?;
-    let creation = store.create(RequestId::new(), spec("legacy"))?;
-    let instance = creation.instance;
-    store.observe(
-        instance.id,
-        instance.attempt,
-        ObservedState::Stopped {
-            outcome: Some(cell_protocol::ExitOutcome::Code(0)),
-        },
-    )?;
-    store.connection.execute(
-        "UPDATE operations SET record=json_remove(record,'$.attempt')",
-        [],
-    )?;
-    store.connection.pragma_update(None, "user_version", 6)?;
-    store
-        .connection
-        .execute_batch("DROP TABLE controller_authority_cursor")?;
-    drop(store);
-    std::fs::remove_file(authority::journal_path(&path))?;
-    let mut store = ControllerStore::open(&path)?;
-    assert_eq!(
-        store.operation(creation.operation.id)?.attempt,
-        Some(instance.attempt)
-    );
-    store.request(instance.id, RequestId::new(), OperationKind::Start)?;
-    assert_eq!(
-        store.operation(creation.operation.id)?.attempt,
-        Some(instance.attempt)
-    );
-    assert_eq!(
-        store.operation(creation.operation.id)?.state,
-        OperationState::Complete
     );
     Ok(())
 }

@@ -116,17 +116,6 @@ fn millis(seconds: u64) -> io::Result<u64> {
 }
 
 pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
-    let health: serde_json::Value = client.get("/v1/health").await?;
-    if health
-        .get("sandbox_pool_version")
-        .and_then(serde_json::Value::as_u64)
-        != Some(u64::from(pool::VERSION))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "selected daemon does not support local warm sandbox pools",
-        ));
-    }
     match command {
         Commands::Create { file, request_id } => {
             let mut bytes = Vec::new();

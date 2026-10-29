@@ -49,9 +49,6 @@ impl FromStr for SecretReference {
 /// Environment names mapped to immutable managed value revisions.
 pub type SecretBindings = BTreeMap<String, SecretReference>;
 
-/// Host lifecycle capability for persistent automatic removal and completion receipts.
-pub const AUTO_REMOVE_VERSION: u32 = 1;
-
 macro_rules! identity {
     ($name:ident, $doc:literal) => {
         #[doc = $doc]
@@ -483,7 +480,7 @@ impl InstanceSpec {
 }
 
 /// Supervisor and VMM process overhead beyond guest memory.
-const SUPERVISOR_MEMORY_MIB: u64 = 128;
+pub(crate) const SUPERVISOR_MEMORY_MIB: u64 = 128;
 
 /// Per-execution host memory: guest, supervisor, and attempt-owned network helpers.
 /// Node-shared peer runtime and authority overhead is charged once by the worker.
@@ -492,19 +489,41 @@ pub(crate) fn reserved_memory_mib(
     egress: crate::egress::EgressPolicy,
     private_network: bool,
 ) -> io::Result<u64> {
-    Ok(u64::from(resources.memory_mib)
-        + SUPERVISOR_MEMORY_MIB
-        + crate::private_network::gateway_memory_mib(private_network)
-        + if egress != crate::egress::EgressPolicy::None || private_network {
-            crate::egress::Budget::load()?.memory_mib()
-        } else {
-            0
-        }
-        + if matches!(egress, crate::egress::EgressPolicy::Restricted(_)) {
-            crate::egress::gateway::MEMORY_MIB
-        } else {
-            0
-        })
+    Ok(execution_memory_mib(
+        resources,
+        egress,
+        private_network,
+        SUPERVISOR_MEMORY_MIB,
+        crate::egress::Budget::load()?.memory_mib(),
+    ))
+}
+
+/// The one per-execution memory formula, shared by worker admission and controller
+/// placement. Placement supplies the overheads a worker reported for itself.
+pub(crate) fn execution_memory_mib(
+    resources: &ResourceLimits,
+    egress: crate::egress::EgressPolicy,
+    private_network: bool,
+    supervisor_mib: u64,
+    network_mib: u64,
+) -> u64 {
+    u64::from(resources.memory_mib)
+        .saturating_add(supervisor_mib)
+        .saturating_add(crate::private_network::gateway_memory_mib(private_network))
+        .saturating_add(
+            if egress != crate::egress::EgressPolicy::None || private_network {
+                network_mib
+            } else {
+                0
+            },
+        )
+        .saturating_add(
+            if matches!(egress, crate::egress::EgressPolicy::Restricted(_)) {
+                crate::egress::gateway::MEMORY_MIB
+            } else {
+                0
+            },
+        )
 }
 
 /// Original named-image launch request, compared before resolving mutable names.

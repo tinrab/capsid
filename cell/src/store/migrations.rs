@@ -53,29 +53,9 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
                  request TEXT PRIMARY KEY, workload TEXT NOT NULL REFERENCES workloads(id),
                  revision TEXT NOT NULL REFERENCES workload_revisions(id)
              );
-             INSERT OR IGNORE INTO workload_launches(request,workload,revision)
-                 SELECT json_extract(record,'$.run_request'),workload,id FROM workload_revisions WHERE json_extract(record,'$.run_request') IS NOT NULL;
-             UPDATE workload_revisions SET record=json_remove(record,'$.spec.replicas') WHERE json_extract(record,'$.spec.replicas') IS NOT NULL;
-             UPDATE workloads SET record=json_set(record,'$.run_request',
-                 (SELECT json_extract(r.record,'$.run_request') FROM workload_revisions r
-                  WHERE r.id=json_extract(workloads.record,'$.revision')))
-                 WHERE json_extract(record,'$.replicas') IS NULL AND json_extract(record,'$.run_request') IS NULL;
-             UPDATE workload_requests SET record=json_set(record,
-                 '$.revision',(SELECT json_extract(w.record,'$.revision') FROM workloads w
-                     WHERE w.id=json_extract(workload_requests.record,'$.workload')),
-                 '$.run_request',(SELECT json_extract(w.record,'$.run_request') FROM workloads w
-                     WHERE w.id=json_extract(workload_requests.record,'$.workload')))
-                 WHERE json_extract(record,'$.kind')='deploy' AND json_extract(record,'$.revision') IS NULL;
-             UPDATE operations SET record=json_set(record, '$.attempt',
-                 (SELECT json_extract(instances.record, '$.attempt') FROM instances
-                  WHERE instances.id=json_extract(operations.record, '$.instance')))
-                 WHERE json_extract(record, '$.attempt') IS NULL;
              "
         )?;
     private_network::initialize(connection)?;
-    workloads::migrate_replicas(connection)?;
-    workloads::migrate_scaling(connection)?;
-    workload_sources::migrate(connection)?;
     dispatch::initialize(connection)?;
     remote_logs::initialize(connection)?;
     management::initialize(connection)?;

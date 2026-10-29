@@ -176,7 +176,7 @@ fn advance(
                         .get(&instance.id.to_string())
                         .map_err(io::Error::other)?,
                 )?;
-                crate::fault::prune_checkpoint(root, "restart_committed", plan.start_request)?;
+                crate::fault::checkpoint(root, "restart_committed", plan.start_request)?;
             }
         }
         Phase::Disabled | Phase::Suspended | Phase::Finished | Phase::Blocked { .. } => {}

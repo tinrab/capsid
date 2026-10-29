@@ -231,35 +231,6 @@ impl ImageJobs {
         })
     }
 
-    /// Refuse cache-accounting upgrades while an older unreserved publisher can
-    /// still write. Running application supervisors do not publish cache data.
-    pub fn check_storage_upgrade(&self) -> io::Result<()> {
-        for job in self.jobs()? {
-            if job.cleanup == CleanupState::ResourcesRemoved {
-                continue;
-            }
-            let directory = executor::directory(&self.root, job.id);
-            let config: Config = host::read_json(&directory.join("config.json"))?;
-            if config.storage_version == 1 {
-                continue;
-            }
-            let finished = match host::read_json::<Snapshot>(&directory.join("status.json")) {
-                Ok(snapshot) => {
-                    matches!(snapshot.vmm, VmmState::Exited { .. })
-                        && !host::process_is_live(&snapshot.supervisor)?
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error),
-            };
-            if !finished {
-                return Err(io::Error::other(
-                    "an older image preparation can still publish cache data; finish it before upgrading this daemon",
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Reject acquisition before network work when no builder assets are configured.
     pub(crate) fn require_assets(&self) -> io::Result<()> {
         if self.assets.is_none() {
@@ -897,7 +868,7 @@ impl ImageJobs {
             Command::new(&self.paths.cell)
         };
         command
-            .arg("prepare-image")
+            .args(["internal", "prepare-image"])
             .arg("--state-dir")
             .arg(&self.root)
             .arg("--id")

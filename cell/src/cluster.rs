@@ -53,8 +53,8 @@ pub use recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_reque
 pub use transport::Service;
 pub use worker::{join, probe, renew};
 
-/// Registry 8 binds authenticated node roles to persistent peer identities.
-pub const REGISTRY_SCHEMA_VERSION: u32 = 8;
+/// Cluster registry format. Any other format is rejected; there are no upgrades.
+pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
 
 /// Public cluster trust record with independent control transport selection.
 pub const TRUST_VERSION: u32 = 1;

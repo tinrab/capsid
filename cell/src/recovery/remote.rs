@@ -38,11 +38,7 @@ impl RecordKey for crate::store::ManagementLease {
     }
 }
 
-pub(super) fn inspect(
-    root: &Path,
-    schema: u32,
-    blockers: &mut Vec<Blocker>,
-) -> io::Result<Vec<RemoteInstance>> {
+pub(super) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Vec<RemoteInstance>> {
     let path = root.join("controller.db");
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(io::Error::other)?;
@@ -57,11 +53,6 @@ pub(super) fn inspect(
         let node = instance
             .worker
             .ok_or_else(|| io::Error::other("remote instance has no worker"))?;
-        if schema < 26 {
-            return Err(io::Error::other(
-                "remote ownership requires controller schema 26 or newer",
-            ));
-        }
         let (ownership, collection) =
             crate::store::recovery_ownership(&connection, &instance).map_err(io::Error::other)?;
         let cleanup = ownership.map(|ownership| ownership.cleanup);
@@ -95,19 +86,17 @@ pub(super) fn inspect(
             });
         }
     }
-    if schema >= 30 {
-        let (_, leases): (_, Vec<crate::store::ManagementLease>) = records(
-            &path,
-            crate::store::CONTROLLER_SCHEMA_VERSION,
-            "SELECT id,record FROM remote_management ORDER BY id",
-        )?;
-        for lease in leases.into_iter().filter(|lease| !lease.state.released()) {
-            blockers.push(Blocker::RemoteManagement {
-                node: lease.node,
-                instance: lease.intent.instance,
-                attempt: lease.intent.id,
-            });
-        }
+    let (_, leases): (_, Vec<crate::store::ManagementLease>) = records(
+        &path,
+        crate::store::CONTROLLER_SCHEMA_VERSION,
+        "SELECT id,record FROM remote_management ORDER BY id",
+    )?;
+    for lease in leases.into_iter().filter(|lease| !lease.state.released()) {
+        blockers.push(Blocker::RemoteManagement {
+            node: lease.node,
+            instance: lease.intent.instance,
+            attempt: lease.intent.id,
+        });
     }
     Ok(dependencies)
 }

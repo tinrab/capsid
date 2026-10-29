@@ -171,13 +171,6 @@ fn advance(
     }
     match &rollout.phase {
         UpdatePhase::Preparing { .. } => {
-            let current = store.workload_revision(replica.revision)?;
-            if !current.spec.publish.is_empty()
-                && crate::publication::inspect(root, workload.id)?.route_fencing_version
-                    != Some(crate::publication::FENCING_VERSION)
-            {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock,"service publisher predates safe route acknowledgement; recreate the declaration or wait for publisher recovery with the upgraded executable").into());
-            }
             if crate::fault::run_blocked(root, "rollout_accepted", rollout.selection.run_request)? {
                 return Ok(());
             }

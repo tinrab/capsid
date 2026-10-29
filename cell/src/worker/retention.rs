@@ -91,10 +91,7 @@ impl Worker {
         match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(snapshot) => {
                 if snapshot.attempt != attempt.id
-                    || !matches!(
-                        snapshot.schema_version,
-                        1 | 2 | supervisor::SNAPSHOT_VERSION
-                    )
+                    || !snapshot.schema_version == supervisor::SNAPSHOT_VERSION
                 {
                     return Err(io::Error::other(
                         "historical snapshot identity or version mismatch",

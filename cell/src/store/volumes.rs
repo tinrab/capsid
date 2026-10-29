@@ -24,16 +24,6 @@ pub(super) fn check(connection: &Connection) -> Result<(), StoreError> {
 }
 
 fn check_inner(connection: &Connection) -> Result<(), StoreError> {
-    let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let count: i64 = connection.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('volume_head','worker_volumes')", [], |r|r.get(0))?;
-    if count == 0 && version < 21 {
-        return Ok(());
-    }
-    if count != 2 {
-        return Err(StoreError::Conflict(
-            "worker volume catalogue is missing".into(),
-        ));
-    }
     let head: Option<String> =
         connection.query_row("SELECT record FROM volume_head WHERE id=1", [], |r| {
             r.get(0)
@@ -42,7 +32,7 @@ fn check_inner(connection: &Connection) -> Result<(), StoreError> {
     if let Some(head) = head {
         let snapshot: Snapshot = serde_json::from_str(&head)?;
         protocol::digest(&snapshot)?;
-        if node::read_identity(connection)? != Some(snapshot.node)
+        if node::read_identity(connection)? != snapshot.node
             || node::read_cluster(connection)?.map(|c| c.0) != Some(snapshot.cluster)
         {
             return Err(StoreError::Conflict(
@@ -280,7 +270,7 @@ impl WorkerJournal {
         let (agent, epoch) = agent::read(&tx).map_err(io::Error::other)?;
         if cluster.map(|c| c.0) != Some(snapshot.cluster)
             || snapshot.node != session.node
-            || node::read_identity(&tx).map_err(io::Error::other)? != Some(session.node)
+            || node::read_identity(&tx).map_err(io::Error::other)? != session.node
             || agent != Some(session.agent)
             || epoch != session.controller_epoch.get()
         {

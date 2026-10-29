@@ -14,9 +14,6 @@ pub use inspection::{
     Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
 };
 
-/// Execution grant and conservative reservation contract.
-pub const VERSION: u32 = 1;
-
 /// Bounded raw broker credential delivery, independent of accounting metadata.
 pub const CREDENTIAL_VERSION: u32 = 1;
 

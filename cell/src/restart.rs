@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{AttemptId, ObservedState, RequestId};
 
-/// Capability for durable automatic restart with manual-stop fencing.
-pub const VERSION: u32 = 1;
 /// First delay following an application failure or policy-selected exit.
 pub const INITIAL_DELAY_MS: u64 = 1_000;
 /// Maximum delay between automatic restart attempts.

@@ -16,7 +16,7 @@ The builder checks descriptor sizes and digests, uncompressed layer DiffIDs, and
 
 ## Verified compatibility
 
-The pinned Linux amd64 fixtures in [compatibility.json](../compatibility.json) pass real-KVM application runs:
+Pinned Linux amd64 fixtures passed real-KVM application runs:
 
 | Base | Application used for verification | Identity |
 | --- | --- | --- |
