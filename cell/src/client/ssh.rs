@@ -90,7 +90,7 @@ impl Endpoint {
             "exec {} --socket {} transport --protocol {}",
             quote(&self.remote_cell),
             quote(&self.socket.to_string_lossy()),
-            framing::VERSION
+            crate::api::VERSION
         )
     }
 }

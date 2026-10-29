@@ -1,5 +1,6 @@
 //! Publisher route and snapshot files shared by the controller and publisher process.
 
+use crate::versions;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -8,7 +9,6 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::VERSION;
 use crate::{
     domain::{AttemptId, ProcessIdentity, WorkloadId},
     host,
@@ -25,7 +25,9 @@ pub(crate) struct Route {
 
 impl Route {
     pub fn valid(&self) -> bool {
-        if self.version != VERSION || self.targets.len() > crate::network::MAX_ROUTED_ATTEMPTS {
+        if self.version != versions::STATE
+            || self.targets.len() > crate::network::MAX_ROUTED_ATTEMPTS
+        {
             return false;
         }
         let mut attempts = BTreeSet::new();
@@ -36,13 +38,13 @@ impl Route {
     }
 
     pub fn follows(&self, previous: Option<&Self>) -> bool {
-        self.version == VERSION
+        self.version == versions::STATE
             && previous.is_none_or(|old| self.generation > old.generation || self == old)
     }
 
     pub fn read(path: &Path) -> io::Result<Self> {
         let route: Self = host::read_json(path)?;
-        if route.version != VERSION {
+        if route.version != versions::STATE {
             return Err(io::Error::other("unsupported publisher route version"));
         }
         // Shape and membership are checked before this route can acknowledge traffic.
@@ -85,14 +87,14 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub fn read(path: &Path, id: WorkloadId) -> io::Result<Self> {
         let snapshot: Self = host::read_json(path)?;
-        if snapshot.version != VERSION {
+        if snapshot.version != versions::STATE {
             return Err(io::Error::other("publisher snapshot version mismatch"));
         }
         if snapshot.workload != id {
             return Err(io::Error::other("publisher snapshot identity mismatch"));
         }
         if !(Route {
-            version: VERSION,
+            version: versions::STATE,
             generation: snapshot.generation,
             targets: snapshot.targets.clone(),
         })

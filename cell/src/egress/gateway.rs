@@ -1,5 +1,6 @@
 //! Host gateway operations. Identity comes from supervisor state, not HTTP headers.
 
+use crate::versions;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -143,7 +144,7 @@ impl Authority for LocalAuthority {
     ) -> io::Result<crate::secrets::Value> {
         self.client
             .egress_credential(&super::grants::CredentialRequest {
-                version: super::grants::CREDENTIAL_VERSION,
+                version: versions::CLUSTER,
                 handle: self.handle.clone(),
                 operation,
             })

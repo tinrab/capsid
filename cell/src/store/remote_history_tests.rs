@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 use crate::{
     domain::{AgentTag, ClusterId, NodeId, ResourceLimits},
     execution::{Command, Delivery},
@@ -182,7 +183,7 @@ fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return
     let mut command = Command {
         management: Vec::new(),
         collect: Vec::new(),
-        protocol: crate::execution::VERSION,
+        protocol: versions::CLUSTER,
         sequence: NonZeroU64::new(
             f.journal
                 .execution_receipt()?
@@ -213,7 +214,7 @@ fn collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Resul
         let command = Command {
             management: Vec::new(),
             collect: vec![candidate],
-            protocol: crate::execution::VERSION,
+            protocol: versions::CLUSTER,
             sequence: NonZeroU64::new(
                 f.journal
                     .execution_receipt()?

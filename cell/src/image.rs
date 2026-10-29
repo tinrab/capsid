@@ -38,18 +38,6 @@ struct Artifact {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    filesystem_template_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    volume_mount_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    readiness_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    egress_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    private_network_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tcp_forwarding_version: Option<u32>,
     schema_version: u32,
     architecture: String,
     guest_protocol_version: u32,
@@ -88,18 +76,6 @@ impl VerifiedArtifact {
 /// A validated local image. This type does not imply that its contents are untrusted-safe.
 #[derive(Debug, Clone)]
 pub struct PreparedImage {
-    /// Fresh filesystem-template identity initialization capability.
-    pub filesystem_template_version: Option<u32>,
-    /// Optional boot-time block-volume support in this pinned runtime.
-    pub volume_mount_version: Option<u32>,
-    /// Monitored readiness and publication gating in this pinned guest.
-    pub readiness_version: Option<u32>,
-    /// Guest boot-time network configuration capability.
-    pub egress_version: Option<u32>,
-    /// Private NIC and declared TCP services in this pinned runtime.
-    pub private_network_version: Option<u32>,
-    /// Separate TCP forwarding capability, absent in older prepared runtimes.
-    pub tcp_forwarding_version: Option<u32>,
     /// Cell-compatible guest kernel.
     pub kernel: VerifiedArtifact,
     /// Guest management runtime, mounted read-only.
@@ -138,12 +114,6 @@ impl PreparedImage {
             size_bytes: value.size_bytes,
         };
         serde_json::to_vec(&Manifest {
-            filesystem_template_version: self.filesystem_template_version,
-            volume_mount_version: self.volume_mount_version,
-            readiness_version: self.readiness_version,
-            egress_version: self.egress_version,
-            private_network_version: self.private_network_version,
-            tcp_forwarding_version: self.tcp_forwarding_version,
             schema_version: 2,
             architecture: "x86_64".to_owned(),
             guest_protocol_version: cell_protocol::VERSION,
@@ -169,12 +139,6 @@ impl PreparedImage {
             source,
         })?;
         Ok(Self {
-            filesystem_template_version: manifest.filesystem_template_version,
-            volume_mount_version: manifest.volume_mount_version,
-            readiness_version: manifest.readiness_version,
-            egress_version: manifest.egress_version,
-            private_network_version: manifest.private_network_version,
-            tcp_forwarding_version: manifest.tcp_forwarding_version,
             kernel: verify_artifact(&root, manifest.kernel)?,
             runtime: verify_artifact(&root, manifest.runtime)?,
             application: verify_artifact(&root, manifest.application)?,
@@ -253,28 +217,9 @@ pub(crate) fn management_runtime(
     })
 }
 
-/// Runtime features declared by schema-validated metadata, before artifact verification.
-pub(crate) struct RuntimeCapabilities {
-    /// Private networking is understood by the guest boot contract.
-    pub private_network: bool,
-    /// Declared TCP ports can be forwarded over vsock.
-    pub tcp_forwarding: bool,
-    /// Monitored readiness and publication gating are advertised.
-    pub readiness: bool,
-    /// Boot-time named block-volume attachment is advertised.
-    pub volumes: bool,
-}
-
 /// Admission reads at most 64 KiB. The independent supervisor verifies artifacts before boot.
-pub(crate) fn runtime_capabilities(path: &Path) -> Result<RuntimeCapabilities, ImageError> {
-    let manifest = read_manifest(path)?;
-    Ok(RuntimeCapabilities {
-        tcp_forwarding: manifest.tcp_forwarding_version == Some(cell_protocol::forwarding::VERSION),
-        private_network: manifest.private_network_version
-            == Some(cell_protocol::PRIVATE_NETWORK_VERSION),
-        readiness: manifest.readiness_version == Some(cell_protocol::readiness::VERSION),
-        volumes: manifest.volume_mount_version == Some(cell_protocol::volume::VERSION),
-    })
+pub(crate) fn check_manifest(path: &Path) -> Result<(), ImageError> {
+    read_manifest(path).map(drop)
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, ImageError> {
@@ -299,35 +244,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, ImageError> {
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|e| ImageError::Invalid(e.to_string()))?;
-    if manifest
-        .private_network_version
-        .is_some_and(|v| v != cell_protocol::PRIVATE_NETWORK_VERSION)
-    {
-        return Err(ImageError::Invalid(
-            "unsupported private network guest capability".into(),
-        ));
-    }
-    if manifest
-        .filesystem_template_version
-        .is_some_and(|version| version != cell_protocol::FILESYSTEM_TEMPLATE_VERSION)
-    {
-        return Err(ImageError::Invalid(
-            "unsupported fresh filesystem-template guest capability".into(),
-        ));
-    }
-    if manifest
-        .volume_mount_version
-        .is_some_and(|version| version != cell_protocol::volume::VERSION)
-        || manifest
-            .egress_version
-            .is_some_and(|v| v != cell_protocol::EGRESS_VERSION)
-        || manifest
-            .readiness_version
-            .is_some_and(|v| v != cell_protocol::readiness::VERSION)
-        || manifest.schema_version != 2
-        || manifest
-            .tcp_forwarding_version
-            .is_some_and(|version| version != cell_protocol::forwarding::VERSION)
+    if manifest.schema_version != 2
         || manifest.guest_protocol_version != cell_protocol::VERSION
         || manifest.architecture != "x86_64"
         || manifest.firecracker_version != "1.17.0"
@@ -688,12 +605,6 @@ mod tests {
             size_bytes: 20,
         };
         let manifest = Manifest {
-            filesystem_template_version: None,
-            volume_mount_version: None,
-            readiness_version: None,
-            egress_version: None,
-            private_network_version: None,
-            tcp_forwarding_version: None,
             schema_version: 2,
             architecture: "x86_64".to_owned(),
             guest_protocol_version: cell_protocol::VERSION,
@@ -727,17 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn capability_inspection_does_not_open_artifacts_but_full_loading_still_requires_them()
+    fn manifest_check_does_not_open_artifacts_but_full_loading_still_requires_them()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
-        let mut manifest: Manifest = serde_json::from_slice(&fs::read(&path)?)?;
-        manifest.readiness_version = Some(cell_protocol::readiness::VERSION);
-        manifest.volume_mount_version = Some(cell_protocol::volume::VERSION);
-        fs::write(&path, serde_json::to_vec(&manifest)?)?;
         fs::remove_file(root.path().join("data"))?;
-        let capabilities = runtime_capabilities(&path)?;
-        assert!(capabilities.readiness && capabilities.volumes);
+        check_manifest(&path)?;
         assert!(matches!(
             PreparedImage::load(&path),
             Err(ImageError::Io { .. })

@@ -1,5 +1,6 @@
 //! Acquire a revision once; replica creation consumes its immutable selection.
 
+use crate::versions;
 use std::{io, path::Path};
 
 use crate::{
@@ -323,7 +324,7 @@ pub(crate) fn launch(
                     node.report
                         .scheduling
                         .as_ref()
-                        .is_some_and(|s| s.jobs_version == Some(crate::job::REMOTE_VERSION))
+                        .is_some_and(|s| s.jobs_version == Some(versions::CLUSTER))
                 });
                 if candidates.is_empty() {
                     return Err(io::Error::new(io::ErrorKind::WouldBlock,

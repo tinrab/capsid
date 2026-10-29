@@ -114,10 +114,11 @@ fn denied() -> io::Error {
 mod tests {
     use super::*;
     use crate::domain::{ClusterId, NodeId};
+    use crate::versions;
 
     fn member(role: cluster::Role) -> Origin {
         Origin(Some(peers::Binding {
-            version: peers::VERSION,
+            version: versions::STATE,
             cluster: ClusterId::new(),
             node: NodeId::new(),
             role,

@@ -225,7 +225,7 @@ def main():
         return json.loads((worker / "attempts" / attempt / "status.json").read_bytes())
 
     try:
-        execution_version = invoke("version")["execution_version"]
+        execution_version = invoke("version")["cluster_protocol_version"]
         report["execution_version"] = execution_version
         session.start()
         session.command("image", "import", args.layout.resolve(), "--name", "base")

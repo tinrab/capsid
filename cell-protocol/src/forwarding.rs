@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use socket2::Socket;
 
 /// Forwarding protocol, independent of application-management messages.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = crate::VERSION;
 /// Guest service that connects exclusively to declared guest loopback ports.
 pub const PORT: u32 = 1026;
 /// Maximum declared TCP publications per instance.

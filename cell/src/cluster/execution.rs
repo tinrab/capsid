@@ -6,6 +6,7 @@ use super::{
     transport,
     worker::load_membership,
 };
+use crate::versions;
 use crate::{
     domain::TransferId,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
@@ -167,7 +168,7 @@ async fn poll(
     let request = Poll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
-        history_version: Some(crate::retention::REMOTE_VERSION),
+        history_version: Some(versions::CLUSTER),
         session,
         receipt: journal.execution_receipt()?,
         observation: observation.clone(),

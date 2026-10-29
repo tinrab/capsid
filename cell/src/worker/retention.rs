@@ -1,6 +1,7 @@
 //! Old attempts remain discoverable until filesystem cleanup is durable.
 
 use super::*;
+use crate::versions;
 
 impl Worker {
     /// Collect bounded old histories without touching current disks or VM attempts.
@@ -90,9 +91,7 @@ impl Worker {
         let directory = self.root.join("attempts").join(attempt.id.to_string());
         match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(snapshot) => {
-                if snapshot.attempt != attempt.id
-                    || !snapshot.schema_version == supervisor::SNAPSHOT_VERSION
-                {
+                if snapshot.attempt != attempt.id || !snapshot.schema_version == versions::STATE {
                     return Err(io::Error::other(
                         "historical snapshot identity or version mismatch",
                     ));
@@ -189,7 +188,7 @@ mod tests {
         };
         worker.journal.save(&record)?;
         let mut snapshot = Snapshot {
-            schema_version: supervisor::SNAPSHOT_VERSION,
+            schema_version: versions::STATE,
             attempt: attempt.id,
             host_boot_id: worker.boot.clone(),
             supervisor: host::process_identity(std::process::id())?,

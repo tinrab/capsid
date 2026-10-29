@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io};
 
 /// Optional guest mount capability, independent of ordinary application launch.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = crate::VERSION;
 /// Initial local backend limit; shared workspaces have separate capabilities.
 pub const MAX_MOUNTS: usize = 8;
 

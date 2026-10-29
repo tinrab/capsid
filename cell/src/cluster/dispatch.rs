@@ -1,6 +1,7 @@
 //! Worker execution requests run through the existing single controller owner.
 
 use crate::node::Capability;
+use crate::versions;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -192,7 +193,7 @@ fn require_capability(root: &Path, node: NodeId, job: bool) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(io::Error::other)?;
-    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND EXISTS(SELECT 1 FROM json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE value='execution') AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?3))",rusqlite::params![node.to_string(),job,crate::job::REMOTE_VERSION],|r|r.get(0)).map_err(io::Error::other)?;
+    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND EXISTS(SELECT 1 FROM json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE value='execution') AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?3))",rusqlite::params![node.to_string(),job,versions::CLUSTER],|r|r.get(0)).map_err(io::Error::other)?;
     if !allowed || !capable {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -416,7 +417,7 @@ pub(crate) fn execute(
                     .worker_command(
                         request.session.node,
                         request.receipt.as_ref(),
-                        request.history_version == Some(crate::retention::REMOTE_VERSION),
+                        request.history_version == Some(versions::CLUSTER),
                     )
                     .map_err(controller_error)?;
                 let acknowledged = if let Some(observation) = request.observation {

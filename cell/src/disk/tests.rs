@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {
@@ -17,7 +18,7 @@ fn stale_reserved_group_cannot_hide_a_formatter_published_before_parent_death() 
     let owner = departed_owner()?;
     let disks = vec![Disk::Instance(InstanceId::new())];
     let stale = GroupRecord {
-        version: GROUP_VERSION,
+        version: versions::STATE,
         owner: owner.clone(),
         disks: disks.clone(),
         phase: GroupPhase::Reserved,
@@ -30,7 +31,7 @@ fn stale_reserved_group_cannot_hide_a_formatter_published_before_parent_death() 
     host::atomic_json(
         &path,
         &GroupRecord {
-            version: GROUP_VERSION,
+            version: versions::STATE,
             owner,
             disks,
             phase: GroupPhase::Formatting {
@@ -75,7 +76,7 @@ fn missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparation() 
     let owner = departed_owner()?;
     let instance = InstanceId::new();
     let mut snapshot = supervisor::Snapshot {
-        schema_version: supervisor::SNAPSHOT_VERSION,
+        schema_version: versions::STATE,
         attempt: owner.attempt,
         host_boot_id: owner.host_boot_id,
         supervisor: owner.supervisor,
@@ -259,7 +260,7 @@ fn replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disks() -
             .ok_or_else(|| io::Error::other("no parent"))?,
     )?;
     let old = GroupRecord {
-        version: GROUP_VERSION,
+        version: versions::STATE,
         owner: owner.clone(),
         disks: vec![disk],
         phase: GroupPhase::Reserved,
@@ -273,7 +274,7 @@ fn replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disks() -
     // Simulate a replacement dying after publishing its new receipt but
     // before changing the member disk's reference to the preceding parent.
     let next = GroupRecord {
-        version: GROUP_VERSION,
+        version: versions::STATE,
         owner: Owner {
             attempt,
             host_boot_id: host::boot_id()?,

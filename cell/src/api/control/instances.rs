@@ -237,11 +237,6 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             remote_attachment_guard(&instance)?;
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
             let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
-            if !matches!(host::guest_request(&socket, instance.attempt, "exec-capabilities", cell_protocol::GuestAction::Capabilities),
-            Ok(cell_protocol::GuestResult::Capabilities { exec_session_version, .. }) if exec_session_version == cell_protocol::session::VERSION)
-            {
-                return Err(ApiError(StatusCode::CONFLICT, "guest runtime does not support streaming exec; rebuild the image with current guest assets before starting a new instance".into()));
-            }
             encode(host::guest_request(
                 &socket,
                 instance.attempt,
@@ -363,11 +358,6 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             remote_attachment_guard(&instance)?;
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
             let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
-            if !matches!(host::guest_request(&socket, instance.attempt, "copy-capabilities", cell_protocol::GuestAction::Capabilities),
-            Ok(cell_protocol::GuestResult::Capabilities { file_copy_version: Some(version), .. }) if version == cell_protocol::copy::VERSION)
-            {
-                return Err(ApiError(StatusCode::CONFLICT, "guest runtime does not support file copy; rebuild guest assets and start a new instance".into()));
-            }
             if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
                 let boot: Value = host::read_json(
                     &crate::supervisor::vm_root(root, &config).join("config.json"),

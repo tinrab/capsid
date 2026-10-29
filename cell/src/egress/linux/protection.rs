@@ -1,6 +1,7 @@
 //! Update only tables whose boot, attempt, and subnet ownership match the journal.
 
 use super::*;
+use crate::versions;
 
 pub(in crate::egress) fn apply_existing(
     root: &Path,
@@ -31,7 +32,7 @@ pub(in crate::egress) fn apply_existing(
             continue;
         }
         if directory.file_name().and_then(|name| name.to_str()) != Some(&lease.attempt.to_string())
-            || lease.schema_version != LEASE_VERSION
+            || lease.schema_version != versions::STATE
             || lease.slot >= SLOTS
             || lease.parent_namespace != namespace
         {
@@ -204,7 +205,7 @@ mod tests {
     fn update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> io::Result<()>
     {
         let lease = Lease {
-            schema_version: LEASE_VERSION,
+            schema_version: versions::STATE,
             restricted: None,
             node_addresses: Vec::new(),
             proxy: None,

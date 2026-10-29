@@ -1,5 +1,6 @@
 //! Local admission, owned resources, and recovery of independent VM supervisors.
 
+use crate::versions;
 use std::{
     collections::{BTreeSet, HashMap},
     fs::{self, File},
@@ -124,8 +125,8 @@ impl Worker {
             capabilities: self.capabilities(),
             ingress: None,
             scheduling: Some(crate::node::Scheduling {
-                history_version: Some(crate::retention::REMOTE_VERSION),
-                jobs_version: Some(crate::job::REMOTE_VERSION),
+                history_version: Some(versions::CLUSTER),
+                jobs_version: Some(versions::CLUSTER),
                 version: 1,
                 labels: Default::default(),
                 public_egress: crate::egress::preflight().is_ok(),

@@ -1,5 +1,6 @@
 //! Independent, write-before-commit authority for controller transactions.
 
+use crate::versions;
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -21,7 +22,7 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
-use super::{AuthorityEpoch, CONTROLLER_SCHEMA_VERSION, StoreError};
+use super::{AuthorityEpoch, StoreError};
 
 pub(super) fn check_bound_epoch(
     controller: &Path,
@@ -470,12 +471,7 @@ impl Connection {
         AuthorityEpoch::from_record(&self.authority.head()?.epoch)
     }
     pub(super) fn open(projection: Sqlite, path: &Path) -> Result<Self, StoreError> {
-        Self::open_schema(
-            projection,
-            path,
-            CONTROLLER_SCHEMA_VERSION,
-            super::migrate_controller,
-        )
+        Self::open_schema(projection, path, versions::STATE, super::migrate_controller)
     }
 
     fn open_schema(
@@ -954,11 +950,11 @@ mod tests {
     }
 
     fn probe(path: &Path) -> std::result::Result<Connection, StoreError> {
-        let raw = super::super::open_version(path, CONTROLLER_SCHEMA_VERSION)?;
+        let raw = super::super::open_version(path, versions::STATE)?;
         raw.execute_batch(
             "CREATE TABLE IF NOT EXISTS probe(id INTEGER PRIMARY KEY,value TEXT NOT NULL)",
         )?;
-        raw.pragma_update(None, "user_version", CONTROLLER_SCHEMA_VERSION)?;
+        raw.pragma_update(None, "user_version", versions::STATE)?;
         Connection::open(raw, path)
     }
 

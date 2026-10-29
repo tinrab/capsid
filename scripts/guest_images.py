@@ -14,8 +14,8 @@ import scratch
 
 CONTROLLER_SCHEMA_VERSION = int(
     re.search(
-        r"pub const CONTROLLER_SCHEMA_VERSION: u32 = (\d+);",
-        (Path(__file__).resolve().parent.parent / "cell/src/store.rs").read_text(),
+        r"pub const STATE: u32 = (\d+);",
+        (Path(__file__).resolve().parent.parent / "cell/src/versions.rs").read_text(),
     )[1]
 )
 PROTOCOL_VERSION = int(
@@ -26,49 +26,8 @@ PROTOCOL_VERSION = int(
         ).read_text(),
     )[1]
 )
-EGRESS_VERSION = int(
-    re.search(
-        r"pub const EGRESS_VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/lib.rs"
-        ).read_text(),
-    )[1]
-)
-PRIVATE_NETWORK_VERSION = int(
-    re.search(
-        r"pub const PRIVATE_NETWORK_VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/lib.rs"
-        ).read_text(),
-    )[1]
-)
 
 
-FILESYSTEM_TEMPLATE_VERSION = int(
-    re.search(
-        r"pub const FILESYSTEM_TEMPLATE_VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/lib.rs"
-        ).read_text(),
-    )[1]
-)
-
-TCP_FORWARDING_VERSION = int(
-    re.search(
-        r"pub const VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/forwarding.rs"
-        ).read_text(),
-    )[1]
-)
-VOLUME_MOUNT_VERSION = int(
-    re.search(
-        r"pub const VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/volume.rs"
-        ).read_text(),
-    )[1]
-)
 BUILDER_PROTOCOL_VERSION = int(
     re.search(
         r"pub const BUILDER_PROTOCOL_VERSION: u32 = (\d+);",
@@ -90,14 +49,6 @@ BUILDER_PREPARER = re.search(
     (Path(__file__).resolve().parent.parent / "cell-image/src/builder.rs").read_text(),
 )[1]
 
-READINESS_VERSION = int(
-    re.search(
-        r"pub const VERSION: u32 = (\d+);",
-        (
-            Path(__file__).resolve().parent.parent / "cell-protocol/src/readiness.rs"
-        ).read_text(),
-    )[1]
-)
 
 FIXTURE_PROCESS = {
     "user": "0",

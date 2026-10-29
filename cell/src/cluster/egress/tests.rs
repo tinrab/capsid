@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 use crate::{
     cluster::{self, Enrollment, Role, pki, sessions},
     domain::{AgentId, AgentTag, Instance, NodeId, ObservedState, RequestId},
@@ -48,7 +49,7 @@ impl Fixture {
             .connect(
                 &peer,
                 &sessions::Connect {
-                    protocol: sessions::VERSION,
+                    protocol: versions::CLUSTER,
                     agent: AgentTag {
                         id: AgentId::new(),
                         generation: NonZeroU64::MIN,
@@ -63,7 +64,7 @@ impl Fixture {
         registry.heartbeat(
             &peer,
             &sessions::Heartbeat {
-                protocol: sessions::VERSION,
+                protocol: versions::CLUSTER,
                 session,
                 sequence: NonZeroU64::MIN,
                 report: serde_json::from_value(serde_json::json!({
@@ -142,7 +143,7 @@ impl Fixture {
             &self.peer,
             self.epoch,
             &serde_json::to_vec(&Request {
-                version: VERSION,
+                version: versions::CLUSTER,
                 session: self.session,
                 action,
             })?,
@@ -187,7 +188,7 @@ impl Fixture {
             .connect(
                 &self.peer,
                 &sessions::Connect {
-                    protocol: sessions::VERSION,
+                    protocol: versions::CLUSTER,
                     agent: AgentTag {
                         id: AgentId::new(),
                         generation: NonZeroU64::MIN,
@@ -202,7 +203,7 @@ impl Fixture {
         registry.heartbeat(
             &self.peer,
             &sessions::Heartbeat {
-                protocol: sessions::VERSION,
+                protocol: versions::CLUSTER,
                 session: self.session,
                 sequence: NonZeroU64::MIN,
                 report,
@@ -464,7 +465,7 @@ fn replaced_worker_session_cannot_issue_a_grant() -> Result {
     registry.connect(
         &fixture.peer,
         &sessions::Connect {
-            protocol: sessions::VERSION,
+            protocol: versions::CLUSTER,
             agent: AgentTag {
                 id: AgentId::new(),
                 generation: NonZeroU64::new(2).ok_or("zero generation")?,
@@ -529,7 +530,7 @@ fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat(
         .connect(
             &fixture.peer,
             &sessions::Connect {
-                protocol: sessions::VERSION,
+                protocol: versions::CLUSTER,
                 agent: fixture.session.agent,
                 boot_id: crate::host::boot_id()?,
                 last_controller_epoch: previous.get(),
@@ -551,7 +552,7 @@ fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat(
     registry.heartbeat(
         &fixture.peer,
         &sessions::Heartbeat {
-            protocol: sessions::VERSION,
+            protocol: versions::CLUSTER,
             session: fixture.session,
             sequence: NonZeroU64::MIN,
             report,

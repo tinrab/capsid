@@ -48,19 +48,6 @@ mod install_tests {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Assets {
-    #[serde(default)]
-    pub filesystem_template_version: Option<u32>,
-    #[serde(default)]
-    pub volume_mount_version: Option<u32>,
-    #[serde(default)]
-    pub readiness_version: Option<u32>,
-    #[serde(default)]
-    pub egress_version: Option<u32>,
-    /// Private NIC and declared TCP services in this pinned runtime.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network_version: Option<u32>,
-    #[serde(default)]
-    pub tcp_forwarding_version: Option<u32>,
     pub kernel: Asset,
     pub builder: Asset,
     pub runtime: Asset,
@@ -68,18 +55,6 @@ pub(crate) struct Assets {
 
 #[derive(Deserialize)]
 struct Manifest {
-    #[serde(default)]
-    filesystem_template_version: Option<u32>,
-    #[serde(default)]
-    volume_mount_version: Option<u32>,
-    #[serde(default)]
-    readiness_version: Option<u32>,
-    #[serde(default)]
-    egress_version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    private_network_version: Option<u32>,
-    #[serde(default)]
-    tcp_forwarding_version: Option<u32>,
     schema_version: u32,
     guest_protocol_version: u32,
     builder_protocol_version: u32,
@@ -97,22 +72,8 @@ impl Assets {
             .parent()
             .ok_or_else(|| io::Error::other("guest asset manifest has no directory"))?;
         let manifest: Manifest = host::read_json(&path)?;
-        if manifest
-            .private_network_version
-            .is_some_and(|v| v != cell_protocol::PRIVATE_NETWORK_VERSION)
-        {
-            return Err(io::Error::other(
-                "unsupported private network guest capability",
-            ));
-        }
-        if manifest
-            .volume_mount_version
-            .is_some_and(|version| version != cell_protocol::volume::VERSION)
-            || manifest.readiness_version != Some(cell_protocol::readiness::VERSION)
-            || manifest.egress_version != Some(cell_protocol::EGRESS_VERSION)
+        if manifest.guest_protocol_version != cell_protocol::VERSION
             || manifest.schema_version != cell_image::builder::BUNDLE_SCHEMA_VERSION
-            || manifest.tcp_forwarding_version != Some(cell_protocol::forwarding::VERSION)
-            || manifest.guest_protocol_version != cell_protocol::VERSION
             || manifest.builder_protocol_version != cell_image::builder::BUILDER_PROTOCOL_VERSION
             || manifest.preparer.as_deref() != Some(cell_image::builder::PREPARER)
             || manifest.architecture != "x86_64"
@@ -142,12 +103,6 @@ impl Assets {
             Ok(asset)
         };
         Ok(Self {
-            filesystem_template_version: manifest.filesystem_template_version,
-            volume_mount_version: manifest.volume_mount_version,
-            readiness_version: manifest.readiness_version,
-            egress_version: manifest.egress_version,
-            private_network_version: manifest.private_network_version,
-            tcp_forwarding_version: manifest.tcp_forwarding_version,
             kernel: asset("vmlinux")?,
             builder: asset("builder.ext4")?,
             runtime: asset("runtime.ext4")?,
@@ -157,25 +112,11 @@ impl Assets {
     pub fn fingerprint(&self) -> String {
         image::content_id(
             format!(
-                "{}:{}:{}:builder-v1{}{}{}{}{}",
+                "{}:{}:{}:builder-v1:guest-v{}",
                 self.kernel.sha256,
                 self.builder.sha256,
                 self.runtime.sha256,
-                self.tcp_forwarding_version
-                    .map(|version| format!(":tcp-v{version}"))
-                    .unwrap_or_default(),
-                self.egress_version
-                    .map(|v| format!(":egress-v{v}"))
-                    .unwrap_or_default(),
-                self.readiness_version
-                    .map(|v| format!(":readiness-v{v}"))
-                    .unwrap_or_default(),
-                self.filesystem_template_version
-                    .map(|version| format!(":template-v{version}"))
-                    .unwrap_or_default(),
-                self.volume_mount_version
-                    .map(|version| format!(":volume-v{version}"))
-                    .unwrap_or_default()
+                cell_protocol::VERSION,
             )
             .as_bytes(),
         )

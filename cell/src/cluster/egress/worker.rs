@@ -1,5 +1,6 @@
 //! An owned local authority socket and bounded asynchronous grant preparation.
 
+use crate::versions;
 use std::{
     collections::{HashMap, VecDeque},
     fs, io,
@@ -25,7 +26,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-use super::{Action, Request, Termination, VERSION};
+use super::{Action, Request, Termination};
 use crate::{
     cluster::sessions::Session,
     domain::{AttemptId, Instance, InstanceId, WorkerRecord},
@@ -282,7 +283,7 @@ impl Source {
                 axum::http::Method::POST,
                 path,
                 &Request {
-                    version: VERSION,
+                    version: versions::CLUSTER,
                     session,
                     action,
                 },

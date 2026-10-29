@@ -1,5 +1,6 @@
 //! Worker ownership of peer streams and current Cell authorization leases.
 
+use crate::versions;
 use std::{io, path::PathBuf};
 
 use cell_p2p::PeerId;
@@ -80,7 +81,7 @@ impl Task {
     pub fn ingress(&self) -> io::Result<crate::node::Ingress> {
         self.check()?;
         Ok(crate::node::Ingress::Libp2p {
-            version: cluster::ingress::VERSION,
+            version: versions::CLUSTER,
             peer: self.peer,
             connected: true,
         })

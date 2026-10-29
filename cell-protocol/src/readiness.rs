@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Capability for monitored HTTP readiness and publication gating.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = crate::VERSION;
 
 /// Result of one check. Response bodies and headers are never retained.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

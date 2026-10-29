@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// File-copy capability and handshake version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = crate::VERSION;
 /// Separate guest file-transfer service.
 pub const PORT: u32 = 1028;
 /// Maximum concurrent copy bodies per guest and daemon.

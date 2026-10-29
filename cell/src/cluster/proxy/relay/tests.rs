@@ -1,9 +1,10 @@
 use super::*;
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     cluster::{
         self, Enrollment, pki,
-        sessions::{Connect, Heartbeat, VERSION as SESSION_VERSION},
+        sessions::{Connect, Heartbeat},
     },
     domain::{AgentId, RequestId},
 };
@@ -53,7 +54,7 @@ impl Fixture {
             .connect(
                 &worker_peer,
                 &Connect {
-                    protocol: SESSION_VERSION,
+                    protocol: versions::CLUSTER,
                     agent: tag(1)?,
                     boot_id: boot_id.clone(),
                     last_controller_epoch: 0,
@@ -63,13 +64,13 @@ impl Fixture {
             )?
             .session;
         let report = Heartbeat {
-            protocol: SESSION_VERSION,
+            protocol: versions::CLUSTER,
             session,
             sequence: NonZeroU64::MIN,
             report: crate::node::Inspection {
                 peer_network: None,
                 ingress: Some(crate::node::Ingress::Direct {
-                    version: cluster::ingress::VERSION,
+                    version: versions::CLUSTER,
                     endpoint: "127.0.0.1:45556".parse()?,
                 }),
                 capabilities: [
@@ -118,7 +119,7 @@ impl Fixture {
     }
     fn poll(&self) -> io::Result<Poll> {
         Ok(Poll {
-            version: VERSION,
+            version: versions::CLUSTER,
             agent: tag(1)?,
             sequence: NonZeroU64::MIN,
             last_controller_epoch: self.epoch.get(),
@@ -190,7 +191,7 @@ fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result 
     };
     fixture.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     fixture.report.report.ingress = Some(crate::node::Ingress::Outbound {
-        version: cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         relay: fixture.proxy,
         endpoint,
         connected: false,
@@ -205,7 +206,7 @@ fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result 
     )?;
     assert!(fixture.send(&poll)?.workers.is_empty());
     let request = Check {
-        version: cluster::outbound::VERSION,
+        version: versions::CLUSTER,
         relay_agent: poll.agent,
         endpoint,
         worker_peer: fixture.worker_peer.clone(),
@@ -242,7 +243,7 @@ fn test_outbound_registration_binds_both_roles_and_current_sessions() -> Result 
 
     fixture.report.sequence = NonZeroU64::new(3).ok_or("sequence")?;
     fixture.report.report.ingress = Some(crate::node::Ingress::Outbound {
-        version: cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         relay: NodeId::new(),
         endpoint,
         connected: false,
@@ -411,7 +412,7 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
     let changed = "127.0.0.1:45558".parse()?;
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
     f.report.report.ingress = Some(crate::node::Ingress::Direct {
-        version: cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         endpoint: changed,
     });
     registry.heartbeat(
@@ -463,7 +464,7 @@ async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_pr
         now()?,
     )?;
     let request = Poll {
-        version: VERSION,
+        version: versions::CLUSTER,
         agent: tag(1)?,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,

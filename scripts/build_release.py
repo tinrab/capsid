@@ -14,12 +14,8 @@ from guest_images import (
     BUILDER_BUNDLE_SCHEMA,
     BUILDER_PREPARER,
     BUILDER_PROTOCOL_VERSION,
-    EGRESS_VERSION,
     PROTOCOL_VERSION,
-    READINESS_VERSION,
-    TCP_FORWARDING_VERSION,
     TRUSTED_DISK_CONFIG,
-    VOLUME_MOUNT_VERSION,
     digest,
     trusted_archive,
 )
@@ -98,10 +94,6 @@ def guest_manifest(path):
         "preparer": BUILDER_PREPARER,
         "builder_protocol_version": BUILDER_PROTOCOL_VERSION,
         "guest_protocol_version": PROTOCOL_VERSION,
-        "tcp_forwarding_version": TCP_FORWARDING_VERSION,
-        "egress_version": EGRESS_VERSION,
-        "volume_mount_version": VOLUME_MOUNT_VERSION,
-        "readiness_version": READINESS_VERSION,
         "architecture": "x86_64",
         "firecracker_version": "1.17.0",
     }

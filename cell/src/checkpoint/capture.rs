@@ -1,9 +1,10 @@
 //! Capture is performed only by the source supervisor while it owns all disk writers.
 
 use super::{
-    Artifact, CaptureIntent, Manifest, TIMEOUT, VERSION, compatibility, directory, firecracker,
-    invalid, open_file, validate,
+    Artifact, CaptureIntent, Manifest, TIMEOUT, compatibility, directory, firecracker, invalid,
+    open_file, validate,
 };
+use crate::versions;
 use crate::{
     host,
     supervisor::{self, RuntimeMode, SupervisorConfig},
@@ -27,7 +28,7 @@ pub(crate) fn capture(
     intent: &CaptureIntent,
 ) -> io::Result<Manifest> {
     validate(config)?;
-    if intent.version != VERSION
+    if intent.version != versions::STATE
         || intent.instance != config.instance
         || intent.source_attempt != config.attempt
     {
@@ -55,23 +56,6 @@ pub(crate) fn capture(
             io::ErrorKind::AlreadyExists,
             "checkpoint capture storage already exists",
         ));
-    }
-    match host::guest_request(
-        &vm.join("vsock.sock"),
-        config.attempt,
-        "checkpoint-capabilities",
-        GuestAction::Capabilities,
-    )? {
-        GuestResult::Capabilities {
-            checkpoint_version: Some(cell_protocol::checkpoint::VERSION),
-            ..
-        } => {}
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "guest runtime does not support session checkpoints; prepare an image with the current agent",
-            ));
-        }
     }
     let image = crate::image::PreparedImage::load(
         &root
@@ -174,7 +158,7 @@ pub(crate) fn capture(
     destination_disk.sync_all()?;
     let manifest = Manifest {
         mode: config.mode,
-        version: VERSION,
+        version: versions::STATE,
         id: intent.id,
         instance: config.instance,
         source_attempt: config.attempt,

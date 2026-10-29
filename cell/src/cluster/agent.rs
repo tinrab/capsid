@@ -2,11 +2,12 @@
 
 use super::{
     now, private_read,
-    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat, Session, VERSION},
+    sessions::{Ack, Connect, Connected, Disconnect, Heartbeat, Session},
     transport,
     worker::{load_membership, renew_locked},
 };
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     host,
@@ -210,7 +211,7 @@ impl ClientState {
         }
         if self.session.is_none() {
             let request = Connect {
-                protocol: VERSION,
+                protocol: versions::CLUSTER,
                 agent: self.tag,
                 boot_id: report.boot_id.clone(),
                 last_controller_epoch: self.last_epoch,
@@ -223,7 +224,7 @@ impl ClientState {
                 &request,
             )
             .await?;
-            if connected.protocol != VERSION
+            if connected.protocol != versions::CLUSTER
                 || connected.session.node != report.id
                 || connected.session.agent != self.tag
             {
@@ -259,7 +260,7 @@ impl ClientState {
                 .and_then(NonZeroU64::new)
                 .ok_or_else(|| io::Error::other("worker observation sequence exhausted"))?;
             self.pending = Some(Heartbeat {
-                protocol: VERSION,
+                protocol: versions::CLUSTER,
                 session,
                 sequence,
                 report,
@@ -284,7 +285,10 @@ impl ClientState {
                 return Err(error);
             }
         };
-        if ack.protocol != VERSION || ack.session != session || ack.sequence != pending.sequence {
+        if ack.protocol != versions::CLUSTER
+            || ack.session != session
+            || ack.sequence != pending.sequence
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "controller acknowledged a different worker observation",
@@ -308,7 +312,7 @@ impl ClientState {
         };
         if let Ok(membership) = load_membership(&self.root) {
             let request = Disconnect {
-                protocol: VERSION,
+                protocol: versions::CLUSTER,
                 session,
                 sequence,
             };
@@ -517,10 +521,10 @@ pub async fn serve_with_connectivity(
         report.ingress=match connectivity {
             super::outbound::Connectivity::ControlOnly => None,
             super::outbound::Connectivity::Direct(endpoint) => Some(crate::node::Ingress::Direct {
-                version:super::ingress::VERSION,endpoint:endpoint.into(),
+                version:versions::CLUSTER,endpoint:endpoint.into(),
             }),
             super::outbound::Connectivity::Outbound(relay) => Some(crate::node::Ingress::Outbound {
-                version:super::ingress::VERSION,relay:relay.node,endpoint:relay.endpoint.into(),
+                version:versions::CLUSTER,relay:relay.node,endpoint:relay.endpoint.into(),
                 connected:outbound.as_ref().ok_or_else(||io::Error::other("outbound worker task missing"))?.connected()?,
             }),
             super::outbound::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||io::Error::other("worker peer task missing"))?.ingress()?),
@@ -694,8 +698,8 @@ mod tests {
         let (root, service, worker, mut report) = fixture(1800).await?;
         report.scheduling = Some(crate::node::Scheduling {
             history_version: None,
-            jobs_version: Some(crate::job::REMOTE_VERSION),
-            version: crate::workload::PLACEMENT_VERSION,
+            jobs_version: Some(versions::CLUSTER),
+            version: versions::CLUSTER,
             labels: Default::default(),
             public_egress: false,
             overhead_mib: 128,
@@ -747,7 +751,7 @@ mod tests {
         let third = newer.tick(report.clone()).await?;
         assert!(third.session.agent.generation > second.session.agent.generation);
         let delayed = Heartbeat {
-            protocol: VERSION,
+            protocol: versions::CLUSTER,
             session: second.session,
             sequence: NonZeroU64::new(2).ok_or("zero")?,
             report,

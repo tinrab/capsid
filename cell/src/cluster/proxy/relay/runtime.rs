@@ -1,4 +1,5 @@
-use super::{Poll, Snapshot, VERSION};
+use super::{Poll, Snapshot};
+use crate::versions;
 use crate::{
     cluster::{Role, now, outbound, pki, private_read, transport, worker},
     domain::{AgentTag, NodeId, ProcessIdentity},
@@ -433,11 +434,11 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                         worker::renew_as_locked(root,Role::Proxy).await?;
                         member=worker::load_membership_as(root,Role::Proxy)?;
                     }
-                    let request=pending.get_or_insert_with(||Poll {version:VERSION,agent,sequence,last_controller_epoch:epoch,destination,workers:acknowledged.clone()});
+                    let request=pending.get_or_insert_with(||Poll {version:versions::CLUSTER,agent,sequence,last_controller_epoch:epoch,destination,workers:acknowledged.clone()});
                     let response=transport::request::<Snapshot>(&member.cluster,Some((&member.certificate.certificate,&member.key)),Method::POST,"/proxy/v1/relay",request).await;
                     match response {
                         Ok(snapshot)=>{
-                            if snapshot.version!=VERSION || snapshot.node!=status.node || snapshot.epoch.get()<epoch {
+                            if snapshot.version!=versions::CLUSTER || snapshot.node!=status.node || snapshot.epoch.get()<epoch {
                                 return Err(io::Error::other("relay response changed identity or moved backwards"));
                             }
                             for ingress in snapshot.workers.values() { ingress.validate()?; }

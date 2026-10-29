@@ -1,6 +1,7 @@
 //! Controller schema migrations applied through accepted authority.
 
 use super::*;
+use crate::versions;
 
 pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -70,7 +71,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     #[cfg(target_os = "linux")]
     secrets::initialize(connection)?;
     egress::initialize(connection)?;
-    connection.pragma_update(None, "user_version", CONTROLLER_SCHEMA_VERSION)?;
+    connection.pragma_update(None, "user_version", versions::STATE)?;
     connection.execute_batch("COMMIT;")?;
     Ok(())
 }

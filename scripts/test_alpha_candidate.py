@@ -38,10 +38,6 @@ def prepared_fixture(package, destination):
     for field in (
         "architecture",
         "guest_protocol_version",
-        "tcp_forwarding_version",
-        "egress_version",
-        "volume_mount_version",
-        "readiness_version",
         "firecracker_version",
     ):
         prepared[field] = bundle[field]

@@ -1,3 +1,4 @@
+use crate::versions;
 use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
@@ -187,7 +188,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(enrolled.node))?;
         let payload = [0, 255, 128, 1, 0, 13, 10, 42];
         let route = crate::node::Ingress::Libp2p {
-            version: cluster::ingress::VERSION,
+            version: versions::CLUSTER,
             peer: worker_peer,
             connected: true,
         };
@@ -503,7 +504,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         peers::configure_profile(&node, &original)?;
         assert_eq!(std::fs::read(node.join("peer/config.json"))?, profile);
         let intent = Activation {
-            version: peers::ACTIVATION_VERSION,
+            version: versions::STATE,
             cluster: enrolled.cluster,
             node: enrolled.node,
             role,
@@ -649,7 +650,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let mut destination_network = super::Network::start(&destination, &destination_member.cluster)?
         .ok_or("missing destination runtime")?;
     let route = crate::node::Ingress::Libp2p {
-        version: cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         peer: destination_peer,
         connected: true,
     };

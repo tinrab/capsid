@@ -34,7 +34,7 @@ impl TestGuest {
         cell_protocol::write_frame(
             &mut socket,
             &cell_protocol::forwarding::Response {
-                version: 1,
+                version: cell_protocol::forwarding::VERSION,
                 attempt: attempt.to_string(),
                 accepted: true,
             },

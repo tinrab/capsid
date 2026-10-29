@@ -1,6 +1,7 @@
 //! Reconciliation of accepted intent with supervisor observations and termination proof.
 
 use super::*;
+use crate::versions;
 
 impl Worker {
     /// Reconcile each retained instance. Existing attempts are adopted or stopped, never silently rerun.
@@ -50,8 +51,7 @@ impl Worker {
             .join(instance.attempt.to_string());
         let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(value)
-                if value.attempt == instance.attempt
-                    && value.schema_version == supervisor::SNAPSHOT_VERSION =>
+                if value.attempt == instance.attempt && value.schema_version == versions::STATE =>
             {
                 Some(value)
             }
@@ -71,7 +71,7 @@ impl Worker {
             if final_snapshot.attempt != observed.attempt
                 || final_snapshot.supervisor != observed.supervisor
                 || final_snapshot.host_boot_id != observed.host_boot_id
-                || !final_snapshot.schema_version == supervisor::SNAPSHOT_VERSION
+                || !final_snapshot.schema_version == versions::STATE
             {
                 return Err(io::Error::other(
                     "supervisor snapshot changed owners during recovery",

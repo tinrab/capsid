@@ -304,8 +304,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
         if matches!(
             control(work, broker, GuestAction::Capabilities).await?,
             GuestResult::Capabilities {
-                workspace_mount_version: Some(workspace::MOUNT_VERSION),
-                ..
+                workspace_mounts: true
             }
         ) {
             return Ok(Observation::Capable);

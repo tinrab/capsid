@@ -19,9 +19,6 @@ pub mod resolver;
 #[cfg(target_os = "linux")]
 pub mod gateway;
 
-/// Version of the guest network configuration contract.
-pub const VERSION: u32 = 1;
-
 /// Network access selected once for an instance and all retries of its creation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,8 +71,8 @@ mod linux;
 pub(crate) mod protection;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    LEASE_VERSION, NetworkLease, NetworkOptions, cleanup, preflight, preflight_private, run_dns,
-    run_gateway, run_proxy,
+    NetworkLease, NetworkOptions, cleanup, preflight, preflight_private, run_dns, run_gateway,
+    run_proxy,
 };
 
 #[cfg(test)]

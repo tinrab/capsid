@@ -1,5 +1,6 @@
 use super::*;
 use crate::cluster::{Role, initialize};
+use crate::versions;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -86,7 +87,7 @@ fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn 
         &target,
         NodeId::new(),
         crate::node::Ingress::Direct {
-            version: VERSION,
+            version: versions::CLUSTER,
             endpoint: endpoint.into(),
         },
         &ports,

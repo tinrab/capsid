@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::{ExitOutcome, MAX_FRAME_BYTES};
 
 /// Streaming exec protocol, negotiated independently of management RPC.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = crate::VERSION;
 /// Guest attachment service. Connecting never creates a process.
 pub const PORT: u32 = 1027;
 /// Maximum bytes in one input or output chunk.

@@ -1,6 +1,7 @@
 //! Durable enrolled-worker volume catalogue and controller observations.
 
 use super::{ControllerStore, StoreError, WorkerJournal, agent, node};
+use crate::versions;
 use crate::{
     domain::{ClusterId, NodeId, VolumeId},
     remote_volumes::{self as protocol, Report, Snapshot},
@@ -192,7 +193,7 @@ impl ControllerStore {
             .map(|r| Ok(serde_json::from_str(&r?)?))
             .collect::<Result<Vec<Volume>, StoreError>>()?;
         let snapshot = Snapshot {
-            protocol: protocol::VERSION,
+            protocol: versions::CLUSTER,
             cluster,
             node,
             volumes,
@@ -206,7 +207,7 @@ impl ControllerStore {
         snapshot: &Snapshot,
         report: &Report,
     ) -> Result<(), StoreError> {
-        if report.protocol != protocol::VERSION || report.volumes.len() > protocol::CAPACITY {
+        if report.protocol != versions::CLUSTER || report.volumes.len() > protocol::CAPACITY {
             return Err(StoreError::Conflict("invalid worker volume report".into()));
         }
         // A reply lost before a new snapshot was installed is harmless. The next
@@ -345,7 +346,7 @@ impl WorkerJournal {
             })
             .map_err(io::Error::other)?;
         Ok(Report {
-            protocol: protocol::VERSION,
+            protocol: versions::CLUSTER,
             digest: head
                 .map(|h| protocol::digest(&serde_json::from_str(&h)?))
                 .transpose()?,

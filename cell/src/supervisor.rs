@@ -1,5 +1,6 @@
 //! One independent supervisor per boot, with durable exit acknowledgement.
 
+use crate::versions;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -27,9 +28,6 @@ mod startup;
 pub(crate) use monitor::capture;
 use monitor::*;
 use prepare::*;
-
-/// Supervisor snapshot format. Any other format is rejected.
-pub const SNAPSHOT_VERSION: u32 = 1;
 
 /// Whether preparation could have authorized a host disk writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,7 +227,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         ));
     }
     let mut snapshot = Snapshot {
-        schema_version: SNAPSHOT_VERSION,
+        schema_version: versions::STATE,
         attempt,
         host_boot_id: host::boot_id()?,
         supervisor: host::process_identity(std::process::id())?,

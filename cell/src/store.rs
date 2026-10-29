@@ -1,5 +1,6 @@
 //! Local durable intent, operation deduplication, and the separate worker journal.
 
+use crate::versions;
 use std::{path::Path, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -119,11 +120,6 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
     Ok(connection)
 }
 
-/// Controller database format. Any other format is rejected; there are no upgrades.
-pub const CONTROLLER_SCHEMA_VERSION: u32 = 1;
-/// Node journal format. Any other format is rejected; there are no upgrades.
-pub const WORKER_SCHEMA_VERSION: u32 = 1;
-
 /// Identity of independently retained accepted controller history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AuthorityEpoch(uuid::Uuid);
@@ -170,7 +166,7 @@ pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
         // A journal that was never initialized holds no ownership or binding.
         return Ok(());
     }
-    if version != WORKER_SCHEMA_VERSION {
+    if version != versions::STATE {
         return Err(StoreError::Conflict(format!(
             "unsupported worker database schema {version}"
         )));
@@ -384,7 +380,7 @@ impl ControllerStore {
     }
     /// Open or initialize local state. The parent directory must already exist.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let connection = open_version(path, CONTROLLER_SCHEMA_VERSION)?;
+        let connection = open_version(path, versions::STATE)?;
         let connection = authority::Connection::open(connection, path)?;
         Ok(Self { connection })
     }

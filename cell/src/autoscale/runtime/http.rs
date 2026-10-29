@@ -118,6 +118,7 @@ pub(super) fn observe(
 mod tests {
     use super::*;
     use crate::domain::RequestId;
+    use crate::versions;
     use crate::workload::Spec;
 
     #[test]
@@ -139,9 +140,9 @@ mod tests {
         crate::supervisor::private_directory(&directory)?;
         crate::host::atomic_json(
             &directory.join("route.json"),
-            &serde_json::json!({"version":crate::publication::VERSION,"generation":1,"targets":[]}),
+            &serde_json::json!({"version":versions::STATE,"generation":1,"targets":[]}),
         )?;
-        let mut snapshot = serde_json::json!({"version":crate::publication::VERSION,"workload":workload.id,"host_boot_id":now.boot_id,
+        let mut snapshot = serde_json::json!({"version":versions::STATE,"workload":workload.id,"host_boot_id":now.boot_id,
             "process":crate::host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
             "metrics":{"version":1,"collected_at":now},
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});

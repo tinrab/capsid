@@ -20,12 +20,12 @@ pub mod session;
 pub mod volume;
 pub mod workspace;
 
-/// Protocol version understood by this release.
-pub const VERSION: u32 = 2;
+/// The one guest protocol version. Every guest service and manifest feature follows it.
+pub const VERSION: u32 = 3;
 /// Guest boot-time network capability, independent of management RPC.
-pub const EGRESS_VERSION: u32 = 1;
+pub const EGRESS_VERSION: u32 = VERSION;
 /// Guest support for private IPv4 TCP service networking independent of internet egress.
-pub const PRIVATE_NETWORK_VERSION: u32 = 1;
+pub const PRIVATE_NETWORK_VERSION: u32 = VERSION;
 /// Guest management port. The host uses Firecracker's Unix-to-vsock transport.
 pub const GUEST_PORT: u32 = 1024;
 /// Maximum encoded JSON payload, checked before allocating a received frame.
@@ -33,7 +33,7 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 /// Maximum output bytes per stream retained for a noninteractive exec.
 pub const MAX_EXEC_OUTPUT: usize = 4096;
 /// Fresh filesystem-template boot resets Cell copy state and guest machine identity.
-pub const FILESYSTEM_TEMPLATE_VERSION: u32 = 1;
+pub const FILESYSTEM_TEMPLATE_VERSION: u32 = VERSION;
 /// Maximum guest log bytes returned in one response.
 pub const MAX_LOG_CHUNK: usize = 4096;
 /// Maximum retained application history available from the phase-one runtime.
@@ -224,31 +224,10 @@ pub struct GuestResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GuestResult {
-    /// Optional services supported by this boot.
+    /// Services that depend on this boot's configuration rather than the protocol.
     Capabilities {
-        /// Optional fresh filesystem-template boot initialization.
-        #[serde(default)]
-        filesystem_template_version: Option<u32>,
-        /// Optional full-session checkpoint barrier and attempt rebinding capability.
-        #[serde(default)]
-        checkpoint_version: Option<u32>,
-        /// Streaming exec wire version.
-        exec_session_version: u32,
-        /// Optional file-copy service, absent in older management-v2 runtimes.
-        #[serde(default)]
-        file_copy_version: Option<u32>,
-        /// Optional stopped-instance file-management mode.
-        #[serde(default)]
-        file_management_version: Option<u32>,
-        /// Optional boot-time local block-volume mounts.
-        #[serde(default)]
-        volume_mount_version: Option<u32>,
-        /// HTTP readiness monitoring and publication-gating capability.
-        #[serde(default)]
-        readiness_version: Option<u32>,
-        /// Optional dynamic shared-workspace mounts from the trusted runtime.
-        #[serde(default)]
-        workspace_mount_version: Option<u32>,
+        /// Dynamic shared-workspace mounts from the trusted runtime.
+        workspace_mounts: bool,
     },
     /// Acknowledgement of checkpoint quiescence, identity binding, or resume.
     Checkpoint {

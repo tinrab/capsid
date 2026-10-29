@@ -51,7 +51,8 @@ def run(session, root, report, instance, definition):
         finally:
             connection.close()
 
-    assert b"PUBLIC-MANAGEMENT" in publication()
+    # Instance readiness precedes the publisher's acknowledgement of its route.
+    session.wait(lambda: b"PUBLIC-MANAGEMENT" in publication(), timeout=30)
     direct = (
         "exec",
         public["id"],

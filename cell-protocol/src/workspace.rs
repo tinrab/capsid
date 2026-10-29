@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 /// Maximum simultaneous logical mounts in one application guest.
 pub const MAX_MOUNTS: usize = 64;
 /// Optional dynamic guest mount capability, independent of storage control.
-pub const MOUNT_VERSION: u32 = 2;
+pub const MOUNT_VERSION: u32 = crate::VERSION;
 /// Fixed guest-to-host connection for execution-scoped workspace data.
 pub const CLIENT_PORT: u32 = 1032;
 /// Storage control and data handshake version, independent of guest management.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = crate::VERSION;
 /// Host-only storage control port inside the storage guest.
 pub const CONTROL_PORT: u32 = 1030;
 /// Host-only SFTP session admission port inside the storage guest.

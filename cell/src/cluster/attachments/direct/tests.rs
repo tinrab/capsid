@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 
 use crate::{
     cluster::{Enrollment, Role, registry::Registry},
@@ -38,7 +39,7 @@ async fn delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result
             (fixture.plan.proxy, Role::Worker, false),
         ] {
             let origin = cluster::p2p::Origin::from_test_binding(cluster::peers::Binding {
-                version: cluster::peers::VERSION,
+                version: versions::CLUSTER,
                 cluster: fixture.identity.info.id,
                 node,
                 role,

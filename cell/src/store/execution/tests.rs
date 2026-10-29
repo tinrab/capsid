@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 use crate::{
     domain::{
         ClusterId, DesiredState, InstanceSpec, OperationId, OperationKind, RequestId,
@@ -79,27 +80,6 @@ fn pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observatio
     Ok(())
 }
 
-#[test]
-fn retained_v4_commands_keep_receipts_but_cannot_introduce_restricted_policy() -> Result {
-    let mut f = Fixture::new()?;
-    f.delivery.command.protocol = 4;
-    let receipt = f.journal.accept_execution(&f.delivery)?;
-    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
-    let mut f = Fixture::new()?;
-    f.delivery.command.protocol = 4;
-    f.delivery.command.instance.spec.egress =
-        crate::egress::EgressPolicy::Restricted(crate::egress::access::Reference {
-            id: uuid::Uuid::new_v4(),
-            revision: NonZeroU64::MIN,
-        });
-    assert!(f.journal.accept_execution(&f.delivery).is_err());
-    assert_eq!(f.journal.execution_receipt()?, None);
-    f.delivery.command.protocol = execution::VERSION;
-    let current = f.journal.accept_execution(&f.delivery)?;
-    assert_eq!(f.journal.execution_receipt()?, Some(current));
-    Ok(())
-}
-
 impl Fixture {
     fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
@@ -124,7 +104,7 @@ impl Fixture {
             command: Command {
                 management: Vec::new(),
                 collect: Vec::new(),
-                protocol: execution::VERSION,
+                protocol: versions::CLUSTER,
                 sequence: NonZeroU64::MIN,
                 instance,
                 attempts,
@@ -173,7 +153,7 @@ fn retained_v1_delivery_keeps_its_receipt_and_allows_v2_stop_and_removal() -> Re
     let stop = source
         .worker_command(node, Some(&receipt), false)?
         .ok_or("missing stop")?;
-    assert_eq!(stop.protocol, execution::VERSION);
+    assert_eq!(stop.protocol, versions::CLUSTER);
     assert_eq!(stop.sequence.get(), original.sequence.get() + 1);
     assert_eq!(stop.instance.desired, DesiredState::Stopped);
     f.delivery.command = stop;
@@ -193,13 +173,10 @@ fn retained_v1_delivery_keeps_its_receipt_and_allows_v2_stop_and_removal() -> Re
 }
 
 #[test]
-fn v1_delivery_cannot_introduce_group_ownership_or_unknown_versions() -> Result {
-    for version in [0, 1, execution::VERSION + 1] {
+fn deliveries_with_another_protocol_version_are_refused() -> Result {
+    for version in [0, versions::CLUSTER + 1] {
         let mut f = Fixture::new()?;
         f.delivery.command.protocol = version;
-        if version == 1 {
-            f.delivery.command.instance.job_group = Some(crate::domain::JobGroupId::new());
-        }
         assert!(f.journal.accept_execution(&f.delivery).is_err());
         assert!(f.journal.execution_receipt()?.is_none());
     }

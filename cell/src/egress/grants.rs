@@ -14,9 +14,6 @@ pub use inspection::{
     Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
 };
 
-/// Bounded raw broker credential delivery, independent of accounting metadata.
-pub const CREDENTIAL_VERSION: u32 = 1;
-
 /// Secret-delivery request over the protected host authority channel. The
 /// controller derives the route and secret reference from the admitted operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -63,6 +63,7 @@ pub mod store;
 #[cfg(target_os = "linux")]
 pub mod supervisor;
 pub mod template;
+pub mod versions;
 #[cfg(target_os = "linux")]
 pub mod volume;
 #[cfg(target_os = "linux")]

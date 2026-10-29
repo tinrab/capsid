@@ -1,8 +1,5 @@
 //! Limits for historical application execution, independent of retained disks.
 
-/// Explicit remote grants and durable cleanup receipts for old attempts.
-pub const REMOTE_VERSION: u32 = 1;
-
 /// Maximum completed historical attempts, excluding the current attempt.
 /// Collection leaves one free slot so the next start can commit without growth.
 pub const HISTORY_CAPACITY: usize = 16;

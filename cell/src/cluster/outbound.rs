@@ -1,5 +1,6 @@
 //! Worker-initiated data connections preserve the existing end-to-end worker protocols.
 
+use crate::versions;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
@@ -20,8 +21,6 @@ pub(super) use relay::accept;
 pub(super) use worker::Task;
 pub(super) use worker::forward;
 
-/// Outbound worker registration protocol, independent of guest networking.
-pub const VERSION: u32 = 1;
 pub(super) const ALPN: &[u8] = b"cell-worker-outbound-v1";
 
 pub(super) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()> {
@@ -149,7 +148,7 @@ pub(super) fn authorize(
     body: &[u8],
 ) -> io::Result<Vec<u8>> {
     let request: Check = serde_json::from_slice(body).map_err(io::Error::other)?;
-    if request.version != VERSION {
+    if request.version != versions::CLUSTER {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unsupported outbound protocol",
@@ -174,12 +173,12 @@ pub(super) fn authorize(
         |report| {
             if !matches!(report.ingress, Some(crate::node::Ingress::Outbound {
                 version, relay, endpoint, ..
-            }) if version == super::ingress::VERSION && relay == member.node && endpoint == request.endpoint) {
+            }) if version == versions::CLUSTER && relay == member.node && endpoint == request.endpoint) {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied,
                     "worker did not select this enrolled relay"));
             }
             serde_json::to_vec(&Approval {
-                version: VERSION,
+                version: versions::CLUSTER,
                 relay: member.node,
                 relay_agent: request.relay_agent,
                 session: request.session,

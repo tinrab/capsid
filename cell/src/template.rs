@@ -15,8 +15,6 @@ pub(crate) mod files;
 #[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
-/// Filesystem template format and management API capability.
-pub const VERSION: u32 = 1;
 /// Aggregate logical reservation, including capture staging and pinned dependencies.
 pub const STORAGE_BUDGET: u64 = 8 * 1024 * 1024 * 1024;
 /// Host storage that template operations must leave free.

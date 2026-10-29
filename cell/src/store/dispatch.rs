@@ -1,5 +1,6 @@
 //! Controller-owned per-node delivery order and remote observation receipts.
 
+use crate::versions;
 use std::{io, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -272,7 +273,7 @@ impl ControllerStore {
                 let command = Command {
                     management,
                     collect,
-                    protocol: crate::execution::VERSION,
+                    protocol: versions::CLUSTER,
                     sequence,
                     instance,
                     attempts,

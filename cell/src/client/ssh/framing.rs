@@ -7,8 +7,6 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// Version selected explicitly in the fixed remote helper command.
-pub const VERSION: u32 = 1;
 const CHUNK: usize = 16 * 1024;
 
 /// An SSH stdio stream with independent EOF in each direction.

@@ -9,8 +9,6 @@ use crate::{
     logs::RetainedLog,
 };
 
-/// Current command format, including classified startup failures.
-pub const VERSION: u32 = 7;
 /// Maximum encoded command size at the worker boundary.
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 /// Maximum retained active intents on one worker; removal frees a slot.

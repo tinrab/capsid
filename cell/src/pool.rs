@@ -14,8 +14,6 @@ use crate::{
 #[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
-/// Local pool management and supervisor-enforced lease capability.
-pub const VERSION: u32 = 1;
 /// Bound retained pool identities, including removal tombstones.
 pub const MAX_POOLS: u32 = 32;
 /// Bound all possibly live members of one pool, including leased and retiring VMs.

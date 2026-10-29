@@ -1,5 +1,6 @@
 //! Reconcile disposable pool members through ordinary local launches and removal.
 
+use crate::versions;
 use std::{io, path::Path};
 
 use super::{ClaimState, Deadline, End, MemberState, State};
@@ -30,15 +31,13 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
     let VmmState::Running { process } = &snapshot.vmm else {
         return Ok(false);
     };
-    Ok(
-        snapshot.schema_version == crate::supervisor::SNAPSHOT_VERSION
-            && snapshot.attempt == instance.attempt
-            && snapshot.host_boot_id == host::boot_id()?
-            && host::process_is_live(&snapshot.supervisor)?
-            && host::process_is_live(process)?
-            && matches!(snapshot.observed, ObservedState::Running { application_ready, .. }
-            if application_ready || instance.spec.process.readiness.is_none()),
-    )
+    Ok(snapshot.schema_version == versions::STATE
+        && snapshot.attempt == instance.attempt
+        && snapshot.host_boot_id == host::boot_id()?
+        && host::process_is_live(&snapshot.supervisor)?
+        && host::process_is_live(process)?
+        && matches!(snapshot.observed, ObservedState::Running { application_ready, .. }
+            if application_ready || instance.spec.process.readiness.is_none()))
 }
 
 fn arm(root: &Path, claim: &super::Claim, selection: &super::Selection) -> io::Result<()> {
@@ -50,7 +49,7 @@ fn arm(root: &Path, claim: &super::Claim, selection: &super::Selection) -> io::R
         ));
     }
     let deadline = Deadline {
-        version: super::VERSION,
+        version: versions::STATE,
         lease: claim.id,
         selection: selection.clone(),
     };

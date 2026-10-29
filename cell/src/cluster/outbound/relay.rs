@@ -1,3 +1,4 @@
+use crate::versions;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -6,7 +7,7 @@ use std::time::Duration;
 
 use axum::http::Method;
 
-use super::{Approval, Check, Pool, Registration, VERSION, multiplex};
+use super::{Approval, Check, Pool, Registration, multiplex};
 use crate::cluster::attachments::direct::{read, write};
 use crate::cluster::{Role, transport, worker::load_membership_as};
 use crate::domain::AgentTag;
@@ -25,7 +26,7 @@ async fn approve(root: &Path, request: &Check) -> io::Result<Approval> {
     )
     .await
     .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-    if approval.version != VERSION
+    if approval.version != versions::CLUSTER
         || approval.relay != member.certificate.member.node
         || approval.relay_agent != request.relay_agent
         || approval.session != request.session
@@ -71,14 +72,14 @@ where
         tokio::time::timeout(Duration::from_secs(3), read(&mut socket))
             .await
             .map_err(io::Error::other)??;
-    if registration.version != VERSION {
+    if registration.version != versions::CLUSTER {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "unsupported outbound registration",
         ));
     }
     let check = Check {
-        version: VERSION,
+        version: versions::CLUSTER,
         relay_agent: agent,
         endpoint,
         worker_peer: peer,

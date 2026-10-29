@@ -323,7 +323,8 @@ def main():
             lambda: (
                 online()
                 and any(
-                    n["id"] == worker_id and n["report"]["attachment_version"] == 3
+                    n["id"] == worker_id
+                    and "direct_attachments" in n["report"].get("capabilities", [])
                     for n in json.loads(session.command("cluster", "nodes", "--json"))
                 )
             )

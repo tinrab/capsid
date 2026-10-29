@@ -44,10 +44,10 @@ Current shape:
   - `GatewayKind` fallback to the HTTP API;
   - copy tickets for older sessions.
   Removed: legacy disk/formatter ownership and the upgrade refusal, supervisor snapshot 1|2|4|5, lease 1..4, legacy publication routes and snapshots, publisher capability negotiation, controller storage upgrade checks. `GatewayKind` is a local-versus-enrolled split and moves to section 2.
-- [ ] Collapse the per-feature version constants into one cluster protocol
+- [x] Collapse the per-feature version constants into one cluster protocol
   version, one guest protocol version, and one on-disk state version. A mismatch
   is a clear startup error, not a negotiated degradation.
-  Partial: 22 unused feature constants deleted; the CLI's 25 per-feature health checks replaced by one `x-cell-api` header checked by the server; publication uses one `VERSION`. Remaining: per-protocol cluster versions (sessions, ingress, peers, routes, relay, outbound) and guest image manifest feature fields. Collapsing the manifest needs regenerated guest fixtures, because `fixtures/hello` predates private-network support.
+  `versions::CLUSTER` covers every role-to-role message, `versions::STATE` every durable record, `api::VERSION` the CLI and SSH framing, and `cell_protocol::VERSION` (now 3) every guest service and manifest. Guest manifests and runtime negotiation no longer carry feature versions; only the boot-dependent `workspace_mounts` capability remains. Guest fixtures are rebuilt. The version table lists 10 contracts, down from 47.
 - [x] Replace per-feature capability version fields in node reports
   (`restricted_egress_version`, `workspace_data_version`,
   `remote_copy_version`, and others) with one capability set derived from

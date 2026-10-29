@@ -1,5 +1,6 @@
 //! Bounded complete storage intent, independent of application lifetimes.
 
+use crate::versions;
 use crate::{
     domain::{ClusterId, NodeId},
     volume::Volume,
@@ -7,7 +8,6 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
-pub(crate) const VERSION: u32 = 2;
 // Tombstones remain in the catalogue. Refuse new allocations at the bound;
 // never silently forget an identity merely to reclaim a slot.
 pub(crate) const CAPACITY: usize = 256;
@@ -33,7 +33,9 @@ pub(crate) struct Report {
 pub(crate) fn digest(snapshot: &Snapshot) -> io::Result<String> {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(snapshot)?;
-    if snapshot.protocol != VERSION || snapshot.volumes.len() > CAPACITY || bytes.len() > MAX_BYTES
+    if snapshot.protocol != versions::CLUSTER
+        || snapshot.volumes.len() > CAPACITY
+        || bytes.len() > MAX_BYTES
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

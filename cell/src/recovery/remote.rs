@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::domain::{DesiredState, NodeId};
+use crate::versions;
 
 #[cfg(test)]
 mod tests;
@@ -45,7 +46,7 @@ pub(super) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
     crate::store::check_recovery_projection(&connection, &path).map_err(io::Error::other)?;
     let (_, instances): (_, Vec<Instance>) = records(
         &path,
-        crate::store::CONTROLLER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS NOT NULL ORDER BY id",
     )?;
     let mut dependencies = Vec::new();
@@ -88,7 +89,7 @@ pub(super) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
     }
     let (_, leases): (_, Vec<crate::store::ManagementLease>) = records(
         &path,
-        crate::store::CONTROLLER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM remote_management ORDER BY id",
     )?;
     for lease in leases.into_iter().filter(|lease| !lease.state.released()) {

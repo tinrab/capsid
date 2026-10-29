@@ -16,8 +16,6 @@ use crate::{
 
 mod http;
 pub use http::{Http, HttpInspection};
-/// Opt-in placement on enrolled workers with transactional resource promises.
-pub const PLACEMENT_VERSION: u32 = 1;
 /// Bound the local declarative reconciliation queue independently of run admission.
 pub const MAX_WORKLOADS: usize = 128;
 /// Bound local desired replicas and routing membership consistently.

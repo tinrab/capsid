@@ -1,5 +1,6 @@
 use super::*;
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     domain::{DesiredState, NamedCreation, OperationKind, RunSpec},
     node::{Capacity, Scheduling},
@@ -287,7 +288,7 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
         Err(StoreError::Busy(_))
     ));
     worker.report.ingress = Some(crate::node::Ingress::Direct {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         endpoint: "127.0.0.2:9000".parse()?,
     });
     assert_eq!(
@@ -498,7 +499,7 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
     let request = RequestId::new();
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(crate::node::Ingress::Direct {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert_eq!(
@@ -506,14 +507,14 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
         worker.node
     );
     worker.report.ingress = Some(crate::node::Ingress::Outbound {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         relay: NodeId::new(),
         endpoint: "127.0.0.1:19000".parse()?,
         connected: false,
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(crate::node::Ingress::Outbound {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         relay: NodeId::new(),
         endpoint: "127.0.0.1:19000".parse()?,
         connected: true,
@@ -528,12 +529,12 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
         worker.node
     );
     worker.report.ingress = Some(crate::node::Ingress::Direct {
-        version: crate::cluster::ingress::VERSION + 1,
+        version: versions::CLUSTER + 1,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(crate::node::Ingress::Direct {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         endpoint: "203.0.113.1:19000".parse()?,
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
@@ -543,13 +544,13 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
         memory_mib: 64,
     });
     worker.report.ingress = Some(crate::node::Ingress::Libp2p {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         peer,
         connected: false,
     });
     assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
     worker.report.ingress = Some(crate::node::Ingress::Libp2p {
-        version: crate::cluster::ingress::VERSION,
+        version: versions::CLUSTER,
         peer,
         connected: true,
     });
@@ -576,8 +577,8 @@ fn candidate(cpu: usize) -> Candidate {
             runtime: "firecracker".into(),
             diagnostic_unjailed: true,
             scheduling: Some(Scheduling {
-                history_version: Some(crate::retention::REMOTE_VERSION),
-                jobs_version: Some(crate::job::REMOTE_VERSION),
+                history_version: Some(versions::CLUSTER),
+                jobs_version: Some(versions::CLUSTER),
                 version: 1,
                 labels: BTreeMap::from([("zone".into(), "a".into())]),
                 public_egress: false,

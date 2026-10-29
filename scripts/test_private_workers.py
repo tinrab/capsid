@@ -466,7 +466,7 @@ def lab(args):
             )
             ids.append(joined["node"])
             node = start_agent(index)
-            assert node["report"]["private_network_version"] == 1
+            assert "private_networks" in node["report"]["capabilities"]
             membership = json.loads((worker.root / "membership.json").read_bytes())
             ca, certificate, key = [
                 root / f"worker{index}.{suffix}" for suffix in ("ca", "crt", "key")

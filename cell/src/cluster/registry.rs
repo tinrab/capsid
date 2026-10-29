@@ -5,6 +5,7 @@ use super::{
     present,
 };
 use crate::domain::NodeId;
+use crate::versions;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
 
@@ -86,7 +87,7 @@ impl<'a> Registry<'a> {
             CREATE TABLE peer_bindings(node TEXT PRIMARY KEY,peer TEXT NOT NULL UNIQUE,record TEXT NOT NULL);
             CREATE TABLE peer_binding_receipts(request TEXT PRIMARY KEY,node TEXT NOT NULL,hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
             CREATE TABLE retired_peer_keys(peer TEXT PRIMARY KEY,node TEXT NOT NULL);").map_err(error)?;
-        tx.pragma_update(None, "user_version", super::REGISTRY_SCHEMA_VERSION)
+        tx.pragma_update(None, "user_version", versions::STATE)
             .map_err(error)?;
         tx.execute(
             "INSERT INTO identity VALUES(1,?1,?2)",
@@ -122,7 +123,7 @@ impl<'a> Registry<'a> {
         let version: u32 = connection
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(error)?;
-        if version != super::REGISTRY_SCHEMA_VERSION {
+        if version != versions::STATE {
             return Err(io::Error::other("unsupported cluster registry schema"));
         }
         let (cluster, ca): (String, String) = connection

@@ -3,6 +3,7 @@
 //! Checkpoint files contain private application state. Creation is owned by the
 //! source supervisor; restore must allocate a fresh attempt before rebinding it.
 
+use crate::versions;
 use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec},
     supervisor::SupervisorConfig,
@@ -25,8 +26,6 @@ pub(crate) mod runtime;
 pub(crate) use capture::cancel_capture;
 pub(crate) use capture::capture;
 
-/// Durable checkpoint manifest version, independent of supervisor observations.
-pub const VERSION: u32 = 1;
 /// Aggregate logical checkpoint storage budget, including temporary disk copies.
 pub const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 /// Free disk capacity that checkpoint operations must leave available.
@@ -146,7 +145,7 @@ pub struct Manifest {
 impl Manifest {
     /// Check the manifest, host identity, and complete checkpoint contents before restore.
     pub fn verify(&self, root: &Path, firecracker: &Path) -> io::Result<()> {
-        if self.version != VERSION || self.compatibility != compatibility(firecracker)? {
+        if self.version != versions::STATE || self.compatibility != compatibility(firecracker)? {
             return Err(invalid("checkpoint format, host, or VMM is incompatible"));
         }
         let directory = directory(root, self.id);

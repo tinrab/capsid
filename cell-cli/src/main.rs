@@ -21,6 +21,7 @@ use cell::{
     pruning::{PruneOperation, PruneRequest, PruneState},
     store::Creation,
     supervisor::RuntimeMode,
+    versions,
     worker::DriverPaths,
 };
 use cell_protocol::{ExecState, ExitOutcome, GuestResult};
@@ -79,12 +80,11 @@ fn main() -> ExitCode {
                         "schema_version": 1,
                         "version": env!("CARGO_PKG_VERSION"),
                         "fault_injection": cfg!(feature = "fault-injection"),
-                        "managed_secret_service_version": 1,
+                        "api_version": api::VERSION,
+                        "cluster_protocol_version": versions::CLUSTER,
+                        "state_version": versions::STATE,
+                        "guest_protocol_version": cell_protocol::VERSION,
                         "peer_network_version": cell_p2p::VERSION,
-                        "state_versions": {
-                            "controller": cell::store::CONTROLLER_SCHEMA_VERSION,
-                            "worker": cell::store::WORKER_SCHEMA_VERSION,
-                        },
                     }))
                     .map(|()| ExitCode::SUCCESS)
                 } else {
@@ -296,7 +296,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             return local_service::up(user, system, unit, cli.socket).await;
         }
         Commands::Transport { protocol } => {
-            if protocol != cell::client::ssh::framing::VERSION {
+            if protocol != api::VERSION {
                 return Err(io::Error::other(
                     "unsupported SSH transport protocol; upgrade the client and remote helper together",
                 ));

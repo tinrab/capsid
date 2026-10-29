@@ -1,6 +1,7 @@
 //! Formatter ownership proof for application disk preparation.
 
 use super::*;
+use crate::versions;
 
 pub(super) fn preparation_group(
     root: &Path,
@@ -17,7 +18,7 @@ pub(super) fn preparation_group(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    if group.version != GROUP_VERSION
+    if group.version != versions::STATE
         || group.owner != owner
         || !group.disks.contains(&Disk::Instance(instance))
     {
@@ -75,7 +76,7 @@ pub(crate) fn authorize_formatter(
         supervisor: supervisor.clone(),
     };
     let group = read_group(root, &owner)?;
-    if group.version != GROUP_VERSION
+    if group.version != versions::STATE
         || group.owner != owner
         || !group.disks.contains(&Disk::Instance(instance))
         || !matches!(&group.phase, GroupPhase::Formatting { process } if *process == host::process_identity(std::process::id())?)

@@ -441,6 +441,7 @@ impl ControllerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::versions;
     use crate::{
         domain::{Instance, InstanceSpec, OperationKind, RunSpec},
         template::Manifest,
@@ -482,7 +483,7 @@ mod tests {
         let mut next = record.clone();
         next.state = State::Ready;
         next.manifest = Some(Manifest {
-            version: crate::template::VERSION,
+            version: versions::STATE,
             id: next.id,
             image: next.image.clone(),
             private_disk: artifact.clone(),
@@ -875,7 +876,7 @@ mod tests {
             metadata.join("prepared.json"),
             serde_json::to_vec(&serde_json::json!({
                 "schema_version":2,"architecture":"x86_64","firecracker_version":"1.17.0",
-                "guest_protocol_version":cell_protocol::VERSION,"filesystem_template_version":cell_protocol::FILESYSTEM_TEMPLATE_VERSION,
+                "guest_protocol_version":cell_protocol::VERSION,
                 "kernel":artifact,"runtime":artifact,"application":artifact,"argv":["/bin/true"],"env":{},"process":cell_protocol::ProcessSettings::default()
             }))?,
         )?;

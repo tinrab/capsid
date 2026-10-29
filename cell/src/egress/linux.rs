@@ -1,3 +1,4 @@
+use crate::versions;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -34,9 +35,6 @@ const BLOCKED: &str = include_str!("../../../network/blocked4.nft");
 const INSTANCE_POLICY: &str = include_str!("../../../network/egress.nft");
 const SLOTS: u16 = 16384;
 const MAX_OUTPUT: u64 = 512 * 1024;
-
-/// Persisted namespace, helper, and firewall ownership contract.
-pub const LEASE_VERSION: u32 = 1;
 
 /// Check node networking prerequisites without changing global configuration.
 pub fn preflight() -> io::Result<()> {
@@ -427,7 +425,7 @@ impl NetworkLease {
             io::Error::other("no free non-overlapping egress /30 subnet in 100.127.0.0/16")
         })?;
         let lease = Lease {
-            schema_version: LEASE_VERSION,
+            schema_version: versions::STATE,
             restricted,
             node_addresses: Vec::new(),
             proxy: None,
@@ -1006,7 +1004,7 @@ pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if lease.attempt != attempt || lease.schema_version != LEASE_VERSION || lease.slot >= SLOTS {
+    if lease.attempt != attempt || lease.schema_version != versions::STATE || lease.slot >= SLOTS {
         return Err(io::Error::other("invalid network lease ownership"));
     }
     if lease.host_boot_id != host::boot_id()? {

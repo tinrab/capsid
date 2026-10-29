@@ -281,7 +281,7 @@ def main():
         source = root / "source"
         source.write_bytes(bytes(range(256)) * 4096)
         rejected = cp(source, "cold:/tmp/copied", expected=1)
-        assert "management_version" in rejected.stderr and not grants()
+        assert "management support" in rejected.stderr and not grants()
         with sqlite3.connect(state / "controller.db") as db:
             assert db.execute("SELECT count(*) FROM copy_requests").fetchone()[0] == 0
         checked(

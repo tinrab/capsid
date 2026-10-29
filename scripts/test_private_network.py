@@ -119,8 +119,8 @@ def lab(args):
         assert index["manifests"][0]["digest"] == POSTGRES
         session.start()
         assert (
-            json.loads(session.command("node", "inspect"))["private_network_version"]
-            == 1
+            "private_networks"
+            in json.loads(session.command("node", "inspect"))["capabilities"]
         )
         request = str(uuid.uuid4())
         network = json.loads(
@@ -245,7 +245,7 @@ def lab(args):
         old = root / "legacy-fixture"
         shutil.copytree(source.parent, old, copy_function=os.link)
         metadata = json.loads(source.read_bytes())
-        metadata.pop("private_network_version")
+        metadata["guest_protocol_version"] -= 1
         (old / "prepared.json").unlink()
         (old / "prepared.json").write_text(json.dumps(metadata))
         before = json.loads(session.command("ps", "--json"))

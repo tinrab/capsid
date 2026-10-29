@@ -1,5 +1,6 @@
 //! Cell role ownership of the reusable peer runtime and its private stream connector.
 
+use crate::versions;
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -62,7 +63,7 @@ pub(super) async fn connect_data(
     ingress: crate::node::Ingress,
 ) -> io::Result<crate::client::Attachment> {
     ingress.validate()?;
-    if !ingress.available() || ingress.version() != super::ingress::VERSION {
+    if !ingress.available() || ingress.version() != versions::CLUSTER {
         return Err(io::Error::new(
             io::ErrorKind::NotConnected,
             "worker data route is unavailable or unsupported",

@@ -488,17 +488,7 @@ impl Agent {
                 })
             }
             GuestAction::Capabilities => Ok(GuestResult::Capabilities {
-                filesystem_template_version: Some(cell_protocol::FILESYSTEM_TEMPLATE_VERSION),
-                checkpoint_version: Some(cell_protocol::checkpoint::VERSION),
-                exec_session_version: cell_protocol::session::VERSION,
-                file_copy_version: Some(cell_protocol::copy::VERSION),
-                file_management_version: Some(1),
-                volume_mount_version: Some(cell_protocol::volume::VERSION),
-                readiness_version: Some(cell_protocol::readiness::VERSION),
-                workspace_mount_version: self
-                    .workspaces
-                    .as_ref()
-                    .map(|_| cell_protocol::workspace::MOUNT_VERSION),
+                workspace_mounts: self.workspaces.is_some(),
             }),
             GuestAction::ExecSession {
                 argv,

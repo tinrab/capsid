@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 
 #[test]
 fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellation()
@@ -64,7 +65,10 @@ fn permanent_admission_failure_is_not_hidden_by_capacity_pressure()
     manifest
         .as_object_mut()
         .ok_or("missing manifest object")?
-        .remove("readiness_version");
+        .insert(
+            "guest_protocol_version".into(),
+            (cell_protocol::VERSION + 1).into(),
+        );
     fs::write(path, serde_json::to_vec(&manifest)?)?;
     worker.reserve_auxiliary(None);
     worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
@@ -236,10 +240,10 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     let (_root, mut worker, mut spec, metadata) = admission_fixture()?;
     spec.name = "invalid-readiness".into();
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&metadata)?)?;
-    manifest
-        .as_object_mut()
-        .ok_or("invalid manifest")?
-        .remove("readiness_version");
+    manifest.as_object_mut().ok_or("invalid manifest")?.insert(
+        "guest_protocol_version".into(),
+        (cell_protocol::VERSION + 1).into(),
+    );
     fs::write(metadata, serde_json::to_vec(&manifest)?)?;
     let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
@@ -602,8 +606,6 @@ fn admission_fixture()
     let manifest = serde_json::json!({
         "schema_version":2, "architecture":"x86_64", "firecracker_version":"1.17.0",
         "guest_protocol_version":cell_protocol::VERSION,
-        "readiness_version":cell_protocol::readiness::VERSION,
-        "volume_mount_version":cell_protocol::volume::VERSION,
         "kernel":artifact,"runtime":artifact,"application":artifact,
         "argv":["/app"],"env":{},"process":cell_protocol::ProcessSettings::default()
     });
@@ -620,53 +622,6 @@ fn readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_missi
         image::PreparedImage::load(&path),
         Err(image::ImageError::Io { .. })
     ));
-    Ok(())
-}
-
-#[test]
-fn missing_readiness_capability_still_fails_admission_without_artifact_reads()
--> Result<(), Box<dyn std::error::Error>> {
-    let (_root, worker, spec, path) = admission_fixture()?;
-    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    manifest
-        .as_object_mut()
-        .ok_or("manifest is not an object")?
-        .remove("readiness_version");
-    fs::write(&path, serde_json::to_vec(&manifest)?)?;
-    assert!(
-        worker
-            .validate(&spec)
-            .err()
-            .ok_or("accepted unsupported readiness")?
-            .to_string()
-            .contains("does not support monitored readiness")
-    );
-    Ok(())
-}
-
-#[test]
-fn missing_volume_capability_still_fails_admission_without_artifact_reads()
--> Result<(), Box<dyn std::error::Error>> {
-    let (_root, worker, mut spec, path) = admission_fixture()?;
-    let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    manifest
-        .as_object_mut()
-        .ok_or("manifest is not an object")?
-        .remove("volume_mount_version");
-    fs::write(&path, serde_json::to_vec(&manifest)?)?;
-    spec.mounts.push(crate::volume::Mount {
-        volume: crate::domain::VolumeId::new(),
-        target: "/data".into(),
-        read_only: false,
-    });
-    assert!(
-        worker
-            .validate(&spec)
-            .err()
-            .ok_or("accepted unsupported volume")?
-            .to_string()
-            .contains("does not support local volumes")
-    );
     Ok(())
 }
 
@@ -719,7 +674,7 @@ fn uncreated_attempt(
     supervisor::private_directory(&directory)?;
     fs::write(directory.join("launch.intent"), "supervisor was requested")?;
     let snapshot = Snapshot {
-        schema_version: supervisor::SNAPSHOT_VERSION,
+        schema_version: versions::STATE,
         attempt: instance.attempt,
         host_boot_id: worker.boot.clone(),
         supervisor: ProcessIdentity {

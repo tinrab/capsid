@@ -9,14 +9,9 @@ from pathlib import Path
 
 import scratch
 from guest_images import (
-    EGRESS_VERSION,
-    FILESYSTEM_TEMPLATE_VERSION,
     FIXTURE_PROCESS,
     PROTOCOL_VERSION,
-    READINESS_VERSION,
-    TCP_FORWARDING_VERSION,
     TRUSTED_DISK_CONFIG,
-    VOLUME_MOUNT_VERSION,
     build_guest_packages,
     digest,
     make_disk,
@@ -113,11 +108,6 @@ def main():
             "schema_version": 2,
             "architecture": "x86_64",
             "guest_protocol_version": PROTOCOL_VERSION,
-            "tcp_forwarding_version": TCP_FORWARDING_VERSION,
-            "egress_version": EGRESS_VERSION,
-            "volume_mount_version": VOLUME_MOUNT_VERSION,
-            "readiness_version": READINESS_VERSION,
-            "filesystem_template_version": FILESYSTEM_TEMPLATE_VERSION,
             "firecracker_version": "1.17.0",
             "kernel": artifact("vmlinux"),
             "runtime": artifact("runtime.ext4"),

@@ -1,6 +1,7 @@
 //! Standalone worker journal and controller-authority binding.
 
 use super::*;
+use crate::versions;
 
 /// Worker-local execution journal. It remains readable without the controller DB.
 pub struct WorkerJournal {
@@ -18,7 +19,7 @@ impl WorkerJournal {
     }
     /// Open or initialize a separate local journal database.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let mut connection = open_version(path, WORKER_SCHEMA_VERSION)?;
+        let mut connection = open_version(path, versions::STATE)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -34,7 +35,7 @@ impl WorkerJournal {
             execution::initialize(&transaction)?;
             management::initialize_worker(&transaction)?;
             volumes::initialize(&transaction)?;
-            transaction.pragma_update(None, "user_version", WORKER_SCHEMA_VERSION)?;
+            transaction.pragma_update(None, "user_version", versions::STATE)?;
         }
         transaction.commit()?;
         worker_authority(&connection)?;

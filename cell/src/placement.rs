@@ -1,5 +1,6 @@
 //! A placement decision and its resource reservation share the creation transaction.
 
+use crate::versions;
 use std::collections::BTreeMap;
 
 use rusqlite::Connection;
@@ -46,9 +47,7 @@ pub(crate) fn admit_restart(
                 .report
                 .scheduling
                 .as_ref()
-                .is_some_and(|capabilities| {
-                    capabilities.jobs_version == Some(crate::job::REMOTE_VERSION)
-                })
+                .is_some_and(|capabilities| capabilities.jobs_version == Some(versions::CLUSTER))
     });
     select_for(
         connection,

@@ -1,5 +1,6 @@
 //! Authenticated bindings between enrolled Cell node roles and persistent peer keys.
 
+use crate::versions;
 use std::io;
 
 use cell_p2p::{Identity as PeerIdentity, PeerId};
@@ -18,12 +19,6 @@ mod tests;
 
 pub(super) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
-
-/// Signed management peer binding protocol.
-pub const VERSION: u32 = 1;
-
-/// Persistent local key activation intent and receipt format.
-pub const ACTIVATION_VERSION: u32 = 1;
 
 /// End-to-end TLS controller traffic inside the separate management protocol domain.
 pub const CONTROL_PROTOCOL: &str = "cell-control-v1";
@@ -54,7 +49,7 @@ pub async fn inspect(root: &std::path::Path, role: Role) -> io::Result<serde_jso
         Err(error) => return Err(error),
     };
     if binding.as_ref().is_some_and(|binding| {
-        binding.version != VERSION
+        binding.version != versions::STATE
             || binding.cluster != member.cluster.id
             || binding.node != member.certificate.member.node
             || binding.role != role
@@ -197,7 +192,7 @@ pub(super) async fn bind_membership(
         &request,
     )
     .await?;
-    if binding.version != VERSION
+    if binding.version != versions::STATE
         || binding.cluster != request.cluster
         || binding.node != request.node
         || binding.peer != request.peer
@@ -266,7 +261,7 @@ impl BindRequest {
         request_id: RequestId,
     ) -> io::Result<Self> {
         let mut request = Self {
-            version: VERSION,
+            version: versions::STATE,
             cluster: member.cluster,
             node: member.node,
             role: member.role,
@@ -298,7 +293,7 @@ impl BindRequest {
     }
 
     fn verify(&self, member: &MemberInfo) -> io::Result<()> {
-        if self.version != VERSION
+        if self.version != versions::STATE
             || self.cluster != member.cluster
             || self.node != member.node
             || self.role != member.role
@@ -367,12 +362,12 @@ pub(super) async fn current_binding(
             Role::Proxy => "/proxy/v1/peer-authority",
         },
         &Check {
-            version: VERSION,
+            version: versions::STATE,
             peer,
         },
     )
     .await?;
-    if binding.version != VERSION
+    if binding.version != versions::STATE
         || binding.cluster != member.cluster.id
         || binding.peer != peer
         || binding.revoked
@@ -416,7 +411,7 @@ pub(super) fn authorize(
         &record.ok_or_else(|| denied("peer has no current enrollment binding"))?,
     )
     .map_err(io::Error::other)?;
-    if binding.version != VERSION
+    if binding.version != versions::STATE
         || binding.cluster != cluster
         || binding.peer != peer
         || binding.certificate_sha256 != certificate
@@ -641,7 +636,7 @@ impl Registry<'_> {
             None => 1,
         };
         let binding = Binding {
-            version: VERSION,
+            version: versions::STATE,
             cluster: member.cluster,
             node: member.node,
             role: member.role,

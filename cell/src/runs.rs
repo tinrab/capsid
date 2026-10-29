@@ -461,6 +461,7 @@ pub(crate) fn cache_roots(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::versions;
     use crate::{
         admission::Reservations,
         domain::{InstanceSpec, ObservedState, OperationKind},
@@ -688,7 +689,7 @@ mod tests {
             sha256: "b".repeat(64),
         };
         ready.manifest = Some(Manifest {
-            version: crate::template::VERSION,
+            version: versions::STATE,
             id: captured.id,
             image: spec.image.clone(),
             private_disk: artifact.clone(),

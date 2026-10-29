@@ -10,9 +10,6 @@ pub(crate) use launch::{
     send_launch_environment,
 };
 
-/// Capability for immutable environment bindings and private supervisor handoff.
-pub const ENVIRONMENT_VERSION: u32 = 1;
-
 use std::{
     fmt,
     fs::File,

@@ -1,5 +1,6 @@
 //! Only the issuer chooses certificate identities and privileges.
 
+use crate::versions;
 use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
     DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
@@ -24,7 +25,7 @@ pub(super) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity
     let certificate = params.self_signed(&key).map_err(io::Error::other)?;
     Ok(Identity {
         info: Info {
-            version: super::TRUST_VERSION,
+            version: versions::STATE,
             id: ClusterId::new(),
             controller_node: node,
             endpoint,

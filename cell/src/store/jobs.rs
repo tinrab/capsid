@@ -439,6 +439,7 @@ impl ControllerStore {
 mod tests {
     use super::*;
     use crate::node::Capability;
+    use crate::versions;
     use crate::{
         domain::{Instance, OperationKind},
         workload::Spec,
@@ -456,7 +457,7 @@ mod tests {
             report: serde_json::from_value(serde_json::json!({
                 "id":node,"boot_id":"test","architecture":"x86_64","operating_system":"linux",
                 "runtime":"firecracker","diagnostic_unjailed":true,"capabilities":["execution"],
-                "scheduling":{"version":1,"labels":{},"public_egress":false,"overhead_mib":128,"public_egress_mib":256,"jobs_version":crate::job::REMOTE_VERSION},
+                "scheduling":{"version":1,"labels":{},"public_egress":false,"overhead_mib":128,"public_egress_mib":256,"jobs_version":versions::CLUSTER},
                 "capacity":{"logical_cpus":cpu,"memory_total_mib":memory,"memory_available_mib":memory,"storage_total_bytes":8u64<<30,"storage_available_bytes":8u64<<30}
             }))?,
         }])

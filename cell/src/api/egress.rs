@@ -3,6 +3,7 @@
 use super::*;
 use crate::egress::access::{PutRequest, Reference, RemoveRequest};
 use crate::egress::grants::RevokeRequest;
+use crate::versions;
 
 pub(super) fn local_owner(
     worker: &Worker,
@@ -27,7 +28,7 @@ pub(super) fn credential_value(
     key: Option<&crate::secrets::HostKey>,
     request: &crate::egress::grants::CredentialRequest,
 ) -> Result<crate::secrets::Value, ApiError> {
-    if request.version != crate::egress::grants::CREDENTIAL_VERSION {
+    if request.version != versions::CLUSTER {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "unsupported broker credential contract".into(),

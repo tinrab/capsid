@@ -344,8 +344,8 @@ def native_guest(
                 return any(
                     entry["id"] == node
                     and entry["availability"] == "online"
-                    and (entry.get("report") or {}).get("restricted_egress_version")
-                    == 2
+                    and "restricted_egress"
+                    in (entry.get("report") or {}).get("capabilities", [])
                     and ((entry.get("report") or {}).get("ingress") or {}).get("kind")
                     == ("libp2p" if libp2p else "direct")
                     for entry in nodes

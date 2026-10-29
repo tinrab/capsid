@@ -1,6 +1,7 @@
 //! One-use attachment authorization; encrypted payloads bypass the controller.
 
 use super::{Access, Broker, Entry, Operation, Target, Ticket};
+use crate::versions;
 use crate::{
     cluster::{self, Info, pki, proxy::relay::Plan, sessions::Session},
     domain::{ClusterId, NodeId},
@@ -18,7 +19,6 @@ use uuid::Uuid;
 mod tests;
 pub(crate) mod worker;
 
-pub(crate) const VERSION: u32 = 3;
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
 const CERT_TTL: i64 = 60;
@@ -135,7 +135,7 @@ impl Delegation {
             .first()
             .ok_or_else(|| io::Error::other("attachment certificate is empty"))?;
         let (grant, expires) = Grant::parse(leaf.as_ref())?;
-        if self.version != VERSION
+        if self.version != versions::CLUSTER
             || grant != Grant::new(self.cluster.id, &self.ticket, self.proxy)?
             || expires <= cluster::now()?
             || expires > cluster::now()? + CERT_TTL + 30
@@ -251,7 +251,7 @@ impl Broker {
             .signed_by(&key, &pki::issuer(identity)?)
             .map_err(io::Error::other)?;
         let delegation = Delegation {
-            version: VERSION,
+            version: versions::CLUSTER,
             cluster: identity.info.clone(),
             proxy: plan.proxy,
             destination: plan.destination,

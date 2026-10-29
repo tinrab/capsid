@@ -1,4 +1,5 @@
 use super::*;
+use crate::versions;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -37,7 +38,7 @@ impl Fixture {
         };
         template.state = crate::template::State::Ready;
         template.manifest = Some(crate::template::Manifest {
-            version: crate::template::VERSION,
+            version: versions::STATE,
             id: template.id,
             image: template.image.clone(),
             private_disk: artifact.clone(),

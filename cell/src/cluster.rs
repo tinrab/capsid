@@ -1,5 +1,6 @@
 //! Cluster bootstrap, worker enrollment, and renewable authenticated identities.
 
+use crate::versions;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -52,12 +53,6 @@ pub(crate) use protection::protected_addresses;
 pub use recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
 pub use transport::Service;
 pub use worker::{join, probe, renew};
-
-/// Cluster registry format. Any other format is rejected; there are no upgrades.
-pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
-
-/// Public cluster trust record with independent control transport selection.
-pub const TRUST_VERSION: u32 = 1;
 
 const BODY_LIMIT: usize = 32 * 1024;
 const CERT_SECONDS: i64 = 24 * 60 * 60;
@@ -182,7 +177,7 @@ impl Info {
     }
 
     fn validate(&self) -> io::Result<()> {
-        if self.version != TRUST_VERSION
+        if self.version != versions::STATE
             || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
         {
             return Err(io::Error::new(

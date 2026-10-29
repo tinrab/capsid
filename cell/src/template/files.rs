@@ -1,5 +1,6 @@
 //! Copy opaque stopped disks under existing leases; never inspect guest files on the host.
 
+use crate::versions;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
@@ -11,7 +12,7 @@ use std::{
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
-use super::{DISK_HEADROOM, Manifest, Record, VERSION};
+use super::{DISK_HEADROOM, Manifest, Record};
 use crate::{
     checkpoint::{Artifact, open_file},
     disk::{Disk, DiskLease},
@@ -107,11 +108,6 @@ fn artifact(path: &Path, sha256: &str) -> io::Result<Artifact> {
 
 pub(crate) fn reservation(root: &Path, spec: &crate::domain::InstanceSpec) -> io::Result<u64> {
     let image = image(root, &spec.image)?;
-    if image.filesystem_template_version != Some(cell_protocol::FILESYSTEM_TEMPLATE_VERSION) {
-        return Err(io::Error::other(
-            "template capture requires guest assets with fresh filesystem-template initialization; rebuild the application image with current assets",
-        ));
-    }
     Ok(2 * u64::from(spec.resources.writable_mib) * 1024 * 1024
         + open_file(image.kernel.path())?.metadata()?.len()
         + open_file(image.runtime.path())?.metadata()?.len()
@@ -213,7 +209,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
         )?;
         File::open(destination.join("private.ext4"))?.sync_all()?;
         let manifest = Manifest {
-            version: VERSION,
+            version: versions::STATE,
             id: record.id,
             image: record.image.clone(),
             private_disk,
@@ -232,7 +228,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
 }
 
 pub(crate) fn verify(root: &Path, id: Uuid, manifest: &Manifest) -> io::Result<()> {
-    if manifest.version != VERSION || manifest.id != id {
+    if manifest.version != versions::STATE || manifest.id != id {
         return Err(io::Error::other(
             "template manifest identity or version mismatch",
         ));

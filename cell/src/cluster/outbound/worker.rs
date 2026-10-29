@@ -1,3 +1,4 @@
+use crate::versions;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsConnector;
 use tokio_util::sync::CancellationToken;
 
-use super::{ALPN, Approval, Registration, RelayTarget, Status, VERSION, multiplex};
+use super::{ALPN, Approval, Registration, RelayTarget, Status, multiplex};
 use crate::cluster::attachments::direct::{read, write};
 use crate::cluster::{ingress, pki, sessions::Session, worker::load_membership};
 use crate::host;
@@ -181,13 +182,13 @@ async fn connection(
         write(
             &mut socket,
             &Registration {
-                version: VERSION,
+                version: versions::CLUSTER,
                 session,
             },
         )
         .await?;
         let approved: Approval = read(&mut socket).await?;
-        if approved.version != VERSION
+        if approved.version != versions::CLUSTER
             || approved.relay != relay.node
             || approved.session != session
         {

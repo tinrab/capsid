@@ -1,6 +1,7 @@
 //! Supervision of a running VMM, its files, and captured output.
 
 use super::*;
+use crate::versions;
 
 pub(super) fn supervise_files(
     child: &mut Child,
@@ -58,23 +59,6 @@ pub(super) fn supervise_files(
                 "management-hello",
                 GuestAction::Hello,
             ) {
-                if !matches!(
-                    host::guest_request(
-                        &socket,
-                        config.attempt,
-                        "management-capabilities",
-                        GuestAction::Capabilities
-                    ),
-                    Ok(GuestResult::Capabilities {
-                        file_copy_version: Some(1),
-                        file_management_version: Some(1),
-                        ..
-                    })
-                ) {
-                    return Err(io::Error::other(
-                        "guest runtime does not support stopped-instance file management; configure the current --guest-assets bundle",
-                    ));
-                }
                 configure_volumes(&socket, config)?;
                 match host::guest_request(
                     &socket,
@@ -165,7 +149,7 @@ pub(super) fn supervise(
             let path = directory.join(crate::pool::runtime::DEADLINE_FILE);
             if path.try_exists()? {
                 let accepted: crate::pool::Deadline = host::read_json(&path)?;
-                if accepted.version != crate::pool::VERSION
+                if accepted.version != versions::STATE
                     || accepted.selection.attempt != config.attempt
                     || accepted.selection.instance != config.instance
                 {
@@ -233,7 +217,7 @@ pub(super) fn supervise(
                         && crate::checkpoint::cancel_capture(config, root, &intent).is_ok();
                     host::atomic_json(
                         &directory.join("checkpoint-error.json"),
-                        &serde_json::json!({"version":crate::checkpoint::VERSION,"checkpoint":intent.id,"source_resumed":resumed,"error":error.to_string()}),
+                        &serde_json::json!({"version":versions::STATE,"checkpoint":intent.id,"source_resumed":resumed,"error":error.to_string()}),
                     )?;
                     fs::rename(
                         &checkpoint_intent,
@@ -407,8 +391,7 @@ pub(super) fn supervise(
                     workspace_capable = matches!(
                         request("workspace-capabilities", GuestAction::Capabilities),
                         Ok(GuestResult::Capabilities {
-                            workspace_mount_version: Some(cell_protocol::workspace::MOUNT_VERSION),
-                            ..
+                            workspace_mounts: true
                         })
                     );
                     if !workspace_capable {
@@ -422,43 +405,6 @@ pub(super) fn supervise(
                         child.wait()?;
                         return Ok(());
                     }
-                }
-                if config.spec.process.readiness.as_ref().is_some_and(|probe| {
-                    matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
-                        || !config.spec.published_ports.is_empty()
-                }) && !matches!(
-                    request("readiness-capabilities", GuestAction::Capabilities),
-                    Ok(GuestResult::Capabilities {
-                        readiness_version: Some(cell_protocol::readiness::VERSION),
-                        ..
-                    })
-                ) {
-                    snapshot.observed = ObservedState::Failed {
-                        code: None,
-                        stage: StartupStage::Application,
-                        reason: "guest does not support monitored readiness and publication gating"
-                            .into(),
-                    };
-                    child.kill()?;
-                    child.wait()?;
-                    return Ok(());
-                }
-                if config.template.is_some()
-                    && !matches!(
-                        request("template-capabilities", GuestAction::Capabilities),
-                        Ok(GuestResult::Capabilities {
-                            filesystem_template_version: Some(
-                                cell_protocol::FILESYSTEM_TEMPLATE_VERSION
-                            ),
-                            ..
-                        })
-                    )
-                {
-                    snapshot.observed = ObservedState::Failed {
-code: None, stage: StartupStage::Application, reason: "guest runtime does not support fresh filesystem-template initialization".into() };
-                    child.kill()?;
-                    child.wait()?;
-                    return Ok(());
                 }
                 if launch_environment.is_some() {
                     crate::fault::checkpoint(

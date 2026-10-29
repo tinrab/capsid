@@ -52,7 +52,7 @@ impl Worker {
         spec.validate_storage()?;
         crate::domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
         crate::ports::validate(&spec.published_ports)?;
-        let tcp_ports = spec.tcp_ports()?;
+        spec.tcp_ports()?;
         if let Some(attachment) = &spec.private_network {
             attachment.validate()?;
         }
@@ -60,7 +60,7 @@ impl Worker {
             return Err(io::Error::other("invalid imported image identity"));
         }
         spec.process.validate()?;
-        let capabilities = image::runtime_capabilities(
+        image::check_manifest(
             &self
                 .root
                 .join("images")
@@ -68,34 +68,6 @@ impl Worker {
                 .join("prepared.json"),
         )
         .map_err(io::Error::other)?;
-        if !tcp_ports.is_empty() && !capabilities.tcp_forwarding {
-            return Err(io::Error::other(
-                "image runtime does not support declared TCP forwarding",
-            ));
-        }
-        if spec.private_network.is_some() && !capabilities.private_network {
-            return Err(io::Error::other(
-                "image runtime does not support private networking; rebuild guest assets and prepare a new image",
-            ));
-        }
-        if spec.process.readiness.as_ref().is_some_and(|probe| {
-            matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
-                || !spec.published_ports.is_empty()
-                || spec
-                    .private_network
-                    .as_ref()
-                    .is_some_and(|a| !a.provide.is_empty())
-        }) && !capabilities.readiness
-        {
-            return Err(io::Error::other(
-                "image runtime does not support monitored readiness and publication gating; rebuild guest assets and prepare a new image",
-            ));
-        }
-        if !spec.mounts.is_empty() && !capabilities.volumes {
-            return Err(io::Error::other(
-                "image runtime does not support local volumes; rebuild guest assets and prepare the image again",
-            ));
-        }
         let request = cell_protocol::GuestRequest {
             version: cell_protocol::VERSION,
             attempt_id: "00000000-0000-0000-0000-000000000000".to_owned(),

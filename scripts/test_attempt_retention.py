@@ -158,7 +158,6 @@ def main():
     try:
         session.start()
         health = api("GET", "/v1/health")
-        assert health["attempt_retention_version"] == 1
         assert health["historical_attempt_capacity"] == CAPACITY
         if args.faults:
             (faults / "restart_fast_backoff").touch()

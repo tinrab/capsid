@@ -1,6 +1,7 @@
 //! Reconcile accepted checkpoint intent without repeating guest execution or restore admission.
 
-use super::{CaptureIntent, Manifest, Record, State, VERSION, directory, invalid};
+use super::{CaptureIntent, Manifest, Record, State, directory, invalid};
+use crate::versions;
 use crate::{
     domain::ObservedState,
     host,
@@ -107,7 +108,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if let Some(failure) = failure {
-        if failure.version != VERSION {
+        if failure.version != versions::STATE {
             return Err(invalid("unsupported checkpoint failure receipt"));
         }
         record.last_error = Some(failure.error.clone());
@@ -181,7 +182,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         host::atomic_json(
             &attempt.join("checkpoint.json"),
             &CaptureIntent {
-                version: VERSION,
+                version: versions::STATE,
                 id: record.id,
                 instance: record.instance,
                 source_attempt: record.source_attempt,

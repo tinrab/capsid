@@ -213,7 +213,7 @@ def main():
         source = root / "source.bin"
         source.write_bytes(bytes(range(256)) * 16384)
         rejected = cp(source, "remote:/tmp/large.bin", expected=1)
-        assert "remote_copy_version" in rejected.stderr and count_bindings() == 0
+        assert "copy support" in rejected.stderr and count_bindings() == 0
         assert (
             session.command(
                 "exec", "remote", "--", "/bin/busybox", "echo", "legacy-attachments"

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Guest checkpoint capability and control message version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = crate::VERSION;
 
 /// Host-only control operations. IDs are unguessable checkpoint capabilities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

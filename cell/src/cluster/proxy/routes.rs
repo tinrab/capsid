@@ -3,6 +3,7 @@
 use super::super::{
     Certificate, Identity, Role, digest, now, present, private_read, registry::Registry,
 };
+use crate::versions;
 use crate::{
     domain::{AgentTag, AttemptId, NodeId, WorkloadId},
     ports::PublishedPort,
@@ -15,8 +16,6 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, num::NonZeroU64, path::Path};
 
 pub(crate) mod fencing;
-
-pub(crate) const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -218,7 +217,7 @@ pub(in crate::cluster) fn execute(
     let request: Poll =
         serde_json::from_slice(body).map_err(|_| invalid("invalid proxy route poll"))?;
     crate::ports::validate(&request.ports)?;
-    if request.version != VERSION
+    if request.version != versions::CLUSTER
         || request.ports.is_empty()
         || request.last_controller_epoch > epoch.get()
         || request.agent.generation.get() > i64::MAX as u64
@@ -316,7 +315,7 @@ pub(in crate::cluster) fn execute(
     let stop = matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed);
     let route = if stop {
         Route {
-            version: crate::publication::VERSION,
+            version: versions::CLUSTER,
             generation: 0,
             targets: Vec::new(),
         }
@@ -328,7 +327,7 @@ pub(in crate::cluster) fn execute(
                 .join("route.json"),
         )?
     };
-    if !route.valid() || route.version != crate::publication::VERSION {
+    if !route.valid() || route.version != versions::CLUSTER {
         return Err(io::Error::other(
             "service route-set publication is not ready",
         ));
@@ -369,7 +368,7 @@ pub(in crate::cluster) fn execute(
         params![member.node.to_string(),workload.id.to_string(),serde_json::to_string(&record).map_err(io::Error::other)?]).map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)?;
     serde_json::to_vec(&Snapshot {
-        version: VERSION,
+        version: versions::CLUSTER,
         cluster: member.cluster,
         node: member.node,
         epoch,
@@ -398,7 +397,7 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
     }
     let request: Close =
         serde_json::from_slice(body).map_err(|_| invalid("invalid proxy close request"))?;
-    if request.version != VERSION || request.agent.generation.get() > i64::MAX as u64 {
+    if request.version != versions::CLUSTER || request.agent.generation.get() > i64::MAX as u64 {
         return Err(invalid("unsupported proxy close version"));
     }
     let tx = registry

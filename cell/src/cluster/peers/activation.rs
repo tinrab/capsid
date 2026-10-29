@@ -1,11 +1,12 @@
 //! Durable local key activation. Controller authorization remains a separate step.
 
+use crate::versions;
 use std::{io, path::Path};
 
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
-use super::{ACTIVATION_VERSION, denied};
+use super::denied;
 use crate::{
     cluster::{self, Role, private_read, worker},
     domain::{ClusterId, NodeId},
@@ -94,7 +95,7 @@ pub fn activate(
     cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, false)?;
     config.memory_reservation().map_err(io::Error::other)?;
     let desired = Activation {
-        version: ACTIVATION_VERSION,
+        version: versions::STATE,
         cluster: membership.cluster.id,
         node: membership.certificate.member.node,
         role,
@@ -108,7 +109,7 @@ pub fn activate(
         None
     };
     if let Some(previous) = &retained {
-        if previous.version != ACTIVATION_VERSION
+        if previous.version != versions::STATE
             || previous.cluster != desired.cluster
             || previous.node != desired.node
             || previous.role != role
@@ -149,7 +150,7 @@ pub(in crate::cluster) fn check_start(
     let path = root.join("peer-activation.json");
     if cluster::present(&path)? {
         let activation: Activation = private_read(&path)?;
-        if activation.version != ACTIVATION_VERSION
+        if activation.version != versions::STATE
             || activation.cluster != cluster
             || activation.peer != peer
         {

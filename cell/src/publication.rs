@@ -1,5 +1,6 @@
 //! Stable declared-service listeners, independent of controller and VM lifetimes.
 
+use crate::versions;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -22,12 +23,6 @@ use crate::{
     supervisor::{self, SupervisorConfig},
     workload::{Lifecycle, Publication, PublicationTarget, State, Workload},
 };
-
-/// Publisher configuration, route, and snapshot format, including fenced
-/// route-set acknowledgement.
-pub const VERSION: u32 = 1;
-/// Complete, timestamped connection accounting for local autoscaling.
-pub const METRICS_VERSION: u32 = 1;
 
 mod http;
 pub(crate) mod wire;
@@ -59,7 +54,7 @@ pub(crate) fn connection_sample(
     let metrics = snapshot
         .metrics
         .ok_or_else(|| io::Error::other("publisher does not supply complete connection samples"))?;
-    if metrics.version != METRICS_VERSION
+    if metrics.version != versions::STATE
         || !metrics.collected_at.reached_by(now)
         || !minimum.reached_by(&metrics.collected_at)
         || now.millis.saturating_sub(metrics.collected_at.millis)
@@ -208,7 +203,7 @@ fn desired_route(
             .ok_or_else(|| io::Error::other("publisher route generation exhausted"))
     })?;
     Route {
-        version: VERSION,
+        version: versions::STATE,
         generation,
         targets,
     }
@@ -310,21 +305,21 @@ impl Jobs {
             if !dir.join("stop.json").exists() {
                 host::atomic_json(
                     &dir.join("stop.json"),
-                    &serde_json::json!({"version":VERSION,"workload":workload.id}),
+                    &serde_json::json!({"version":versions::STATE,"workload":workload.id}),
                 )?;
             }
             crate::cluster::ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
         let config = Config {
-            version: VERSION,
+            version: versions::STATE,
             workload: workload.id,
             ports: revision.spec.publish.clone(),
             http: revision.spec.http.clone(),
         };
         match host::read_json::<Config>(&dir.join("config.json")) {
             Ok(old)
-                if old.version == VERSION
+                if old.version == versions::STATE
                     && old.workload == workload.id
                     && old.http == config.http
                     && crate::workload::same_bindings(&old.ports, &config.ports) => {}
@@ -578,7 +573,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         Err(TryLockError::Error(e)) => return Err(e),
     }
     let config: Config = host::read_json(&dir.join("config.json"))?;
-    if config.version != VERSION || config.workload != id {
+    if config.version != versions::STATE || config.workload != id {
         return Err(io::Error::other(
             "publisher config identity or version mismatch",
         ));
@@ -589,7 +584,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     let mut snapshot = Snapshot {
         http: None,
         metrics: None,
-        version: VERSION,
+        version: versions::STATE,
         workload: id,
         host_boot_id: host::boot_id()?,
         process: host::process_identity(std::process::id())?,
@@ -697,7 +692,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                 snapshot.http = http;
                 snapshot.connections = connections;
                 snapshot.metrics = Some(wire::ConnectionMetrics {
-                    version: METRICS_VERSION,
+                    version: versions::STATE,
                     collected_at: host::boot_time()?,
                 });
                 last_sample = Instant::now();
@@ -738,7 +733,7 @@ mod tests {
     #[test]
     fn route_generations_reject_backwards_and_same_generation_target_changes() {
         let current = Route {
-            version: VERSION,
+            version: versions::STATE,
             generation: 4,
             targets: vec![target()],
         };
@@ -767,7 +762,7 @@ mod tests {
         );
         assert!(
             !Route {
-                version: VERSION + 1,
+                version: versions::STATE + 1,
                 generation: 5,
                 ..current.clone()
             }
@@ -808,10 +803,10 @@ mod tests {
         let mut snapshot = Snapshot {
             http: None,
             metrics: Some(wire::ConnectionMetrics {
-                version: METRICS_VERSION,
+                version: versions::STATE,
                 collected_at: now.clone(),
             }),
-            version: VERSION,
+            version: versions::STATE,
             workload: id,
             host_boot_id: now.boot_id.clone(),
             process: host::process_identity(std::process::id())?,
@@ -841,7 +836,7 @@ mod tests {
         host::atomic_json(&path, &snapshot)?;
         assert!(connection_sample(root.path(), id, &now, &now).is_err());
         snapshot.metrics = Some(wire::ConnectionMetrics {
-            version: METRICS_VERSION,
+            version: versions::STATE,
             collected_at: now.clone(),
         });
         host::atomic_json(&path, &snapshot)?;
@@ -861,7 +856,7 @@ mod tests {
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            version: VERSION,
+            version: versions::STATE,
             workload: id,
             host_boot_id: host::boot_id()?,
             process: host::process_identity(std::process::id())?,
@@ -913,7 +908,7 @@ mod tests {
         let snapshot = Snapshot {
             http: None,
             metrics: None,
-            version: VERSION,
+            version: versions::STATE,
             workload: id,
             host_boot_id: host::boot_id()?,
             process: host::process_identity(std::process::id())?,

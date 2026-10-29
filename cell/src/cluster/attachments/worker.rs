@@ -332,12 +332,6 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         )),
         Operation::Copy { request_id, action } => {
             cell_files::validate_copy_action(action)?;
-            if !matches!(host::guest_request(&socket, ticket.target.attempt, "copy-capabilities", cell_protocol::GuestAction::Capabilities), Ok(cell_protocol::GuestResult::Capabilities { file_copy_version: Some(version), .. }) if version == cell_protocol::copy::VERSION)
-            {
-                return Err(io::Error::other(
-                    "guest runtime does not support file copy; rebuild guest assets and start a new instance",
-                ));
-            }
             if matches!(action, cell_protocol::copy::Action::Upload { .. }) {
                 let boot: serde_json::Value = host::read_json(
                     &crate::supervisor::vm_root(root, &config).join("config.json"),

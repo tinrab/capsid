@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::node::Capability;
+use crate::versions;
 
 struct SecretBytes {
     bytes: zeroize::Zeroizing<Vec<u8>>,
@@ -237,7 +238,7 @@ pub(super) async fn handle(
                             let request: super::super::peers::Check =
                                 serde_json::from_slice(&body.to_bytes())
                                     .map_err(io::Error::other)?;
-                            if request.version != super::super::peers::VERSION {
+                            if request.version != versions::STATE {
                                 return Err(io::Error::new(
                                     io::ErrorKind::InvalidInput,
                                     "unsupported peer authority request",

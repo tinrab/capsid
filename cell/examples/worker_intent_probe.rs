@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .take((cell::execution::MAX_COMMAND_BYTES + 4096) as u64)
         .read_to_end(&mut input)?;
     let response = match action.as_str() {
-        "version" => serde_json::json!({"execution_version":cell::execution::VERSION}),
+        "version" => serde_json::json!({"cluster_protocol_version":cell::versions::CLUSTER}),
         "source" | "step" => {
             std::fs::create_dir_all(&root)?;
             let mut source = ControllerStore::open(&root.join("controller.db"))?;

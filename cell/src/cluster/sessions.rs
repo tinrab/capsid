@@ -5,6 +5,7 @@ use super::{
     registry::{Registry, authorize},
 };
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     domain::{AgentTag, NodeId},
     node::Inspection,
@@ -13,7 +14,6 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{io, num::NonZeroU64};
 
-pub(super) const VERSION: u32 = 1;
 pub(super) const LIVE_MILLIS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,7 +199,7 @@ fn check_session(
     Ok(())
 }
 fn protocol(value: u32) -> io::Result<()> {
-    if value != VERSION {
+    if value != versions::CLUSTER {
         return Err(invalid("unsupported worker session protocol"));
     }
     Ok(())
@@ -335,7 +335,7 @@ impl Registry<'_> {
                     ));
                 }
                 return Ok(Connected {
-                    protocol: VERSION,
+                    protocol: versions::CLUSTER,
                     session: Session {
                         node: member.node,
                         agent: request.agent,
@@ -356,7 +356,7 @@ impl Registry<'_> {
         )?;
         tx.commit().map_err(db)?;
         Ok(Connected {
-            protocol: VERSION,
+            protocol: versions::CLUSTER,
             session: Session {
                 node: member.node,
                 agent: request.agent,
@@ -447,7 +447,7 @@ impl Registry<'_> {
         if request.sequence.get() == previous && last.as_ref().is_some_and(|v| v.sha == sha) {
             return Ok(Ack {
                 volumes: request.report.has(Capability::RemoteVolumes),
-                protocol: VERSION,
+                protocol: versions::CLUSTER,
                 session: request.session,
                 sequence: request.sequence,
             });
@@ -469,7 +469,7 @@ impl Registry<'_> {
         tx.commit().map_err(db)?;
         Ok(Ack {
             volumes: request.report.has(Capability::RemoteVolumes),
-            protocol: VERSION,
+            protocol: versions::CLUSTER,
             session: request.session,
             sequence: request.sequence,
         })
@@ -496,7 +496,7 @@ impl Registry<'_> {
             Phase::Disconnected { sequence, .. } if *sequence == request.sequence => {
                 return Ok(Ack {
                     volumes: false,
-                    protocol: VERSION,
+                    protocol: versions::CLUSTER,
                     session: request.session,
                     sequence: request.sequence,
                 });
@@ -522,7 +522,7 @@ impl Registry<'_> {
         tx.commit().map_err(db)?;
         Ok(Ack {
             volumes: false,
-            protocol: VERSION,
+            protocol: versions::CLUSTER,
             session: request.session,
             sequence: request.sequence,
         })
@@ -678,7 +678,7 @@ mod tests {
         }
         fn hello(&self) -> Connect {
             Connect {
-                protocol: VERSION,
+                protocol: versions::CLUSTER,
                 agent: self.tag,
                 boot_id: RequestId::new().to_string(),
                 last_controller_epoch: 0,
@@ -686,7 +686,7 @@ mod tests {
         }
         fn report(&self, session: Session, boot: &str, sequence: u64) -> io::Result<Heartbeat> {
             Ok(Heartbeat {
-                protocol: VERSION,
+                protocol: versions::CLUSTER,
                 session,
                 sequence: NonZeroU64::new(sequence)
                     .ok_or_else(|| invalid("test sequence is zero"))?,
@@ -728,7 +728,7 @@ mod tests {
             memory_mib: 64,
         });
         report.report.ingress = Some(crate::node::Ingress::Libp2p {
-            version: super::super::ingress::VERSION,
+            version: versions::CLUSTER,
             peer: identity.peer_id(),
             connected: true,
         });
@@ -743,7 +743,7 @@ mod tests {
         registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;
         report.sequence = NonZeroU64::new(2).ok_or("zero")?;
         report.report.ingress = Some(crate::node::Ingress::Libp2p {
-            version: super::super::ingress::VERSION,
+            version: versions::CLUSTER,
             peer: cell_p2p::PeerId::random(),
             connected: true,
         });
@@ -817,7 +817,7 @@ mod tests {
         let heartbeat = fixture.report(first, &hello.boot_id, 1)?;
         registry.heartbeat(&fixture.peer, &heartbeat, epoch, fixture.current, 100)?;
         let goodbye = Disconnect {
-            protocol: VERSION,
+            protocol: versions::CLUSTER,
             session: first,
             sequence: NonZeroU64::new(2).ok_or("zero")?,
         };

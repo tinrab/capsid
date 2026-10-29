@@ -1,5 +1,6 @@
 //! Durable startup fence for offline state restoration.
 
+use crate::versions;
 use std::{fs, io, path::Path};
 
 /// Refuse normal startup while an operator's whole-node restore is incomplete.
@@ -45,18 +46,15 @@ use crate::{
 mod remote;
 pub use remote::{RemoteInstance, RemoteVolume};
 
-/// Offline inventory response format, including enrolled-worker dependencies.
-pub const INVENTORY_VERSION: u32 = 3;
-
 fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, InstanceId>)> {
     let (schema, history): (_, Vec<Attempt>) = records(
         &root.join("controller.db"),
-        crate::store::CONTROLLER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM attempt_history",
     )?;
     let (_, instances): (_, Vec<Instance>) = records(
         &root.join("controller.db"),
-        crate::store::CONTROLLER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM instances",
     )?;
     let mut attempts: HashMap<_, _> = history
@@ -86,7 +84,7 @@ pub(crate) fn check_worker_history(root: &Path) -> io::Result<()> {
     let (_, attempts) = controller_attempts(root)?;
     let (_, workers): (_, Vec<WorkerRecord>) = records(
         &root.join("worker.db"),
-        crate::store::WORKER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM attempts",
     )?;
     for worker in workers {
@@ -247,7 +245,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
     let (controller_schema, attempts) = controller_attempts(&root)?;
     let (worker_schema, workers): (_, Vec<WorkerRecord>) = records(
         &root.join("worker.db"),
-        crate::store::WORKER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM attempts",
     )?;
     let (_, preparations): (_, Vec<Preparation>) = records(
@@ -324,7 +322,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
     }
     let (_, volumes): (_, Vec<Volume>) = records(
         &root.join("controller.db"),
-        crate::store::CONTROLLER_SCHEMA_VERSION,
+        versions::STATE,
         "SELECT id,record FROM volumes",
     )?;
     let volume_ids: std::collections::HashSet<_> = volumes
@@ -376,7 +374,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         Err(error) => return Err(error),
     };
     Ok(Inventory {
-        schema_version: INVENTORY_VERSION,
+        schema_version: versions::STATE,
         state_dir: root,
         host_boot_id: host::boot_id()?,
         fenced,

@@ -476,7 +476,7 @@ fn execute(
         size_bytes: output_bytes,
     };
     let descriptor = |asset: &Asset| serde_json::json!({"path":asset.sha256,"sha256":asset.sha256,"size_bytes":asset.size_bytes});
-    let manifest=serde_json::to_vec(&serde_json::json!({"schema_version":2,"architecture":"x86_64","guest_protocol_version":cell_protocol::VERSION,"tcp_forwarding_version":config.assets.tcp_forwarding_version,"egress_version":config.assets.egress_version,"private_network_version":config.assets.private_network_version,"volume_mount_version":config.assets.volume_mount_version,"readiness_version":config.assets.readiness_version,"filesystem_template_version":config.assets.filesystem_template_version,"firecracker_version":"1.17.0","kernel":descriptor(kernel),"runtime":descriptor(runtime),"application":descriptor(&application),"argv":result.resolution.defaults.argv(),"env":result.resolution.defaults.environment,"process":process})).map_err(io::Error::other)?;
+    let manifest=serde_json::to_vec(&serde_json::json!({"schema_version":2,"architecture":"x86_64","guest_protocol_version":cell_protocol::VERSION,"firecracker_version":"1.17.0","kernel":descriptor(kernel),"runtime":descriptor(runtime),"application":descriptor(&application),"argv":result.resolution.defaults.argv(),"env":result.resolution.defaults.environment,"process":process})).map_err(io::Error::other)?;
     let id = image::content_id(&manifest);
     let (objects, metadata) =
         image::manifest_requirements(&id, &manifest).map_err(io::Error::other)?;

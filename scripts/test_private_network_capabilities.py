@@ -39,12 +39,9 @@ def main():
     clean = False
     try:
         session.start()
-        assert (
-            json.loads(session.command("node", "inspect")).get(
-                "private_network_version"
-            )
-            is None
-        )
+        assert "private_networks" not in json.loads(
+            session.command("node", "inspect")
+        ).get("capabilities", [])
         network = json.loads(
             session.command("network", "create", "app", "--service", "db:5432")
         )

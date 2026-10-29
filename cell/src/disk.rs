@@ -1,5 +1,6 @@
 //! Exclusive writable-disk ownership across supervisor and controller loss.
 
+use crate::versions;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
@@ -17,9 +18,6 @@ use crate::{
 
 mod formatter;
 pub(crate) use formatter::{authorize_formatter, preparation_terminated, recover_formatter};
-
-/// Version 2 records formatter creation before VMM launch.
-pub(crate) const GROUP_VERSION: u32 = 1;
 
 /// A managed writable disk. Immutable application and runtime images are not leased.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +104,7 @@ impl State {
                     return Ok(true);
                 }
                 let group = read_group(root, owner)?;
-                if group.version != GROUP_VERSION
+                if group.version != versions::STATE
                     || group.owner != *owner
                     || !group.disks.contains(&disk)
                 {
@@ -179,7 +177,7 @@ impl DiskLease {
                     return Ok(Ownership::Available);
                 }
                 let group = read_group(root, &owner)?;
-                if group.version != GROUP_VERSION
+                if group.version != versions::STATE
                     || group.owner != owner
                     || !group.disks.contains(&disk)
                 {
@@ -429,7 +427,7 @@ impl GroupRecord {
         // The dead sole writer cannot publish another phase. Never decide from
         // a receipt read before proving its death.
         let final_record = read_group(root, &self.owner)?;
-        if final_record.version != GROUP_VERSION
+        if final_record.version != versions::STATE
             || final_record.owner != self.owner
             || final_record.disks != self.disks
         {
@@ -607,7 +605,7 @@ impl DiskClaims {
         )?;
         match host::read_json::<GroupRecord>(&path) {
             Ok(previous)
-                if previous.version == GROUP_VERSION
+                if previous.version == versions::STATE
                     && previous.owner == owner
                     && previous.disks == disks => {}
             Ok(_) => return Err(io::Error::other("attempt cannot change its owned disk set")),
@@ -615,7 +613,7 @@ impl DiskClaims {
             Err(error) => return Err(error),
         }
         let record = GroupRecord {
-            version: GROUP_VERSION,
+            version: versions::STATE,
             owner,
             disks,
             phase: GroupPhase::Reserved,
@@ -642,7 +640,7 @@ impl DiskClaims {
 
     fn save(&mut self, phase: GroupPhase) -> io::Result<()> {
         let record = GroupRecord {
-            version: GROUP_VERSION,
+            version: versions::STATE,
             owner: self.record.owner.clone(),
             disks: self.record.disks.clone(),
             phase,
@@ -726,7 +724,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
         }
         let path = entry.path();
         let group: GroupRecord = host::read_json(&path)?;
-        if group.version != GROUP_VERSION
+        if group.version != versions::STATE
             || group.owner.attempt != attempt
             || (path != group_path(root, &group.owner)
                 && path != directory.join(format!("{attempt}.json")))
@@ -811,7 +809,7 @@ pub(crate) fn recovery_inventory(root: &Path) -> io::Result<RecoveryInventory> {
     for path in crate::recovery::entries(&root.join("disk-leases/owners"))? {
         crate::recovery::regular(&path)?;
         let group: GroupRecord = host::read_json(&path)?;
-        if group.version != GROUP_VERSION
+        if group.version != versions::STATE
             || (path != group_path(root, &group.owner)
                 && path
                     != root

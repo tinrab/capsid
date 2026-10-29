@@ -986,7 +986,7 @@ mod tests {
         fs::write(
             &path,
             serde_json::to_vec(
-                &serde_json::json!({"schema_version":cell_image::builder::BUNDLE_SCHEMA_VERSION,"preparer":cell_image::builder::PREPARER,"builder_protocol_version":cell_image::builder::BUILDER_PROTOCOL_VERSION,"guest_protocol_version":cell_protocol::VERSION,"readiness_version":cell_protocol::readiness::VERSION,"tcp_forwarding_version":cell_protocol::forwarding::VERSION,"egress_version":cell_protocol::EGRESS_VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","artifacts":artifacts}),
+                &serde_json::json!({"schema_version":cell_image::builder::BUNDLE_SCHEMA_VERSION,"preparer":cell_image::builder::PREPARER,"builder_protocol_version":cell_image::builder::BUILDER_PROTOCOL_VERSION,"guest_protocol_version":cell_protocol::VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","artifacts":artifacts}),
             )?,
         )?;
         let archive = ContentDigest::read(&b"opaque archive"[..])?;

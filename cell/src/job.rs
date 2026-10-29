@@ -6,9 +6,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Capability for worker-placed finite jobs with retained attempt completions.
-pub const REMOTE_VERSION: u32 = 1;
-
 /// Automatic retry policy for a finite run; uncertainty never selects a retry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

@@ -2,8 +2,9 @@
 
 use super::{
     super::{Role, now, private_read, transport, worker},
-    routes::{self, Close, Observation, Poll, Snapshot},
+    routes::{Close, Observation, Poll, Snapshot},
 };
+use crate::versions;
 use crate::{
     domain::{AgentTag, NodeId, ProcessIdentity, WorkloadId},
     host,
@@ -88,7 +89,7 @@ pub async fn release(root: &Path) -> io::Result<()> {
         ));
     }
     let close = Close {
-        version: routes::VERSION,
+        version: versions::CLUSTER,
         agent: status.agent,
         workload: status.workload,
     };
@@ -115,11 +116,11 @@ fn validate(
     previous: Option<&Snapshot>,
     ports: &[PublishedPort],
 ) -> io::Result<()> {
-    if snapshot.version != routes::VERSION
+    if snapshot.version != versions::CLUSTER
         || snapshot.cluster != member.cluster.id
         || snapshot.node != member.certificate.member.node
         || !snapshot.route.valid()
-        || snapshot.route.version != crate::publication::VERSION
+        || snapshot.route.version != versions::STATE
         || snapshot.ingress.len() != snapshot.route.targets.len()
         || previous.is_some_and(|old| {
             old.workload != snapshot.workload
@@ -280,7 +281,7 @@ fn serve_running(
                 }
             }
             let request = pending.get_or_insert_with(|| Poll {
-                version: routes::VERSION,
+                version: versions::CLUSTER,
                 agent,
                 sequence,
                 last_controller_epoch: epoch,
@@ -417,7 +418,7 @@ fn serve_running(
     host::atomic_json(&root.join("proxy-status.json"), &status)?;
     if let Some(snapshot) = accepted.as_ref().or(previous.as_ref()) {
         let close = Close {
-            version: routes::VERSION,
+            version: versions::CLUSTER,
             agent,
             workload: Some(snapshot.workload),
         };

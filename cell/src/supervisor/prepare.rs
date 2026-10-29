@@ -16,50 +16,6 @@ pub(super) fn prepare(
             .join("prepared.json"),
     )
     .map_err(io::Error::other)?;
-    if !config.spec.mounts.is_empty()
-        && matches!(config.purpose, Purpose::Application)
-        && image.volume_mount_version != Some(cell_protocol::volume::VERSION)
-    {
-        return Err(io::Error::other(
-            "image runtime does not support local volumes; rebuild guest assets and prepare the image again",
-        ));
-    }
-    let private_ports = config
-        .spec
-        .private_network
-        .as_ref()
-        .is_some_and(|a| !a.provide.is_empty());
-    if (!config.spec.published_ports.is_empty() || private_ports)
-        && image.tcp_forwarding_version != Some(cell_protocol::forwarding::VERSION)
-    {
-        return Err(io::Error::other(
-            "image runtime does not support TCP publication; rebuild the guest bundle and reimport or pull the image",
-        ));
-    }
-    if config.spec.process.readiness.as_ref().is_some_and(|probe| {
-        matches!(probe, cell_protocol::ReadinessProbe::Http { .. })
-            || !config.spec.published_ports.is_empty()
-            || private_ports
-    }) && image.readiness_version != Some(cell_protocol::readiness::VERSION)
-    {
-        return Err(io::Error::other(
-            "image runtime does not support monitored readiness and publication gating; rebuild guest assets and prepare a new image",
-        ));
-    }
-    if config.spec.egress != crate::egress::EgressPolicy::None
-        && image.egress_version != Some(crate::egress::VERSION)
-    {
-        return Err(io::Error::other(
-            "image runtime does not support public egress; rebuild the guest bundle and reimport or pull the image",
-        ));
-    }
-    if config.spec.private_network.is_some()
-        && image.private_network_version != Some(crate::private_network::VERSION)
-    {
-        return Err(io::Error::other(
-            "image runtime does not support private networking",
-        ));
-    }
     match (&config.spec.private_network, &config.private_context) {
         (None, None) => {}
         (Some(attachment), Some(context))
@@ -264,22 +220,6 @@ pub(super) fn prepare(
 pub(super) fn configure_volumes(socket: &Path, config: &SupervisorConfig) -> io::Result<()> {
     if config.spec.mounts.is_empty() {
         return Ok(());
-    }
-    if !matches!(
-        host::guest_request(
-            socket,
-            config.attempt,
-            "volume-capabilities",
-            GuestAction::Capabilities
-        ),
-        Ok(GuestResult::Capabilities {
-            volume_mount_version: Some(cell_protocol::volume::VERSION),
-            ..
-        })
-    ) {
-        return Err(io::Error::other(
-            "guest runtime does not support local volume mounting",
-        ));
     }
     let mounts = config
         .spec

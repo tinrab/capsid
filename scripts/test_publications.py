@@ -156,13 +156,6 @@ def main():
         assert session.command("image", "ls", "--json").strip() == "[]"
         checked("invalid_or_overlapping_publications_fail_before_acquisition")
         session.command("image", "import", args.layout, "--name", "http")
-        image = json.loads(session.command("image", "inspect", "http"))["preparation"][
-            "state"
-        ]["image"]
-        prepared = json.loads(
-            (root / "images" / image["id"] / "prepared.json").read_bytes()
-        )
-        assert prepared["tcp_forwarding_version"] == 1
         port = unused_port()
         request = str(uuid.uuid4())
         start("web", port, request)

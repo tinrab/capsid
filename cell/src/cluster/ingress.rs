@@ -2,6 +2,7 @@
 
 use super::{Endpoint, Identity, Info, now, pki, private_read, worker::load_membership};
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     domain::{
         AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RevisionId,
@@ -33,7 +34,6 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::sync::CancellationToken;
 
-pub(crate) const VERSION: u32 = 2;
 pub(super) const ALPN: &[u8] = b"cell-service-ingress-v1";
 const TTL: i64 = 300;
 const LIMIT: usize = 16;
@@ -44,7 +44,7 @@ const IDLE: Duration = Duration::from_secs(300);
 pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
     report.ingress.is_some_and(|ingress| {
         ingress.available()
-            && ingress.version() == VERSION
+            && ingress.version() == versions::CLUSTER
             && ingress.validate().is_ok()
             && (ingress.relay().is_none() || report.has(Capability::DirectAttachments))
     })
@@ -227,7 +227,7 @@ impl Configuration {
     }
     fn validate(&self) -> io::Result<()> {
         self.ingress.validate()?;
-        if self.ingress.version() != VERSION || !self.ingress.available() {
+        if self.ingress.version() != versions::CLUSTER || !self.ingress.available() {
             return Err(io::Error::other("unsupported or unavailable ingress route"));
         }
         if self.ports.is_empty() {

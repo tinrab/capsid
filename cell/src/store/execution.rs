@@ -1,5 +1,6 @@
 //! Accepted worker intent and observations share the existing execution journal.
 
+use crate::versions;
 use std::{collections::HashSet, io, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -151,22 +152,7 @@ impl WorkerJournal {
     pub fn accept_execution(&mut self, delivery: &Delivery) -> io::Result<Receipt> {
         let command = &delivery.command;
         let bytes = serde_json::to_vec(command)?;
-        // A retained v1 payload must keep its original receipt across upgrade.
-        // Group ownership requires v2 and cannot be introduced by a v1 command.
-        // Restricted selections require v5, including on otherwise retained input.
-        let retained = command.protocol == 4
-            || command.protocol == 3 && command.instance.spec.workspaces.is_empty()
-            || command.instance.spec.workspaces.is_empty()
-                && command.instance.startup_workspaces.is_empty()
-                && (command.protocol == 2
-                    || command.protocol == 1 && command.instance.job_group.is_none());
-        let supported = command.protocol == execution::VERSION
-            || matches!(command.protocol, 5 | 6)
-            || retained
-                && !matches!(
-                    command.instance.spec.egress,
-                    crate::egress::EgressPolicy::Restricted(_)
-                );
+        let supported = command.protocol == versions::CLUSTER;
         if !supported
             || bytes.len() > execution::MAX_COMMAND_BYTES
             || command.sequence.get() > i64::MAX as u64

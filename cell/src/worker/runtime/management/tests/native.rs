@@ -3,6 +3,7 @@
 use super::*;
 use crate::image::PreparedImage;
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     domain::ProcessIdentity,
     supervisor::{Snapshot, VmmState},
@@ -72,7 +73,7 @@ impl Drop for Owned {
         let report = serde_json::json!({"result":if self.success && removed {"pass"}else{"failed"},"checks":self.checks,
             "state_root":self.root,"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
             "cell_sha256":std::env::var_os("CELL_NATIVE_CELL").and_then(|path|crate::image::checksum(Path::new(&path)).ok()),
-            "state_versions":{"controller":crate::store::CONTROLLER_SCHEMA_VERSION,"worker":crate::store::WORKER_SCHEMA_VERSION},
+            "state_versions":{"controller":versions::STATE,"worker":versions::STATE},
             "scope":"one Linux kernel; actual worker runtime, management guests and staged transfer; no controller-worker HTTP copy endpoint"});
         if let Some(path) = std::env::var_os("CELL_MANAGEMENT_NATIVE_REPORT") {
             let _ = host::atomic_json(Path::new(&path), &report);

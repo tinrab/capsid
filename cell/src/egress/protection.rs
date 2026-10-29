@@ -1,5 +1,6 @@
 //! Role-owned destination protection shared with networking helpers.
 
+use crate::versions;
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -9,7 +10,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) const VERSION: u32 = 1;
 const MAX_ADDRESSES: usize = 1024;
 const SNAPSHOT: &str = "network-protected.json";
 
@@ -22,7 +22,7 @@ struct Snapshot {
 
 pub(super) fn read(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
     let snapshot: Snapshot = crate::cluster::private_read(&root.join(SNAPSHOT))?;
-    if snapshot.version != VERSION || snapshot.addresses.len() > MAX_ADDRESSES {
+    if snapshot.version != versions::STATE || snapshot.addresses.len() > MAX_ADDRESSES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid node protection snapshot",
@@ -77,7 +77,7 @@ pub(crate) fn publish(
     crate::host::atomic_json(
         &root.join(SNAPSHOT),
         &Snapshot {
-            version: VERSION,
+            version: versions::STATE,
             addresses: addresses.clone(),
         },
     )?;
@@ -112,7 +112,7 @@ mod tests {
         crate::host::atomic_json(
             &path,
             &Snapshot {
-                version: VERSION + 1,
+                version: versions::STATE + 1,
                 addresses: BTreeSet::new(),
             },
         )?;
@@ -121,7 +121,7 @@ mod tests {
         crate::host::atomic_json(
             &path,
             &Snapshot {
-                version: VERSION,
+                version: versions::STATE,
                 addresses,
             },
         )?;
@@ -141,7 +141,7 @@ mod tests {
         crate::host::atomic_json(
             path,
             &Snapshot {
-                version: VERSION,
+                version: versions::STATE,
                 addresses: BTreeSet::new(),
             },
         )

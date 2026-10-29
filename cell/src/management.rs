@@ -1,5 +1,6 @@
 //! Temporary file-management VM jobs, independent of application lifecycle.
 
+use crate::versions;
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -405,8 +406,7 @@ impl Jobs {
                 .join("status.json"),
         ) {
             Ok(snapshot)
-                if snapshot.attempt == id
-                    && snapshot.schema_version == supervisor::SNAPSHOT_VERSION =>
+                if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
             {
                 Ok(Some(snapshot))
             }
@@ -481,8 +481,7 @@ impl Jobs {
             // duplicate supervisor must acquire the same claim and observe stop.
             let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
                 Ok(snapshot)
-                    if snapshot.attempt == id
-                        && snapshot.schema_version == supervisor::SNAPSHOT_VERSION =>
+                    if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
                 {
                     Some(snapshot)
                 }

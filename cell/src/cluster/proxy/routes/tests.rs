@@ -1,6 +1,7 @@
 use super::*;
 use crate::cluster::{self, Enrollment, pki};
 use crate::domain::{AgentId, RequestId};
+use crate::versions;
 use rcgen::KeyPair;
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -50,7 +51,7 @@ impl Fixture {
         )?;
         let workload = store.deploy_workload(RequestId::new(), spec)?.id;
         let route = Route {
-            version: crate::publication::VERSION,
+            version: versions::CLUSTER,
             generation: 1,
             targets: Vec::new(),
         };
@@ -78,7 +79,7 @@ impl Fixture {
     }
     fn poll(&self) -> Poll {
         Poll {
-            version: VERSION,
+            version: versions::CLUSTER,
             agent: AgentTag {
                 id: AgentId::new(),
                 generation: NonZeroU64::MIN,
@@ -123,7 +124,7 @@ impl Fixture {
             &mut registry,
             &self.peer,
             &serde_json::to_vec(&Close {
-                version: VERSION,
+                version: versions::CLUSTER,
                 agent: poll.agent,
                 workload: Some(self.workload),
             })?,
@@ -301,7 +302,7 @@ fn a_lost_initial_reply_can_release_only_the_same_nodes_accepted_actor() -> Resu
     let _ = fixture.send(&poll)?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let mut request = Close {
-        version: VERSION,
+        version: versions::CLUSTER,
         agent: AgentTag {
             id: AgentId::new(),
             generation: poll.agent.generation,
@@ -479,7 +480,7 @@ fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignmen
     let mut fixture = Fixture::new()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let relay = cluster::proxy::relay::Poll {
-        version: cluster::proxy::relay::VERSION,
+        version: versions::CLUSTER,
         workers: BTreeMap::new(),
         agent: fixture.poll().agent,
         sequence: NonZeroU64::MIN,

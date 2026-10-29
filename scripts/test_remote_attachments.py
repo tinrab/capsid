@@ -212,7 +212,7 @@ def main():
         disk = worker.root / "instances" / instance["id"] / "private.ext4"
         inode = disk.stat().st_ino
         error = session.execute("logs", "remote", expected=1)
-        assert "attachment_version" in error.stderr
+        assert "attachment support" in error.stderr
         checked(
             "preceding_agent_keeps_running_vm_and_reports_attachment_upgrade_requirement"
         )

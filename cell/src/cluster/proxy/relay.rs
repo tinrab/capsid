@@ -5,6 +5,7 @@ use super::super::{
     registry::{Registry, authorize_proxy},
 };
 use crate::node::Capability;
+use crate::versions;
 use crate::{
     domain::{AgentTag, NodeId},
     host,
@@ -16,8 +17,6 @@ use std::{collections::BTreeMap, io, num::NonZeroU64};
 mod runtime;
 pub use runtime::{Connectivity, Status, serve, status};
 
-/// Attachment relay metadata protocol.
-pub const VERSION: u32 = 3;
 const LEASE_MS: u64 = 4000;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -112,14 +111,14 @@ pub(in crate::cluster) fn execute(
     body: &[u8],
 ) -> io::Result<Vec<u8>> {
     let request: Poll = serde_json::from_slice(body).map_err(io::Error::other)?;
-    if request.version != VERSION
+    if request.version != versions::CLUSTER
         || request.destination.validate().is_err()
         || request.last_controller_epoch > epoch.get()
         || request.agent.generation.get() > i64::MAX as u64
         || request.workers.len() > 1024
         || request.workers.values().any(|ingress| {
             !ingress.available()
-                || ingress.version() != super::super::ingress::VERSION
+                || ingress.version() != versions::CLUSTER
                 || ingress.validate().is_err()
         })
     {
@@ -236,7 +235,7 @@ pub(in crate::cluster) fn execute(
             }
             let ingress = report.ingress?;
             (ingress.available()
-                && ingress.version() == super::super::ingress::VERSION
+                && ingress.version() == versions::CLUSTER
                 && ingress.validate().is_ok()
                 && ingress.relay().is_none_or(|relay| {
                     relay == member.node && ingress.destination() == record.request.destination
@@ -245,7 +244,7 @@ pub(in crate::cluster) fn execute(
         })
         .collect();
     serde_json::to_vec(&Snapshot {
-        version: VERSION,
+        version: versions::CLUSTER,
         node: member.node,
         epoch,
         workers,
@@ -296,7 +295,7 @@ pub(in crate::cluster) fn select(
         }
         let ingress = report.ingress?;
         (ingress.available()
-            && ingress.version() == super::super::ingress::VERSION
+            && ingress.version() == versions::CLUSTER
             && ingress.validate().is_ok())
         .then_some(ingress)
     });

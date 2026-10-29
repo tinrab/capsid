@@ -1,5 +1,6 @@
 //! Ephemeral application environments with immutable secret selections.
 
+use crate::versions;
 use std::{collections::BTreeMap, fmt, io};
 
 use zeroize::{Zeroize, Zeroizing};
@@ -192,7 +193,7 @@ pub(crate) fn send_launch_environment(
     cell_protocol::write_frame(
         writer,
         &Outgoing {
-            version: super::ENVIRONMENT_VERSION,
+            version: versions::CLUSTER,
             instance,
             attempt,
             env: environment.expose(),
@@ -228,7 +229,7 @@ pub(crate) fn encode_launch_environment(
     environment: &LaunchEnvironment,
 ) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Outgoing {
-        version: super::ENVIRONMENT_VERSION,
+        version: versions::CLUSTER,
         instance,
         attempt,
         env: environment.expose(),
@@ -259,7 +260,7 @@ fn validate_incoming(
     attempt: crate::domain::AttemptId,
     spec: &crate::domain::InstanceSpec,
 ) -> io::Result<LaunchEnvironment> {
-    if incoming.version != super::ENVIRONMENT_VERSION
+    if incoming.version != versions::CLUSTER
         || incoming.instance != instance
         || incoming.attempt != attempt
     {

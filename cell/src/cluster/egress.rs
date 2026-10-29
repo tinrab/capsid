@@ -1,5 +1,6 @@
 //! Enrolled execution grants. Sessions authenticate owners independently of body claims.
 
+use crate::versions;
 use std::{io, num::NonZeroU64};
 
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,6 @@ use crate::egress::grants::{self, Handle, Scope};
 use crate::node::Capability;
 use crate::store::ControllerStore;
 
-/// Authenticated enrolled grant/accounting and raw credential contract.
-pub const VERSION: u32 = 2;
 pub(super) const PATH: &str = "/worker/v1/egress";
 pub(super) const CREDENTIAL_PATH: &str = "/worker/v1/egress-credential";
 pub(super) const BODY_LIMIT: usize = 8192;
@@ -108,7 +107,7 @@ pub(super) fn execute(
         return Err(denied());
     }
     let request: Request = serde_json::from_slice(body).map_err(|_| denied())?;
-    if request.version != VERSION
+    if request.version != versions::CLUSTER
         || matches!(&request.action, Action::Credential { .. }) != credential
     {
         return Err(denied());
@@ -165,7 +164,7 @@ pub(super) fn execute(
             }
             Action::Credential { request } => {
                 owner(&request.handle.scope)?;
-                if request.version != grants::CREDENTIAL_VERSION {
+                if request.version != versions::CLUSTER {
                     return Err(denied());
                 }
                 let key = key.ok_or_else(|| {
