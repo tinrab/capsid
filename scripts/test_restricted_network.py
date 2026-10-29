@@ -178,14 +178,6 @@ def peer_profiles(session, root, directories, peer_path):
                     + peer_path.extra_peers,
                     "protocols": [],
                     "topics": [],
-                    "management": {
-                        "domain": "auto",
-                        "protocols": [
-                            "cell-control-v1",
-                            "cell-bulk-v1",
-                            "cell-data-v1",
-                        ],
-                    },
                 }
             )
         )

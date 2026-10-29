@@ -1,7 +1,7 @@
 use super::{Poll, Snapshot};
 use crate::versions;
 use crate::{
-    cluster::{Role, now, outbound, pki, private_read, transport, worker},
+    cluster::{Role, connectivity, now, pki, private_read, transport, worker},
     domain::{AgentTag, NodeId, ProcessIdentity},
     host,
     store::WorkerJournal,
@@ -134,10 +134,6 @@ type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, crate::node::Ingress>
 #[derive(Clone)]
 struct RelayContext {
     root: PathBuf,
-    relay: NodeId,
-    agent: AgentTag,
-    destination: crate::node::Destination,
-    pool: Arc<outbound::Pool>,
     routes: Routes,
     traffic: Arc<(AtomicU64, AtomicU64)>,
 }
@@ -152,7 +148,7 @@ async fn forward<T: crate::client::Stream + 'static>(
     socket: T,
     context: RelayContext,
 ) -> io::Result<()> {
-    let mut hello = tokio::time::timeout(
+    let hello = tokio::time::timeout(
         Duration::from_secs(5),
         tokio_rustls::LazyConfigAcceptor::new(
             rustls::server::Acceptor::default(),
@@ -165,55 +161,22 @@ async fn forward<T: crate::client::Stream + 'static>(
     )
     .await
     .map_err(io::Error::other)??;
-    let registration = {
+    {
         let client = hello.client_hello();
         let protocols = client
             .alpn()
             .map(|protocols| protocols.collect::<Vec<_>>())
             .unwrap_or_default();
-        if protocols.as_slice() == [outbound::ALPN] {
-            if client.server_name() != Some(pki::proxy_name(context.relay).as_str()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "outbound relay identity mismatch",
-                ));
-            }
-            true
-        } else if matches!(protocols.as_slice(), [only] if *only == crate::cluster::attachments::direct::ALPN
+        if !matches!(protocols.as_slice(), [only] if *only == crate::cluster::attachments::direct::ALPN
             || *only == crate::cluster::private_services::ALPN || *only == crate::cluster::ingress::ALPN)
         {
-            false
-        } else {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "relay requires an authorized worker protocol",
             ));
         }
-    };
-    if registration {
-        let crate::node::Destination::Tcp { endpoint } = context.destination else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "peer proxy does not accept TCP outbound registrations",
-            ));
-        };
-        hello.io.recording = false;
-        hello.io.bytes = Vec::new();
-        let member = worker::load_membership_as(&context.root, Role::Proxy)?;
-        let config = pki::node_server(
-            &member.cluster,
-            &member.certificate.certificate,
-            &member.key,
-            vec![outbound::ALPN.to_vec()],
-        )?;
-        let socket =
-            tokio::time::timeout(Duration::from_secs(3), hello.into_stream(Arc::new(config)))
-                .await
-                .map_err(io::Error::other)??;
-        return outbound::accept(&context.root, context.agent, endpoint, socket, context.pool)
-            .await;
     }
-    let (node, path) = {
+    let path = {
         let client = hello.client_hello();
         let name = client
             .server_name()
@@ -230,7 +193,7 @@ async fn forward<T: crate::client::Stream + 'static>(
         }
         routes
             .iter()
-            .find_map(|(node, path)| (name == pki::worker_name(*node)).then_some((*node, *path)))
+            .find_map(|(node, path)| (name == pki::worker_name(*node)).then_some(*path))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -238,37 +201,7 @@ async fn forward<T: crate::client::Stream + 'static>(
                 )
             })?
     };
-    let mut upstream: crate::client::Attachment = match path {
-        crate::node::Ingress::Direct { endpoint, .. } => Box::new(
-            tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(endpoint))
-                .await
-                .map_err(io::Error::other)??,
-        ),
-        crate::node::Ingress::Libp2p {
-            connected: true, ..
-        } => tokio::time::timeout(
-            Duration::from_secs(3),
-            crate::cluster::p2p::connect_data(&context.root, path),
-        )
-        .await
-        .map_err(io::Error::other)??,
-        crate::node::Ingress::Outbound {
-            relay,
-            endpoint,
-            connected: true,
-            ..
-        } if relay == context.relay
-            && context.destination == (crate::node::Destination::Tcp { endpoint }) =>
-        {
-            Box::new(context.pool.connection(node)?.open().await?)
-        }
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "worker has no active path through this relay",
-            ));
-        }
-    };
+    let mut upstream = crate::cluster::p2p::connect_data(&context.root, path).await?;
     upstream.write_all(&hello.io.bytes).await?;
     // The private peer tunnel buffers frames; the worker needs this hello
     // before the client's next read can make progress.
@@ -370,10 +303,6 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
     let permits = Arc::new(Semaphore::new(64));
     let forwarding = RelayContext {
         root: root.to_owned(),
-        relay: member.certificate.member.node,
-        agent,
-        destination,
-        pool: Arc::new(outbound::Pool::default()),
         routes: Arc::clone(&routes),
         traffic: Arc::clone(&traffic),
     };
@@ -410,7 +339,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                 accepted=accept(&listener)=>{
                     let socket=accepted?;
                     while let Some(result) = connections.try_join_next() { report_connection(result, &mut connection_errors); }
-                    outbound::configure_socket(&socket)?;
+                    connectivity::configure_socket(&socket)?;
                     if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
                         let context=forwarding.clone(); let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
                         connections.spawn(async move { let _permit=permit; let _count=Count(count); forward(socket,context).await });

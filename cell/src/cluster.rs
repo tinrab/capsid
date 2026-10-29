@@ -18,11 +18,11 @@ use crate::domain::{ClusterId, NodeId, RequestId};
 
 pub mod agent;
 pub(crate) mod attachments;
+pub mod connectivity;
 mod dispatch;
 pub(crate) mod egress;
 mod execution;
 pub(crate) mod ingress;
-pub mod outbound;
 mod p2p;
 pub mod peers;
 mod pki;
@@ -45,6 +45,7 @@ pub(crate) use dispatch::require_job_worker;
 pub(crate) use dispatch::require_secret_worker;
 pub(crate) use dispatch::worker_inventory;
 pub(crate) use dispatch::{Request as ControlRequest, execute as execute_control, require_worker};
+pub(crate) use p2p::connect_destination;
 pub(crate) use p2p::{
     configure as install_peer_profile, memory_reservation as peer_memory_reservation,
     normalize_profile as normalize_peer_profile,

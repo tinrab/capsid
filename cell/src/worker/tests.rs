@@ -437,14 +437,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
         advertise: vec![],
         peers: vec![],
         protocols: BTreeSet::new(),
-        management: Some(cell_p2p::Management {
-            priority_protocols: BTreeSet::new(),
-            domain: "auto".into(),
-            protocols: BTreeSet::from([
-                crate::cluster::peers::CONTROL_PROTOCOL.into(),
-                crate::cluster::peers::BULK_PROTOCOL.into(),
-            ]),
-        }),
+        management: None,
         topics: BTreeSet::new(),
         relays: vec![],
         relay_server: None,
@@ -460,7 +453,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(worker.peer_network, None);
     assert!(!worker.root.join("peer").exists());
     worker.configure_peer_profile(&config, &all)?;
-    let expected = config.memory_reservation()?;
+    let expected = crate::cluster::normalize_peer_profile(&config)?.memory_reservation()?;
     let retained = fs::read(worker.root.join("peer/config.json"))?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;

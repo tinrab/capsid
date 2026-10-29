@@ -5,7 +5,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
-use super::{Identity, outbound::Connectivity, present, private_read, worker::Membership};
+use super::{Identity, connectivity::Connectivity, present, private_read, worker::Membership};
 
 pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();
@@ -24,12 +24,11 @@ pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>>
         let membership: Membership = private_read(&root.join("membership.json"))?;
         add(SocketAddr::from(membership.cluster.endpoint).ip());
     }
-    if present(&root.join("worker-connectivity.json"))? {
-        match private_read(&root.join("worker-connectivity.json"))? {
-            Connectivity::Direct(endpoint) => add(SocketAddr::from(endpoint).ip()),
-            Connectivity::Outbound(relay) => add(SocketAddr::from(relay.endpoint).ip()),
-            _ => {}
-        }
+    if present(&root.join("worker-connectivity.json"))?
+        && let Connectivity::Direct(endpoint) =
+            private_read(&root.join("worker-connectivity.json"))?
+    {
+        add(SocketAddr::from(endpoint).ip());
     }
     if present(&root.join("peer/config.json"))? {
         let config: cell_p2p::Config = private_read(&root.join("peer/config.json"))?;
@@ -58,10 +57,7 @@ mod tests {
             "protocols":[],"topics":[],"relays":[],"relay_server":null,"limits":{}
         }))?;
         crate::host::atomic_json(&root.path().join("peer/config.json"), &config)?;
-        let connectivity = Connectivity::Outbound(super::super::outbound::RelayTarget {
-            node: crate::domain::NodeId::new(),
-            endpoint: "192.168.1.1:1234".parse()?,
-        });
+        let connectivity = Connectivity::Direct("192.168.1.1:1234".parse()?);
         crate::host::atomic_json(&root.path().join("worker-connectivity.json"), &connectivity)?;
         assert_eq!(
             protected_addresses(root.path())?,

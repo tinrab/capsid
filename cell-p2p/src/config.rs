@@ -131,21 +131,28 @@ pub struct Config {
     /// Local TCP listeners. TCP port zero is allowed for standalone use.
     pub listen: Vec<Multiaddr>,
     /// Operator-selected public addresses; never inferred from an untrusted Identify response.
+    #[serde(default)]
     pub advertise: Vec<Multiaddr>,
     /// Explicit peer identities and permissions, including relays.
+    #[serde(default)]
     pub peers: Vec<Peer>,
     /// Versioned application protocol names, for example `objects-v1`.
+    #[serde(default)]
     pub protocols: BTreeSet<String>,
     /// Explicit management domain for an embedding Cell role. Absent for standalone applications.
     #[serde(default)]
     pub management: Option<Management>,
     /// Allowed application topic names. Subscriptions are explicit runtime operations.
+    #[serde(default)]
     pub topics: BTreeSet<String>,
     /// Relay addresses ending in the relay's PeerId. Request a reservation on each.
+    #[serde(default)]
     pub relays: Vec<Multiaddr>,
     /// Enable an explicitly authorized relay server when present.
+    #[serde(default)]
     pub relay_server: Option<RelayLimits>,
     /// Runtime resource budgets.
+    #[serde(default)]
     pub limits: Limits,
 }
 

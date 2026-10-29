@@ -256,11 +256,6 @@ def main():
             "relay_server": relay_server,
             "limits": {"operation_seconds": 600},
         }
-        if name != "relay":
-            value["management"] = {
-                "domain": "auto",
-                "protocols": ["cell-control-v1", "cell-bulk-v1", "cell-data-v1"],
-            }
         path = root / f"{name}.json"
         path.write_text(json.dumps(value))
         (output / path.name).write_text(json.dumps(value, indent=2) + "\n")

@@ -31,7 +31,7 @@ pub const DATA_PROTOCOL: &str = "cell-data-v1";
 pub async fn inspect(root: &std::path::Path, role: Role) -> io::Result<serde_json::Value> {
     let member = super::worker::load_membership_as(root, role)?;
     let data = match role {
-        Role::Worker => serde_json::to_value(super::outbound::Connectivity::load(root)?)
+        Role::Worker => serde_json::to_value(super::connectivity::Connectivity::load(root)?)
             .map_err(io::Error::other)?,
         Role::Proxy => {
             let path = root.join("relay-definition.json");

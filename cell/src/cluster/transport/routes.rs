@@ -158,16 +158,16 @@ pub(super) async fn handle(
                             ));
                         }
                         let peer = require_peer(peer)?;
-                        if path == "/proxy/v1/relay" || path == "/proxy/v1/outbound" {
+                        if path == "/proxy/v1/relay" {
                             // Relay liveness is registry metadata. It must not wait behind
                             // image preparation or execution work in the controller actor.
                             let mut registry = Registry::open(&root.join("cluster"), &identity)?;
-                            let operation = if path == "/proxy/v1/outbound" {
-                                crate::cluster::outbound::authorize
-                            } else {
-                                crate::cluster::proxy::relay::execute
-                            };
-                            return operation(&mut registry, &peer, epoch, &body.to_bytes());
+                            return crate::cluster::proxy::relay::execute(
+                                &mut registry,
+                                &peer,
+                                epoch,
+                                &body.to_bytes(),
+                            );
                         }
                         let owner = execution.get().ok_or_else(|| {
                             io::Error::new(

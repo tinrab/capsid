@@ -87,11 +87,8 @@ pub struct Status {
     pub record: Record,
     /// Whether that exact process still exists on the current kernel.
     pub process_live: bool,
-    /// Persisted selection of direct, outbound, or control-only connectivity.
-    pub connectivity: super::outbound::Connectivity,
-    /// Outbound availability checked against the current process and session.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub outbound: Option<super::outbound::Status>,
+    /// Persisted selection of direct, libp2p, or control-only connectivity.
+    pub connectivity: super::connectivity::Connectivity,
 }
 
 /// Read local status without starting an agent, contacting KVM, or changing state.
@@ -99,52 +96,11 @@ pub fn status(root: &Path) -> io::Result<Status> {
     let record: Record = private_read(&root.join("agent-status.json"))?;
     let process_live =
         record.host_boot_id == host::boot_id()? && host::process_is_live(&record.process)?;
-    let connectivity = super::outbound::Connectivity::load(root)?;
-    let outbound = if let super::outbound::Connectivity::Outbound(relay) = connectivity {
-        let mut status: super::outbound::Status =
-            match private_read(&root.join("outbound-status.json")) {
-                Ok(status) => status,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => super::outbound::Status {
-                    relay,
-                    relay_agent: None,
-                    session: None,
-                    connected: false,
-                    error: Some("outbound worker has not started".into()),
-                },
-                Err(error) => return Err(error),
-            };
-        if status.relay != relay {
-            return Err(io::Error::other(
-                "outbound status belongs to another relay configuration",
-            ));
-        }
-        let current = match record.state {
-            State::Connected {
-                controller_epoch, ..
-            } => Some(Session {
-                node: record.node,
-                agent: record.agent,
-                controller_epoch,
-            }),
-            _ => None,
-        };
-        if !process_live
-            || current.is_none()
-            || status.session != current
-            || status.connected && status.relay_agent.is_none()
-        {
-            status.connected = false;
-            status.error = Some("outbound connection has no live current worker session".into());
-        }
-        Some(status)
-    } else {
-        None
-    };
+    let connectivity = super::connectivity::Connectivity::load(root)?;
     Ok(Status {
         record,
         process_live,
         connectivity,
-        outbound,
     })
 }
 
@@ -349,7 +305,7 @@ fn diagnostic(error: &io::Error) -> String {
 /// Reconcile durably accepted worker intent; remote command delivery is separate.
 /// Artifact installation requires a Tokio multi-thread runtime.
 pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<()> {
-    let connectivity = super::outbound::Connectivity::load(&root)?;
+    let connectivity = super::connectivity::Connectivity::load(&root)?;
     serve_with_connectivity(
         root,
         mode,
@@ -361,19 +317,19 @@ pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::
     .await
 }
 
-/// Run an enrolled worker with an explicit direct or outbound data path.
+/// Run an enrolled worker with an explicit direct or libp2p data path.
 /// Uses the same runtime requirements as [`serve`].
 pub async fn serve_with_connectivity(
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
     labels: std::collections::BTreeMap<String, String>,
-    connectivity: super::outbound::Connectivity,
+    connectivity: super::connectivity::Connectivity,
     network_options: crate::egress::NetworkOptions,
 ) -> io::Result<()> {
     network_options.validate()?;
     let endpoint = match connectivity {
-        super::outbound::Connectivity::Direct(endpoint) => Some(endpoint),
+        super::connectivity::Connectivity::Direct(endpoint) => Some(endpoint),
         _ => None,
     };
     crate::node::validate_labels(&labels)?;
@@ -392,12 +348,12 @@ pub async fn serve_with_connectivity(
         network_options.protected_addresses.iter().copied(),
         Some(network_options.dns_upstream),
     )?;
-    let network = if matches!(connectivity, super::outbound::Connectivity::Libp2p) {
+    let network = if matches!(connectivity, super::connectivity::Connectivity::Libp2p) {
         super::p2p::Network::start_data(&root, &membership.cluster)?
     } else {
         super::p2p::Network::start(&root, &membership.cluster)?
     };
-    if matches!(connectivity, super::outbound::Connectivity::Libp2p) {
+    if matches!(connectivity, super::connectivity::Connectivity::Libp2p) {
         network
             .as_ref()
             .ok_or_else(|| {
@@ -476,18 +432,6 @@ pub async fn serve_with_connectivity(
     } else {
         None
     };
-    let outbound = match connectivity {
-        super::outbound::Connectivity::Outbound(relay) => Some(super::outbound::Task::start(
-            root.clone(),
-            relay,
-            attachments.direct(worker.management()),
-            private
-                .as_ref()
-                .ok_or_else(|| io::Error::other("outbound worker requires its private gateway"))?
-                .context(),
-        )?),
-        _ => None,
-    };
     let ingress = match endpoint {
         Some(endpoint) => Some(
             super::ingress::Task::start(
@@ -506,7 +450,7 @@ pub async fn serve_with_connectivity(
             super::p2p::WorkerTask::start(
                 root.clone(),
                 network,
-                matches!(connectivity, super::outbound::Connectivity::Libp2p)
+                matches!(connectivity, super::connectivity::Connectivity::Libp2p)
                     .then(|| attachments.direct(worker.management())),
                 private.as_ref().map(|task| task.context()),
             )
@@ -523,15 +467,11 @@ pub async fn serve_with_connectivity(
         egress.check()?;
         if connectivity.ingress() { report.capabilities.insert(Capability::DirectAttachments); }
         report.ingress=match connectivity {
-            super::outbound::Connectivity::ControlOnly => None,
-            super::outbound::Connectivity::Direct(endpoint) => Some(crate::node::Ingress::Direct {
+            super::connectivity::Connectivity::ControlOnly => None,
+            super::connectivity::Connectivity::Direct(endpoint) => Some(crate::node::Ingress::Direct {
                 version:versions::CLUSTER,endpoint:endpoint.into(),
             }),
-            super::outbound::Connectivity::Outbound(relay) => Some(crate::node::Ingress::Outbound {
-                version:versions::CLUSTER,relay:relay.node,endpoint:relay.endpoint.into(),
-                connected:outbound.as_ref().ok_or_else(||io::Error::other("outbound worker task missing"))?.connected()?,
-            }),
-            super::outbound::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||io::Error::other("worker peer task missing"))?.ingress()?),
+            super::connectivity::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||io::Error::other("worker peer task missing"))?.ingress()?),
         };
         if let Some(scheduling) = &mut report.scheduling {
             scheduling.labels.clone_from(&labels);
@@ -590,10 +530,6 @@ pub async fn serve_with_connectivity(
     record.state = State::Stopped;
     host::atomic_json(&status_path, &record)
     }.await;
-    let outbound_result = match outbound {
-        Some(task) => task.shutdown().await,
-        None => Ok(()),
-    };
     execution.shutdown().await;
     workspace_gateway.shutdown().await;
     attachments.shutdown().await;
@@ -609,7 +545,6 @@ pub async fn serve_with_connectivity(
         None => Ok(()),
     };
     result
-        .and(outbound_result)
         .and(egress.shutdown().await)
         .and(private_result)
         .and(peer_result)

@@ -304,16 +304,13 @@ pub(super) enum Commands {
         #[arg(long = "label", value_parser = key_value)]
         labels: Vec<(String, String)>,
         /// Accept direct service traffic on an explicit private address.
-        #[arg(long, conflicts_with_all = ["relay", "libp2p_ingress"])]
-        ingress_endpoint: Option<cell::cluster::Endpoint>,
-        /// Receive data through an enrolled relay as NODE_ID@IP:PORT.
         #[arg(long, conflicts_with = "libp2p_ingress")]
-        relay: Option<cell::cluster::outbound::RelayTarget>,
+        ingress_endpoint: Option<cell::cluster::Endpoint>,
         /// Receive worker data through the enrolled host libp2p runtime.
         #[arg(long)]
         libp2p_ingress: bool,
         /// Disable data ingress instead of restoring the saved worker connectivity.
-        #[arg(long, conflicts_with_all = ["ingress_endpoint", "relay", "libp2p_ingress"])]
+        #[arg(long, conflicts_with_all = ["ingress_endpoint", "libp2p_ingress"])]
         control_only: bool,
         /// Public IPv4 recursive DNS server used by guest egress.
         #[arg(long, default_value = "1.1.1.1")]

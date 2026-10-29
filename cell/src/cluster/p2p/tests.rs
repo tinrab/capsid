@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 
-use cell_p2p::{Config, Identity, Limits, Management, Multiaddr, Peer, PeerId};
+use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
 use crate::cluster::{self, Role, Service};
@@ -38,15 +38,7 @@ fn profile(listen: Multiaddr, peers: Vec<Peer>) -> Config {
         advertise: vec![],
         peers,
         protocols: BTreeSet::new(),
-        management: Some(Management {
-            priority_protocols: BTreeSet::new(),
-            domain: "auto".into(),
-            protocols: BTreeSet::from([
-                CONTROL_PROTOCOL.into(),
-                BULK_PROTOCOL.into(),
-                DATA_PROTOCOL.into(),
-            ]),
-        }),
+        management: None,
         topics: BTreeSet::new(),
         relays: vec![],
         relay_server: None,
@@ -203,7 +195,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             assert!(incoming.management);
             assert_eq!(incoming.peer, controller_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
-            let forwarded = cluster::outbound::forward(incoming.stream, |socket| async {
+            let forwarded = cluster::connectivity::forward(incoming.stream, |socket| async {
                 let mut stream = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server))
                     .accept(socket)
                     .await?;
@@ -256,7 +248,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
 #[test]
 fn test_unknown_management_protocol_fails_before_creating_identity_or_profile() -> Result {
     let root = tempfile::tempdir()?;
-    let mut config = profile(address()?, vec![]);
+    let mut config = super::normalize_profile(&profile(address()?, vec![]))?;
     config
         .management
         .as_mut()
@@ -674,7 +666,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             assert_eq!(incoming.peer, source_peer);
             assert_eq!(incoming.protocol, DATA_PROTOCOL);
             super::with_authority(&destination, Role::Worker, incoming.peer, |origin| {
-                cluster::outbound::forward(incoming.stream, |socket| {
+                cluster::connectivity::forward(incoming.stream, |socket| {
                     let (_, current) = tokio::sync::watch::channel(None);
                     cluster::ingress::serve(
                         destination.clone(),

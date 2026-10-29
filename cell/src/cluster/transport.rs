@@ -62,19 +62,12 @@ fn bulk_path(path: &str) -> bool {
 }
 
 async fn connect_protocol(info: &Info, protocol: &str) -> io::Result<crate::client::Attachment> {
-    let peer = match info.control_destination()? {
-        crate::node::Destination::Tcp { endpoint } => {
-            return Ok(Box::new(TcpStream::connect(endpoint).await?));
-        }
-        crate::node::Destination::Libp2p { peer } => peer,
-    };
-    let directory = info.peer_directory.as_ref().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotConnected,
-            "selected libp2p transport has no local peer runtime",
-        )
-    })?;
-    super::p2p::connect(directory, peer, protocol).await
+    super::p2p::connect_destination(
+        info.peer_directory.as_deref(),
+        info.control_destination()?,
+        protocol,
+    )
+    .await
 }
 
 struct Task(JoinHandle<()>);
@@ -183,12 +176,12 @@ impl Service {
             }
         };
         let binding = self.operations.run(lookup(root.clone())).await?;
-        let mut remote = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            super::p2p::connect_destination(&root, crate::node::Destination::Libp2p { peer }),
+        let mut remote = super::p2p::connect_destination(
+            Some(&super::p2p::local_directory(&root)),
+            crate::node::Destination::Libp2p { peer },
+            super::peers::DATA_PROTOCOL,
         )
-        .await
-        .map_err(io::Error::other)??;
+        .await?;
         let mut tasks = self.peer_streams.lock().await;
         while let Some(result) = tasks.try_join_next() {
             if let Err(error) = result.map_err(io::Error::other).and_then(|value| value) {

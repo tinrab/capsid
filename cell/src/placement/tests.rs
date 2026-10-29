@@ -506,28 +506,6 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
         select(&connection, request, &spec, std::slice::from_ref(&worker))?,
         worker.node
     );
-    worker.report.ingress = Some(crate::node::Ingress::Outbound {
-        version: versions::CLUSTER,
-        relay: NodeId::new(),
-        endpoint: "127.0.0.1:19000".parse()?,
-        connected: false,
-    });
-    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.ingress = Some(crate::node::Ingress::Outbound {
-        version: versions::CLUSTER,
-        relay: NodeId::new(),
-        endpoint: "127.0.0.1:19000".parse()?,
-        connected: true,
-    });
-    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker
-        .report
-        .capabilities
-        .insert(Capability::DirectAttachments);
-    assert_eq!(
-        select(&connection, request, &spec, std::slice::from_ref(&worker))?,
-        worker.node
-    );
     worker.report.ingress = Some(crate::node::Ingress::Direct {
         version: versions::CLUSTER + 1,
         endpoint: "127.0.0.1:19000".parse()?,

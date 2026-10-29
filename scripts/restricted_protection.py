@@ -112,10 +112,6 @@ def run(session, root, report, instance, definition):
             }
         ],
         "protocols": [],
-        "management": {
-            "domain": "auto",
-            "protocols": ["cell-control-v1", "cell-bulk-v1", "cell-data-v1"],
-        },
         "topics": [],
         "relays": [],
         "relay_server": None,

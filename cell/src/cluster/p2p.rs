@@ -1,22 +1,28 @@
 //! Cell role ownership of the reusable peer runtime and its private stream connector.
 
-use crate::versions;
-use std::collections::BTreeSet;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use cell_p2p::{
-    Config, Identity, Incoming, Runtime,
+    Config, Identity, Incoming, Management, Runtime,
     local::{Objects, Server},
 };
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     Info,
     peers::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL},
     present, private_read,
+};
+use crate::{
+    client::Attachment,
+    node::{Destination, Ingress},
+    versions,
 };
 
 mod authority;
@@ -35,7 +41,7 @@ pub(super) async fn connect(
     directory: &Path,
     peer: cell_p2p::PeerId,
     protocol: &str,
-) -> io::Result<crate::client::Attachment> {
+) -> io::Result<Attachment> {
     let request = cell_p2p::local::Request::Open {
         peer,
         protocol: protocol.into(),
@@ -58,10 +64,7 @@ pub(super) async fn connect(
 }
 
 /// Connect to the captured worker route. TLS and operation authority remain with the caller.
-pub(super) async fn connect_data(
-    root: &Path,
-    ingress: crate::node::Ingress,
-) -> io::Result<crate::client::Attachment> {
+pub(super) async fn connect_data(root: &Path, ingress: Ingress) -> io::Result<Attachment> {
     ingress.validate()?;
     if !ingress.available() || ingress.version() != versions::CLUSTER {
         return Err(io::Error::new(
@@ -69,60 +72,88 @@ pub(super) async fn connect_data(
             "worker data route is unavailable or unsupported",
         ));
     }
-    connect_destination(root, ingress.destination()).await
+    connect_destination(
+        Some(&local_directory(root)),
+        ingress.destination(),
+        DATA_PROTOCOL,
+    )
+    .await
 }
 
+/// Bounds every role's dial so an unreachable destination fails like a refused one.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The one connector for control, bulk, and data streams across roles. TCP destinations
+/// dial directly; libp2p destinations open `protocol` through the role-owned peer runtime.
 pub(crate) async fn connect_destination(
-    root: &Path,
-    destination: crate::node::Destination,
-) -> io::Result<crate::client::Attachment> {
+    directory: Option<&Path>,
+    destination: Destination,
+    protocol: &str,
+) -> io::Result<Attachment> {
     destination.validate()?;
-    match destination {
-        crate::node::Destination::Tcp { endpoint } => {
-            Ok(Box::new(tokio::net::TcpStream::connect(endpoint).await?))
+    let connect = async {
+        match destination {
+            Destination::Tcp { endpoint } => {
+                Ok(Box::new(TcpStream::connect(endpoint).await?) as Attachment)
+            }
+            Destination::Libp2p { peer } => {
+                let directory = directory.ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotConnected,
+                        "selected libp2p transport has no local peer runtime",
+                    )
+                })?;
+                connect(directory, peer, protocol).await
+            }
         }
-        crate::node::Destination::Libp2p { peer } => {
-            connect(&local_directory(root), peer, DATA_PROTOCOL).await
-        }
-    }
+    };
+    tokio::time::timeout(CONNECT_TIMEOUT, connect)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "destination connect timed out"))?
 }
 
+/// Cell derives the management domain from the profile: operators choose addresses,
+/// peers, relays, and limits; Cell owns its protocols and their priority.
 pub(crate) fn normalize_profile(config: &Config) -> io::Result<Config> {
     let mut config = config.clone();
-    let management = config.management.as_mut().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Cell peer profile requires management protocols",
-        )
-    })?;
-    let priority = BTreeSet::from([CONTROL_PROTOCOL.into()]);
-    if !management.protocols.is_subset(&BTreeSet::from([
-        CONTROL_PROTOCOL.into(),
-        BULK_PROTOCOL.into(),
-        DATA_PROTOCOL.into(),
-    ])) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Cell peer profile contains an unsupported management protocol",
-        ));
-    }
-    if !management.protocols.contains(CONTROL_PROTOCOL)
-        || !management.protocols.contains(BULK_PROTOCOL)
-        || !management.priority_protocols.is_empty() && management.priority_protocols != priority
-        || config.limits.management_reserved < 2
+    if config.limits.management_reserved < 2
         || config.limits.management_streams <= config.limits.management_reserved
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Cell peer profiles must reserve control capacity and a separate bulk stream permit",
+            "cell peer profiles must reserve control capacity and a separate bulk stream permit",
         ));
     }
-    management.priority_protocols = priority;
+    let derived = Management {
+        domain: "auto".into(),
+        protocols: BTreeSet::from([
+            CONTROL_PROTOCOL.into(),
+            BULK_PROTOCOL.into(),
+            DATA_PROTOCOL.into(),
+        ]),
+        priority_protocols: BTreeSet::from([CONTROL_PROTOCOL.into()]),
+    };
+    // Retained profiles carry the derived section, possibly bound to a cluster domain.
+    config.management = match config.management.take() {
+        None => Some(derived),
+        Some(management)
+            if management.protocols == derived.protocols
+                && management.priority_protocols == derived.priority_protocols =>
+        {
+            Some(management)
+        }
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cell peer profiles derive management protocols; omit the management section",
+            ));
+        }
+    };
     config.validate().map_err(io::Error::other)?;
     if serde_json::to_vec(&config).map_err(io::Error::other)?.len() > 64 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Cell peer profile exceeds its persistent size limit",
+            "cell peer profile exceeds its persistent size limit",
         ));
     }
     Ok(config)
@@ -293,7 +324,7 @@ impl Network {
         let directory = local_directory(root);
         let identity = Identity::load(&directory)?;
         let connection = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
+            Duration::from_secs(3),
             cell_p2p::local::connect_priority(&directory, &cell_p2p::local::Request::Inspect),
         )
         .await
@@ -301,7 +332,7 @@ impl Network {
         match connection {
             Ok(mut stream) => {
                 let reply: cell_p2p::local::Reply = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
+                    Duration::from_secs(3),
                     cell_p2p::local::receive(&mut stream),
                 )
                 .await
@@ -440,7 +471,7 @@ pub(super) fn validate_profile(
     let controller = cluster
         .libp2p
         .ok_or_else(|| io::Error::other("cluster does not select peer management"))?;
-    config.validate().map_err(io::Error::other)?;
+    *config = normalize_profile(config)?;
     if config.peers.iter().any(|entry| entry.id == peer) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -451,30 +482,13 @@ pub(super) fn validate_profile(
     let management = config
         .management
         .as_mut()
-        .ok_or_else(|| io::Error::other("Cell peer profile has no management domain"))?;
+        .ok_or_else(|| io::Error::other("cell peer profile has no management domain"))?;
     if management.domain != "auto" && management.domain != domain {
         return Err(io::Error::other(
-            "Cell peer profile belongs to a different cluster",
+            "cell peer profile belongs to a different cluster",
         ));
     }
     management.domain = domain;
-    let supported = BTreeSet::from([
-        CONTROL_PROTOCOL.into(),
-        BULK_PROTOCOL.into(),
-        DATA_PROTOCOL.into(),
-    ]);
-    if !management.protocols.is_subset(&supported)
-        || !management.protocols.contains(CONTROL_PROTOCOL)
-        || !management.protocols.contains(BULK_PROTOCOL)
-        || management.priority_protocols != BTreeSet::from([CONTROL_PROTOCOL.into()])
-        || config.limits.management_reserved < 2
-        || config.limits.management_streams <= config.limits.management_reserved
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Cell peer profile requires control and bulk protocols with reserved control capacity",
-        ));
-    }
     if peer != controller
         && !config.peers.iter().any(|peer| {
             peer.id == controller
@@ -483,7 +497,7 @@ pub(super) fn validate_profile(
         })
     {
         return Err(io::Error::other(
-            "Cell peer profile does not authorize its enrolled controller",
+            "cell peer profile does not authorize its enrolled controller",
         ));
     }
     let data_streams = (config

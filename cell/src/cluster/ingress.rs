@@ -1,7 +1,6 @@
 //! Direct publisher-to-worker traffic, authorized by short-lived port certificates.
 
 use super::{Endpoint, Identity, Info, now, pki, private_read, worker::load_membership};
-use crate::node::Capability;
 use crate::versions;
 use crate::{
     domain::{
@@ -40,13 +39,10 @@ const LIMIT: usize = 16;
 const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const IDLE: Duration = Duration::from_secs(300);
 
-/// Admit only a current data protocol and a connected outbound relay capability.
+/// Admit only an available data path speaking the current protocol.
 pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
     report.ingress.is_some_and(|ingress| {
-        ingress.available()
-            && ingress.version() == versions::CLUSTER
-            && ingress.validate().is_ok()
-            && (ingress.relay().is_none() || report.has(Capability::DirectAttachments))
+        ingress.available() && ingress.version() == versions::CLUSTER && ingress.validate().is_ok()
     })
 }
 

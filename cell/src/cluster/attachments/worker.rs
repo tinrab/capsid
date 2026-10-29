@@ -1,7 +1,7 @@
 //! Worker-owned attachment execution with no controller database or inbound port.
 
 use super::super::{sessions::Session, transport, worker::load_membership};
-use super::{Claim, Failure, Operation, Poll, Ticket};
+use super::{Claim, Failure, Operation, Poll, Ticket, direct::Handshake};
 use crate::{domain::DesiredState, host, store::WorkerJournal, supervisor::SupervisorConfig};
 use axum::http::Method;
 use std::{
@@ -423,7 +423,7 @@ async fn serve(
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
     let member = load_membership(root)?;
-    let mut channel = transport::attachment_connect(
+    let channel = transport::attachment_connect(
         &member.cluster,
         (&member.certificate.certificate, &member.key),
         &Claim {
@@ -432,6 +432,20 @@ async fn serve(
         },
     )
     .await?;
+    answer(root, session, ticket, channel, management).await
+}
+
+/// The one post-claim step shared by brokered and direct attachments: prepare the guest
+/// side, report the outcome in a single handshake frame, then transfer.
+pub(super) async fn answer<
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+>(
+    root: &Path,
+    session: Session,
+    ticket: Ticket,
+    mut channel: T,
+    management: crate::worker::ManagementHandle,
+) -> io::Result<()> {
     let directory = root.to_owned();
     let prepared = tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket))
         .await
@@ -440,7 +454,14 @@ async fn serve(
         busy: error.kind() == io::ErrorKind::AlreadyExists,
         message: error.to_string().chars().take(2048).collect(),
     });
-    super::direct::write(&mut channel, &super::direct::Handshake { failure }).await?;
+    super::direct::write(&mut channel, &Handshake { failure })
+        .await
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("sending attachment handshake: {error}"),
+            )
+        })?;
     match prepared {
         Ok(prepared) => transfer(root, prepared, channel, management).await,
         Err(error) => {
@@ -451,9 +472,7 @@ async fn serve(
     }
 }
 
-pub(super) async fn transfer<
-    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
->(
+async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
     root: &Path,
     prepared: Prepared,
     mut channel: T,

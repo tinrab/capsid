@@ -1,9 +1,16 @@
 //! Resolve an administrator-authorized attachment without relaying its payload there.
 
 use super::{Attachment, Client};
-use crate::cluster::attachments::{
-    Operation,
-    direct::{self, Delegation},
+use crate::{
+    cluster::{
+        attachments::{
+            Operation,
+            direct::{self, Delegation},
+        },
+        connect_destination,
+        peers::DATA_PROTOCOL,
+    },
+    node::Destination,
 };
 use std::io;
 
@@ -150,18 +157,10 @@ async fn connect(
     delegation: &Delegation,
 ) -> io::Result<tokio_rustls::client::TlsStream<Attachment>> {
     delegation.validate()?;
-    let socket: Attachment = match delegation.destination {
-        crate::node::Destination::Tcp { endpoint } => Box::new(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                tokio::net::TcpStream::connect(endpoint),
-            )
-            .await
-            .map_err(io::Error::other)??,
-        ),
-        crate::node::Destination::Libp2p { peer } => {
-            peer_data(client, delegation.proxy, peer).await?
-        }
+    // The CLI has no peer runtime of its own; libp2p destinations go through the local daemon.
+    let socket = match delegation.destination {
+        Destination::Libp2p { peer } => peer_data(client, delegation.proxy, peer).await?,
+        destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
     };
     direct::connect(delegation, socket).await
 }

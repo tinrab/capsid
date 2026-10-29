@@ -66,7 +66,7 @@ impl Task {
                         let private = private.clone();
                         streams.spawn(async move {
                             super::with_authority(&root,cluster::Role::Worker,incoming.peer, |origin| {
-                                cluster::outbound::forward(incoming.stream, |socket| cluster::ingress::serve(root.clone(),socket,direct,private,Some(origin)))
+                                cluster::connectivity::forward(incoming.stream, |socket| cluster::ingress::serve(root.clone(),socket,direct,private,Some(origin)))
                             }).await
                         });
                     }

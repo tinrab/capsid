@@ -49,8 +49,8 @@ pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::
 
 fn peer_data_selected(root: &Path) -> io::Result<bool> {
     Ok(matches!(
-        cluster::outbound::Connectivity::load(root)?,
-        cluster::outbound::Connectivity::Libp2p
+        cluster::connectivity::Connectivity::load(root)?,
+        cluster::connectivity::Connectivity::Libp2p
     ))
 }
 

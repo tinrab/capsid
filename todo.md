@@ -126,17 +126,30 @@ add risk and change no behavior. The mapping is fixed and visible in
 
 ## 4. Simplify connectivity
 
-- [ ] Keep two transports: TLS over TCP, and libp2p, including relays. Evaluate
+- [x] Keep two transports: TLS over TCP, and libp2p, including relays. Evaluate
   removing the separate outbound relay worker mode (`Connectivity::Outbound`)
   in favor of libp2p relays. Fold `ControlOnly` and `Direct` into the transport
   choice.
-  Evaluated: the outbound relay mode is about 2,500 lines and entangled with the libp2p worker path (`outbound::forward`) and the proxy relay runtime. Removal needs native TCP and relay qualification; deferred.
-- [ ] Use one destination and connector type for control, bulk, and data across
+  Done: the outbound relay worker mode, `Ingress::Outbound`, the
+  `/proxy/v1/outbound` route, and its scripts and recipes are gone. Workers
+  behind NAT use libp2p relays. `cluster::connectivity::Connectivity` is the one
+  worker transport choice (`ControlOnly`, `Direct`, `Libp2p`).
+- [x] Use one destination and connector type for control, bulk, and data across
   controller, worker, and proxy roles.
-- [ ] Unify the polling and direct attachment protocols into one
+  Done: `node::Destination` plus `cluster::connect_destination` (bounded dial,
+  TCP or a libp2p protocol through the role's peer runtime) back the
+  controller transport, worker data, proxy relay forwarding, peer attachments,
+  and the CLI's TCP delegations. The CLI still reaches libp2p destinations
+  through its daemon because it owns no peer runtime.
+- [x] Unify the polling and direct attachment protocols into one
   claim-before-prepare handshake.
-- [ ] Reduce peer profile and transport configuration to the minimum.
+  Done: both paths claim first, then share `attachments::worker::answer`
+  (prepare, one `Handshake` frame, transfer or graceful shutdown).
+- [x] Reduce peer profile and transport configuration to the minimum.
   Everything else should be derived defaults.
+  Done: Cell derives the management section (domain, protocols, priority);
+  profiles that set different protocols are rejected. Only `network` and
+  `listen` are required; every other peer profile field defaults.
 
 ## 5. Module and code structure
 

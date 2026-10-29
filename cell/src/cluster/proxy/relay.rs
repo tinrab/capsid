@@ -236,10 +236,7 @@ pub(in crate::cluster) fn execute(
             let ingress = report.ingress?;
             (ingress.available()
                 && ingress.version() == versions::CLUSTER
-                && ingress.validate().is_ok()
-                && ingress.relay().is_none_or(|relay| {
-                    relay == member.node && ingress.destination() == record.request.destination
-                }))
+                && ingress.validate().is_ok())
             .then_some((node.id, ingress))
         })
         .collect();
@@ -309,11 +306,6 @@ pub(in crate::cluster) fn select(
     for r in rows {
         if fresh(&r, epoch, millis)
             && r.request.workers.get(&worker).copied() == worker_endpoint
-            && worker_endpoint.is_none_or(|ingress| {
-                ingress.relay().is_none_or(|relay| {
-                    relay == r.node && ingress.destination() == r.request.destination
-                })
-            })
             && registry.authenticate_proxy(&r.peer, now()?).is_ok()
         {
             return Ok(Some(Plan {

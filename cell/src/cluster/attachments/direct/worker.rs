@@ -1,4 +1,4 @@
-use super::{Action, Grant, Handshake, Reply, Request, Ticket, read, write};
+use super::{Action, Grant, Reply, Request, Ticket, read};
 use crate::cluster::{self, transport, worker::load_membership};
 use axum::http::Method;
 use std::{
@@ -134,35 +134,9 @@ where
         cluster::attachments::Operation::Tcp { .. }
     );
     let work = async {
-        let directory = root.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            super::super::worker::prepare(&directory, selected, &ticket)
-        })
-        .await
-        .map_err(io::Error::other)?;
-        let failure = prepared
-            .as_ref()
-            .err()
-            .map(|e| cluster::attachments::Failure {
-                busy: e.kind() == io::ErrorKind::AlreadyExists,
-                message: e.to_string().chars().take(2048).collect(),
-            });
-        write(&mut stream, &Handshake { failure })
+        cluster::attachments::worker::answer(&root, selected, ticket, stream, context.management)
             .await
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("sending attachment handshake: {error}"),
-                )
-            })?;
-        cluster::attachments::worker::transfer(&root, prepared?, stream, context.management)
-            .await
-            .map_err(|error| {
-                io::Error::new(
-                    error.kind(),
-                    format!("forwarding attachment response: {error}"),
-                )
-            })
+            .map_err(|error| io::Error::new(error.kind(), format!("serving attachment: {error}")))
     };
     let monitor = async {
         loop {

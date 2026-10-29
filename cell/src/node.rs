@@ -119,17 +119,6 @@ pub enum Ingress {
         /// Explicit worker listener address.
         endpoint: std::net::SocketAddr,
     },
-    /// Receive encrypted streams through an authenticated worker-initiated session.
-    Outbound {
-        /// Worker ingress protocol.
-        version: u32,
-        /// Enrolled proxy identity selected by the operator.
-        relay: NodeId,
-        /// Relay address dialed by clients and this worker.
-        endpoint: std::net::SocketAddr,
-        /// A live registration belongs to the current worker and controller session.
-        connected: bool,
-    },
     /// Receive authenticated worker streams through the optional host peer runtime.
     Libp2p {
         /// Worker ingress protocol.
@@ -145,25 +134,21 @@ impl Ingress {
     /// Capture the transport destination for one authorized operation.
     pub fn destination(self) -> Destination {
         match self {
-            Self::Direct { endpoint, .. } | Self::Outbound { endpoint, .. } => {
-                Destination::Tcp { endpoint }
-            }
+            Self::Direct { endpoint, .. } => Destination::Tcp { endpoint },
             Self::Libp2p { peer, .. } => Destination::Libp2p { peer },
         }
     }
     /// Protocol understood by this configured data path.
     pub fn version(self) -> u32 {
         match self {
-            Self::Direct { version, .. }
-            | Self::Outbound { version, .. }
-            | Self::Libp2p { version, .. } => version,
+            Self::Direct { version, .. } | Self::Libp2p { version, .. } => version,
         }
     }
 
     /// TCP address when this route uses a socket destination.
     pub fn endpoint(self) -> Option<std::net::SocketAddr> {
         match self {
-            Self::Direct { endpoint, .. } | Self::Outbound { endpoint, .. } => Some(endpoint),
+            Self::Direct { endpoint, .. } => Some(endpoint),
             Self::Libp2p { .. } => None,
         }
     }
@@ -176,19 +161,11 @@ impl Ingress {
         Ok(())
     }
 
-    /// Enrolled relay identity when the worker uses an outbound path.
-    pub fn relay(self) -> Option<NodeId> {
-        match self {
-            Self::Direct { .. } | Self::Libp2p { .. } => None,
-            Self::Outbound { relay, .. } => Some(relay),
-        }
-    }
-
     /// Whether the process currently advertises a usable data path.
     pub fn available(self) -> bool {
         match self {
             Self::Direct { .. } => true,
-            Self::Outbound { connected, .. } | Self::Libp2p { connected, .. } => connected,
+            Self::Libp2p { connected, .. } => connected,
         }
     }
 }

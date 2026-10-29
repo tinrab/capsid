@@ -215,16 +215,6 @@ test-workspace-workflow *args:
 test-network archive report_dir:
     {{ python }} scripts/qualify_private_network.py --regression-archive "$1" --report-dir "$2"
 
-# Check the outbound-only topology, enrolled workers, real guests, and cleanup.
-[positional-arguments]
-test-outbound *args:
-    {{ python }} scripts/test_outbound_network.py "$@"
-
-# Exercise private PostgreSQL, attachments, and recovery with worker ingress blocked.
-[positional-arguments]
-test-outbound-private *args:
-    {{ python }} scripts/test_private_workers.py --outbound "$@"
-
 # Exercise the host proxy, committed accounting reply loss, and retained cleanup without VMs.
 [positional-arguments]
 test-egress-proxy *args:
@@ -261,7 +251,7 @@ test-cli *args:
 test-volumes *args:
     {{ python }} scripts/test_volumes.py "$@"
 
-# Qualify durable grouped jobs through two outbound-only workers and real VMs.
+# Qualify durable grouped jobs through two control-only workers and real VMs.
 [positional-arguments]
 test-job-groups *args:
     {{ python }} scripts/test_job_groups.py "$@"
@@ -270,13 +260,3 @@ test-job-groups *args:
 [positional-arguments]
 qualify-job-groups report_dir postgres_layout:
     {{ python }} scripts/qualify_job_groups.py --report-dir "$1" --postgres-layout "$2"
-
-# Build matching dev assets and run the complete outbound and local regression suite.
-[positional-arguments]
-qualify-outbound report_dir postgres_layout:
-    {{ python }} scripts/qualify_outbound.py --report-dir "$1" --postgres-layout "$2"
-
-# Rerun the transport comparison with an explicitly selected archived probe binary.
-[positional-arguments]
-compare-outbound *args:
-    {{ python }} scripts/compare_outbound_transports.py "$@"

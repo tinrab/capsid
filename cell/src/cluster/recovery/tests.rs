@@ -87,7 +87,7 @@ async fn fixture_transport(
 }
 
 fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
-    use cell_p2p::{Config, Identity, Limits, Management, Peer};
+    use cell_p2p::{Config, Identity, Limits, Peer};
     use std::collections::BTreeSet;
     let controller_id = Identity::create(&controller.join("peer"))
         .map_err(io::Error::other)?
@@ -134,11 +134,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
                     gossip: false,
                 }],
                 protocols: BTreeSet::new(),
-                management: Some(Management {
-                    priority_protocols: BTreeSet::new(),
-                    domain: "auto".into(),
-                    protocols: protocols.clone(),
-                }),
+                management: None,
                 topics: BTreeSet::new(),
                 relays: vec![],
                 relay_server: None,

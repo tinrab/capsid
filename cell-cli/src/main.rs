@@ -11,6 +11,7 @@ use std::{
 use cell::{
     api::{self, CreateRequest, ExecRequest, MutationRequest, RunRequest},
     client::Client,
+    cluster::connectivity::Connectivity,
     doctor::{self, CheckStatus, DoctorOptions},
     domain::{
         Attempt, AttemptId, Instance, InstanceSpec, ObservedState, Operation, OperationKind,
@@ -126,7 +127,6 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             diagnostic_unjailed,
             labels,
             ingress_endpoint,
-            relay,
             libp2p_ingress,
             control_only,
             dns_upstream,
@@ -143,18 +143,11 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                     return Err(io::Error::other(format!("duplicate worker label: {key}")));
                 }
             }
-            let connectivity = match (ingress_endpoint, relay) {
-                (Some(endpoint), None) => cell::cluster::outbound::Connectivity::Direct(endpoint),
-                (None, Some(relay)) => cell::cluster::outbound::Connectivity::Outbound(relay),
-                (None, None) if libp2p_ingress => cell::cluster::outbound::Connectivity::Libp2p,
-                (None, None) if control_only => cell::cluster::outbound::Connectivity::ControlOnly,
-                (None, None) => cell::cluster::outbound::Connectivity::load(&state_dir)?,
-                (Some(_), Some(_)) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "worker data connectivity must select one mode",
-                    ));
-                }
+            let connectivity = match ingress_endpoint {
+                Some(endpoint) => Connectivity::Direct(endpoint),
+                None if libp2p_ingress => Connectivity::Libp2p,
+                None if control_only => Connectivity::ControlOnly,
+                None => Connectivity::load(&state_dir)?,
             };
             cell::cluster::agent::serve_with_connectivity(
                 state_dir,
