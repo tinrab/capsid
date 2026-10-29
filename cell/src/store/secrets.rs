@@ -182,9 +182,10 @@ impl ControllerStore {
     }
 
     /// Validate a configured key against existing records without initializing it.
-    pub fn check_secret_key(&self, key: &HostKey) -> Result<(), StoreError> {
-        check_key(&self.connection, key, self.authority_epoch()?.0)?;
-        Ok(())
+    /// Check `key` against the replicated binding. `Ok(false)` means no binding
+    /// exists yet, as on a controller that has not received state.
+    pub fn check_secret_key(&self, key: &HostKey) -> Result<bool, StoreError> {
+        check_key(&self.connection, key, self.authority_epoch()?.0)
     }
 
     /// List nonsecret current metadata in stable name order without requiring a key.

@@ -1,16 +1,20 @@
 //! Single-use enrollment and certificate authorization share SQLite transactions.
 
 use super::{
-    CERT_SECONDS, Certificate, Enrollment, Grant, Identity, MemberInfo, Renewal, Role, digest, pki,
-    present,
+    CERT_SECONDS, Certificate, Endpoint, Enrollment, Grant, Identity, MemberInfo, Renewal, Role,
+    digest, pki, present,
 };
 use crate::domain::NodeId;
-use crate::versions;
+use crate::store::{FIRST_MEMBER, Replicated, registry_path};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 pub(super) struct Registry<'a> {
-    pub(super) connection: Connection,
+    pub(super) connection: Replicated,
     pub(super) identity: &'a Identity,
 }
 
@@ -29,108 +33,105 @@ fn role_name(role: Role) -> &'static str {
     match role {
         Role::Worker => "worker",
         Role::Proxy => "proxy",
+        Role::Controller => "controller",
     }
 }
 
+/// Controller database of the root that holds a `cluster` directory.
+fn controller(directory: &Path) -> PathBuf {
+    directory
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("controller.db")
+}
+
 impl<'a> Registry<'a> {
+    /// Record the cluster identity in the replicated registry once.
     pub fn initialize(directory: &Path, identity: &'a Identity) -> io::Result<()> {
-        let path = directory.join("registry.db");
-        if present(&path)? {
-            if !fs::symlink_metadata(&path)?.file_type().is_file() {
-                return Err(io::Error::other("cluster registry must be a regular file"));
-            }
-            let connection =
-                Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-                    .map_err(error)?;
-            let version: u32 = connection
-                .pragma_query_value(None, "user_version", |r| r.get(0))
-                .map_err(error)?;
-            if version != 0 {
-                return Self::open(directory, identity).map(|_| ());
-            }
-            let tables: u32 = connection
+        let mut connection = Replicated::open_registry(&controller(directory)).map_err(error)?;
+        let existing = |connection: &Replicated| -> io::Result<bool> {
+            connection
                 .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+                    "SELECT EXISTS(SELECT 1 FROM identity WHERE id=1)",
                     [],
                     |r| r.get(0),
                 )
-                .map_err(error)?;
-            if tables != 0 {
-                return Err(io::Error::other(
-                    "incomplete cluster registry contains unrecognized history",
-                ));
-            }
+                .map_err(error)
+        };
+        if !existing(&connection)? && !connection.leader() {
+            // A joining controller receives the identity from the leader,
+            // which needs this controller's listener running first.
+            return Ok(());
         }
-        let mut connection = Connection::open(&path).map_err(error)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        connection
-            .pragma_update(None, "journal_mode", "WAL")
+        if !existing(&connection)? {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(error)?;
+            tx.execute(
+                "INSERT INTO identity VALUES(1,?1,?2)",
+                params![
+                    identity.info.id.to_string(),
+                    digest(identity.info.ca_certificate.as_bytes())
+                ],
+            )
             .map_err(error)?;
-        connection
-            .pragma_update(None, "synchronous", "FULL")
+            tx.execute("INSERT OR IGNORE INTO controller_epoch VALUES(1,0)", [])
+                .map_err(error)?;
+            // The bootstrapping controller is the group's first member.
+            let node = identity.info.controller_node.to_string();
+            tx.execute(
+                "INSERT INTO nodes(id,role) VALUES(?1,'controller')",
+                [&node],
+            )
             .map_err(error)?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            tx.execute(
+                "INSERT INTO controllers(member,node,address) VALUES(?1,?2,?3)",
+                params![
+                    FIRST_MEMBER as i64,
+                    node,
+                    SocketAddr::from(identity.info.endpoint).to_string()
+                ],
+            )
             .map_err(error)?;
-        tx.execute_batch("CREATE TABLE identity(id INTEGER PRIMARY KEY CHECK(id=1),cluster TEXT NOT NULL,ca TEXT NOT NULL);
-            CREATE TABLE tokens(hash TEXT PRIMARY KEY,role TEXT NOT NULL,expires INTEGER NOT NULL,node TEXT,csr_hash TEXT,certificate TEXT);
-            CREATE TABLE nodes(id TEXT PRIMARY KEY,role TEXT NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE certificates(hash TEXT PRIMARY KEY,node TEXT NOT NULL,receipt TEXT UNIQUE NOT NULL,csr_hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
-            CREATE TABLE controller_epoch(id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER NOT NULL CHECK(generation>=0));
-            INSERT INTO controller_epoch VALUES(1,0);
-            CREATE TABLE worker_sessions(node TEXT PRIMARY KEY,record TEXT NOT NULL);
-            CREATE TABLE credential_recoveries(request TEXT PRIMARY KEY,node TEXT NOT NULL,csr_hash TEXT NOT NULL,record TEXT NOT NULL);
-            CREATE TABLE proxy_routes(node TEXT PRIMARY KEY,workload TEXT NOT NULL,record TEXT NOT NULL);
-            CREATE INDEX proxy_route_workload ON proxy_routes(workload);
-            CREATE TABLE proxy_fences(node TEXT PRIMARY KEY,request TEXT NOT NULL,receipt TEXT NOT NULL);
-            CREATE TABLE proxy_relays(node TEXT PRIMARY KEY,record TEXT NOT NULL);
-            CREATE TABLE peer_bindings(node TEXT PRIMARY KEY,peer TEXT NOT NULL UNIQUE,record TEXT NOT NULL);
-            CREATE TABLE peer_binding_receipts(request TEXT PRIMARY KEY,node TEXT NOT NULL,hash TEXT NOT NULL,expires INTEGER NOT NULL,record TEXT NOT NULL);
-            CREATE TABLE retired_peer_keys(peer TEXT PRIMARY KEY,node TEXT NOT NULL);").map_err(error)?;
-        tx.pragma_update(None, "user_version", versions::STATE)
-            .map_err(error)?;
-        tx.execute(
-            "INSERT INTO identity VALUES(1,?1,?2)",
-            params![
-                identity.info.id.to_string(),
-                digest(identity.info.ca_certificate.as_bytes())
-            ],
-        )
-        .map_err(error)?;
-        tx.commit().map_err(error)?;
-        fs::File::open(directory)?.sync_all()?;
-        // Publish the signing identity only after its registry is fully migrated.
+            tx.commit().map_err(error)?;
+        }
         Self::open(directory, identity).map(|_| ())
     }
 
-    pub fn open(directory: &Path, identity: &'a Identity) -> io::Result<Self> {
-        let path = directory.join("registry.db");
-        let metadata = fs::symlink_metadata(&path).map_err(|_| {
-            io::Error::other("cluster registry is missing; restore accepted enrollment history")
-        })?;
-        if !metadata.file_type().is_file() {
-            return Err(io::Error::other("cluster registry must be a regular file"));
+    /// Whether the registry already holds a cluster identity, read without
+    /// starting the controller group.
+    pub fn initialized(directory: &Path) -> io::Result<bool> {
+        let path = registry_path(&controller(directory));
+        if !present(&path)? {
+            return Ok(false);
         }
         let connection =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(error)?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(5))
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='identity')",
+                [],
+                |r| r.get(0),
+            )
             .map_err(error)?;
-        connection
-            .pragma_update(None, "synchronous", "FULL")
-            .map_err(error)?;
-        let version: u32 = connection
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(error)?;
-        if version != versions::STATE {
-            return Err(io::Error::other("unsupported cluster registry schema"));
-        }
+        Ok(exists
+            && connection
+                .query_row("SELECT EXISTS(SELECT 1 FROM identity)", [], |r| r.get(0))
+                .map_err(error)?)
+    }
+
+    pub fn open(directory: &Path, identity: &'a Identity) -> io::Result<Self> {
+        let connection = Replicated::open_registry(&controller(directory)).map_err(error)?;
         let (cluster, ca): (String, String) = connection
             .query_row("SELECT cluster,ca FROM identity WHERE id=1", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
-            .map_err(error)?;
+            .optional()
+            .map_err(error)?
+            .ok_or_else(|| {
+                io::Error::other("cluster registry is missing; restore accepted enrollment history")
+            })?;
         if cluster != identity.info.id.to_string()
             || ca != digest(identity.info.ca_certificate.as_bytes())
         {
@@ -142,6 +143,102 @@ impl<'a> Registry<'a> {
             connection,
             identity,
         })
+    }
+
+    /// Consume a controller token and register `node` as a new member at
+    /// `address`. A retry with the same token, node, and address returns the
+    /// same member.
+    pub fn join_controller(
+        &mut self,
+        token: &str,
+        node: NodeId,
+        address: SocketAddr,
+        current: i64,
+    ) -> io::Result<u64> {
+        let hash = digest(token.as_bytes());
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let retained: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT member,node,address FROM controllers WHERE join_token=?1",
+                [&hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(error)?;
+        if let Some((member, retained_node, retained_address)) = retained {
+            if retained_node != node.to_string() || retained_address != address.to_string() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "controller credential was already used by another node",
+                ));
+            }
+            return Ok(member as u64);
+        }
+        let token: Option<(String, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT role,expires,node FROM tokens WHERE hash=?1",
+                [&hash],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(error)?;
+        match token {
+            Some((role, expires, None))
+                if role == role_name(Role::Controller) && expires > current => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "controller credential is invalid, expired, or used",
+                ));
+            }
+        }
+        let node = node.to_string();
+        tx.execute(
+            "UPDATE tokens SET node=?2 WHERE hash=?1",
+            params![hash, node],
+        )
+        .map_err(error)?;
+        tx.execute(
+            "INSERT INTO nodes(id,role) VALUES(?1,'controller')",
+            [&node],
+        )
+        .map_err(error)?;
+        let member: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(member),0)+1 FROM controllers",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(error)?;
+        tx.execute(
+            "INSERT INTO controllers(member,node,address,join_token) VALUES(?1,?2,?3,?4)",
+            params![member, node, address.to_string(), hash],
+        )
+        .map_err(error)?;
+        tx.commit().map_err(error)?;
+        Ok(member as u64)
+    }
+
+    /// Endpoints of every controller except the one in this identity.
+    pub fn controller_endpoints(&self) -> io::Result<Vec<Endpoint>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT address FROM controllers ORDER BY member")
+            .map_err(error)?;
+        let addresses = statement
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(error)?;
+        Ok(addresses
+            .iter()
+            .filter_map(|address| address.parse::<SocketAddr>().ok())
+            .filter_map(|address| Endpoint::try_from(address).ok())
+            .filter(|endpoint| *endpoint != self.identity.info.endpoint)
+            .collect())
     }
 
     pub fn token(&mut self, role: Role, ttl: u32, current: i64) -> io::Result<Grant> {
@@ -177,8 +274,10 @@ impl<'a> Registry<'a> {
         )
         .map_err(error)?;
         tx.commit().map_err(error)?;
+        let mut cluster = self.identity.info.clone();
+        cluster.controllers = self.controller_endpoints()?;
         Ok(Grant {
-            cluster: self.identity.info.clone(),
+            cluster,
             role,
             expires_at,
             token,

@@ -48,6 +48,9 @@ fn fixture() -> std::result::Result<
         execution: Arc::new(OnceLock::new()),
         attachments: Arc::default(),
         transport_peer: Some(Peer::new(peer_identity.peer_id())),
+        certificate: None,
+        leading: true,
+        leader: None,
         transport_protocol: Some(cluster::peers::CONTROL_PROTOCOL),
     };
     Ok((root, context, certificate, key.serialize_pem()))

@@ -7,6 +7,7 @@ mod egress;
 mod groups;
 mod images;
 mod instances;
+mod ledgers;
 mod networks;
 mod nodes;
 mod pools;
@@ -111,6 +112,10 @@ pub(super) fn dispatch(
         Action::GroupCancel(_, value) | Action::GroupRemove(_, value) => Some(value.request_id),
         Action::NetworkCreate(value) => Some(value.request_id),
         Action::NetworkRemove(_, value) => Some(*value),
+        Action::LedgerCreate(value) => Some(value.request_id),
+        Action::LedgerRemove(_, value) => Some(*value),
+        Action::LedgerAppend(_, value) => Some(value.request_id),
+        Action::LedgerSnapshot(_, value) => Some(value.request_id),
         Action::SecretPut(value) => Some(value.request_id),
         Action::EgressPut(value) => Some(value.request_id),
         Action::EgressRemove(value) => Some(value.request_id),
@@ -259,6 +264,26 @@ pub(super) fn dispatch(
                 secret_key,
             },
         ),
+        Action::LedgerCreate(..)
+        | Action::Ledgers
+        | Action::Ledger(..)
+        | Action::LedgerRemove(..)
+        | Action::LedgerAppend(..)
+        | Action::LedgerRead(..)
+        | Action::LedgerGuest(..)
+        | Action::LedgerSnapshot(..) => ledgers::dispatch(
+            action,
+            Owners {
+                root,
+                worker,
+                store,
+                images,
+                pruner,
+                pulls,
+                management,
+                secret_key,
+            },
+        ),
         Action::SecretPut(..) | Action::Secrets | Action::Secret(..) => secrets::dispatch(
             action,
             Owners {
@@ -296,6 +321,8 @@ pub(super) fn dispatch(
             },
         ),
         Action::Node
+        | Action::Controllers
+        | Action::ControllerRemove(..)
         | Action::NodePolicies
         | Action::NodeLosses
         | Action::NodeDrain(..)

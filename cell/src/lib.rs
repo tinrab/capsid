@@ -11,6 +11,7 @@ pub mod checkpoint;
 pub mod client;
 #[cfg(target_os = "linux")]
 pub mod cluster;
+pub mod controllers;
 #[cfg(target_os = "linux")]
 pub mod disk;
 pub mod doctor;
@@ -29,6 +30,7 @@ pub mod host;
 pub mod image;
 pub mod job;
 pub mod job_group;
+pub mod ledger;
 pub mod logs;
 #[cfg(target_os = "linux")]
 pub(crate) mod management;

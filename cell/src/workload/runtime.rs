@@ -233,6 +233,7 @@ fn poll_replica(
                 &revision,
                 replica.run_request,
                 true,
+                &workload.replica_environment(replica),
             ) {
                 Ok(Some(creation)) => {
                     if crate::fault::run_blocked(root, "workload_created", replica.run_request)? {

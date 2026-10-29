@@ -44,10 +44,10 @@ pub async fn serve(
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
     let mut store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
-    store.recover_pool_waiters().map_err(io::Error::other)?;
-    if let Some(key) = &secret_key {
-        store.check_secret_key(key).map_err(io::Error::other)?;
-    }
+    let mut key_checked = match &secret_key {
+        Some(key) => store.check_secret_key(key).map_err(io::Error::other)?,
+        None => true,
+    };
     let mut worker = Worker::open(root.clone(), mode, paths.clone())?;
     let workspace_gateway = crate::workspace::gateway::Service::start(
         root.clone(),
@@ -55,6 +55,12 @@ pub async fn serve(
         crate::workspace::gateway::Endpoint::Local(socket.clone()),
     );
     worker.configure_workspace_gateway(workspace_gateway.handle());
+    let ledger_gateway = crate::ledger::gateway::Service::start(
+        root.clone(),
+        mode,
+        crate::ledger::gateway::Endpoint::Local(socket.clone()),
+    );
+    worker.configure_ledger_gateway(ledger_gateway.handle());
     worker.bind_controller(&store)?;
     worker.configure_private_networks(store.private_networks().map_err(io::Error::other)?);
     worker.configure_private_api(if socket.is_absolute() {
@@ -121,6 +127,7 @@ pub async fn serve(
         let mut autoscale = crate::autoscale::runtime::Runtime::new();
         let mut templates = crate::template::runtime::Jobs::new();
         let mut pool_claims = pools::Pending::default();
+        let mut leading = false;
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
                 Ok(Message::EgressCredential { request, reply }) => {
@@ -207,6 +214,34 @@ pub async fn serve(
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            // A joining controller verifies its secret key once the replicated
+            // binding arrives; a mismatched key can never decrypt.
+            if !key_checked && let Some(key) = &secret_key {
+                match store.check_secret_key(key) {
+                    Ok(bound) => key_checked = bound,
+                    Err(error) => {
+                        eprintln!("managed secret key differs from the cluster's: {error}");
+                        key_checked = true;
+                    }
+                }
+            }
+            // Only the leading controller reconciles; a follower applies the
+            // leader's changes and would only fail to write its own.
+            if !store.is_leader() {
+                leading = false;
+                continue;
+            }
+            if !leading {
+                // Waiters accepted under an earlier leader resume here.
+                if let Err(error) = store.recover_pool_waiters() {
+                    eprintln!("pool waiter recovery: {error}");
+                    continue;
+                }
+                leading = true;
+            }
+            if let Err(error) = store.promote_controllers() {
+                eprintln!("controller promotion: {error}");
             }
             let publication_memory = match store.publication_memory_mib() {
                 Ok(memory) => memory,
@@ -357,6 +392,15 @@ pub async fn serve(
             "/v1/networks/{target}/remove",
             post(private_network::remove),
         )
+        .route("/v1/ledger-guest", post(ledgers::guest))
+        .route("/v1/ledgers", get(ledgers::list).post(ledgers::create))
+        .route("/v1/ledgers/{target}", get(ledgers::inspect))
+        .route("/v1/ledgers/{target}/remove", post(ledgers::remove))
+        .route("/v1/ledgers/{target}/snapshot", post(ledgers::snapshot))
+        .route(
+            "/v1/ledgers/{target}/entries",
+            get(ledgers::read).post(ledgers::append),
+        )
         .route("/v1/secrets", get(secrets::list))
         .route("/v1/egress", get(egress::list).post(egress::put))
         .route("/v1/egress/remove", post(egress::remove))
@@ -441,6 +485,11 @@ pub async fn serve(
         .route("/v1/cluster/relays", get(cluster_relays))
         .route("/v1/cluster/peers", get(cluster_peers))
         .route("/v1/cluster/networking", get(cluster_networking))
+        .route("/v1/cluster/controllers", get(cluster_controllers))
+        .route(
+            "/v1/cluster/controllers/{member}/remove",
+            post(cluster_controller_remove),
+        )
         .route("/v1/cluster/peers/replace", post(cluster_replace_peer))
         .route(
             "/v1/cluster/nodes/{node}/drain",
@@ -515,6 +564,7 @@ pub async fn serve(
     }).await;
     cluster.shutdown().await;
     workspace_gateway.shutdown().await;
+    ledger_gateway.shutdown().await;
     // A cancelled handler can leave a blocking cache reservation or fallocate
     // task running. Keep the daemon lock until those tasks relinquish their
     // permits, so a replacement daemon cannot forget their future disk budget.

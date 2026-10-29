@@ -475,6 +475,7 @@ pub(super) fn deploy_with_source(
             if current.spec != spec.template {
                 super::autoscale_queue::supersede(tx, old.id, "template updated")?;
                 validate_template_change(tx, &old, &current.spec, &spec.template, spec.replicas)?;
+                super::ledgers::check(tx, &spec.template.ledgers)?;
                 let next = Revision {
                     workspaces: super::workspaces::declarations::resolve(
                         tx,
@@ -530,6 +531,7 @@ pub(super) fn deploy_with_source(
                     serde_json::to_string(&workload)?
                 ],
             )?;
+            super::ledgers::check(tx, &spec.template.ledgers)?;
             insert_revision(
                 tx,
                 &Revision {

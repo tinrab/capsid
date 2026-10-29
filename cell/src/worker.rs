@@ -47,6 +47,7 @@ pub struct DriverPaths {
 /// One local worker with an independent durable execution journal.
 pub struct Worker {
     workspace_gateway: Option<crate::workspace::gateway::Handle>,
+    ledger_gateway: Option<crate::ledger::gateway::Handle>,
     private_gateway_kind: crate::private_network::GatewayKind,
     private_api: Option<PathBuf>,
     private_catalog:
@@ -77,6 +78,9 @@ impl Worker {
         gateway: crate::workspace::gateway::Handle,
     ) {
         self.workspace_gateway = Some(gateway);
+    }
+    pub(crate) fn configure_ledger_gateway(&mut self, gateway: crate::ledger::gateway::Handle) {
+        self.ledger_gateway = Some(gateway);
     }
     pub(crate) fn configure_private_networks(
         &mut self,
@@ -179,6 +183,7 @@ impl Worker {
         let mut worker = Self {
             private_api: None,
             workspace_gateway: None,
+            ledger_gateway: None,
             private_gateway_kind: Default::default(),
             private_catalog: Default::default(),
             egress_authority: false,

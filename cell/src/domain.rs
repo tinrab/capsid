@@ -128,6 +128,10 @@ identity!(
     "Identity of a named local disk, independent of instance lifetime."
 );
 identity!(
+    LedgerId,
+    "Identity of one ordered application ledger, independent of its name."
+);
+identity!(
     WorkspaceId,
     "Identity of a retained shared workspace, independent of its name."
 );
@@ -416,6 +420,9 @@ pub struct InstanceSpec {
     /// Immutable managed selections, supplied to a supervisor through a private stream.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
+    /// Pinned ledgers reachable through the guest's local Cell socket.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers: Vec<crate::ledger::Binding>,
     /// Automatic policy selected before acquisition; omitted values never restart.
     #[serde(default, skip_serializing_if = "crate::restart::Policy::is_never")]
     pub restart: crate::restart::Policy,
@@ -543,6 +550,9 @@ pub struct RunSpec {
     /// Managed environment selections, separate from ordinary environment overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
+    /// Ledger selections, pinned to immutable ledgers when the run is accepted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers: Vec<crate::ledger::Binding>,
     /// Explicit readiness policy, independent of image process creation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<cell_protocol::ReadinessProbe>,
@@ -723,6 +733,7 @@ impl RunSpec {
         }
         #[cfg(target_os = "linux")]
         crate::secrets::validate_bindings(&self.secret_environment, &self.environment)?;
+        crate::ledger::validate_bindings(&self.ledgers)?;
         crate::restart::validate(self.restart, self.auto_remove)?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;

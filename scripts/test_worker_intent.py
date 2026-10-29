@@ -401,7 +401,7 @@ def main():
         )
         assert (
             not (worker / "controller.db").exists()
-            and not (worker / "controller.db.authority").exists()
+            and not (worker / "controller.db.raft").exists()
         )
         report["result"] = "pass"
     except Exception:  # noqa: BLE001 - preserve failures and terminate owned execution

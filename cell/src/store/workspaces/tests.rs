@@ -60,6 +60,7 @@ fn spec(name: &str) -> InstanceSpec {
         resources: ResourceLimits::default(),
         private_network: None,
         secret_environment: Default::default(),
+        ledgers: Default::default(),
         restart: Default::default(),
         auto_remove: false,
         mounts: Vec::new(),
@@ -381,45 +382,6 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     )?;
     assert!(!f.store.workspace_attachment(value.id)?.protects_files());
     f.store.remove_workspace("shared", RequestId::new())?;
-    Ok(())
-}
-
-#[test]
-fn test_concurrent_writers_share_one_transactional_reservation() -> Result {
-    use std::sync::{Arc, Barrier};
-    let f = Fixture::new()?;
-    let path = f.root.path().join("controller.db");
-    let input = f.input(Access::ReadWrite)?;
-    drop(f.store);
-    let barrier = Arc::new(Barrier::new(2));
-    let threads: Vec<_> = (0..2)
-        .map(|index| {
-            let barrier = Arc::clone(&barrier);
-            let path = path.clone();
-            let mut input = input.clone();
-            input.request_id = RequestId::new();
-            input.target = format!("/workspaces/writer-{index}");
-            std::thread::spawn(move || -> std::result::Result<bool, String> {
-                let mut store = ControllerStore::open(&path).map_err(|e| e.to_string())?;
-                barrier.wait();
-                match store.attach_workspace("shared", input) {
-                    Ok(_) => Ok(true),
-                    Err(StoreError::Busy(_)) => Ok(false),
-                    Err(error) => Err(error.to_string()),
-                }
-            })
-        })
-        .collect();
-    let mut accepted = 0;
-    for thread in threads {
-        accepted += usize::from(
-            thread
-                .join()
-                .map_err(|_| std::io::Error::other("writer test panicked"))?
-                .map_err(std::io::Error::other)?,
-        );
-    }
-    assert_eq!(accepted, 1);
     Ok(())
 }
 

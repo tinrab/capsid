@@ -1,525 +1,711 @@
-//! Independent, write-before-commit authority for controller transactions.
+//! Controller transactions are accepted through a Raft group before they reach
+//! `controller.db`.
+//!
+//! A transaction runs against the local database as before, and a SQLite
+//! session captures its changeset. Commit rolls the local transaction back and
+//! proposes the changeset. Once Raft commits it, the group's state machine
+//! applies it to `controller.db` and records the applied entry in the same
+//! transaction. The Raft log beside the database (`controller.db.raft`) is the
+//! accepted history; `controller.db` is always exactly the state after its
+//! recorded entry. A single controller is a group of one.
 
 use crate::versions;
 use std::{
-    fs::{self, File},
-    io::{Read, Write},
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    future::Future,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, Weak,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::Duration,
 };
 
+use cell_raft::{
+    APPLIED_TABLE, BasicNode, ChangeMembers, LogStore, NodeId, Raft, Request, Response,
+    ServerState, Timing, Transport, applied_index, caught_up, changeset_command,
+};
 use rusqlite::{
     Connection as Sqlite, OptionalExtension, TransactionBehavior,
-    backup::Backup,
     hooks::{AuthAction, AuthContext, Authorization},
-    params,
-    session::{ConflictAction, Session},
+    session::Session,
 };
-use sha2::{Digest, Sha256};
 
 use super::{AuthorityEpoch, StoreError};
+use crate::controllers::Status;
 
-pub(super) fn check_bound_epoch(
-    controller: &Path,
-    expected: &AuthorityEpoch,
-) -> Result<(), StoreError> {
-    let path = journal_path(controller);
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(invalid(
-                "bound controller authority journal is missing; restore its accepted history before starting this node",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            return Err(invalid("bound controller authority is not a regular file"));
-        }
-        Ok(_) => {}
-    }
-    let connection = Sqlite::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let epoch: String =
-        connection.query_row("SELECT epoch FROM authority WHERE id=1", [], |row| {
-            row.get(0)
-        })?;
-    if AuthorityEpoch::from_record(&epoch)? != *expected {
-        return Err(invalid(
-            "bound controller authority differs from worker journal",
-        ));
-    }
-    Ok(())
-}
+/// The controller that bootstrapped the group.
+pub(crate) const FIRST_MEMBER: NodeId = 1;
+/// Label naming this controller history in the Raft log database.
+const EPOCH_LABEL: &str = "controller_epoch";
+/// Label naming this controller's member identity in the group.
+const MEMBER_LABEL: &str = "controller_member";
+/// Label marking a controller that joined and has not yet received state.
+const JOINING_LABEL: &str = "controller_joining";
+/// Replicated record of the history identity inside `controller.db`.
+const HISTORY_TABLE: &str = "controller_history";
+const STARTUP: Duration = Duration::from_secs(30);
+#[cfg(not(test))]
+const SNAPSHOT_ENTRIES: u64 = 1024;
+#[cfg(test)]
+const SNAPSHOT_ENTRIES: u64 = 128;
 
-const FORMAT: u32 = 1;
-const CHECKPOINT_INTERVAL: i64 = 128;
-const INITIAL_DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-const CURSOR_TABLE: &str = "controller_authority_cursor";
-
-/// Offline inspection must not grant quiescence from a rolled-back projection.
-pub(crate) fn check_recovery_projection(
-    source: &Sqlite,
-    controller: &Path,
-) -> Result<(), StoreError> {
-    let schema: u32 = source.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let path = journal_path(controller);
-    crate::recovery::regular(&path)?;
-    let connection = Sqlite::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let format: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let journal_schema: u32 =
-        connection.query_row("SELECT schema FROM authority WHERE id=1", [], |row| {
-            row.get(0)
-        })?;
-    if format != FORMAT || journal_schema != schema {
-        return Err(invalid(
-            "unsupported or mismatched recovery authority format",
-        ));
-    }
-    let authority = Authority { connection, schema };
-    authority.validate()?;
-    if cursor(source)?.as_ref() != Some(&authority.head()?) {
-        return Err(invalid(
-            "controller projection does not match accepted history; replay it before offline recovery inspection",
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Cursor {
-    epoch: String,
-    sequence: i64,
-    digest: String,
-}
+/// Returned when a follower is asked to change controller state.
+pub(crate) const NOT_LEADER: &str = "this controller is not the leader; retry against the leader";
 
 fn invalid(reason: impl Into<String>) -> StoreError {
     StoreError::Authority(reason.into())
 }
 
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+/// The Raft log beside a controller database.
+pub(super) fn journal_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".raft");
+    PathBuf::from(name)
 }
 
-fn chain(schema: u32, cursor: &Cursor, payload: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"cell-controller-authority-v1\0");
-    hash.update(cursor.epoch.as_bytes());
-    hash.update(schema.to_le_bytes());
-    hash.update((cursor.sequence + 1).to_le_bytes());
-    hash.update(cursor.digest.as_bytes());
-    hash.update((payload.len() as u64).to_le_bytes());
-    hash.update(payload);
-    format!("{:x}", hash.finalize())
+fn lock_path(log: &Path) -> PathBuf {
+    let mut name = log.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
 }
 
-fn cursor(connection: &Sqlite) -> Result<Option<Cursor>, StoreError> {
-    let exists: bool = connection.query_row(
+fn regular(path: &Path) -> Result<bool, StoreError> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            Err(invalid("controller log must be a regular file"))
+        }
+        Ok(_) => Ok(true),
+    }
+}
+
+fn label(path: &Path) -> Result<AuthorityEpoch, StoreError> {
+    let value = LogStore::open(path)?
+        .label(EPOCH_LABEL)?
+        .ok_or_else(|| invalid("controller log has no history identity"))?;
+    AuthorityEpoch::from_record(&value)
+}
+
+/// Check that a worker's bound controller history is the one on disk.
+pub(super) fn check_bound_epoch(
+    controller: &Path,
+    expected: &AuthorityEpoch,
+) -> Result<(), StoreError> {
+    let path = journal_path(controller);
+    if !regular(&path)? {
+        return Err(invalid(
+            "bound controller log is missing; restore its accepted history before starting this node",
+        ));
+    }
+    if label(&path)? != *expected {
+        return Err(invalid(
+            "bound controller history differs from worker journal",
+        ));
+    }
+    Ok(())
+}
+
+/// Offline inspection must not grant quiescence from a database that has not
+/// applied every committed entry.
+pub(crate) fn check_recovery_projection(
+    source: &Sqlite,
+    controller: &Path,
+) -> Result<(), StoreError> {
+    let path = journal_path(controller);
+    crate::recovery::regular(&path)?;
+    // A single controller's logged entries are all committed when it starts.
+    if !caught_up(&path, CONTROLLER, source)? {
+        return Err(invalid(
+            "controller database has not applied the accepted history; start the controller before offline recovery inspection",
+        ));
+    }
+    Ok(())
+}
+
+/// Raft requests to other controllers over the cluster's mutual TLS.
+#[derive(Clone)]
+struct Peers {
+    root: PathBuf,
+}
+
+impl Transport for Peers {
+    async fn call(
+        &self,
+        _target: NodeId,
+        node: &BasicNode,
+        request: Request,
+    ) -> std::io::Result<Response> {
+        #[cfg(target_os = "linux")]
+        return crate::cluster::controllers::raft(&self.root, &node.addr, request).await;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (node, request);
+            Err(std::io::Error::other("controller peers require Linux"))
+        }
+    }
+}
+
+/// How a member starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// A new single-controller group.
+    Fresh,
+    /// A member restarting from its log.
+    Existing,
+    /// A member added by the leader that has not yet received state.
+    Joining,
+}
+
+/// Record that the controller at `controller` will join the group with
+/// history `epoch` as `member`. Its state arrives from the leader.
+pub(crate) fn prepare_join(
+    controller: &Path,
+    member: NodeId,
+    epoch: &AuthorityEpoch,
+) -> Result<(), StoreError> {
+    let log = journal_path(controller);
+    if regular(&log)? || regular(controller)? {
+        return Err(invalid(
+            "joining requires a controller with no retained state",
+        ));
+    }
+    let store = LogStore::open(&log)?;
+    store.set_label(EPOCH_LABEL, &epoch.0.to_string())?;
+    store.set_label(MEMBER_LABEL, &member.to_string())?;
+    store.set_label(JOINING_LABEL, "true")?;
+    Ok(())
+}
+
+/// Handle a Raft request from another controller of the group at `controller`.
+pub(crate) async fn serve_raft(controller: &Path, request: Request) -> std::io::Result<Response> {
+    let raft = {
+        let groups = GROUPS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        groups
+            .get(controller)
+            .and_then(|slot| slot.try_lock().ok().and_then(|group| group.upgrade()))
+            .map(|group| group.group.raft.clone())
+    }
+    .ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "controller group is not running",
+        )
+    })?;
+    Ok(cell_raft::serve(&raft, request).await)
+}
+
+/// The group's member and the private runtime that drives it. Synchronous
+/// callers wait on a channel, so they may run inside another runtime.
+struct Group {
+    runtime: Option<tokio::runtime::Runtime>,
+    raft: Raft,
+    // One member per log: a second owner would be a second writer.
+    _lock: fs::File,
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, StoreError> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("cell-raft")
+        .enable_all()
+        .build()?)
+}
+
+fn wait<T: Send + 'static>(
+    runtime: &tokio::runtime::Runtime,
+    future: impl Future<Output = T> + Send + 'static,
+) -> Result<T, StoreError> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    runtime.spawn(async move {
+        let _ = sender.send(future.await);
+    });
+    receiver
+        .recv()
+        .map_err(|_| invalid("controller consensus runtime stopped"))
+}
+
+impl Group {
+    fn start(
+        databases: &[(&'static str, PathBuf)],
+        log: &Path,
+        mode: Mode,
+        member: NodeId,
+        root: &Path,
+    ) -> Result<Self, StoreError> {
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path(log))?;
+        lock.try_lock().map_err(|_| {
+            invalid("controller state is already open by another controller process")
+        })?;
+        let runtime = runtime()?;
+        let (databases, log_path, peers) = (
+            databases.to_vec(),
+            log.to_owned(),
+            Peers {
+                root: root.to_owned(),
+            },
+        );
+        let raft = wait(&runtime, async move {
+            let named: Vec<(&str, &Path)> = databases
+                .iter()
+                .map(|(name, path)| (*name, path.as_path()))
+                .collect();
+            let (raft, _) = cell_raft::start_database(
+                member,
+                &log_path,
+                &named,
+                peers,
+                Timing {
+                    heartbeat_millis: 50,
+                    election_millis: 150,
+                    snapshot_entries: SNAPSHOT_ENTRIES,
+                },
+            )
+            .await?;
+            let sole = || {
+                let voters: Vec<_> = raft
+                    .metrics()
+                    .borrow()
+                    .membership_config
+                    .membership()
+                    .voter_ids()
+                    .collect();
+                voters == [member]
+            };
+            match mode {
+                Mode::Fresh => {
+                    cell_raft::initialize(
+                        &raft,
+                        BTreeMap::from([(member, BasicNode::new("local"))]),
+                    )
+                    .await?;
+                }
+                Mode::Existing if sole() => {
+                    raft.trigger()
+                        .elect()
+                        .await
+                        .map_err(std::io::Error::other)?;
+                }
+                // Other voters elect a leader; a joining member waits for one.
+                Mode::Existing | Mode::Joining => return Ok::<_, std::io::Error>(raft),
+            }
+            raft.wait(Some(STARTUP))
+                .current_leader(member, "controller leadership")
+                .await
+                .map_err(std::io::Error::other)?;
+            // Apply every committed change before the controller serves reads.
+            raft.ensure_linearizable()
+                .await
+                .map_err(std::io::Error::other)?;
+            Ok::<_, std::io::Error>(raft)
+        })??;
+        Ok(Self {
+            runtime: Some(runtime),
+            raft,
+            _lock: lock,
+        })
+    }
+
+    fn run<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| invalid("controller consensus runtime stopped"))?;
+        wait(runtime, future)
+    }
+
+    /// `Ok(None)` when this member is not the leader, so the change certainly
+    /// was not accepted.
+    fn propose(&self, database: &str, changeset: &[u8]) -> Result<Option<()>, StoreError> {
+        let raft = self.raft.clone();
+        let command = changeset_command(database, changeset);
+        match self.run(async move { cell_raft::propose(&raft, command).await })? {
+            Ok(_) => Ok(Some(())),
+            Err(error) if cell_raft::rejected_as_follower(&error) => Ok(None),
+            Err(error) => Err(invalid(format!(
+                "controller change was not accepted: {error}"
+            ))),
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let raft = self.raft.clone();
+        let _ = self.run(async move { raft.shutdown().await });
+        // Wait for every task, and the database connections it holds, to end
+        // before the files can be reopened. A helper thread may block even when
+        // this store is dropped inside another runtime.
+        if let Some(runtime) = self.runtime.take() {
+            let _ = std::thread::spawn(move || runtime.shutdown_timeout(STARTUP)).join();
+        }
+    }
+}
+
+/// Machine database holding controller intent.
+pub(crate) const CONTROLLER: &str = "controller";
+/// Machine database holding cluster enrollment and session authority.
+pub(crate) const REGISTRY: &str = "registry";
+
+/// The replicated cluster registry beside a controller database.
+pub(crate) fn registry_path(controller: &Path) -> PathBuf {
+    let mut name = controller.as_os_str().to_os_string();
+    name.push(".registry");
+    PathBuf::from(name)
+}
+
+/// One group per controller database in this process. Connections to its
+/// databases share it, and a per-database lock serializes writers from the
+/// start of a transaction until its changeset is applied. Lock order is
+/// registry before controller.
+struct Shared {
+    member: NodeId,
+    group: Group,
+    epoch: AuthorityEpoch,
+    paths: BTreeMap<&'static str, PathBuf>,
+    writers: BTreeMap<&'static str, Mutex<()>>,
+    poisoned: Arc<AtomicBool>,
+    _ephemeral: Option<tempfile::TempDir>,
+}
+
+/// One slot per controller database. The map lock is held only to find a
+/// slot, so groups for different paths start in parallel.
+type Slot = Arc<Mutex<Weak<Shared>>>;
+static GROUPS: Mutex<BTreeMap<PathBuf, Slot>> = Mutex::new(BTreeMap::new());
+
+impl Shared {
+    fn leader(&self) -> bool {
+        let metrics = self.group.raft.metrics();
+        let metrics = metrics.borrow();
+        metrics.current_leader == Some(self.member) && metrics.state == ServerState::Leader
+    }
+
+    fn leader_address(&self) -> Option<String> {
+        let metrics = self.group.raft.metrics().borrow().clone();
+        let leader = metrics.current_leader?;
+        (leader != self.member)
+            .then(|| {
+                metrics
+                    .membership_config
+                    .membership()
+                    .get_node(&leader)
+                    .map(|node| node.addr.clone())
+            })
+            .flatten()
+    }
+}
+
+/// Observes whether this controller leads its group. Keeps the group running.
+#[derive(Clone)]
+pub(crate) struct Leadership(Arc<Shared>);
+
+impl Leadership {
+    pub(crate) fn is_leader(&self) -> bool {
+        self.0.leader()
+    }
+
+    pub(crate) fn leader_address(&self) -> Option<String> {
+        self.0.leader_address()
+    }
+}
+
+fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
+    if path == Path::new(":memory:") {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("controller.db");
+        return start(&path, Some(directory)).map(Arc::new);
+    }
+    let slot = {
+        let mut groups = GROUPS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        groups.retain(|_, slot| {
+            // Keep slots another thread holds or that still name a live group.
+            Arc::strong_count(slot) > 1
+                || slot
+                    .try_lock()
+                    .map_or(true, |group| group.strong_count() > 0)
+        });
+        Arc::clone(groups.entry(path.to_owned()).or_default())
+    };
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(group) = slot.upgrade() {
+        return Ok(group);
+    }
+    let group = Arc::new(start(path, None)?);
+    *slot = Arc::downgrade(&group);
+    Ok(group)
+}
+
+fn prepare(
+    path: &Path,
+    fresh: bool,
+    migrate: impl FnOnce(&Sqlite) -> Result<(), StoreError>,
+) -> Result<Sqlite, StoreError> {
+    let projection = super::open_version(path, versions::STATE)?;
+    if fresh && applied_index(&projection)?.is_some() {
+        return Err(invalid(
+            "controller log is missing; refusing to replace accepted history",
+        ));
+    }
+    // Schema is identical on every member, so it is not replicated.
+    migrate(&projection)?;
+    let schema: u32 = projection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if schema != versions::STATE {
+        return Err(invalid(
+            "migration did not produce the target controller schema",
+        ));
+    }
+    Ok(projection)
+}
+
+fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, StoreError> {
+    let log = journal_path(path);
+    let fresh = !regular(&log)?;
+    let (member, joining) = if fresh {
+        (FIRST_MEMBER, false)
+    } else {
+        let labels = LogStore::open(&log)?;
+        let member = labels
+            .label(MEMBER_LABEL)?
+            .map(|value| value.parse::<NodeId>())
+            .transpose()
+            .map_err(|_| invalid("invalid controller member label"))?
+            .unwrap_or(FIRST_MEMBER);
+        (member, labels.label(JOINING_LABEL)?.is_some())
+    };
+    let mode = match (fresh, joining) {
+        (true, _) => Mode::Fresh,
+        (false, true) => Mode::Joining,
+        (false, false) => Mode::Existing,
+    };
+    let registry = registry_path(path);
+    let projection = prepare(path, fresh, super::migrate_controller)?;
+    projection.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {HISTORY_TABLE}(id INTEGER PRIMARY KEY CHECK(id=1),
+            epoch TEXT NOT NULL);"
+    ))?;
+    drop(prepare(&registry, fresh, super::registry::migrate)?);
+    let epoch = if fresh {
+        let epoch = uuid::Uuid::new_v4().to_string();
+        LogStore::open(&log)?.set_label(EPOCH_LABEL, &epoch)?;
+        AuthorityEpoch::from_record(&epoch)?
+    } else {
+        label(&log)?
+    };
+    if history(&projection)?.is_some_and(|recorded| recorded != epoch) {
+        return Err(invalid(
+            "controller database and log belong to different histories",
+        ));
+    }
+    drop(projection);
+    let paths = BTreeMap::from([(CONTROLLER, path.to_owned()), (REGISTRY, registry)]);
+    let databases: Vec<_> = paths
+        .iter()
+        .map(|(name, path)| (*name, path.clone()))
+        .collect();
+    let root = path.parent().unwrap_or_else(|| Path::new(".")).to_owned();
+    let group = Group::start(&databases, &log, mode, member, &root)?;
+    if mode == Mode::Joining {
+        // Once started, the member restarts from its own log like any other.
+        LogStore::open(&log)?.remove_label(JOINING_LABEL)?;
+    }
+    Ok(Shared {
+        member,
+        group,
+        epoch,
+        writers: paths.keys().map(|name| (*name, Mutex::new(()))).collect(),
+        paths,
+        poisoned: Arc::new(AtomicBool::new(false)),
+        _ephemeral: ephemeral,
+    })
+}
+
+/// Reads use the local database; every mutation is accepted through Raft.
+pub(crate) struct Connection {
+    projection: Sqlite,
+    shared: Arc<Shared>,
+    database: &'static str,
+    permit: Arc<AtomicBool>,
+}
+
+fn history(projection: &Sqlite) -> Result<Option<AuthorityEpoch>, StoreError> {
+    let exists: bool = projection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-        [CURSOR_TABLE],
+        [HISTORY_TABLE],
         |row| row.get(0),
     )?;
     if !exists {
         return Ok(None);
     }
-    let value = connection.query_row(
-        "SELECT epoch,sequence,digest FROM controller_authority_cursor WHERE id=1",
-        [],
-        |row| {
-            Ok(Cursor {
-                epoch: row.get(0)?,
-                sequence: row.get(1)?,
-                digest: row.get(2)?,
-            })
-        },
-    )?;
-    Ok(Some(value))
-}
-
-fn save_cursor(connection: &Sqlite, value: &Cursor) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS controller_authority_cursor(
-            id INTEGER PRIMARY KEY CHECK(id=1), epoch TEXT NOT NULL,
-            sequence INTEGER NOT NULL CHECK(sequence>=0), digest TEXT NOT NULL);",
-    )?;
-    connection.execute(
-        "INSERT INTO controller_authority_cursor VALUES(1,?1,?2,?3)
-         ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,
-             sequence=excluded.sequence,digest=excluded.digest",
-        params![value.epoch, value.sequence, value.digest],
-    )?;
-    Ok(())
-}
-
-fn backup(source: &Sqlite, destination: &mut Sqlite) -> Result<(), StoreError> {
-    Backup::new(source, destination)?.run_to_completion(256, Duration::from_millis(1), None)?;
-    Ok(())
-}
-
-fn snapshot(source: &Sqlite, initial: Option<&Cursor>) -> Result<Vec<u8>, StoreError> {
-    let mut file = tempfile::NamedTempFile::new()?;
-    {
-        let mut copy = Sqlite::open(file.path())?;
-        backup(source, &mut copy)?;
-        copy.pragma_update(None, "journal_mode", "DELETE")?;
-        if let Some(initial) = initial {
-            save_cursor(&copy, initial)?;
-        }
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-struct Authority {
-    connection: Sqlite,
-    schema: u32,
-}
-
-impl Authority {
-    fn head(&self) -> Result<Cursor, StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT epoch,sequence,digest FROM authority WHERE id=1",
+    projection
+        .query_row(
+            &format!("SELECT epoch FROM {HISTORY_TABLE} WHERE id=1"),
             [],
-            |row| {
-                Ok(Cursor {
-                    epoch: row.get(0)?,
-                    sequence: row.get(1)?,
-                    digest: row.get(2)?,
-                })
-            },
-        )?)
-    }
-
-    fn base(&self) -> Result<(i64, String), StoreError> {
-        Ok(self.connection.query_row(
-            "SELECT sequence,digest FROM snapshot WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?)
-    }
-
-    fn create(path: &Path, source: &Sqlite, schema: u32) -> Result<(), StoreError> {
-        let initial = Cursor {
-            epoch: uuid::Uuid::new_v4().to_string(),
-            sequence: 0,
-            digest: INITIAL_DIGEST.to_owned(),
-        };
-        let bytes = snapshot(source, Some(&initial))?;
-        let parent = path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let file = tempfile::NamedTempFile::new_in(parent)?;
-        {
-            let mut connection = Sqlite::open(file.path())?;
-            connection.pragma_update(None, "synchronous", "FULL")?;
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(
-                "CREATE TABLE authority(id INTEGER PRIMARY KEY CHECK(id=1),
-                    epoch TEXT NOT NULL,schema INTEGER NOT NULL,sequence INTEGER NOT NULL,digest TEXT NOT NULL);
-                 CREATE TABLE snapshot(id INTEGER PRIMARY KEY CHECK(id=1),
-                    sequence INTEGER NOT NULL,digest TEXT NOT NULL,sha256 TEXT NOT NULL,content BLOB NOT NULL);
-                 CREATE TABLE accepted(sequence INTEGER PRIMARY KEY,previous TEXT NOT NULL,
-                    digest TEXT NOT NULL,payload BLOB NOT NULL);",
-            )?;
-            tx.execute(
-                "INSERT INTO authority VALUES(1,?1,?2,0,?3)",
-                params![initial.epoch, schema, initial.digest],
-            )?;
-            tx.execute(
-                "INSERT INTO snapshot VALUES(1,0,?1,?2,?3)",
-                params![initial.digest, digest(&bytes), bytes],
-            )?;
-            tx.pragma_update(None, "user_version", FORMAT)?;
-            tx.commit()?;
-        }
-        file.as_file().sync_all()?;
-        file.persist_noclobber(path)
-            .map_err(|error| StoreError::Io(error.error))?;
-        File::open(parent)?.sync_all()?;
-        Ok(())
-    }
-
-    fn open(path: &Path, source: &mut Sqlite, expected: u32) -> Result<Self, StoreError> {
-        let connection =
-            Sqlite::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        let format: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let schema: u32 =
-            connection.query_row("SELECT schema FROM authority WHERE id=1", [], |row| {
-                row.get(0)
-            })?;
-        if format != FORMAT || schema != expected {
-            return Err(invalid(format!(
-                "unsupported journal format {format} or controller schema {schema}"
-            )));
-        }
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
-        let authority = Self { connection, schema };
-        authority.validate()?;
-        let head = authority.head()?;
-        let base = authority.base()?;
-        let current = cursor(source)?;
-        if let Some(current) = &current
-            && (current.epoch != head.epoch || current.sequence > head.sequence)
-        {
-            return Err(invalid("controller and journal histories differ"));
-        }
-        // An old projection can predate the compacted log, or the journal can
-        // have been published just before a crash during initial bootstrap.
-        let source_schema: u32 =
-            source.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if current.is_none()
-            || source_schema != schema
-            || current
-                .as_ref()
-                .is_some_and(|current| current.sequence < base.0)
-        {
-            authority.restore_base(source)?;
-        }
-        authority.catch_up(source)?;
-        Ok(authority)
-    }
-
-    fn validate(&self) -> Result<(), StoreError> {
-        let head = self.head()?;
-        let (sequence, previous) = self.base()?;
-        if sequence < 0 || sequence > head.sequence || uuid::Uuid::parse_str(&head.epoch).is_err() {
-            return Err(invalid("invalid checkpoint or history identity"));
-        }
-        let (bytes, checksum): (Vec<u8>, String) = self.connection.query_row(
-            "SELECT content,sha256 FROM snapshot WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        if digest(&bytes) != checksum {
-            return Err(invalid("checkpoint checksum mismatch"));
-        }
-        let mut previous = Cursor {
-            epoch: head.epoch.clone(),
-            sequence,
-            digest: previous,
-        };
-        let mut statement = self
-            .connection
-            .prepare("SELECT sequence,previous,digest,payload FROM accepted ORDER BY sequence")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let sequence: i64 = row.get(0)?;
-            let saved_previous: String = row.get(1)?;
-            let saved_digest: String = row.get(2)?;
-            let payload: Vec<u8> = row.get(3)?;
-            if previous.sequence.checked_add(1) != Some(sequence)
-                || saved_previous != previous.digest
-                || chain(self.schema, &previous, &payload) != saved_digest
-            {
-                return Err(invalid(
-                    "accepted transaction sequence or checksum mismatch",
-                ));
-            }
-            previous.sequence = sequence;
-            previous.digest = saved_digest;
-        }
-        if previous != head {
-            return Err(invalid("accepted transaction history is incomplete"));
-        }
-        Ok(())
-    }
-
-    fn restore_base(&self, source: &mut Sqlite) -> Result<(), StoreError> {
-        let (bytes, expected): (Vec<u8>, String) = self.connection.query_row(
-            "SELECT content,sha256 FROM snapshot WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        if digest(&bytes) != expected {
-            return Err(invalid("checkpoint checksum mismatch"));
-        }
-        let mut file = tempfile::NamedTempFile::new()?;
-        file.write_all(&bytes)?;
-        let copy =
-            Sqlite::open_with_flags(file.path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let saved = cursor(&copy)?.ok_or_else(|| invalid("checkpoint has no cursor"))?;
-        let head = self.head()?;
-        let base = self.base()?;
-        if saved.epoch != head.epoch || (saved.sequence, &saved.digest) != (base.0, &base.1) {
-            return Err(invalid("checkpoint identity mismatch"));
-        }
-        backup(&copy, source)
-    }
-
-    fn catch_up(&self, source: &Sqlite) -> Result<(), StoreError> {
-        let current = cursor(source)?.ok_or_else(|| invalid("controller has no cursor"))?;
-        let head = self.head()?;
-        let (base_sequence, base_digest) = self.base()?;
-        if current.epoch != head.epoch
-            || current.sequence < base_sequence
-            || current.sequence > head.sequence
-        {
-            return Err(invalid("controller cursor is outside retained history"));
-        }
-        let expected = if current.sequence == base_sequence {
-            Some(base_digest)
-        } else {
-            self.connection
-                .query_row(
-                    "SELECT digest FROM accepted WHERE sequence=?1",
-                    [current.sequence],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-        };
-        if expected.as_ref() != Some(&current.digest) {
-            return Err(invalid("controller cursor checksum mismatch"));
-        }
-        let tx = rusqlite::Transaction::new_unchecked(source, TransactionBehavior::Immediate)?;
-        let mut replayed = current;
-        let mut statement = self.connection.prepare("SELECT sequence,previous,digest,payload FROM accepted WHERE sequence>?1 ORDER BY sequence")?;
-        let mut rows = statement.query([replayed.sequence])?;
-        while let Some(row) = rows.next()? {
-            let sequence: i64 = row.get(0)?;
-            let previous: String = row.get(1)?;
-            let expected: String = row.get(2)?;
-            let payload: Vec<u8> = row.get(3)?;
-            if sequence != replayed.sequence + 1
-                || previous != replayed.digest
-                || chain(self.schema, &replayed, &payload) != expected
-            {
-                return Err(invalid(
-                    "accepted transaction sequence or checksum mismatch",
-                ));
-            }
-            tx.apply_strm(&mut payload.as_slice(), None::<fn(&str) -> bool>, |_, _| {
-                ConflictAction::SQLITE_CHANGESET_ABORT
-            })?;
-            replayed.sequence = sequence;
-            replayed.digest = expected;
-        }
-        if replayed != head {
-            return Err(invalid("accepted transaction history is incomplete"));
-        }
-        save_cursor(&tx, &replayed)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn append(&self, previous: &Cursor, payload: &[u8]) -> Result<Cursor, StoreError> {
-        let tx =
-            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        if self.head()? != *previous {
-            return Err(invalid(
-                "projection must catch up before accepting more changes",
-            ));
-        }
-        let next = Cursor {
-            epoch: previous.epoch.clone(),
-            sequence: previous
-                .sequence
-                .checked_add(1)
-                .ok_or_else(|| invalid("sequence exhausted"))?,
-            digest: chain(self.schema, previous, payload),
-        };
-        tx.execute(
-            "INSERT INTO accepted VALUES(?1,?2,?3,?4)",
-            params![next.sequence, previous.digest, next.digest, payload],
-        )?;
-        tx.execute(
-            "UPDATE authority SET sequence=?1,digest=?2 WHERE id=1",
-            params![next.sequence, next.digest],
-        )?;
-        tx.commit()?;
-        Ok(next)
-    }
-
-    fn checkpoint(&self, source: &Sqlite) -> Result<(), StoreError> {
-        let head = self.head()?;
-        let base = self.base()?;
-        if head.sequence - base.0 < CHECKPOINT_INTERVAL {
-            return Ok(());
-        }
-        if cursor(source)?.as_ref() != Some(&head) {
-            return Err(invalid("cannot checkpoint a stale controller"));
-        }
-        let bytes = snapshot(source, None)?;
-        let tx =
-            rusqlite::Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE snapshot SET sequence=?1,digest=?2,sha256=?3,content=?4 WHERE id=1",
-            params![head.sequence, head.digest, digest(&bytes), bytes],
-        )?;
-        tx.execute("DELETE FROM accepted WHERE sequence<=?1", [head.sequence])?;
-        tx.commit()?;
-        Ok(())
-    }
-}
-
-/// Reads use the projection; every committed mutation first enters authority.
-pub(super) struct Connection {
-    projection: Sqlite,
-    authority: Authority,
-    _ephemeral: Option<tempfile::TempDir>,
-    permit: Arc<AtomicBool>,
-    poisoned: Arc<AtomicBool>,
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|value| AuthorityEpoch::from_record(&value))
+        .transpose()
 }
 
 impl Connection {
-    pub(super) fn epoch(&self) -> Result<AuthorityEpoch, StoreError> {
-        AuthorityEpoch::from_record(&self.authority.head()?.epoch)
-    }
-    pub(super) fn open(projection: Sqlite, path: &Path) -> Result<Self, StoreError> {
-        Self::open_schema(projection, path, versions::STATE, super::migrate_controller)
+    pub(crate) fn epoch(&self) -> Result<AuthorityEpoch, StoreError> {
+        Ok(self.shared.epoch.clone())
     }
 
-    fn open_schema(
-        mut projection: Sqlite,
-        path: &Path,
-        target: u32,
-        migrate: impl FnOnce(&Sqlite) -> Result<(), StoreError>,
-    ) -> Result<Self, StoreError> {
-        let ephemeral = if path == Path::new(":memory:") {
-            Some(tempfile::tempdir()?)
-        } else {
-            None
+    pub(super) fn status(&self) -> Status {
+        let metrics = self.shared.group.raft.metrics().borrow().clone();
+        let membership = metrics.membership_config.membership();
+        Status {
+            member: metrics.id,
+            role: format!("{:?}", metrics.state).to_lowercase(),
+            term: metrics.current_term,
+            leader: metrics.current_leader,
+            voters: membership.voter_ids().collect(),
+            learners: membership.learner_ids().collect(),
+            last_log: metrics.last_log_index,
+            applied: metrics.last_applied.map(|log_id| log_id.index),
+            snapshot: metrics.snapshot.map(|log_id| log_id.index),
+        }
+    }
+
+    /// Open the controller database of the group for `path`.
+    pub(super) fn open(path: &Path) -> Result<Self, StoreError> {
+        let mut connection = Self::open_named(path, CONTROLLER)?;
+        if history(&connection.projection)?.is_none() && connection.leader() {
+            let epoch = connection.shared.epoch.0.to_string();
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
+                &format!("INSERT OR IGNORE INTO {HISTORY_TABLE}(id,epoch) VALUES(1,?1)"),
+                [epoch],
+            )?;
+            transaction.commit()?;
+        }
+        Ok(connection)
+    }
+
+    /// Whether this member currently leads the group and may accept changes.
+    pub(crate) fn leader(&self) -> bool {
+        self.shared.leader()
+    }
+
+    /// Address of the current leader, if known and not this member.
+    pub(crate) fn leader_address(&self) -> Option<String> {
+        self.shared.leader_address()
+    }
+
+    /// A handle that observes this group's leadership without a connection.
+    pub(crate) fn leadership(&self) -> Leadership {
+        Leadership(Arc::clone(&self.shared))
+    }
+
+    fn change(&self, change: ChangeMembers<NodeId, BasicNode>) -> Result<(), StoreError> {
+        let raft = self.shared.group.raft.clone();
+        self.shared
+            .group
+            .run(async move { raft.change_membership(change, true).await })?
+            .map(|_| ())
+            .map_err(|error| invalid(format!("controller membership change failed: {error}")))
+    }
+
+    /// Publish the address other controllers use to reach this member.
+    pub(crate) fn set_address(&self, address: &str) -> Result<(), StoreError> {
+        let current = self
+            .shared
+            .group
+            .raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .get_node(&self.shared.member)
+            .map(|node| node.addr.clone());
+        if current.as_deref() == Some(address) {
+            return Ok(());
+        }
+        self.change(ChangeMembers::SetNodes(BTreeMap::from([(
+            self.shared.member,
+            BasicNode::new(address),
+        )])))
+    }
+
+    /// Add a controller as a learner that receives state but does not vote.
+    pub(crate) fn add_learner(&self, member: NodeId, address: &str) -> Result<(), StoreError> {
+        self.change(ChangeMembers::AddNodes(BTreeMap::from([(
+            member,
+            BasicNode::new(address),
+        )])))
+    }
+
+    /// Promote learners that have caught up with the leader's log to voters.
+    pub(crate) fn promote_caught_up(&self) -> Result<Vec<NodeId>, StoreError> {
+        let metrics = self.shared.group.raft.metrics().borrow().clone();
+        let Some(replication) = &metrics.replication else {
+            return Ok(Vec::new());
         };
-        let path = ephemeral.as_ref().map_or_else(
-            || journal_path(path),
-            |directory| directory.path().join("authority.db"),
-        );
-        let missing = match fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-            Err(error) => return Err(error.into()),
-            Ok(metadata) if !metadata.file_type().is_file() => {
-                return Err(invalid("journal must be a regular file"));
-            }
-            Ok(_) => false,
-        };
-        let authority = if missing {
-            if cursor(&projection)?.is_some() {
-                return Err(invalid(
-                    "journal is missing; refusing to replace accepted history",
-                ));
-            }
-            migrate(&projection)?;
-            let schema: u32 =
-                projection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            if schema != target {
-                return Err(invalid(
-                    "migration did not produce the target controller schema",
-                ));
-            }
-            Authority::create(&path, &projection, target)?;
-            Authority::open(&path, &mut projection, target)?
-        } else {
-            Authority::open(&path, &mut projection, target)?
-        };
+        let last = metrics.last_log_index.unwrap_or(0);
+        let ready: BTreeSet<NodeId> = metrics
+            .membership_config
+            .membership()
+            .learner_ids()
+            .filter(|learner| {
+                replication
+                    .get(learner)
+                    .and_then(|matched| *matched)
+                    .is_some_and(|matched| matched.index + 1 >= last)
+            })
+            .collect();
+        if ready.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.change(ChangeMembers::AddVoterIds(ready.clone()))?;
+        Ok(ready.into_iter().collect())
+    }
+
+    /// Remove a controller from the group through joint consensus.
+    pub(crate) fn remove_member(&self, member: NodeId) -> Result<(), StoreError> {
+        let voters: BTreeSet<NodeId> = self
+            .shared
+            .group
+            .raft
+            .metrics()
+            .borrow()
+            .membership_config
+            .membership()
+            .voter_ids()
+            .collect();
+        if voters.contains(&member) {
+            self.change(ChangeMembers::RemoveVoters(BTreeSet::from([member])))?;
+        }
+        self.change(ChangeMembers::RemoveNodes(BTreeSet::from([member])))
+    }
+
+    /// Open the replicated cluster registry of the controller at `controller`.
+    pub(crate) fn open_registry(controller: &Path) -> Result<Self, StoreError> {
+        Self::open_named(controller, REGISTRY)
+    }
+
+    fn open_named(path: &Path, database: &'static str) -> Result<Self, StoreError> {
+        let shared = shared(path)?;
+        let projection = super::open_version(&shared.paths[database], versions::STATE)?;
         let permit = Arc::new(AtomicBool::new(false));
-        let poisoned = Arc::new(AtomicBool::new(false));
         let allowed = Arc::clone(&permit);
-        let failed = Arc::clone(&poisoned);
+        let failed = Arc::clone(&shared.poisoned);
         projection.authorizer(Some(move |context: AuthContext<'_>| {
             if failed.load(Ordering::Relaxed)
                 || (!allowed.load(Ordering::Relaxed)
@@ -537,45 +723,51 @@ impl Connection {
         }))?;
         Ok(Self {
             projection,
-            authority,
-            _ephemeral: ephemeral,
+            shared,
+            database,
             permit,
-            poisoned,
         })
     }
 
-    pub(super) fn transaction_with_behavior(
+    pub(crate) fn transaction_with_behavior(
         &mut self,
         behavior: TransactionBehavior,
     ) -> Result<Transaction<'_>, StoreError> {
-        self.authority.checkpoint(&self.projection)?;
         let permit = MutationPermit::new(&self.permit);
         let mut session = Session::new(&self.projection)?;
-        let tables=self.projection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>?1")?
-            .query_map([CURSOR_TABLE],|row|row.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        let tables = self
+            .projection
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>?1",
+            )?
+            .query_map([APPLIED_TABLE], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         for table in tables {
             session.attach(Some(table.as_str()))?;
         }
+        let writer = self.shared.writers[self.database]
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let transaction = rusqlite::Transaction::new_unchecked(&self.projection, behavior)?;
         Ok(Transaction {
             transaction,
             session,
-            authority: &self.authority,
+            shared: &self.shared,
+            database: self.database,
             projection: &self.projection,
             _permit: permit,
-            poisoned: &self.poisoned,
+            _writer: writer,
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn transaction(&mut self) -> Result<Transaction<'_>, StoreError> {
+    pub(crate) fn transaction(&mut self) -> Result<Transaction<'_>, StoreError> {
         self.transaction_with_behavior(TransactionBehavior::Deferred)
     }
 
-    // Damaged-state fixtures deliberately bypass journaling.
+    // Damaged-state fixtures deliberately bypass consensus.
     // These methods do not exist in a production build.
     #[cfg(test)]
-    pub(super) fn execute<P: rusqlite::Params>(
+    pub(crate) fn execute<P: rusqlite::Params>(
         &self,
         sql: &str,
         params: P,
@@ -585,7 +777,7 @@ impl Connection {
     }
 
     #[cfg(test)]
-    pub(super) fn execute_batch(&self, sql: &str) -> rusqlite::Result<()> {
+    pub(crate) fn execute_batch(&self, sql: &str) -> rusqlite::Result<()> {
         let _permit = MutationPermit::new(&self.permit);
         self.projection.execute_batch(sql)
     }
@@ -618,30 +810,27 @@ impl Deref for Connection {
     }
 }
 
-pub(super) fn journal_path(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".authority");
-    PathBuf::from(name)
-}
-
-pub(super) struct Transaction<'a> {
+pub(crate) struct Transaction<'a> {
     transaction: rusqlite::Transaction<'a>,
     session: Session<'a>,
-    authority: &'a Authority,
+    shared: &'a Shared,
+    database: &'static str,
     projection: &'a Sqlite,
     _permit: MutationPermit,
-    poisoned: &'a AtomicBool,
+    // Held until the changeset is applied, so no writer starts from older state.
+    _writer: MutexGuard<'a, ()>,
 }
 
 impl Transaction<'_> {
-    pub(super) fn commit(self) -> Result<(), StoreError> {
+    pub(crate) fn commit(self) -> Result<(), StoreError> {
         let Self {
             transaction,
             mut session,
-            authority,
+            shared,
+            database,
             projection,
             _permit,
-            poisoned,
+            _writer,
         } = self;
         let mut payload = Vec::new();
         session.changeset_strm(&mut payload)?;
@@ -650,20 +839,21 @@ impl Transaction<'_> {
             transaction.commit()?;
             return Ok(());
         }
-        let previous = cursor(&transaction)?.ok_or_else(|| invalid("controller has no cursor"))?;
-        let accepted = authority.append(&previous, &payload);
-        let outcome = match accepted {
-            Ok(next) => save_cursor(&transaction, &next)
-                .and_then(|()| transaction.commit().map_err(StoreError::from)),
-            Err(error) => {
-                let _rollback = transaction.rollback();
-                Err(error)
-            }
+        // The group's state machine applies the accepted changeset through its
+        // own connection, so the local transaction must not hold the write lock.
+        transaction.rollback()?;
+        let outcome = match shared.group.propose(database, &payload) {
+            Ok(Some(())) => Ok(()),
+            // Only the leader accepts changes; nothing changed, so the
+            // caller may retry against the leader.
+            Ok(None) => return Err(StoreError::Busy(NOT_LEADER)),
+            Err(error) => Err(error),
         };
-        if outcome.is_err() && authority.catch_up(projection).is_err() {
-            // No caller, reconciliation loop, or helper may read stale intent
-            // after an uncertain commit. Restart must validate authority again.
-            poisoned.store(true, Ordering::Relaxed);
+        if outcome.is_err() {
+            // The change may or may not have been accepted. No caller,
+            // reconciliation loop, or helper may read possibly stale intent;
+            // restart re-applies the committed log.
+            shared.poisoned.store(true, Ordering::Relaxed);
             projection.flush_prepared_statement_cache();
         }
         outcome
@@ -678,413 +868,4 @@ impl<'a> Deref for Transaction<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        domain::{
-            DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits,
-        },
-        store::{ControllerStore, WorkerJournal, check_controller_binding},
-    };
-    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
-
-    fn spec(name: &str) -> InstanceSpec {
-        InstanceSpec {
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: Default::default(),
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            name: name.to_owned(),
-            image: "image".to_owned(),
-            argv: vec!["/app/hello".to_owned()],
-            env: Default::default(),
-            process: Default::default(),
-            resources: ResourceLimits::default(),
-        }
-    }
-
-    fn save_database(source: &Sqlite, path: &Path) -> std::result::Result<(), StoreError> {
-        let mut destination = Sqlite::open(path)?;
-        backup(source, &mut destination)
-    }
-
-    #[test]
-    fn worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Result {
-        let root = tempfile::tempdir()?;
-        let first = ControllerStore::open(&root.path().join("first.db"))?;
-        let second = ControllerStore::open(&root.path().join("second.db"))?;
-        let path = root.path().join("worker.db");
-        let mut worker = WorkerJournal::open(&path)?;
-        worker.bind_authority(&first.authority_epoch()?)?;
-        worker.bind_authority(&first.authority_epoch()?)?;
-        assert!(matches!(
-            worker.bind_authority(&second.authority_epoch()?),
-            Err(StoreError::Authority(_))
-        ));
-        assert_eq!(
-            super::super::worker_authority(&worker.connection)?,
-            Some(first.authority_epoch()?)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn another_roots_authority_is_rejected_before_controller_open() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let store = ControllerStore::open(&path)?;
-        let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
-        worker.bind_authority(&store.authority_epoch()?)?;
-        drop(store);
-        drop(worker);
-        let other = root.path().join("other.db");
-        drop(ControllerStore::open(&other)?);
-        fs::copy(journal_path(&other), journal_path(&path))?;
-        assert!(matches!(
-            check_controller_binding(root.path()),
-            Err(StoreError::Authority(_))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("worker.db");
-        File::create(&path)?;
-        check_controller_binding(root.path())?;
-        assert_eq!(fs::metadata(path)?.len(), 0);
-        assert!(!root.path().join("controller.db").exists());
-        Ok(())
-    }
-
-    #[test]
-    fn missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Result {
-        for mutation in [
-            "DELETE FROM controller_authority",
-            "DROP TABLE controller_authority",
-        ] {
-            let root = tempfile::tempdir()?;
-            let store = ControllerStore::open(&root.path().join("controller.db"))?;
-            let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
-            worker.bind_authority(&store.authority_epoch()?)?;
-            worker.connection.execute_batch(mutation)?;
-            drop(worker);
-            assert!(matches!(
-                check_controller_binding(root.path()),
-                Err(StoreError::Authority(_))
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lost_controller_replays_stop_receipts_and_an_accepted_uncommitted_start() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let saved = root.path().join("old.db");
-        let mut store = ControllerStore::open(&path)?;
-        let create = RequestId::new();
-        let created = store.create(create, spec("recovery"))?;
-        save_database(&store.connection, &saved)?;
-        let stop = RequestId::new();
-        let stopped = store.request(created.instance.id, stop, OperationKind::Stop)?;
-        store.observe(
-            created.instance.id,
-            created.instance.attempt,
-            ObservedState::Stopped { outcome: None },
-        )?;
-        drop(store);
-        let old = Sqlite::open(&saved)?;
-        let mut destination = Sqlite::open(&path)?;
-        backup(&old, &mut destination)?;
-        drop(destination);
-        let mut store = ControllerStore::open(&path)?;
-        assert_eq!(store.get("recovery")?.desired, DesiredState::Stopped);
-        assert_eq!(
-            store.create(create, spec("recovery"))?.operation.id,
-            created.operation.id
-        );
-        assert_eq!(
-            store
-                .request(created.instance.id, stop, OperationKind::Stop)?
-                .id,
-            stopped.id
-        );
-        let start = RequestId::new();
-        let mut tx = store.connection.transaction()?;
-        let accepted = super::super::request_in_transaction(
-            &tx,
-            created.instance.id,
-            start,
-            OperationKind::Start,
-            crate::restart::Origin::Operator,
-        )?;
-        let mut payload = Vec::new();
-        tx.session.changeset_strm(&mut payload)?;
-        tx.authority
-            .append(&cursor(&tx)?.ok_or("missing cursor")?, &payload)?;
-        drop(tx); // The acceptance survived; its projection did not.
-        drop(store);
-        let mut recovered = ControllerStore::open(&path)?;
-        let replayed = recovered.request(created.instance.id, start, OperationKind::Start)?;
-        assert_eq!(replayed.id, accepted.id);
-        assert_eq!(replayed.attempt, accepted.attempt);
-        assert_ne!(replayed.attempt, Some(created.instance.attempt));
-        drop(recovered);
-        let mut again = ControllerStore::open(&path)?;
-        assert_eq!(
-            again
-                .request(created.instance.id, start, OperationKind::Start)?
-                .id,
-            accepted.id
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn missing_projection_is_rebuilt_but_missing_authority_is_not_replaced() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        let created = store.create(RequestId::new(), spec("retained"))?;
-        drop(store);
-        fs::remove_file(&path)?;
-        let store = ControllerStore::open(&path)?;
-        assert_eq!(store.get("retained")?.id, created.instance.id);
-        drop(store);
-        fs::remove_file(journal_path(&path))?;
-        assert!(matches!(
-            ControllerStore::open(&path),
-            Err(StoreError::Authority(_))
-        ));
-        assert!(!journal_path(&path).exists());
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_history_is_rejected_even_when_the_projection_is_current() -> Result {
-        for mutation in [
-            "UPDATE accepted SET payload=X'00' WHERE sequence=1",
-            "DELETE FROM accepted WHERE sequence=1",
-            "UPDATE snapshot SET content=X'00' WHERE id=1",
-            "UPDATE authority SET epoch='invalid' WHERE id=1",
-        ] {
-            let root = tempfile::tempdir()?;
-            let path = root.path().join("controller.db");
-            let mut store = ControllerStore::open(&path)?;
-            store.create(RequestId::new(), spec("retained"))?;
-            drop(store);
-            let journal = Sqlite::open(journal_path(&path))?;
-            journal.execute_batch(mutation)?;
-            drop(journal);
-            assert!(
-                matches!(ControllerStore::open(&path), Err(StoreError::Authority(_))),
-                "{mutation}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn another_nodes_journal_is_rejected() -> Result {
-        let root = tempfile::tempdir()?;
-        let first = root.path().join("first.db");
-        let second = root.path().join("second.db");
-        drop(ControllerStore::open(&first)?);
-        drop(ControllerStore::open(&second)?);
-        fs::copy(journal_path(&first), journal_path(&second))?;
-        assert!(matches!(
-            ControllerStore::open(&second),
-            Err(StoreError::Authority(_))
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn journal_write_failure_cannot_accept_a_creation() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        let request = RequestId::new();
-        store
-            .connection
-            .authority
-            .connection
-            .pragma_update(None, "query_only", true)?;
-        assert!(store.create(request, spec("not-accepted")).is_err());
-        assert!(store.list()?.is_empty());
-        store
-            .connection
-            .authority
-            .connection
-            .pragma_update(None, "query_only", false)?;
-        store.create(request, spec("not-accepted"))?;
-        assert_eq!(store.list()?.len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn unrecoverable_projection_failure_fences_reads_until_restart() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        store.connection.execute_batch("CREATE TRIGGER deny_cursor BEFORE UPDATE ON controller_authority_cursor BEGIN SELECT RAISE(ABORT,'injected failure'); END;")?;
-        let request = RequestId::new();
-        assert!(store.create(request, spec("accepted")).is_err());
-        assert!(store.list().is_err());
-        drop(store);
-        let raw = Sqlite::open(&path)?;
-        raw.execute_batch("DROP TRIGGER deny_cursor")?;
-        drop(raw);
-        let mut store = ControllerStore::open(&path)?;
-        assert_eq!(
-            store.create(request, spec("accepted"))?.instance.id,
-            store.get("accepted")?.id
-        );
-        Ok(())
-    }
-
-    fn probe(path: &Path) -> std::result::Result<Connection, StoreError> {
-        let raw = super::super::open_version(path, versions::STATE)?;
-        raw.execute_batch(
-            "CREATE TABLE IF NOT EXISTS probe(id INTEGER PRIMARY KEY,value TEXT NOT NULL)",
-        )?;
-        raw.pragma_update(None, "user_version", versions::STATE)?;
-        Connection::open(raw, path)
-    }
-
-    #[test]
-    fn checkpoint_compaction_rebuilds_a_projection_older_than_retained_deltas() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let saved = root.path().join("old.db");
-        let mut store = probe(&path)?;
-        save_database(&store, &saved)?;
-        for id in 0..260 {
-            let tx = store.transaction()?;
-            tx.execute("INSERT INTO probe VALUES(?1,'retained')", [id])?;
-            tx.commit()?;
-        }
-        let rows: i64 =
-            store
-                .authority
-                .connection
-                .query_row("SELECT count(*) FROM accepted", [], |row| row.get(0))?;
-        assert!(rows < CHECKPOINT_INTERVAL);
-        drop(store);
-        let mut raw = Sqlite::open(&path)?;
-        backup(&Sqlite::open(saved)?, &mut raw)?;
-        drop(raw);
-        let store = probe(&path)?;
-        assert_eq!(
-            store.query_row("SELECT count(*) FROM probe", [], |row| row.get::<_, i64>(0))?,
-            260
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn unjournaled_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Result {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = probe(&path)?;
-        assert!(
-            store
-                .projection
-                .execute("INSERT INTO probe VALUES(99,'unrecorded')", [])
-                .is_err()
-        );
-        let tx = store.transaction()?;
-        tx.execute_batch("INSERT INTO probe VALUES(1,'retained'); SAVEPOINT discarded; INSERT INTO probe VALUES(2,'discarded'); ROLLBACK TO discarded; RELEASE discarded;")?;
-        tx.commit()?;
-        drop(store);
-        fs::remove_file(&path)?;
-        let store = probe(&path)?;
-        assert_eq!(
-            store.query_row("SELECT count(*) FROM probe", [], |row| row.get::<_, i64>(0))?,
-            1
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn crash_child() -> Result {
-        let Some(path) = std::env::var_os("CELL_AUTHORITY_TEST_PATH") else {
-            return Ok(());
-        };
-        let path = PathBuf::from(path);
-        let boundary = std::env::var("CELL_AUTHORITY_TEST_BOUNDARY")?;
-        let mut store = probe(&path)?;
-        let mut tx = store.transaction()?;
-        tx.execute("INSERT INTO probe VALUES(1,'accepted')", [])?;
-        if boundary != "before_acceptance" {
-            let mut payload = Vec::new();
-            tx.session.changeset_strm(&mut payload)?;
-            let next = tx
-                .authority
-                .append(&cursor(&tx)?.ok_or("missing cursor")?, &payload)?;
-            if boundary == "after_projection" {
-                save_cursor(&tx, &next)?;
-                tx.transaction.commit()?;
-            }
-        }
-        fs::write(path.with_extension("ready"), b"ready")?;
-        loop {
-            std::thread::park();
-        }
-    }
-
-    #[test]
-    fn sigkill_at_acceptance_boundaries_replays_only_accepted_changes() -> Result {
-        use std::{
-            process::{Command, Stdio},
-            time::Instant,
-        };
-        for boundary in ["before_acceptance", "after_acceptance", "after_projection"] {
-            let root = tempfile::tempdir()?;
-            let path = root.path().join("controller.db");
-            drop(probe(&path)?);
-            let mut child = Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "store::authority::tests::crash_child",
-                    "--nocapture",
-                ])
-                .env("CELL_AUTHORITY_TEST_PATH", &path)
-                .env("CELL_AUTHORITY_TEST_BOUNDARY", boundary)
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
-                .spawn()?;
-            let started = Instant::now();
-            while !path.with_extension("ready").exists() {
-                if let Some(status) = child.try_wait()? {
-                    return Err(format!("child ended before {boundary}: {status}").into());
-                }
-                if started.elapsed() > Duration::from_secs(10) {
-                    child.kill()?;
-                    child.wait()?;
-                    return Err(format!("child did not reach {boundary}").into());
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            child.kill()?;
-            let status = child.wait()?;
-            use std::os::unix::process::ExitStatusExt;
-            assert_eq!(status.signal(), Some(9));
-            for _ in 0..2 {
-                let store = probe(&path)?;
-                assert_eq!(
-                    store
-                        .query_row("SELECT count(*) FROM probe", [], |row| row.get::<_, i64>(0))?,
-                    i64::from(boundary != "before_acceptance")
-                );
-            }
-        }
-        Ok(())
-    }
-}
+mod tests;

@@ -15,11 +15,12 @@ impl Worker {
             }
         });
         let instances = store.instances()?;
+        let node = self.journal.node_id().map_err(io::Error::other)?;
         if let Some(gateway) = &self.workspace_gateway {
-            gateway.update(
-                &instances,
-                self.journal.node_id().map_err(io::Error::other)?,
-            );
+            gateway.update(&instances, node);
+        }
+        if let Some(gateway) = &self.ledger_gateway {
+            gateway.update(&instances, node);
         }
         self.bootstrap_retries.retain(|attempt, _| {
             instances

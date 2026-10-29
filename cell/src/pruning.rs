@@ -601,6 +601,7 @@ mod tests {
                 workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
+                ledgers: Default::default(),
                 restart: Default::default(),
                 auto_remove: false,
                 mounts: Vec::new(),

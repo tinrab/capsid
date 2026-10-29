@@ -20,6 +20,7 @@ mod attachments;
 mod egress;
 mod files;
 mod job_groups;
+mod ledgers;
 mod peer;
 mod private_network;
 mod secrets;
@@ -274,6 +275,16 @@ enum Action {
     Network(String),
     NetworkStatus(String),
     NetworkRemove(String, RequestId),
+    LedgerCreate(crate::ledger::CreateRequest),
+    Ledgers,
+    Controllers,
+    ControllerRemove(u64),
+    Ledger(String),
+    LedgerRemove(String, RequestId),
+    LedgerAppend(String, crate::ledger::AppendRequest),
+    LedgerRead(String, crate::ledger::Query),
+    LedgerGuest(crate::ledger::GuestRequest),
+    LedgerSnapshot(String, crate::ledger::SnapshotRequest),
     SecretPut(secrets::Put),
     Secrets,
     Secret(String),
@@ -554,6 +565,7 @@ mod tests {
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
+            ledgers: Default::default(),
             restart: Default::default(),
             auto_remove: false,
             mounts: Vec::new(),
@@ -635,6 +647,7 @@ mod tests {
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
+            ledgers: Default::default(),
             readiness: None,
             restart: Default::default(),
             auto_remove: false,
@@ -662,6 +675,7 @@ mod tests {
                 workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
+                ledgers: Default::default(),
                 restart: Default::default(),
                 auto_remove: false,
                 mounts: Vec::new(),

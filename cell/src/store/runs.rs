@@ -99,6 +99,7 @@ impl ControllerStore {
         if pending >= 128 {
             return Err(StoreError::Busy("pending run queue is full"));
         }
+        ledgers::check(&tx, &run.ledgers)?;
         let intent = RunIntent {
             workspaces: workspaces::declarations::resolve(&tx, &run.workspaces)?,
             worker,
@@ -257,7 +258,7 @@ impl ControllerStore {
     fn create_with_input(
         &mut self,
         request: RequestId,
-        spec: InstanceSpec,
+        mut spec: InstanceSpec,
         input: Option<NamedCreation>,
         target: Option<crate::domain::NodeId>,
         candidates: Option<&[crate::placement::Candidate]>,
@@ -265,6 +266,7 @@ impl ControllerStore {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ledgers::pin(&transaction, &mut spec.ledgers)?;
         let lookup = match &input {
             Some(input) => CreationLookup::Named(&input.run),
             None => CreationLookup::Resolved(&spec),

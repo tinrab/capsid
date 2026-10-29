@@ -42,6 +42,11 @@ pub async fn inspect(root: &std::path::Path, role: Role) -> io::Result<serde_jso
                 serde_json::json!({"kind": "service_proxy", "selection": "controller_authorized_routes"})
             }
         }
+        Role::Controller => {
+            return Err(io::Error::other(
+                "controllers do not use worker credential flows",
+            ));
+        }
     };
     let binding: Option<Binding> = match super::private_read(&root.join("peer-binding.json")) {
         Ok(value) => Some(value),
@@ -188,6 +193,11 @@ pub(super) async fn bind_membership(
         match role {
             Role::Worker => "/worker/v1/peer-binding",
             Role::Proxy => "/proxy/v1/peer-binding",
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
+            }
         },
         &request,
     )
@@ -360,6 +370,11 @@ pub(super) async fn current_binding(
         match member.certificate.member.role {
             Role::Worker => "/worker/v1/peer-authority",
             Role::Proxy => "/proxy/v1/peer-authority",
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
+            }
         },
         &Check {
             version: versions::STATE,
@@ -467,6 +482,11 @@ impl Registry<'_> {
         let member = match role {
             Role::Worker => registry::authorize(&self.connection, certificate, current)?,
             Role::Proxy => registry::authorize_proxy(&self.connection, certificate, current)?,
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
+            }
         };
         request.verify(&member)?;
         self.write_peer_binding(request, &member, current, None)
@@ -484,6 +504,11 @@ impl Registry<'_> {
             }
             Role::Proxy => {
                 registry::authorize_proxy(&self.connection, &request.certificate_sha256, current)?
+            }
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
             }
         };
         request.verify(&member)?;
@@ -513,6 +538,11 @@ impl Registry<'_> {
         let actual = match member.role {
             Role::Worker => registry::authorize(&tx, &member.certificate_sha256, current)?,
             Role::Proxy => registry::authorize_proxy(&tx, &member.certificate_sha256, current)?,
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
+            }
         };
         if actual.node != member.node || actual.cluster != member.cluster {
             return Err(denied("enrollment changed before peer binding acceptance"));

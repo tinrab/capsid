@@ -210,7 +210,8 @@ fn enrollment(grant: &Grant, node: NodeId) -> io::Result<Enrollment> {
 }
 
 #[test]
-fn bootstrap_retries_preserve_keys_and_refuse_lost_registry_or_foreign_endpoints() -> Result {
+fn bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_foreign_endpoints() -> Result
+{
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     let address = endpoint()?;
@@ -223,9 +224,13 @@ fn bootstrap_retries_preserve_keys_and_refuse_lost_registry_or_foreign_endpoints
     );
     assert!(initialize(root.path(), NodeId::new(), address, ControlTransport::Tcp).is_err());
     assert!(initialize(root.path(), node, endpoint()?, ControlTransport::Tcp).is_err());
-    fs::remove_file(root.path().join("cluster/registry.db"))?;
-    assert!(initialize(root.path(), node, address, ControlTransport::Tcp).is_err());
-    assert!(!root.path().join("cluster/registry.db").exists());
+    // The registry is replicated through the controller log, so a lost copy
+    // is rebuilt rather than refused.
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(root.path().join(format!("controller.db.registry{suffix}")));
+    }
+    let rebuilt = initialize(root.path(), node, address, ControlTransport::Tcp)?;
+    assert_eq!(rebuilt.info.id, first.info.id);
     Ok(())
 }
 
@@ -322,11 +327,15 @@ fn rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership()
     let mut corrupt = enrollment(&grant, NodeId::new())?;
     *corrupt.csr.last_mut().ok_or("missing CSR")? ^= 1;
     assert!(registry.enroll(&corrupt, current).is_err());
-    let connection = rusqlite::Connection::open(directory.join("registry.db"))?;
+    let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
     connection.execute_batch("CREATE TRIGGER deny_acceptance BEFORE UPDATE ON tokens BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
     assert!(registry.enroll(&request, current).is_err());
     assert_eq!(
-        connection.query_row("SELECT count(*) FROM nodes", [], |r| r.get::<_, u32>(0))?,
+        connection.query_row(
+            "SELECT count(*) FROM nodes WHERE role<>'controller'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )?,
         0
     );
     connection.execute_batch("DROP TRIGGER deny_acceptance")?;

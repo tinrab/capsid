@@ -396,12 +396,18 @@ pub async fn serve_with_connectivity(
         mode,
         crate::workspace::gateway::Endpoint::Worker,
     );
+    let ledger_gateway = crate::ledger::gateway::Service::start(
+        root.clone(),
+        mode,
+        crate::ledger::gateway::Endpoint::Worker,
+    );
     let startup = (|| {
         let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
         drop(kvm.create_vm().map_err(io::Error::other)?);
         let mut worker = Worker::open(root.clone(), mode, paths)?;
         worker.configure_network(network_options)?;
         worker.configure_workspace_gateway(workspace_gateway.handle());
+        worker.configure_ledger_gateway(ledger_gateway.handle());
         if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
@@ -487,6 +493,7 @@ pub async fn serve_with_connectivity(
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
         egress.source().update(result.as_ref().ok().map(|ack|ack.session));
         workspace_gateway.update(result.as_ref().ok().map(|ack|ack.session));
+        ledger_gateway.update(result.as_ref().ok().map(|ack|ack.session));
         if let Some(private)=&private { private.update(result.as_ref().ok().map(|ack|ack.session)); }
         match result {
             Ok(ack) => {
@@ -532,6 +539,7 @@ pub async fn serve_with_connectivity(
     }.await;
     execution.shutdown().await;
     workspace_gateway.shutdown().await;
+    ledger_gateway.shutdown().await;
     attachments.shutdown().await;
     if let Some(ingress) = ingress {
         ingress.shutdown().await;
@@ -747,7 +755,7 @@ mod tests {
             accepted.member.certificate_sha256
         );
         assert!(!worker.join("renewal.pending.json").exists());
-        let connection = rusqlite::Connection::open(root.path().join("cluster/registry.db"))?;
+        let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
         assert_eq!(
             connection.query_row("SELECT count(*) FROM certificates", [], |r| r
                 .get::<_, u32>(0))?,

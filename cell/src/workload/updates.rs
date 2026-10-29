@@ -238,6 +238,7 @@ fn advance(
                 &revision,
                 rollout.selection.run_request,
                 true,
+                &workload.replica_environment(replica),
             )? {
                 Some(_) => store.advance_rollout(
                     workload.id,

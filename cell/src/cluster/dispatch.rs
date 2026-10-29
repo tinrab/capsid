@@ -100,6 +100,11 @@ pub(crate) enum Request {
         epoch: NonZeroU64,
         body: Vec<u8>,
     },
+    Ledger {
+        peer: String,
+        epoch: NonZeroU64,
+        body: Vec<u8>,
+    },
     DirectAttachment {
         peer: String,
         epoch: NonZeroU64,
@@ -295,6 +300,21 @@ pub(crate) fn execute(
         }
         Request::PrivateServices { peer, epoch, body } => {
             super::private_services::execute(root, store, &mut registry, &peer, epoch, &body)
+        }
+        Request::Ledger { peer, epoch, body } => {
+            let request: super::ledgers::Request = serde_json::from_slice(&body).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid ledger request")
+            })?;
+            registry.with_execution(&peer, request.session, epoch, |_| {
+                let reply = store
+                    .ledger_guest(
+                        Some(request.session.node),
+                        &request.guest,
+                        crate::host::unix_millis()?,
+                    )
+                    .map_err(controller_error)?;
+                serde_json::to_vec(&reply).map_err(io::Error::other)
+            })
         }
         Request::SecretEnvironment { peer, epoch, body } => {
             let request: super::secret_environment::Request = serde_json::from_slice(&body)

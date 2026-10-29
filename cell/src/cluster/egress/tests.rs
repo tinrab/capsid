@@ -290,7 +290,13 @@ fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring
     assert_eq!(fixture.store.egress_grant(handle.grant)?.usage.active, 1);
     fixture.peer = owner_peer;
     fixture.session = owner_session;
-    fixture.store = ControllerStore::open(&fixture.root.path().join("controller.db"))?;
+    // Reopen from disk; the previous owner must close the state first.
+    let path = fixture.root.path().join("controller.db");
+    drop(std::mem::replace(
+        &mut fixture.store,
+        ControllerStore::open(std::path::Path::new(":memory:"))?,
+    ));
+    fixture.store = ControllerStore::open(&path)?;
     for _ in 0..2 {
         fixture.request(terminated(handle.scope.clone()))?;
     }

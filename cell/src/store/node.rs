@@ -121,6 +121,7 @@ impl WorkerJournal {
                     [match role {
                         Role::Worker => "worker",
                         Role::Proxy => "proxy",
+                        Role::Controller => "controller",
                     }],
                 )?;
             }

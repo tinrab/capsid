@@ -2,6 +2,19 @@
 
 use super::*;
 
+pub(super) async fn cluster_controllers(
+    State(state): State<ApiState>,
+) -> Result<Json<Value>, ApiError> {
+    state.call(Action::Controllers).await
+}
+
+pub(super) async fn cluster_controller_remove(
+    State(state): State<ApiState>,
+    Path(member): Path<u64>,
+) -> Result<Json<Value>, ApiError> {
+    state.call(Action::ControllerRemove(member)).await
+}
+
 pub(super) async fn cluster_networking(
     State(state): State<ApiState>,
 ) -> Result<Json<Value>, ApiError> {

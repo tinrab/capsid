@@ -19,10 +19,12 @@ use crate::domain::{ClusterId, NodeId, RequestId};
 pub mod agent;
 pub(crate) mod attachments;
 pub mod connectivity;
+pub(crate) mod controllers;
 mod dispatch;
 pub(crate) mod egress;
 mod execution;
 pub(crate) mod ingress;
+pub(crate) mod ledgers;
 mod p2p;
 pub mod peers;
 mod pki;
@@ -40,6 +42,7 @@ mod worker;
 pub(crate) mod workspaces;
 pub use sessions::{Availability, Node};
 
+pub use controllers::join_controller;
 pub(crate) use dispatch::placement_candidates;
 pub(crate) use dispatch::require_job_worker;
 pub(crate) use dispatch::require_secret_worker;
@@ -101,6 +104,8 @@ pub enum Role {
     Worker,
     /// Traffic proxy. Cannot enroll through the worker join command.
     Proxy,
+    /// Standby or leading controller holding a replica of controller state.
+    Controller,
 }
 impl FromStr for Role {
     type Err = io::Error;
@@ -108,7 +113,10 @@ impl FromStr for Role {
         match value {
             "worker" => Ok(Self::Worker),
             "proxy" => Ok(Self::Proxy),
-            _ => Err(io::Error::other("role must be worker or proxy")),
+            "controller" => Ok(Self::Controller),
+            _ => Err(io::Error::other(
+                "role must be worker, proxy, or controller",
+            )),
         }
     }
 }
@@ -157,6 +165,10 @@ pub struct Info {
     /// Optional pinned controller PeerId, enabling peer networking independently of control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub libp2p: Option<cell_p2p::PeerId>,
+    /// Other controllers' TCP endpoints, tried when `endpoint` is down or
+    /// follows. Only the leader serves nodes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<Endpoint>,
     #[serde(skip)]
     pub(crate) peer_directory: Option<PathBuf>,
 }
@@ -259,7 +271,7 @@ pub struct MemberInfo {
     pub certificate_sha256: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Identity {
     info: Info,
     ca_key: String,
@@ -382,13 +394,14 @@ fn initialize(
                 "cluster already belongs to a different node, endpoint, or control transport",
             ));
         }
-        registry::Registry::open(&directory, &identity)?;
+        // A joining controller has no registry until the leader sends it.
+        registry::Registry::initialize(&directory, &identity)?;
         return Ok(identity);
     }
     let identity = if present(&pending)? {
         private_read::<Identity>(&pending)?
     } else {
-        if present(&directory.join("registry.db"))? {
+        if registry::Registry::initialized(&directory)? {
             return Err(io::Error::other(
                 "cluster registry exists without its retained signing identity",
             ));

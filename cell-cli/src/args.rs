@@ -9,7 +9,7 @@ Commands are listed by concept:
                        checkpoint restore
   Jobs and services    deploy workload scale job-group
   Templates            template pool image pull
-  Resources            volume network secret egress workspace
+  Resources            volume network secret egress workspace ledger
   Hosts and clusters   up daemon context ssh node worker proxy cluster peer recovery
                        doctor version";
 
@@ -219,6 +219,11 @@ pub(super) enum Commands {
     Network {
         #[command(subcommand)]
         command: NetworkCommands,
+    },
+    /// Manage ordered application ledgers that outlive any one sandbox.
+    Ledger {
+        #[command(subcommand)]
+        command: ledger::Commands,
     },
     /// Manage encrypted application values without returning plaintext.
     Secret {
@@ -524,6 +529,17 @@ pub(super) enum NodeCommands {
         #[arg(long)]
         peer_config: Option<PathBuf>,
     },
+    /// Join empty local state to a cluster as another controller, before
+    /// starting its daemon. The daemon then receives controller state from the
+    /// leader and listens for other controllers at `--address`.
+    JoinController {
+        #[arg(long)]
+        state_dir: PathBuf,
+        #[arg(long)]
+        enrollment_file: PathBuf,
+        #[arg(long)]
+        address: std::net::SocketAddr,
+    },
     /// Verify enrolled local worker credentials against their controller over mTLS.
     Probe {
         #[arg(long)]
@@ -628,6 +644,10 @@ pub(super) struct RunArgs {
     /// Inject an immutable managed value as ENV=UUID:REVISION after guest boot.
     #[arg(long = "secret-env")]
     pub(super) secret_environment: Vec<String>,
+    /// Bind a ledger as NAME, NAME:read, or NAME:append; the guest reaches it at
+    /// /run/cell/cell.sock.
+    #[arg(long = "ledger")]
+    pub(super) ledgers: Vec<cell::ledger::Binding>,
     #[arg(short = 'w', long = "workdir")]
     pub(super) working_directory: Option<String>,
     #[arg(short = 'u', long)]

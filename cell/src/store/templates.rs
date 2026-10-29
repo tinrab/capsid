@@ -895,6 +895,7 @@ mod tests {
                 &revision,
                 launch,
                 false,
+                &Default::default(),
             ) {
                 Err(crate::runs::RunError::Io(error)) => {
                     assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}")

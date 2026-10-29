@@ -25,6 +25,7 @@ pub(super) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity
     let certificate = params.self_signed(&key).map_err(io::Error::other)?;
     Ok(Identity {
         info: Info {
+            controllers: Vec::new(),
             version: versions::STATE,
             id: ClusterId::new(),
             controller_node: node,
@@ -68,6 +69,7 @@ pub(super) fn sign(
     let role_name = match role {
         Role::Worker => "worker",
         Role::Proxy => "proxy",
+        Role::Controller => "controller",
     };
     params.subject_alt_names = vec![SanType::URI(
         format!("spiffe://cell/{}/{role_name}/{node}", identity.info.id)
@@ -86,6 +88,7 @@ pub(super) fn sign(
     let name = match role {
         Role::Worker => worker_name(node),
         Role::Proxy => proxy_name(node),
+        Role::Controller => controller_name(node),
     };
     params
         .subject_alt_names
@@ -132,6 +135,10 @@ pub(super) fn worker_name(node: NodeId) -> String {
 
 pub(super) fn proxy_name(node: NodeId) -> String {
     format!("proxy-{node}.cell.invalid")
+}
+
+pub(super) fn controller_name(node: NodeId) -> String {
+    format!("controller-{node}.cell.invalid")
 }
 
 pub(super) fn node_server(

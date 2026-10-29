@@ -113,6 +113,11 @@ pub(super) async fn verify_as(membership: &Membership, role: Role) -> io::Result
         match role {
             Role::Worker => "/worker/v1/identity",
             Role::Proxy => "/proxy/v1/identity",
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
+            }
         },
         &(),
     )
@@ -468,6 +473,11 @@ pub(super) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<Membe
         match role {
             Role::Worker => "/worker/v1/renew",
             Role::Proxy => "/proxy/v1/renew",
+            Role::Controller => {
+                return Err(io::Error::other(
+                    "controllers do not use worker credential flows",
+                ));
+            }
         },
         &pending.request,
     )

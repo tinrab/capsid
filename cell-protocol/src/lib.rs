@@ -15,6 +15,7 @@ pub mod copy;
 pub mod digest;
 #[cfg(unix)]
 pub mod forwarding;
+pub mod ledger;
 pub mod readiness;
 pub mod session;
 pub mod volume;

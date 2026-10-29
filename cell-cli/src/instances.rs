@@ -16,6 +16,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 entrypoint,
                 environment,
                 secret_environment,
+                ledgers,
                 working_directory,
                 user,
                 stop_signal,
@@ -53,6 +54,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             let environment = parse_environment(environment)?;
             let secret_environment = secret::parse_bindings(secret_environment)?;
             cell::secrets::validate_bindings(&secret_environment, &environment)?;
+            cell::ledger::validate_bindings(&ledgers)?;
             cell::ports::validate(&published_ports)?;
             cell::restart::validate(restart, auto_remove)?;
             let readiness = match (readiness_http, readiness_file) {
@@ -97,6 +99,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         workspaces: resolve_workspaces(&client, &workspaces).await?,
                         private_network: private_network.clone(),
                         secret_environment,
+                        ledgers: ledgers.clone(),
                         restart,
                         auto_remove,
                         mounts: resolve_mounts(&client, &mounts).await?,
@@ -126,6 +129,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         workspaces,
                         private_network,
                         secret_environment,
+                        ledgers,
                         readiness,
                         restart,
                         auto_remove,

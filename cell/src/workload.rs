@@ -370,6 +370,9 @@ pub struct Template {
     /// Immutable managed values, selected by environment name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: crate::domain::SecretBindings,
+    /// Ledgers reachable through the guest's local Cell socket, pinned per revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ledgers: Vec<crate::ledger::Binding>,
     /// Select enrolled workers explicitly; omitted declarations remain local.
     #[serde(default, skip_serializing_if = "Placement::is_local")]
     pub placement: Placement,
@@ -575,6 +578,7 @@ impl Template {
             workspaces: self.workspaces.clone(),
             private_network: self.private_network.clone(),
             secret_environment: self.secret_environment.clone(),
+            ledgers: self.ledgers.clone(),
             readiness: self.readiness.clone(),
             restart: self.restart,
             name,
@@ -789,6 +793,22 @@ impl Replica {
 }
 
 impl Workload {
+    /// Stable identity a replica's application sees, unchanged when Cell replaces
+    /// the replica. Overrides application variables with the same names.
+    pub fn replica_environment(&self, replica: &Replica) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("CELL_WORKLOAD".to_owned(), self.name.clone()),
+            (
+                "CELL_REPLICA".to_owned(),
+                format!("{}-{}", self.name, replica.ordinal),
+            ),
+            (
+                "CELL_REPLICA_ORDINAL".to_owned(),
+                replica.ordinal.to_string(),
+            ),
+        ])
+    }
+
     /// Services own publications independently of their VM; job publications stay
     /// with the supervisor of each run.
     pub fn managed_publications(&self) -> bool {

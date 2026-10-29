@@ -532,7 +532,7 @@ impl Registry<'_> {
         check_epoch(&self.connection, epoch)?;
         let mut statement = self
             .connection
-            .prepare("SELECT id,role,revoked FROM nodes ORDER BY id")
+            .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")
             .map_err(db)?;
         let records = statement
             .query_map([], |r| {

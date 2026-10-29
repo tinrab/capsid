@@ -1,4 +1,4 @@
-//! Node inspection, drain, and resume.
+//! Node and controller-group inspection, drain, and resume.
 
 use super::*;
 
@@ -6,6 +6,11 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
     let Owners { worker, store, .. } = owners;
     match action {
         Action::Node => encode(worker.inspect_node()?),
+        Action::Controllers => encode(store.controllers()),
+        Action::ControllerRemove(member) => {
+            store.remove_controller(member)?;
+            encode(store.controllers())
+        }
         Action::NodePolicies => encode(store.node_policies()?),
         Action::NodeLosses => encode(store.worker_losses()?),
         Action::NodeDrain(node, Some(request)) => {

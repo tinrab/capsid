@@ -171,6 +171,22 @@ fn replacement_restores_multiple_replica_slots_without_forgetting_old_ownership(
     );
     assert_eq!(replaced.generation, workload.generation);
     assert_eq!(replaced.revision, workload.revision);
+    // Replacements take over the retiring replicas' ordinals, so the
+    // application sees the same `service-0` and `service-1` identities.
+    let ordinals = |pending: bool| {
+        let mut ordinals: Vec<_> = replaced
+            .replicas
+            .iter()
+            .filter(|r| matches!(r.state, State::Pending) == pending)
+            .map(|r| r.ordinal)
+            .collect();
+        ordinals.sort_unstable();
+        ordinals
+    };
+    assert_eq!(ordinals(true), vec![0, 1]);
+    assert_eq!(ordinals(false), vec![0, 1]);
+    let identity = replaced.replica_environment(&replaced.replicas[0]);
+    assert!(identity["CELL_REPLICA"].starts_with("service-"));
     for instance in old {
         assert_ne!(
             store.get(&instance.id.to_string())?.observed,

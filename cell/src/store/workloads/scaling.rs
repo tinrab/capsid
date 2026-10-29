@@ -297,9 +297,17 @@ pub(super) fn reconcile_slots(
     for _ in 0..add {
         let ordinal = (0..=crate::workload::MAX_OWNED_REPLICAS as u16)
             .find(|ordinal| {
+                // A replacement takes over the ordinal of a retiring replica,
+                // so the application sees a stable identity such as `db-0`.
                 workload
                     .replicas
                     .iter()
+                    .filter(|replica| {
+                        !matches!(
+                            replica.state,
+                            State::Retiring { .. } | State::Deleting { .. }
+                        )
+                    })
                     .all(|replica| replica.ordinal != *ordinal)
             })
             .ok_or(StoreError::Busy("replica ordinal capacity is full"))?;

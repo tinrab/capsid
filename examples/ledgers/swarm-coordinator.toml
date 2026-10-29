@@ -1,0 +1,22 @@
+# Build an image containing cell_ledger.py, swarm.py, and Python, import it as
+# "ledger-examples", then: cell ledger create tasks; cell ledger create claims;
+# cell ledger create results; cell deploy swarm-worker.toml; cell deploy swarm-coordinator.toml
+name = "swarm-coordinator"
+kind = "job"
+image = "ledger-examples"
+command = ["python", "/app/swarm.py", "coordinate", "https://example.com", "https://example.org"]
+egress = "none"
+ledgers = [
+  { name = "tasks", access = "append" },
+  { name = "results", access = "read" },
+]
+
+[resources]
+cpu = 1
+memory = "256MiB"
+writable = "64MiB"
+
+[job]
+retry = "on-failure"
+max_attempts = 3
+timeout_ms = 600000

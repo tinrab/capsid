@@ -1,6 +1,7 @@
 //! Bounded authenticated client requests and attachment handshakes.
 
 use super::*;
+use std::net::SocketAddr;
 
 pub(in crate::cluster) async fn attachment_connect(
     info: &Info,
@@ -69,7 +70,62 @@ pub(in crate::cluster) async fn request<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid cluster response"))
 }
 
+/// Send to the configured controller, then to the leader it names or the other
+/// known controllers. A request is retried elsewhere only when it certainly
+/// did not run: the connection was refused or the controller said it follows.
 pub(in crate::cluster) async fn request_bytes(
+    info: &Info,
+    credentials: Option<(&str, &str)>,
+    method: Method,
+    path: &str,
+    body: &impl Serialize,
+) -> io::Result<Vec<u8>> {
+    // Tried from the end: the configured endpoint first, then the others.
+    let mut pending = Vec::new();
+    if info.control_transport == super::super::ControlTransport::Tcp {
+        pending.extend(info.controllers.iter().rev().copied());
+    }
+    pending.push(info.endpoint);
+    let mut tried = Vec::new();
+    let mut last = None;
+    while let Some(endpoint) = pending.pop() {
+        if tried.contains(&endpoint) {
+            continue;
+        }
+        tried.push(endpoint);
+        let mut target = info.clone();
+        target.endpoint = endpoint;
+        match request_once(&target, credentials, method.clone(), path, body).await {
+            Err(error) if not_executed(&error) && tried.len() < 8 => {
+                if let Some(leader) = leader_hint(&error)
+                    && info.control_transport == super::super::ControlTransport::Tcp
+                {
+                    pending.push(leader);
+                }
+                last = Some(error);
+            }
+            result => return result,
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no controller is reachable")))
+}
+
+fn not_executed(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::ConnectionRefused
+        || error.to_string().contains(crate::store::NOT_LEADER)
+}
+
+fn leader_hint(error: &io::Error) -> Option<Endpoint> {
+    let text = error.to_string();
+    let (_, address) = text.split_once(LEADER_HINT)?;
+    let address: SocketAddr = address.split_whitespace().next()?.parse().ok()?;
+    Endpoint::try_from(address).ok()
+}
+
+/// Prefix of the leader address in a follower's refusal.
+pub(in crate::cluster) const LEADER_HINT: &str = "; leader ";
+
+async fn request_once(
     info: &Info,
     credentials: Option<(&str, &str)>,
     method: Method,
@@ -80,6 +136,8 @@ pub(in crate::cluster) async fn request_bytes(
         path == super::super::egress::PATH || path == super::super::egress::CREDENTIAL_PATH;
     let limit = if egress {
         super::super::egress::BODY_LIMIT
+    } else if path == controllers::RAFT_PATH {
+        controllers::BODY_LIMIT
     } else if path == "/worker/v1/execution"
         || path == "/worker/v1/secret-environment"
         || path == "/proxy/v1/routes"

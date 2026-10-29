@@ -10,12 +10,12 @@ default:
 # Format workspace Rust and project Python sources.
 format:
     cargo fmt --all
-    {{ ruff }} format --no-cache scripts cell-oci-spec/tools
+    {{ ruff }} format --no-cache scripts examples cell-oci-spec/tools
 
 # Check formatting without changing files.
 format-check:
     cargo fmt --all -- --check
-    {{ ruff }} format --no-cache --check scripts cell-oci-spec/tools
+    {{ ruff }} format --no-cache --check scripts examples cell-oci-spec/tools
 
 # Check style and Clippy; defaults to every workspace target and feature.
 [arg("features", long="features")]
@@ -84,7 +84,7 @@ test *args:
     set -euo pipefail
     cargo test --workspace --all-features --locked "$@"
     if [ $# -eq 0 ]; then
-        for name in scratch acceptance_process installer_bootstrap qualification_resume; do
+        for name in scratch acceptance_process installer_bootstrap qualification_resume ledger_client; do
             {{ python }} "scripts/test_$name.py"
         done
     fi

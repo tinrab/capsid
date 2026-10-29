@@ -1,7 +1,7 @@
 //! Local durable intent, operation deduplication, and the separate worker journal.
 
 use crate::versions;
-use std::{path::Path, time::Duration};
+use std::{fmt, path::Path, str::FromStr, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
@@ -21,12 +21,17 @@ mod runs;
 mod workspaces;
 use migrations::migrate_controller;
 mod journal;
+mod ledgers;
+mod registry;
 pub use journal::WorkerJournal;
 
 mod agent;
 mod authority;
 mod dispatch;
-pub(crate) use authority::check_recovery_projection;
+pub(crate) use authority::{
+    Connection as Replicated, FIRST_MEMBER, NOT_LEADER, check_recovery_projection, prepare_join,
+    registry_path, serve_raft,
+};
 pub(crate) use dispatch::recovery_ownership;
 mod autoscale;
 mod autoscale_queue;
@@ -116,10 +121,12 @@ pub enum Resource {
     Run,
     /// A declarative job or service.
     Workload,
+    /// An application ledger.
+    Ledger,
 }
 
-impl std::fmt::Display for Resource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Resource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Instance => "instance",
             Self::Attempt => "attempt",
@@ -129,6 +136,7 @@ impl std::fmt::Display for Resource {
             Self::Workspace => "workspace",
             Self::Run => "run request",
             Self::Workload => "workload",
+            Self::Ledger => "ledger",
         })
     }
 }
@@ -155,6 +163,19 @@ pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, Stor
 /// Identity of independently retained accepted controller history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AuthorityEpoch(uuid::Uuid);
+
+impl fmt::Display for AuthorityEpoch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for AuthorityEpoch {
+    type Err = StoreError;
+    fn from_str(value: &str) -> Result<Self, StoreError> {
+        Self::from_record(value)
+    }
+}
 
 impl AuthorityEpoch {
     fn from_record(value: &str) -> Result<Self, StoreError> {
@@ -410,10 +431,33 @@ impl ControllerStore {
     pub(crate) fn authority_epoch(&self) -> Result<AuthorityEpoch, StoreError> {
         self.connection.epoch()
     }
+    /// Whether this controller leads the group and may change controller state.
+    pub fn is_leader(&self) -> bool {
+        self.connection.leader()
+    }
+
+    /// Address of the leading controller when this one follows.
+    pub fn leader_address(&self) -> Option<String> {
+        self.connection.leader_address()
+    }
+
+    /// Promote joined controllers that have caught up to voters. Leader only.
+    pub(crate) fn promote_controllers(&self) -> Result<Vec<u64>, StoreError> {
+        self.connection.promote_caught_up()
+    }
+
+    /// Remove a controller from the group. Leader only.
+    pub fn remove_controller(&self, member: u64) -> Result<(), StoreError> {
+        self.connection.remove_member(member)
+    }
+
+    /// This controller's view of the controller group.
+    pub fn controllers(&self) -> crate::controllers::Status {
+        self.connection.status()
+    }
     /// Open or initialize local state. The parent directory must already exist.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let connection = open_version(path, versions::STATE)?;
-        let connection = authority::Connection::open(connection, path)?;
+        let connection = authority::Connection::open(path)?;
         Ok(Self { connection })
     }
 

@@ -327,6 +327,7 @@ pub fn resolve_run(
         workspaces: Vec::new(),
         private_network: input.private_network.clone(),
         secret_environment: input.secret_environment.clone(),
+        ledgers: input.ledgers.clone(),
         restart: input.restart,
         auto_remove: input.auto_remove,
         mounts: Vec::new(),

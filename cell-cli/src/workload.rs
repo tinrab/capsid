@@ -751,6 +751,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn example_definitions_parse_and_validate() -> Result<(), Box<dyn std::error::Error>> {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+        let mut checked = 0;
+        for directory in std::fs::read_dir(examples)? {
+            for file in std::fs::read_dir(directory?.path())? {
+                let path = file?.path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "toml")
+                {
+                    read_spec(&path)?;
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 4);
+        Ok(())
+    }
+
+    #[test]
     fn test_pending_placement_identifies_the_original_run_and_tracks_changed_blockers()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;

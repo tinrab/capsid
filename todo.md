@@ -1,236 +1,281 @@
-# Next batch: simplicity and refactoring pass
+# Next batch: replicated ledgers
 
-Make Cell a system that one operator can understand end to end, as
-[docs/idea.md](docs/idea.md) intends. The user should see what is running, who
-owns it, what it can reach, and what happens when a machine disappears. Most
-features exist now. This batch removes accidental complexity instead of adding
-capability.
+Give code running inside a microVM durable, ordered, fenced state that outlives
+the VM. Then use the same machinery to replicate the controller. The VM is
+disposable; the log is not.
 
-Current shape:
-- The `cell` crate alone is about 107k lines. `worker.rs` has 3,005 lines and
-  `api/control.rs` 1,253.
-- There are 72 `*VERSION` constants and about 160 legacy or compatibility paths.
-- About 69 call sites branch on whether a worker is local or enrolled.
-- The CLI has 47 top-level commands, including internal helper processes.
-- Fault-injection hooks have 263 call sites.
+The target experience:
+
+```sh
+cell ledger create tasks
+```
+
+```toml
+# service, job, or template definition
+ledgers = [{ name = "tasks", access = "append" }]
+```
+
+```sh
+# inside the VM: no credentials, no cluster addresses, no Raft library
+curl -X POST --unix-socket /run/cell/cell.sock http://cell/ledgers/tasks/entries -d '{"url":"..."}'
+# → {"index": 42}
+curl --unix-socket /run/cell/cell.sock 'http://cell/ledgers/tasks/entries?from=40&wait_millis=10000'
+```
+
+How the roles fit:
+
+- Controllers (`cell daemon`, `cell up`) are the only Raft voters. A cluster has
+  1, 3, or 5 of them. A single host is a Raft group of one and behaves as it
+  does today.
+- Workers and proxies never vote. They send requests to the current leader over
+  the existing TLS or libp2p control transport.
+- A guest reaches a log only through its own worker. The worker attaches the
+  guest's sandbox and attempt identity; the guest never supplies them.
+- Two kinds of state share the machinery: application logs, which user code
+  sees, and Cell's own controller state, which it never sees.
 
 ## Ground rules
 
-- This is a fresh project. Delete compatibility code, migrations, and old
-  formats instead of preserving them. Existing local state may be discarded.
-- No new features. Keep behavior and guarantees that are already established:
-  - durable intent before side effects;
-  - uncertain outcomes are never replayed;
-  - ownership and cleanup proof before releasing reservations;
-  - restricted egress and broker semantics;
-  - a peer identity or relay never grants management authority.
-- Out of scope: distribution, installation, packaging, docs, release
-  verification, the jailer, and controller HA.
-- Work in small steps. Keep `just test` and `just lint` green after each step.
-  Re-run an affected native scenario only when a behavior path changed.
-- Follow `RUST_STYLE_GUIDE.md`. Prefer deleting code to abstracting it.
+- Keep the established guarantees: durable intent before side effects;
+  uncertain outcomes are never replayed; ownership and cleanup proof before
+  releasing reservations; a peer identity or relay never grants authority.
+- Local and enrolled workers use the same code path through `IntentStore`.
+- The single-host experience must not change. A cluster of one controller has
+  no extra processes, ports, or configuration.
+- Ship the log API on one controller first (sections 1 to 4). Raft (sections 6
+  to 8) starts only after the API has been used by the examples in section 5.
+- Keep `just test` and `just lint` green after each step. Native scenarios and
+  qualification are deferred; add host tests for every new guarantee.
+- Out of scope: Byzantine fault tolerance, cross-region clusters, logs as a
+  general Kafka or etcd replacement, and deterministic replication of whole VMs.
 
-## 1. Remove compatibility baggage
+## 0. Decisions to record before coding
 
-- [x] Replace incremental controller and worker migrations with one current
-  schema per database. Drop `user_version` upgrade paths.
-  Controller, worker journal, and cluster registry each create one schema at version 1 and reject any other; data migrations and the authority journal's schema migration are gone.
-- [x] Remove legacy readers and writers. Examples:
-  - legacy disk and formatter ownership in `disk.rs`;
-  - older network lease formats;
-  - supervisor snapshot schemas `1 | 2 | 4 | 5`;
-  - legacy restart records;
-  - legacy publication routes;
-  - `GatewayKind` fallback to the HTTP API;
-  - copy tickets for older sessions.
-  Removed: legacy disk/formatter ownership and the upgrade refusal, supervisor snapshot 1|2|4|5, lease 1..4, legacy publication routes and snapshots, publisher capability negotiation, controller storage upgrade checks. `GatewayKind` is a local-versus-enrolled split and moves to section 2.
-- [x] Collapse the per-feature version constants into one cluster protocol
-  version, one guest protocol version, and one on-disk state version. A mismatch
-  is a clear startup error, not a negotiated degradation.
-  `versions::CLUSTER` covers every role-to-role message, `versions::STATE` every durable record, `api::VERSION` the CLI and SSH framing, and `cell_protocol::VERSION` (now 3) every guest service and manifest. Guest manifests and runtime negotiation no longer carry feature versions; only the boot-dependent `workspace_mounts` capability remains. Guest fixtures are rebuilt. The version table lists 10 contracts, down from 47.
-- [x] Replace per-feature capability version fields in node reports
-  (`restricted_egress_version`, `workspace_data_version`,
-  `remote_copy_version`, and others) with one capability set derived from
-  configuration, such as public egress, restricted egress, private networks,
-  and ingress.
-  `node::Capability` set with `Inspection::has`; `Ack.volumes` is a boolean.
-- [x] Delete the tests that only exist to prove old formats remain readable.
-  Also removed the upgrade and compatibility scripts and `compatibility.json`.
+- [x] Name: the resource is a **ledger** (`cell ledger`, `/ledgers/...`), because
+  `cell logs` already shows sandbox output.
+- [x] Guest endpoint: the agent serves HTTP on `/run/cell/cell.sock` (a tmpfs, not
+  the persistent overlay) and on `127.0.0.1:7377` for clients without Unix
+  socket support, such as busybox `wget`. Both are spliced to vsock port 1033
+  (`cell_protocol::ledger`). No NIC is needed, so isolated sandboxes can use
+  ledgers. The agent serves them only when the boot arguments carry
+  `cell.ledgers=1`.
+- [x] Entry model: an entry is any JSON value up to 64 KiB, so guests can send
+  `curl -d '{...}'` without base64. Indexes are dense `u64` values starting at
+  1 and are never reused. Each ledger has entry and byte budgets.
+- [x] Access levels: `read` and `append`. Leases and snapshots need `append`.
+  Bindings are pinned to ledger IDs when the sandbox is created. Runs and
+  workload revisions are checked when accepted. A bound ledger cannot be removed.
+- [x] Consensus library: openraft 0.9 with `storage-v2`. raft-rs 0.7 was last
+  released in 2023 and needs prost 0.11, rust-protobuf 2, protobuf-build, and
+  slog. openraft is async on tokio like Cell, uses serde types so RPCs can use
+  the existing JSON transports, and includes joint-consensus membership with
+  learners, snapshot transfer, and linearizable reads, which section 7 needs.
 
-## 2. One execution path
+## 1. Ledger resource on one controller
 
-Decision: do not route the local worker through an in-process enrollment. The
-worker already executes local and enrolled intent through one `Worker` and the
-`IntentStore` interface. Durable lifecycle intent is already one controller
-path (`store.request`). An in-process enrollment would add a network protocol
-inside one process and require cluster versions of every local-only feature.
-Instead, the remaining forks were moved behind single adapters.
+- [x] Domain types: `LedgerId`, `Ledger`, `Entry`, `Writer`, and `Binding`
+  (`cell/src/ledger.rs`), with `ledgers` on `RunSpec`, `InstanceSpec`, and the
+  workload `Template`.
+- [x] Store: `ledgers`, `ledger_entries`, and `ledger_snapshots` tables, plus
+  receipts in the shared `requests` table. A retried append returns its
+  original index and never appends twice.
+- [x] Limits: entries over budget fail with `QuotaExceeded`; truncation happens
+  only through a snapshot.
+- [x] API and CLI: `cell ledger create | ls | inspect | rm | append | snapshot |
+  read [--follow]` and `cell run --ledger NAME[:read]`. Workload definitions
+  take `ledgers = [{ name = "...", access = "append" }]`.
+- [x] Removal releases the name, deletes entries, and keeps a tombstone.
+  Removal is refused while a sandbox, pending run, or workload binds the ledger.
 
-- [x] One worker execution path. `Worker` drops its `remote_egress` and
-  `remote_secret_source` fields and branches. Egress grants, egress cleanup
-  (with termination proof), the restricted authority endpoint, and secret
-  delivery are `IntentStore` methods. The controller store implements them
-  locally. `worker::runtime::Enrolled` implements them over the cluster
-  adapters (`worker::Authority`).
-- [x] One attachment path. `api::attachments::select` resolves a local VM to
-  `Selection::Local { socket, attempt, running }` after the same ownership
-  checks. `ApiState::guest_control` sends exec, exec sessions, and exec status
-  to local or remote guests outside the control actor, where these calls used
-  to block every other request. The `Exec`, `ExecSession`, `ExecStatus`, and
-  `SessionAttach` actions are gone. Copy and TCP attachments already used the
-  same select-then-I/O shape.
-- [x] Local-only features are limited explicitly, not reimplemented: template
-  capture, checkpoints, warm pools, autoscaling, and HTTP activation reject
-  enrolled instances with a clear error.
-- [x] `cell up` remains the local daemon: controller plus local node in one
-  process. Enrolled roles keep their own commands; the proxy role exists for
-  multi-host ingress only.
+## 2. Guest access path
 
-Reports: `phase2-local`, `phase2-libp2p`, `phase2-pressure`.
+- [x] `cell-protocol::ledger`: vsock port, socket path, loopback address, boot
+  argument, and connection limit. Requests and replies are plain HTTP and JSON.
+- [x] `cell-agent`: serves both local endpoints and splices bytes to the host.
+  It never interprets requests.
+- [x] Worker gateway (`ledger::gateway`): a per-attempt listener on the VMM's
+  vsock port. It admits only the attempt's own VMM process and serves
+  `GET /ledgers`, `GET|POST /ledgers/NAME/entries`, `POST /ledgers/NAME/snapshot`,
+  and `POST /ledgers/NAME/lease`.
+- [x] Authority: the local worker goes through the API socket
+  (`/v1/ledger-guest`). An enrolled worker sends `/worker/v1/ledger` over the
+  bulk path, authenticated by its session.
+- [x] Failure behavior: an unreachable authority returns a categorized error.
+  Guests retry an append safely by sending the same `x-cell-request-id`.
+- [x] Verified by hand with a local VM: a busybox guest appended and read, and
+  the entry was attributed to its attempt. The enrolled path has host tests
+  only; native scenarios are deferred.
 
-## 3. Converge on the idea's concepts
+## 3. Ordering, fencing, and snapshots
 
-Decision: present the idea's model to users without renaming internal types.
-A crate-wide rename and a rewrite of about 1,500 scripted CLI invocations would
-add risk and change no behavior. The mapping is fixed and visible in
-`cell --help`:
+- [x] Conditional append: `expected_next` (`?expect_next=N` for guests).
+- [x] Attempt fencing: the controller admits a guest operation only from the
+  sandbox's current attempt, on the relaying node, while it is desired Running.
+- [x] Leases: `POST /ledgers/NAME/lease?ttl_millis=N` returns a token, and
+  writes present it in `x-cell-lease`. While a lease is held, other writes
+  fail; a stale token fails even after expiry. A holder whose attempt stops
+  loses the lease immediately. Renewal keeps the token.
+- [x] Watch: `wait_millis` long-polls for entries at `from`. Reads are by index,
+  so a reader resumes after any restart without gaps or duplicates.
+- [x] Snapshots: `snapshot(index, data)` deletes the entries it covers. A reader
+  behind the truncation point gets the snapshot and then the rest.
+- [x] Host tests: replay, compare-and-set, budgets, paging, attempt fencing,
+  binding enforcement, removal refusal, snapshots, and lease takeover.
 
-| Idea | Cell |
-| --- | --- |
-| Sandbox | instance (`run`, `ps`, `inspect`, `exec`, `cp`, `logs`, `stop`, `rm`, and so on) |
-| Allocation | attempt (internal; shown by `attempts`) |
-| Job, Service | workload of kind job or service (`deploy`, `workload`, `scale`) |
-| Template | template, plus images it is prepared from (`template`, `image`, `pull`) |
+## 4. Stateful workloads that run their own consensus
 
-- [x] Decide and record the mapping. User-facing help says "sandbox"; internal
-  names stay `Instance`, `AttemptId`, and `Workload`.
-- [x] Job groups stay a named extra, the job queue. Members are already
-  ordinary jobs; the group only adds a shared concurrency budget and admission
-  order, which a per-job field cannot express.
-- [x] Warm pools stay a named extra: prepared capacity of a template with
-  exclusive claims. Their lifecycle (fill, claim, release) does not fit
-  template immutability.
-- [x] Extras reviewed: standalone tunnels removed (phase 1). Checkpoints are
-  sandbox operations. Workspaces (shared trees) and volumes (exclusive block
-  devices) differ in sharing and ownership. Networks, secrets, and egress
-  policies are operator resources. Context, ssh, and the node, worker, proxy,
-  cluster, and peer commands are host and cluster operations.
-- [x] The CLI lists commands by concept (sandboxes, jobs and services,
-  templates, resources, hosts and clusters) and prints the concept map in
-  `cell --help`. Verbs were already consistent within each noun.
-- [x] Internal helper processes are under hidden `cell internal`.
-- [x] Waiting states name their cause. Sandboxes carry typed `PendingReason`s
-  and startup stages, queued runs carry their stage, and placement names the
-  missing capability or "waiting for capacity". Blocked service replicas carry
-  a reason.
+Independent of Cell ledgers. It lets etcd or a raft-rs application run as a
+service.
 
-## 4. Simplify connectivity
+- [x] Stable replica identity: replicas keep their ordinal, and a replacement
+  for an unreachable replica takes over the retiring replica's ordinal. The
+  guest sees `CELL_WORKLOAD`, `CELL_REPLICA` (such as `db-0`), and
+  `CELL_REPLICA_ORDINAL`.
+- [ ] Deferred: per-replica volumes, a volume template that creates
+  `db-0-data`, `db-1-data`, and so on, and moves with the ordinal. Today
+  exclusive volumes limit a service to one replica. This is new volume
+  lifecycle work, not on the controller-HA path.
+- [x] Ordered replacement: rolling updates already start a candidate, wait for
+  readiness, and retire the old replica, one replica at a time.
+- [x] Disruption budget: not needed yet. Drain migrates one replica per workload
+  at a time, starts the candidate before retiring the old replica, and never
+  moves exclusive-storage services automatically. A `min_available` setting
+  would only constrain explicit scale-down, which is operator intent.
+- [ ] Deferred: replacement events. Inspection shows `failure` and `rollout` on
+  each replica. A stable event feed, possibly a controller-written ledger,
+  waits for a consumer that needs it.
 
-- [x] Keep two transports: TLS over TCP, and libp2p, including relays. Evaluate
-  removing the separate outbound relay worker mode (`Connectivity::Outbound`)
-  in favor of libp2p relays. Fold `ControlOnly` and `Direct` into the transport
-  choice.
-  Done: the outbound relay worker mode, `Ingress::Outbound`, the
-  `/proxy/v1/outbound` route, and its scripts and recipes are gone. Workers
-  behind NAT use libp2p relays. `cluster::connectivity::Connectivity` is the one
-  worker transport choice (`ControlOnly`, `Direct`, `Libp2p`).
-- [x] Use one destination and connector type for control, bulk, and data across
-  controller, worker, and proxy roles.
-  Done: `node::Destination` plus `cluster::connect_destination` (bounded dial,
-  TCP or a libp2p protocol through the role's peer runtime) back the
-  controller transport, worker data, proxy relay forwarding, peer attachments,
-  and the CLI's TCP delegations. The CLI still reaches libp2p destinations
-  through its daemon because it owns no peer runtime.
-- [x] Unify the polling and direct attachment protocols into one
-  claim-before-prepare handshake.
-  Done: both paths claim first, then share `attachments::worker::answer`
-  (prepare, one `Handshake` frame, transfer or graceful shutdown).
-- [x] Reduce peer profile and transport configuration to the minimum.
-  Everything else should be derived defaults.
-  Done: Cell derives the management section (domain, protocols, priority);
-  profiles that set different protocols are rejected. Only `network` and
-  `listen` are required; every other peer profile field defaults.
+## 5. Examples that exercise the API
 
-## 5. Module and code structure
+- [x] Agent swarm (`examples/ledgers/swarm.py`): the coordinator publishes tasks
+  with deterministic request IDs, so a restart republishes nothing. Workers
+  claim tasks through ledger order, so each task runs exactly once.
+- [x] Resumable agent session (`examples/ledgers/session.py`): it holds the
+  lease, restores from the snapshot and the entries after it, appends with
+  `expect_next`, and snapshots every 20 steps.
+- [x] A minimal client: `examples/ledgers/cell_ledger.py`, standard library
+  only, using the Unix socket with a loopback fallback.
+- [x] Host test: `scripts/test_ledger_client.py` (part of `just test`) runs the
+  client and both examples against an in-memory fake of the guest API.
+  Example definitions are parsed and validated by a `cell-cli` test.
+- [x] Revision: the examples needed nothing beyond sections 1 to 3.
+  Deterministic request IDs and `tail` covered restart and catch-up.
 
-- [x] Split `worker.rs` into admission, reconciliation, launch, and cleanup
-  modules. Split `supervisor.rs` and `disk.rs` along the same ownership
-  boundaries.
-  `worker.rs` is now 264 lines plus `admission`, `reconcile`, `launch`, and `tests` modules. `supervisor.rs` is split into `prepare` and `monitor`; `disk.rs` into `formatter`; both have separate test modules.
-- [x] Replace the large `api/control.rs` action match with per-resource handler
-  modules. Keep one place that maps errors to API responses.
-  `api/control.rs` keeps the request-ID and checkpoint guards and routes to 13 resource modules under `api/control/`, each receiving an `Owners` borrow.
-- [x] Organize the store around the user concepts after section 3. Remove
-  per-feature tables that duplicate instance or allocation state.
-  Done: eleven identical per-feature request receipt tables are one
-  `requests(kind, request, record)` table. The workload `managed_publications`
-  flag is derived from the kind instead of stored. Other tables hold distinct
-  state and stay.
-- [x] Consolidate repeated resource accounting, such as memory and disk
-  reservations and placement memory, into one admission model shared by
-  controller placement and worker admission.
-  `domain::execution_memory_mib` is the one per-execution formula; placement passes worker-reported overheads.
-- [x] Reduce fault injection to a small set of named seams behind one trait or
-  module. Remove scattered ad hoc checkpoints that no test uses.
-  Done: all seams live in `fault`, checkpoints are one generic
-  `fault::checkpoint` keyed by a `Subject`, and six named seams no test or
-  scenario released were removed. Each remaining dedicated seam is used by a
-  scenario.
-- [x] Collapse error handling onto one error type with retained categories:
-  capacity, authorization, transport, uncertain, invalid, and not found.
-  Replace string matching on error messages.
-  Done: `error::Category` is the one category set and `BoundaryError` (now
-  with a required code) is the one wire error. `StoreError`'s seven not-found
-  variants are one `NotFound { resource, name }`. No production code matches
-  error text. Kept on purpose: `StoreError` (storage-fatal versus operation
-  failures), `ApiError` (the one HTTP mapping), `ImageError`, and `RunError`,
-  each converting to a category in one place.
-- [x] Remove dead code, unused public items, and single-use abstractions found
-  along the way.
-  Done: a crate-private dead-code sweep found little; removed unused constants,
-  per-feature guest protocol aliases, the never-incremented egress grant
-  `generation` and its test-only replace path, and remaining legacy readers
-  (`RunIntent.prepared`, `Revision.run_request`, `FormatterState::Legacy`,
-  legacy disk-cache-mode guards).
+## 6. Consensus layer
 
-## 6. Tests and scenario drivers
+- [x] `cell-raft` crate over openraft: `start`, `initialize`, and `propose`,
+  plus a deterministic `Machine` trait (apply, snapshot, restore). Commands and
+  replies are JSON strings.
+- [x] Storage: the Raft log, vote, committed index, and snapshots in one SQLite
+  file per member (WAL, `synchronous=FULL`). It passes openraft's storage
+  conformance suite.
+- [x] Transport abstraction: `Request` and `Response` are serde types, and any
+  `Transport` (async `call`) carries them. `serve` handles inbound requests.
+- [x] Controller transport: done in section 7, because it needs controller
+  credentials.
+- [x] Persistent state machine: `DatabaseStore` makes a SQLite database the
+  machine. Commands are session changesets (base64 in JSON). Applying an entry
+  records the applied log ID in the same transaction. Snapshots are database
+  copies, and a database older than the snapshot is restored from it on start.
+  It passes the conformance suite and in-process cluster tests, including
+  catch-up by database copy.
+- [x] Application ledgers on the group: ledgers live in `controller.db`, which
+  is now the group's machine (section 8), so an append is acknowledged after
+  commit.
+- [x] Deterministic apply: the `Machine` contract forbids time and randomness;
+  callers put controller time into the command, as ledger appends already do.
+- [x] Host tests with in-process clusters of 1, 3, and 5 members over a
+  JSON-round-tripping router:
+  - local commit and recovery from the database;
+  - replication and leader loss;
+  - a partitioned leader that cannot commit and rejoins without its stale
+    write;
+  - catch-up from a snapshot after the log is purged;
+  - growth through learners and shrinking membership.
 
-- [x] Keep host tests focused on guarantees, not internal formats. Delete tests
-  made obsolete by sections 1 to 5.
-  Done: legacy-record and older-snapshot tests are deleted. Tests that keep a
-  wire shape for omitted input are renamed after that guarantee.
-- [x] Consolidate the Python scenario drivers (`restricted_*.py`,
-  `test_restricted_network.py`, and others) into fewer composable scenarios that
-  share one session, fixture, and peer-path helper.
-  Done: the restricted cases already compose under one driver with shared
-  `cli_session` and `restricted_peer_path` helpers. 134 drivers that no recipe
-  reached are deleted (215 to 81 scripts), and every `--older` upgrade mode is
-  removed from the rest.
-- [x] Make `just test` the single source check. Remove justfile recipes for
-  deleted features.
-  Done: `just test` runs the workspace tests and then the host-only Python
-  tests. `verify`, the cargo-filter subsets (`test-p2p`, `test-peer-bindings`,
-  `test-p2p-control`), and the `dev.py` tiers are gone; `dev.py` holds only the
-  fast checks that `just lint` runs.
+## 7. Controller membership
+
+- [x] `cell cluster controllers` shows this member, its role, term, leader,
+  voters, learners, and log, applied, and snapshot positions.
+- [x] Roles and join: `cell cluster token --role controller` issues a
+  single-use credential. `cell node join-controller --state-dir DIR
+  --enrollment-file FILE --address ADDR` registers the node with the leader
+  over `/cluster/v1/join-controller`. It receives a member ID, the history
+  identity, and the cluster identity including the CA key, and stages an empty
+  log. Its daemon starts as a learner, receives state from the leader, and the
+  leader promotes caught-up learners to voters on every tick.
+- [x] `cell cluster controller-remove MEMBER` removes a member through joint
+  consensus. The removed controller keeps its copy of the CA key.
+- [x] Controller transport: Raft requests over the cluster's mutual TLS
+  (`/controller/v1/raft`). Each controller signs its own short-lived controller
+  certificate with the CA key. Peers are authorized by that certificate's
+  controller identity, which is also how a joining controller with no registry
+  yet accepts the leader. Controller traffic over libp2p is not supported yet.
+- [x] Leader routing: a follower's listener serves only controller traffic and
+  answers everything else with "not the leader" plus the leader's address.
+  Enrollment files carry every controller endpoint (`Info.controllers`).
+  Worker and proxy clients follow the leader hint, or move to the next
+  endpoint when a connection is refused. Requests that may have run are never
+  retried elsewhere. Nodes enrolled before a controller joined know only the
+  endpoints they were given.
+- [x] Reconcilers, scheduling, learner promotion, and node traffic run only on
+  the leader. On taking leadership, a controller publishes its Raft address and
+  starts a new controller epoch, which fences sessions from the previous leader.
+- [x] Live check on loopback: three controllers joined, the leader stopped,
+  another member won term 2 and accepted writes that replicated, and followers
+  refused writes.
+
+Decisions taken (recommended options):
+
+1. Cluster registry: a separate database (`controller.db.registry`)
+   replicated through the same controller log. Each command names its target
+   database. Each database records the last entry applied to it, and overall
+   progress lives in the log, so applying one database never takes another
+   database's write lock. Registry transactions wrap controller commits
+   (registry before controller), so a single shared database would deadlock.
+2. Cluster CA key: sent once to a joining controller over the join exchange and
+   kept out of the replicated databases.
+3. Managed secrets: every controller runs with the same `--secret-key-file`.
+   A controller checks its key against the replicated binding at start, and a
+   joining controller checks again once the binding arrives, reporting a
+   mismatch. A mismatched key can never decrypt, so it fails closed.
+
+## 8. Controller state on Raft
+
+- [x] Replicate changesets, not commands: a transaction runs locally as
+  before, its SQLite session changeset is proposed, the local transaction rolls
+  back, and the group's machine applies the committed changeset. No store
+  method needed rewriting.
+- [x] The Raft log (`controller.db.raft`) replaces the authority journal and its
+  checkpoints. The history identity that workers bind to is a label in the log
+  and a replicated row, so a mismatched log and database are refused. A lock
+  file allows one process per log; handles in one process share the group.
+- [x] Recovery: a deleted or rolled-back database is rebuilt from the snapshot
+  plus the log. A missing log is never recreated over existing state. A failed
+  apply fences reads until a restart re-applies. Offline recovery inspection
+  requires every logged entry to be applied.
+- [x] Cost: about 2.7 ms per commit against 2.1 ms for the old journal (release
+  build, 500 inserts).
+- [x] Side effects only after commit and only on the leader: followers refuse
+  every write with a certain "not the leader" (no poisoning), the actor
+  reconciles only while leading, and the listener serves nodes only while
+  leading.
+- [x] Host test: three in-process controllers join, replicate, fail over when
+  the leader stops, keep accepting writes, and the old leader rejoins as a
+  follower.
+- [ ] Deferred: failover during dispatch, rollout, and cleanup with real
+  workers (no duplicate launch, no lost cleanup). These need enrolled workers
+  and are native scenarios, deferred with the others.
 
 ## Done when
 
-- Every user-visible command and API resource maps to Template, Sandbox, Job,
-  or Service, or to a small set of explicitly justified extras.
-- The idea's single-host workflow and an enrolled-worker workflow run through
-  the same code path.
-- No compatibility readers or migrations remain. Version checks are a handful
-  of constants.
-- The `cell` crate is substantially smaller, and no module mixes unrelated
-  ownership boundaries.
-- `just test` and `just lint` pass. These native scenarios are re-run once and
-  pass:
-  - restricted workloads, local and over libp2p;
-  - the cleanup outage scenario;
-  - the management pressure scenario;
-  - the capacity wait scenario.
-
-Status: `just test` and `just lint` pass. Native reports `phase6-local`,
-`phase6-libp2p`, `phase6-cleanup` (stop), `phase6-pressure`, and
-`phase6-capacity` pass. The `cell` crate shrank from about 106,400 to 100,500
-lines since the refactor began. That is smaller, not yet substantially smaller.
+- A sandbox, job, or service can bind a log and use it through
+  `/run/cell/cell.sock`, locally and on an enrolled worker, with identical
+  definitions.
+- Appends are idempotent, ordered, and fenced to the current attempt or lease.
+  Snapshots bound log growth.
+- The swarm and resumable-session examples work.
+- A three-controller cluster keeps accepting appends and API changes after
+  losing any one controller. A single host still runs with one process and no
+  extra configuration.
+- `just test` and `just lint` pass. Native scenarios are re-run in a later batch.

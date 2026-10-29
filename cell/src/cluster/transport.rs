@@ -11,11 +11,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{
     convert::Infallible,
     io,
+    net::SocketAddr,
     num::NonZeroU64,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -26,13 +27,14 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use super::controllers;
 use super::{
     BODY_LIMIT, Endpoint, Enrollment, Grant, Identity, Info, Renewal, Role, digest, initialize,
     now, pki, present, private_read,
     registry::Registry,
     sessions::{Connect, Disconnect, Heartbeat},
 };
-use crate::domain::NodeId;
+use crate::{domain::NodeId, store::Replicated};
 
 mod client;
 mod control;
@@ -59,6 +61,7 @@ fn bulk_path(path: &str) -> bool {
         "/worker/v1/artifact" | "/worker/v1/attachment" | "/worker/v1/workspace-data"
     ) || path == super::egress::PATH
         || path == super::egress::CREDENTIAL_PATH
+        || path == super::ledgers::PATH
 }
 
 async fn connect_protocol(info: &Info, protocol: &str) -> io::Result<crate::client::Attachment> {
@@ -78,6 +81,9 @@ impl Drop for Task {
 }
 
 struct Listener {
+    // Keeps the controller group running for as long as the cluster listens,
+    // so per-request registry handles join it instead of starting their own.
+    _registry: Replicated,
     epoch: NonZeroU64,
     stop: Option<oneshot::Sender<()>>,
     task: Task,
@@ -338,13 +344,24 @@ impl Service {
                 return Ok(());
             }
         }
-        if present(&directory.join("registry.db"))? {
+        if Registry::initialized(&directory)? {
             return Err(io::Error::other(
                 "cluster signing identity is missing; restore it before restarting this controller",
             ));
         }
         Ok(())
     }
+}
+
+/// Publish this controller's address and start a new controller incarnation,
+/// so sessions accepted by a previous leader are fenced.
+fn take_leadership(root: &Path, identity: &Identity) -> io::Result<NonZeroU64> {
+    let mut registry = Registry::open(&root.join("cluster"), identity)?;
+    registry
+        .connection
+        .set_address(&SocketAddr::from(identity.info.endpoint).to_string())
+        .map_err(io::Error::other)?;
+    registry.next_controller_epoch()
 }
 
 pub(super) fn identity(root: &Path) -> io::Result<Identity> {
@@ -487,6 +504,12 @@ struct Context {
     attachments: Arc<super::attachments::Broker>,
     transport_peer: Option<control::Peer>,
     transport_protocol: Option<&'static str>,
+    /// The client's certificate, for routes that authorize by its identity.
+    certificate: Option<Arc<Vec<u8>>>,
+    /// Whether this controller led its group when the connection was accepted.
+    leading: bool,
+    /// The leader's address, when this controller follows.
+    leader: Option<String>,
 }
 
 async fn start(
@@ -503,6 +526,10 @@ async fn start(
             "controller peer key differs from its retained cluster identity",
         ));
     }
+    let controller = root.join("controller.db");
+    let registry = operations
+        .run(move || Replicated::open_registry(&controller).map_err(io::Error::other))
+        .await?;
     crate::egress::protection::publish(&root, [], None)?;
     let mut network = super::p2p::Network::start(&root, &identity.info)?;
     let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity)?));
@@ -517,7 +544,19 @@ async fn start(
     let epoch_root = Arc::clone(&root);
     let epoch = operations
         .run(move || {
-            Registry::open(&epoch_root.join("cluster"), &epoch_identity)?.next_controller_epoch()
+            let controller = Replicated::open_registry(&epoch_root.join("controller.db"))
+                .map_err(io::Error::other)?;
+            if !controller.leader() {
+                // Followers serve only controller traffic until they lead.
+                return Ok(NonZeroU64::MIN);
+            }
+            match take_leadership(&epoch_root, &epoch_identity) {
+                // A restarted controller can briefly believe it still leads.
+                Err(error) if error.to_string().contains(crate::store::NOT_LEADER) => {
+                    Ok(NonZeroU64::MIN)
+                }
+                result => result,
+            }
         })
         .await?;
     let context = Context {
@@ -529,18 +568,43 @@ async fn start(
         attachments,
         transport_peer: None,
         transport_protocol: None,
+        certificate: None,
+        leading: false,
+        leader: None,
     };
+    let leadership = registry.leadership();
+    let current = Arc::new(AtomicU64::new(epoch.get()));
+    let mut leading = leadership.is_leader();
     let permits = Arc::new(Semaphore::new(32));
     let (stop, mut stopping) = oneshot::channel();
     let task = Task(tokio::spawn(async move {
         let mut clients = JoinSet::new();
+        let mut leadership_check = tokio::time::interval(Duration::from_millis(250));
         loop {
             tokio::select! {
                 _=&mut stopping=>break,
+                _=leadership_check.tick()=>{
+                    let now_leading=leadership.is_leader();
+                    if now_leading && !leading {
+                        // A new leader fences the previous leader's worker sessions.
+                        let (root,identity)=(Arc::clone(&context.root),Arc::clone(&context.identity));
+                        match context.operations.run(move || take_leadership(&root,&identity)).await {
+                            Ok(epoch)=>{ current.store(epoch.get(),Ordering::Release); leading=true; }
+                            Err(error) if error.to_string().contains(crate::store::NOT_LEADER)=>{}
+                            Err(error)=>eprintln!("controller leadership: {error}"),
+                        }
+                    } else if !now_leading {
+                        leading=false;
+                    }
+                }
                 result=accept_tcp(&listener)=>{
                     let Ok((stream,_))=result else { break };
                     let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else { continue };
-                    let (acceptor,context)=(acceptor.clone(),context.clone());
+                    let acceptor=acceptor.clone();
+                    let mut context=context.clone();
+                    context.leading=leading;
+                    context.leader=leadership.leader_address();
+                    context.epoch=NonZeroU64::new(current.load(Ordering::Acquire)).unwrap_or(NonZeroU64::MIN);
                     clients.spawn(async move {
                         let _permit=permit;
                         let _=control::serve(stream,acceptor,context).await;
@@ -557,6 +621,9 @@ async fn start(
                     let Ok(permit)=Arc::clone(&permits).try_acquire_owned() else {continue;};
                     let acceptor=acceptor.clone();
                     let mut context=context.clone();
+                    context.leading=leading;
+                    context.leader=leadership.leader_address();
+                    context.epoch=NonZeroU64::new(current.load(Ordering::Acquire)).unwrap_or(NonZeroU64::MIN);
                     context.transport_peer=Some(control::Peer::new(incoming.peer));
                     context.transport_protocol=Some(protocol);
                     clients.spawn(async move {
@@ -579,6 +646,7 @@ async fn start(
         }
     }));
     Ok(Listener {
+        _registry: registry,
         epoch,
         stop: Some(stop),
         task,
@@ -591,12 +659,14 @@ async fn serve_connection<T: crate::client::Stream + 'static>(
     context: Context,
 ) -> io::Result<bool> {
     let stream = acceptor.accept(stream).await?;
-    let peer = stream
+    let leaf = stream
         .get_ref()
         .1
         .peer_certificates()
-        .and_then(|values| values.first())
-        .map(|value| digest(value));
+        .and_then(|values| values.first());
+    let peer = leaf.map(|value| digest(value));
+    let mut context = context;
+    context.certificate = leaf.map(|value| Arc::new(value.to_vec()));
     let upgraded = Arc::new(AtomicBool::new(false));
     let switched = Arc::clone(&upgraded);
     hyper::server::conn::http1::Builder::new()
@@ -622,9 +692,7 @@ async fn serve_connection<T: crate::client::Stream + 'static>(
     Ok(upgraded.load(Ordering::Acquire))
 }
 
-async fn accept_tcp(
-    listener: &Option<TcpListener>,
-) -> io::Result<(TcpStream, std::net::SocketAddr)> {
+async fn accept_tcp(listener: &Option<TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
     match listener {
         Some(listener) => listener.accept().await,
         None => std::future::pending().await,
@@ -651,7 +719,7 @@ mod shutdown_tests {
                 crate::cluster::ControlTransport::Tcp,
             )
             .await?;
-        let path = root.path().join("cluster/registry.db");
+        let path = root.path().join("controller.db.registry");
         let connection = rusqlite::Connection::open(&path).map_err(io::Error::other)?;
         connection
             .execute_batch("BEGIN IMMEDIATE")
@@ -659,21 +727,13 @@ mod shutdown_tests {
         let directory = root.path().to_owned();
         let issuing = Arc::clone(&service);
         let issuer = tokio::spawn(async move { issuing.token(directory, Role::Worker, 900).await });
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            let count = std::fs::read_dir("/proc/self/fd")?
-                .filter_map(Result::ok)
-                .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == path))
-                .count();
-            if count >= 2 {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(io::Error::other(
-                    "token writer did not open its registry connection",
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(2)).await;
+        // SQLite shares file descriptors within a process, so the writer cannot
+        // be observed directly; it is blocked behind the held write lock.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if issuer.is_finished() {
+            return Err(io::Error::other(
+                "token writer finished while the registry was locked",
+            ));
         }
         issuer.abort();
         let _ = issuer.await;

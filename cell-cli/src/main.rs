@@ -49,6 +49,7 @@ mod copy;
 mod egress;
 mod forward;
 mod job_group;
+mod ledger;
 mod output;
 mod peer;
 mod pool;
@@ -239,6 +240,19 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                 None => None,
             };
             print_json(&cell::cluster::join(&state_dir, &enrollment_file, config.as_ref()).await?)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Commands::Node {
+            command:
+                NodeCommands::JoinController {
+                    state_dir,
+                    enrollment_file,
+                    address,
+                },
+        } => {
+            let member =
+                cell::cluster::join_controller(&state_dir, &enrollment_file, address).await?;
+            writeln!(output::stdout(), "joined as controller member {member}")?;
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Node {
@@ -487,6 +501,7 @@ async fn run_selected(
         Commands::JobGroup { command } => return job_group::execute(&client, command).await,
         Commands::Workspace { command } => return workspace::execute(&client, command).await,
         Commands::Secret { command } => return secret::execute(&client, command).await,
+        Commands::Ledger { command } => return ledger::execute(&client, command).await,
         Commands::Egress { command } => return egress::execute(&client, command).await,
         Commands::Scale {
             target,
@@ -505,6 +520,7 @@ async fn run_selected(
         | Commands::Node {
             command:
                 NodeCommands::Join { .. }
+                | NodeCommands::JoinController { .. }
                 | NodeCommands::Networking { .. }
                 | NodeCommands::BindPeer { .. }
                 | NodeCommands::PeerProof { .. }

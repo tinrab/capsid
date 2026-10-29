@@ -1,7 +1,7 @@
 //! Acquire a revision once; replica creation consumes its immutable selection.
 
 use crate::versions;
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
     domain::{NamedCreation, PullPolicy, RequestId, RunSource, RunStage},
@@ -265,9 +265,11 @@ pub(crate) fn launch(
     revision: &Revision,
     request: RequestId,
     replacement: bool,
+    identity: &BTreeMap<String, String>,
 ) -> Result<Option<Creation>, RunError> {
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
+    run.environment.extend(identity.clone());
     run.mounts = revision
         .mounts
         .iter()
@@ -298,6 +300,7 @@ pub(crate) fn launch(
     let _guard = ArtifactCache::open(root).try_lock()?;
     let mut spec = *resolved;
     spec.name.clone_from(&run.name);
+    spec.env.extend(identity.clone());
     match &revision.spec.placement {
         super::Placement::Local => {
             worker.validate(&spec)?;

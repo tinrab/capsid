@@ -31,6 +31,14 @@ pub enum Commands {
     Inspect,
     /// Show controller transport selection, peer authority, and live networking diagnostics.
     Networking,
+    /// Show the controller group: members, leader, term, and log position.
+    Controllers {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a controller from the group through joint consensus. Run against
+    /// the leader. The removed controller keeps a copy of the CA key.
+    ControllerRemove { member: u64 },
     /// Inspect enrolled attachment relays and control availability.
     Relays,
     /// Inspect enrolled management peer bindings and their certificate expirations.
@@ -101,6 +109,38 @@ pub enum Commands {
 
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
     match command {
+        Commands::Controllers { json } => {
+            let status: cell::controllers::Status = client.get("/v1/cluster/controllers").await?;
+            if json {
+                crate::print_json(&status)?;
+            } else {
+                let show =
+                    |value: Option<u64>| value.map_or("-".to_owned(), |value| value.to_string());
+                writeln!(
+                    crate::output::stdout(),
+                    "MEMBER\tROLE\tTERM\tLEADER\tVOTERS\tLEARNERS\tLOG\tAPPLIED\tSNAPSHOT"
+                )?;
+                writeln!(
+                    crate::output::stdout(),
+                    "{}\t{}\t{}\t{}\t{:?}\t{:?}\t{}\t{}\t{}",
+                    status.member,
+                    status.role,
+                    status.term,
+                    show(status.leader),
+                    status.voters,
+                    status.learners,
+                    show(status.last_log),
+                    show(status.applied),
+                    show(status.snapshot),
+                )?;
+            }
+        }
+        Commands::ControllerRemove { member } => {
+            let status: cell::controllers::Status = client
+                .post(&format!("/v1/cluster/controllers/{member}/remove"), &())
+                .await?;
+            crate::print_json(&status)?;
+        }
         Commands::Networking => crate::print_json(
             &client
                 .get::<serde_json::Value>("/v1/cluster/networking")

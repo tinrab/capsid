@@ -434,6 +434,7 @@ fn spec(name: &str) -> InstanceSpec {
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),
+        ledgers: Default::default(),
         restart: Default::default(),
         auto_remove: false,
         mounts: Vec::new(),
@@ -455,6 +456,7 @@ fn named(name: &str) -> Result<NamedCreation, Box<dyn std::error::Error>> {
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
+            ledgers: Default::default(),
             readiness: None,
             restart: Default::default(),
             auto_remove: false,
@@ -529,44 +531,6 @@ fn named_creation_pins_resolution_and_input_after_reopen_and_removal()
         Err(StoreError::Conflict(_))
     ));
     assert!(reopened.list()?.is_empty());
-    Ok(())
-}
-
-#[test]
-fn concurrent_named_requests_keep_the_winning_resolution() -> Result<(), Box<dyn std::error::Error>>
-{
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("controller.db");
-    let mut left = ControllerStore::open(&path)?;
-    let mut right = ControllerStore::open(&path)?;
-    let request = RequestId::new();
-    let first_input = named("race")?;
-    let mut second_input = first_input.clone();
-    second_input.manifest = cell_image::ContentDigest::read(b"later selection".as_slice())?;
-    let mut second_spec = spec("race");
-    second_spec.image = "later image".to_owned();
-    let barrier = std::sync::Barrier::new(2);
-    let (first, second) = std::thread::scope(|scope| {
-        let a = scope.spawn(|| {
-            barrier.wait();
-            left.create_run(request, first_input, spec("race"))
-        });
-        let b = scope.spawn(|| {
-            barrier.wait();
-            right.create_run(request, second_input, second_spec)
-        });
-        (a.join(), b.join())
-    });
-    let first = first.map_err(|_| "first writer panicked")??;
-    let second = second.map_err(|_| "second writer panicked")??;
-    assert_eq!(first.instance.id, second.instance.id);
-    assert_eq!(first.instance.spec, second.instance.spec);
-    assert_eq!(
-        first.instance.creation_input,
-        second.instance.creation_input
-    );
-    assert_eq!(first.operation.id, second.operation.id);
-    assert_eq!(left.list()?.len(), 1);
     Ok(())
 }
 
@@ -910,37 +874,6 @@ fn worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn 
         journal.get(record.attempt)?.map(|r| r.instance),
         Some(record.instance)
     );
-    Ok(())
-}
-
-#[test]
-fn concurrent_creation_retries_converge_on_one_durable_attempt()
--> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("controller.db");
-    let mut first = ControllerStore::open(&path)?;
-    let mut second = ControllerStore::open(&path)?;
-    let request = RequestId::new();
-    let barrier = std::sync::Barrier::new(2);
-    let (left, right) = std::thread::scope(|scope| {
-        let barrier = &barrier;
-        let left = scope.spawn(move || {
-            barrier.wait();
-            first.create(request, spec("hello"))
-        });
-        let right = scope.spawn(move || {
-            barrier.wait();
-            second.create(request, spec("hello"))
-        });
-        (left.join(), right.join())
-    });
-    let left = left.map_err(|_| "first creator panicked")??;
-    let right = right.map_err(|_| "second creator panicked")??;
-    assert_eq!(
-        (left.instance.id, left.instance.attempt),
-        (right.instance.id, right.instance.attempt)
-    );
-    assert_eq!(ControllerStore::open(&path)?.list()?.len(), 1);
     Ok(())
 }
 

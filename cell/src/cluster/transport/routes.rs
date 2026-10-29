@@ -30,6 +30,34 @@ pub(super) async fn handle(
         *response.status_mut() = StatusCode::FORBIDDEN;
         return Ok(response);
     }
+    if path == controllers::RAFT_PATH || path == controllers::JOIN_PATH {
+        let result = controller(request, &path, &context).await;
+        let (status, bytes) = match result {
+            Ok(bytes) => (StatusCode::OK, bytes),
+            Err(error) => (
+                StatusCode::from_u16(crate::error::Category::from_io(&error).status())
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                format!("{error}").into_bytes(),
+            ),
+        };
+        let mut response = Response::new(Full::new(Bytes::from(bytes)));
+        *response.status_mut() = status;
+        return Ok(response);
+    }
+    if !context.leading {
+        // Only the leading controller serves nodes; followers replicate.
+        let body = match &context.leader {
+            Some(leader) => format!(
+                "{}{}{leader}",
+                crate::store::NOT_LEADER,
+                client::LEADER_HINT
+            ),
+            None => crate::store::NOT_LEADER.to_owned(),
+        };
+        let mut response = Response::new(Full::new(Bytes::from(body)));
+        *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        return Ok(response);
+    }
     if let Some(transport) = &context.transport_peer
         && path != "/cluster/v1/enroll"
         && path != "/worker/v1/peer-binding"
@@ -98,6 +126,9 @@ pub(super) async fn handle(
         attachments,
         transport_peer,
         transport_protocol: _,
+        certificate: _,
+        leading: _,
+        leader: _,
     } = context;
     let direct_attachment = path == "/worker/v1/direct-attachment";
     let artifact = path == "/worker/v1/artifact";
@@ -127,6 +158,7 @@ pub(super) async fn handle(
         None
     };
     let private_services = path == "/worker/v1/private";
+    let ledger_request = path == super::super::ledgers::PATH;
     let proxy_request = path == "/proxy/v1/routes"
         || path == "/proxy/v1/close"
         || path == "/proxy/v1/relay"
@@ -150,6 +182,7 @@ pub(super) async fn handle(
                         || secret_environment
                         || egress_request
                         || private_services
+                        || ledger_request
                     {
                         if method != Method::POST {
                             return Err(io::Error::new(
@@ -186,7 +219,9 @@ pub(super) async fn handle(
                         {
                             let _ = termination_binding.set(owner.attempt);
                         }
-                        let request = if private_services {
+                        let request = if ledger_request {
+                            crate::cluster::dispatch::Request::Ledger { peer, epoch, body }
+                        } else if private_services {
                             crate::cluster::dispatch::Request::PrivateServices { peer, epoch, body }
                         } else if direct_attachment {
                             crate::cluster::dispatch::Request::DirectAttachment {
@@ -607,6 +642,42 @@ async fn attachment(
         .header("upgrade", PROTOCOL)
         .body(Full::new(Bytes::new()))
         .map_err(io::Error::other)
+}
+
+/// Controller membership traffic. Raft requires a controller certificate; a
+/// join is authorized by its single-use controller credential.
+async fn controller(
+    request: Request<Incoming>,
+    path: &str,
+    context: &Context,
+) -> io::Result<Vec<u8>> {
+    if request.method() != Method::POST || context.transport_peer.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "controller requests require POST over the controller listener",
+        ));
+    }
+    let body = Limited::new(request.into_body(), controllers::BODY_LIMIT)
+        .collect()
+        .await
+        .map_err(|_| io::Error::other("controller request exceeds its size limit"))?
+        .to_bytes();
+    let root = Arc::clone(&context.root);
+    let identity = Arc::clone(&context.identity);
+    if path == controllers::JOIN_PATH {
+        return context
+            .operations
+            .run(move || controllers::join(&root, &identity, &body))
+            .await;
+    }
+    let certificate = context.certificate.clone().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "controller client certificate is required",
+        )
+    })?;
+    controllers::authorize(&identity, &certificate)?;
+    controllers::serve(&root, &body).await
 }
 
 fn require_peer(peer: Option<String>) -> io::Result<String> {

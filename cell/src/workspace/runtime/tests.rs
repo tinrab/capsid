@@ -33,6 +33,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 resources: Default::default(),
                 private_network: None,
                 secret_environment: Default::default(),
+                ledgers: Default::default(),
                 restart: Default::default(),
                 auto_remove: false,
                 mounts: vec![Mount {

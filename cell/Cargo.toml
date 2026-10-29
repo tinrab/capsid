@@ -16,6 +16,7 @@ cell-protocol = { path = "../cell-protocol" }
 cell-files = { path = "../cell-files" }
 cell-image = { path = "../cell-image" }
 cell-registry = { path = "../cell-registry" }
+cell-raft = { path = "../cell-raft" }
 uuid = { workspace = true, features = ["v4", "serde"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup", "hooks"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal", "process", "io-std"] }

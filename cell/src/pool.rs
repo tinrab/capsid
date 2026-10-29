@@ -111,6 +111,7 @@ impl Spec {
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: BTreeMap::new(),
+            ledgers: Default::default(),
             readiness: self.readiness.clone(),
             restart: Default::default(),
             auto_remove: false,
