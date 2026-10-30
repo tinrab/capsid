@@ -21,6 +21,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio_util::io::ReaderStream;
 
+use cell_image::builder::MAX_SOURCE_BYTES;
+
 use crate::{
     domain::TransferId,
     image::{self, PreparedImage},
@@ -272,7 +274,7 @@ impl Client {
             use std::io::Seek;
             let mut file = if path.is_dir() {
                 let mut file = tempfile::tempfile()?;
-                transport::pack_layout(&path, &mut file, 512 * 1024 * 1024)?;
+                transport::pack_layout(&path, &mut file, MAX_SOURCE_BYTES)?;
                 file.rewind()?;
                 file
             } else {
@@ -286,9 +288,9 @@ impl Client {
                 )?)
             };
             let length = file.metadata()?.len();
-            if !file.metadata()?.is_file() || length == 0 || length > 512 * 1024 * 1024 {
+            if !file.metadata()?.is_file() || length == 0 || length > MAX_SOURCE_BYTES {
                 return Err(io::Error::other(
-                    "select an OCI layout directory or archive between 1 byte and 512 MiB",
+                    "select an OCI layout directory or archive between 1 byte and 4 GiB",
                 ));
             }
             let digest = cell_image::ContentDigest::read(&mut file)?;

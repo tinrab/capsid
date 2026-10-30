@@ -21,7 +21,7 @@ use hyper::{
     server::conn::http1,
     service::service_fn,
 };
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use tokio::{
     net::{UnixListener, UnixStream},
@@ -55,6 +55,8 @@ pub const LEASE_HEADER: &str = "x-cell-lease";
 const MAX_WAIT: Duration = Duration::from_secs(30);
 const WAIT_INTERVAL: Duration = Duration::from_millis(100);
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a new connection may take to send its request headers.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Simultaneous guest connections across all attempts on this host.
 const GLOBAL_CONNECTIONS: usize = 256;
 const MAX_LISTENERS: usize = 256;
@@ -242,7 +244,10 @@ async fn accept(
             _ = stop.cancelled() => break,
             result = listener.accept() => {
                 let Ok((stream, _)) = result else { break };
-                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else { continue };
+                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                    eprintln!("guest gateway: connection limit reached");
+                    continue;
+                };
                 let context = Arc::clone(&context);
                 connections.spawn(async move {
                     let _permit = permit;
@@ -270,7 +275,13 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> io::Result<()> {
             "guest connection is not the owned VMM",
         ));
     }
+    // One request per connection. A guest's close does not reach this side
+    // through the VMM's vsock, so a kept-alive connection would never end and
+    // would hold its guest and host connection slots forever.
     http1::Builder::new()
+        .keep_alive(false)
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
         .max_buf_size(MAX_ENTRY_BYTES + 16 * 1024)
         .serve_connection(
             TokioIo::new(stream),

@@ -20,7 +20,7 @@ use cell_protocol::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ImportRequest, PreparedRecord, ResolvedSource,
+    BUILDER_GUEST_MIB, BUILDER_VCPUS, ImportRequest, PreparedRecord, ResolvedSource,
     assets::{Asset, Assets},
     cache::{Conversion, ConversionKey},
 };
@@ -228,14 +228,14 @@ fn execute(
     if let Some(reference) = &config.request.reference {
         fs::write(input.join("reference"), reference)?;
     }
-    let source_mib = source.metadata()?.len().div_ceil(1024 * 1024) + 16;
+    let disks = Disks::for_archive(source.metadata()?.len());
     format_disk(
         root,
         directory,
         config,
         snapshot,
         &vm.join("input.ext4"),
-        source_mib.max(32),
+        disks.input_mib,
         Some(&input),
     )?;
     format_disk(
@@ -244,10 +244,10 @@ fn execute(
         config,
         snapshot,
         &vm.join("work.ext4"),
-        512,
+        disks.work_mib,
         None,
     )?;
-    allocate(&vm.join("application.ext4"), MAX_OUTPUT_MIB)?;
+    allocate(&vm.join("application.ext4"), disks.output_mib)?;
     for name in ["input.ext4", "work.ext4", "application.ext4"] {
         if config.mode == RuntimeMode::Jailed {
             rustix::fs::chown(
@@ -270,7 +270,7 @@ fn execute(
     };
     let vmm = serde_json::json!({
         "boot-source":{"kernel_image_path":path("vmlinux"),"boot_args":format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.builder={}",config.attempt)},
-        "machine-config":{"vcpu_count":1,"mem_size_mib":256},
+        "machine-config":{"vcpu_count":BUILDER_VCPUS,"mem_size_mib":BUILDER_GUEST_MIB},
         "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")},
         "drives":[
             {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},
@@ -645,6 +645,34 @@ fn allocate(path: &Path, mib: u64) -> io::Result<File> {
     Ok(file)
 }
 
+/// Builder disk sizes for one source archive, in MiB.
+#[derive(Debug, PartialEq, Eq)]
+struct Disks {
+    /// The archive, plus ext4 metadata and journal.
+    input_mib: u64,
+    /// The unpacked OCI layout and the materialized tree.
+    work_mib: u64,
+    /// The published application filesystem.
+    output_mib: u64,
+}
+
+impl Disks {
+    /// Compressed layers typically expand two to three times; allow four.
+    const EXPANSION: u64 = 4;
+
+    fn for_archive(bytes: u64) -> Self {
+        let archive = bytes.div_ceil(1024 * 1024);
+        let expanded = archive
+            .saturating_mul(Self::EXPANSION)
+            .clamp(MIN_OUTPUT_MIB, MAX_OUTPUT_MIB);
+        Self {
+            input_mib: (archive + archive / 16 + 64).max(96),
+            work_mib: (archive + expanded + expanded / 8 + 256).max(512),
+            output_mib: (expanded + expanded / 8 + 64).clamp(512, MAX_OUTPUT_MIB),
+        }
+    }
+}
+
 fn format_disk(
     root: &Path,
     directory: &Path,
@@ -722,4 +750,29 @@ fn format_disk(
         ));
     }
     File::open(path)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builder_disks_grow_with_the_archive_within_the_output_limit() {
+        let small = Disks::for_archive(17 * 1024 * 1024);
+        assert_eq!(
+            small,
+            Disks {
+                input_mib: 96,
+                work_mib: 512,
+                output_mib: 512,
+            }
+        );
+        // A headless browser image: room for the archive, its layout, and the tree.
+        let browser = Disks::for_archive(344 * 1024 * 1024);
+        assert!(browser.input_mib >= 344 + 64);
+        assert!(browser.work_mib >= 344 + 4 * 344);
+        assert!(browser.output_mib >= 4 * 344);
+        let huge = Disks::for_archive(4 * 1024 * 1024 * 1024);
+        assert_eq!(huge.output_mib, MAX_OUTPUT_MIB);
+    }
 }

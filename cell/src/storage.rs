@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_image::ContentDigest;
+use cell_image::{ContentDigest, builder::MAX_OBJECT_BYTES};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -305,7 +305,7 @@ impl CacheLock {
         if objects.len() > maximum_objects
             || objects
                 .iter()
-                .any(|object| object.bytes == 0 || object.bytes > 512 * 1024 * 1024)
+                .any(|object| object.bytes == 0 || object.bytes > MAX_OBJECT_BYTES)
             || manifest
                 .as_ref()
                 .is_some_and(|manifest| manifest.bytes == 0 || manifest.bytes > 64 * 1024)

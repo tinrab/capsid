@@ -9,8 +9,8 @@ use std::{
     thread,
 };
 
-use cell_image::ContentDigest;
 use cell_image::failure::{FailureCategory, ImageFailure};
+use cell_image::{ContentDigest, builder::MAX_SOURCE_BYTES};
 use cell_registry::{RegistryClient, RegistryOptions, RegistryReference, ResolvedImage};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use crate::{
 };
 
 const PLAN_LIMIT: u64 = 40 * 1024 * 1024;
-const SOURCE_LIMIT: u64 = 512 * 1024 * 1024;
+const SOURCE_LIMIT: u64 = MAX_SOURCE_BYTES;
 const MAX_ACQUISITIONS: usize = 2;
 pub(crate) const ACQUISITION_RESERVATION: Reservations = Reservations {
     memory_mib: 256,

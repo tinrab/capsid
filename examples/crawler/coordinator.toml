@@ -1,0 +1,29 @@
+# A browser-agent swarm: the coordinator starts four headless-Chromium crawlers
+# as its children, gathers one report per page through ledgers, and removes them.
+#
+# just build-crawler-image crawler.tar
+# cell image import --name crawler crawler.tar
+# cell ledger create tasks; cell ledger create claims; cell ledger create reports
+# cell deploy coordinator.toml
+name = "coordinator"
+kind = "job"
+image = "crawler"
+command = [
+  "python", "/app/crawler.py", "coordinate", "crawler", "4",
+  "https://example.com", "https://www.rust-lang.org", "https://www.python.org",
+]
+egress = "public"
+ledgers = [
+  { name = "tasks", access = "append" },
+  { name = "claims", access = "append" },
+  { name = "reports", access = "append" },
+]
+children = { max = 1, cpu = 4, memory = "4GiB", images = ["crawler"] }
+
+[resources]
+cpu = 1
+memory = "256MiB"
+writable = "128MiB"
+
+[job]
+timeout_ms = 900000

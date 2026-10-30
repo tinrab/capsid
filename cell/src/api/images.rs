@@ -1,6 +1,7 @@
 //! HTTP handlers for images.
 
 use super::*;
+use cell_image::builder::MAX_SOURCE_BYTES;
 
 pub(super) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, ApiError> {
     headers
@@ -69,10 +70,10 @@ pub(super) async fn receive_artifact(
                 "artifact uploads require Content-Length".to_owned(),
             )
         })?;
-    if length == 0 || length > 512 * 1024 * 1024 {
+    if length == 0 || length > MAX_SOURCE_BYTES {
         return Err(ApiError(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "artifact must contain 1 to 512 MiB".to_owned(),
+            "artifact must contain 1 byte to 4 GiB".to_owned(),
         ));
     }
     let permit = Arc::clone(&s.uploads).try_acquire_owned().map_err(|_| {

@@ -15,7 +15,7 @@ use std::{
 };
 
 use cell_image::failure::FailureCategory;
-use cell_image::{ContentDigest, ImageDefaults};
+use cell_image::{ContentDigest, ImageDefaults, builder::MAX_SOURCE_BYTES};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -37,7 +37,12 @@ pub use inspection::{
     CacheFootprint, CachedPreparation, CachedSource, ImageCacheInspection, ImageInspection,
 };
 
-const BUILDER_MEMORY_MIB: u64 = 384;
+/// Builder guest RAM: page cache for unpacking and formatting large images.
+const BUILDER_GUEST_MIB: u64 = 1024;
+/// Builder guest CPUs: decompression and formatting overlap.
+const BUILDER_VCPUS: u64 = 2;
+/// Builder reservation: guest RAM plus VMM and supervisor overhead.
+const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
 
 /// Check guest bundle compatibility and artifact identities without modifying it.
 pub fn validate_guest_assets(path: &Path) -> io::Result<()> {
@@ -316,10 +321,10 @@ impl ImageJobs {
                 "source archive is not a regular file",
             )));
         }
-        if metadata.len() > 512 * 1024 * 1024 {
+        if metadata.len() > MAX_SOURCE_BYTES {
             return Err(io::Error::other(cell_image::failure::ImageFailure::new(
                 FailureCategory::ResourceLimit,
-                "source archive exceeds 512 MiB",
+                "source archive exceeds 4 GiB",
             )));
         }
         // This transport key avoids repeated conversion of identical uploads.

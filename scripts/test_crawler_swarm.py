@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Run a browser-agent swarm on real public websites.
+
+A coordinator sandbox starts headless-Chromium crawler workers as its children
+through the guest protocol, and they report through ledgers. The daemon runs
+in a disposable user and network namespace, where it may manage guest public
+egress; slirp4netns gives that namespace the host's internet access.
+
+Build the image first with `just build-crawler-image .artifacts/crawler.oci.tar`.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import scratch
+from acceptance_process import process
+from cli_session import CliSession
+from guest_images import digest
+from smoke import prerequisites
+
+REPO = Path(__file__).resolve().parent.parent
+URLS = [
+    "https://example.com",
+    "https://www.wikipedia.org",
+    "https://www.rust-lang.org",
+    "https://www.python.org",
+    "https://news.ycombinator.com",
+    "https://lobste.rs",
+    "https://docs.rs",
+    "https://www.kernel.org",
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument(
+        "--pages", type=int, default=1, help="load each site this many times"
+    )
+    parser.add_argument(
+        "--kill-worker",
+        action="store_true",
+        help="kill one crawler VM after the first report and require the swarm to finish",
+    )
+    parser.add_argument("--report-dir", type=Path, required=True)
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.inside:
+        return swarm(args)
+    if reason := prerequisites(True):
+        print(f"BLOCKED: {reason}", file=sys.stderr)
+        return 77
+    if shutil.which("slirp4netns") is None:
+        print("BLOCKED: missing slirp4netns; enter nix develop", file=sys.stderr)
+        return 77
+    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    inside = subprocess.Popen(
+        [
+            "unshare",
+            "--user",
+            "--map-root-user",
+            "--net",
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--inside",
+            "--cell",
+            str(args.cell.resolve()),
+            "--assets",
+            str(args.assets.resolve()),
+            "--image",
+            str(args.image.resolve()),
+            "--workers",
+            str(args.workers),
+            "--pages",
+            str(args.pages),
+            *(["--kill-worker"] if args.kill_worker else []),
+            "--report-dir",
+            str(args.report_dir.resolve()),
+        ],
+        env=dict(os.environ, CELL_EGRESS_HOST_NETNS=os.readlink("/proc/self/ns/net")),
+    )
+    # Give the namespace the host's internet through a user-mode network stack.
+    time.sleep(1)
+    slirp = subprocess.Popen(
+        [
+            "slirp4netns",
+            "--configure",
+            "--mtu=65520",
+            "--disable-host-loopback",
+            str(inside.pid),
+            "tap0",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        return inside.wait()
+    finally:
+        slirp.terminate()
+        slirp.wait(timeout=10)
+
+
+def swarm(args):
+    deadline = time.monotonic() + 30
+    while subprocess.run(
+        ["ip", "route", "get", "1.1.1.1"], capture_output=True
+    ).returncode:
+        if time.monotonic() > deadline:
+            raise TimeoutError("the namespace has no route to the internet")
+        time.sleep(0.2)
+    Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
+    root = Path(scratch.mkdtemp(prefix="cell-swarm-", default_dir="/var/tmp"))
+    session = CliSession(
+        args.cell,
+        root,
+        args.report_dir,
+        True,
+        args.assets,
+        default_egress=None,
+    )
+    identities = {}
+    timings = {}
+    clean = False
+    # A worker loss needs enough pages that the swarm is still working.
+    pages = max(args.pages, 3) if args.kill_worker else args.pages
+    urls = (
+        [f"{url}/?cell={n}" for n in range(pages) for url in URLS]
+        if pages > 1
+        else URLS
+    )
+    report = {
+        "result": "failed",
+        "urls": urls,
+        "workers": args.workers,
+        "timings": timings,
+        "cell_sha256": digest(session.cell),
+        "image_sha256": digest(args.image),
+    }
+
+    def remember():
+        for path in (root / "attempts").glob("*/status.json"):
+            try:
+                value = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                continue
+            for record in [value["supervisor"]] + (
+                [value["vmm"]["process"]]
+                if value.get("vmm", {}).get("kind") == "running"
+                else []
+            ):
+                identities[(record["pid"], record["start_ticks"])] = record
+
+    def timed(name, action):
+        started = time.monotonic()
+        result = action()
+        timings[name] = round(time.monotonic() - started, 2)
+        print(f"{name}: {timings[name]}s", flush=True)
+        return result
+
+    def entries(ledger):
+        output = session.command("ledger", "read", ledger)
+        return [json.loads(line) for line in output.splitlines() if line.strip()]
+
+    try:
+        session.start()
+        timed(
+            "image_import",
+            lambda: session.command(
+                "image", "import", "--name", "crawler", args.image, timeout=900
+            ),
+        )
+        for name in ("tasks", "claims", "reports"):
+            session.command("ledger", "create", name)
+        definition = root / "coordinator.toml"
+        definition.write_text(
+            'name = "coordinator"\nkind = "job"\nimage = "crawler"\n'
+            f"command = {json.dumps(['python', '/app/crawler.py', 'coordinate', 'crawler', str(args.workers), *urls])}\n"
+            'egress = "public"\nevents = true\n'
+            'ledgers = [{ name = "tasks", access = "append" }, '
+            '{ name = "claims", access = "append" }, { name = "reports", access = "append" }]\n'
+            f'children = {{ max = 1, cpu = {args.workers}, memory = "{args.workers}GiB", images = ["crawler"] }}\n\n'
+            '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "128MiB"\n\n'
+            "[job]\ntimeout_ms = 900000\n"
+        )
+        if args.kill_worker:
+            started = time.monotonic()
+            session.command("deploy", "-d", definition)
+
+            def busy():
+                """A crawler that won a task it has not reported yet."""
+                winners = {}
+                for claim in entries("claims"):
+                    winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
+                reported = {entry["data"]["task"] for entry in entries("reports")}
+                pending = [w for t, w in winners.items() if t not in reported]
+                return pending[0] if pending else None
+
+            killed = kill_crawler(root, session.wait(busy, 300))
+            report["killed"] = killed
+            print(f"killed {killed['name']}", flush=True)
+
+            def finished():
+                job = json.loads(session.command("workload", "inspect", "coordinator"))
+                state = (job.get("job") or {}).get("state", {})
+                return job["job"] if state.get("kind") == "finished" else None
+
+            run = {"job_submission": session.wait(finished, 600)}
+            timings["swarm"] = round(time.monotonic() - started, 2)
+        else:
+            run = timed(
+                "swarm",
+                lambda: json.loads(
+                    session.command("deploy", definition, "--json", timeout=1000)
+                ),
+            )
+        remember()
+        report["run"] = run
+        coordinator = json.loads(session.command("workload", "inspect", "coordinator"))
+        report["coordinator_logs"] = session.command(
+            "logs", coordinator["instance"]["id"]
+        )[-4000:]
+        reports = [entry["data"] for entry in entries("reports")]
+        report["reports"] = reports
+        report["claims"] = len(entries("claims"))
+        report["events"] = [entry["data"] for entry in entries("coordinator-events")]
+        for item in reports:
+            print(
+                f"{'ok ' if item['ok'] else 'ERR'} {item['url']} "
+                f"{item.get('title') or item.get('error', '')[:80]!r} "
+                f"{item.get('seconds', '')}s by {item['worker']}",
+                flush=True,
+            )
+        assert sorted({item["url"] for item in reports}) == sorted(urls), reports
+        assert run["job_submission"]["state"]["result"]["outcome"] == {
+            "kind": "code",
+            "value": 0,
+        }, run
+
+        def crawlers_gone():
+            return all(
+                not entry["name"].startswith("crawlers-")
+                or entry["state"]["kind"] == "removed"
+                for entry in json.loads(session.command("workload", "ls", "--json"))
+            )
+
+        session.wait(crawlers_gone, 120)
+        for workload in json.loads(session.command("workload", "ls", "--json")):
+            session.command("workload", "rm", workload["id"])
+        session.wait(lambda: json.loads(session.command("ps", "--json")) == [], 120)
+        session.wait(lambda: all(not process(r) for r in identities.values()), 60)
+        clean = True
+    except Exception:
+        report["error"] = traceback.format_exc()
+        raise
+    finally:
+        session.stop_daemon()
+        report["result"] = "pass" if clean else "failed"
+        report["state_root"] = None if clean else str(root)
+        (args.report_dir / "report.json").write_text(
+            json.dumps(report, indent=2) + "\n"
+        )
+        if clean:
+            shutil.rmtree(root)
+        else:
+            print(f"RETAINED: {root}", file=sys.stderr)
+    return 0 if clean else 1
+
+
+def kill_crawler(root, replica):
+    """SIGKILL the VMM of the running crawler `replica`."""
+    for path in sorted((root / "attempts").glob("*/status.json")):
+        status = json.loads(path.read_bytes())
+        config = json.loads((path.parent / "supervisor.json").read_bytes())
+        environment = config.get("spec", {}).get("env", {})
+        if (
+            environment.get("CELL_REPLICA") == replica
+            and status.get("vmm", {}).get("kind") == "running"
+        ):
+            os.kill(status["vmm"]["process"]["pid"], signal.SIGKILL)
+            return {"name": replica, "attempt": path.parent.name}
+    raise RuntimeError(f"crawler {replica} has no running VM")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

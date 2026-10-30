@@ -74,9 +74,9 @@ pub struct ImageLimits {
 impl Default for ImageLimits {
     fn default() -> Self {
         Self {
-            source_bytes: 512 * 1024 * 1024,
-            expanded_bytes: 1024 * 1024 * 1024,
-            files: 100_000,
+            source_bytes: crate::builder::MAX_SOURCE_BYTES,
+            expanded_bytes: crate::builder::MAX_OUTPUT_MIB * 1024 * 1024,
+            files: 500_000,
             layers: 128,
         }
     }

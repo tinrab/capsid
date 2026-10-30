@@ -206,6 +206,7 @@ def spawn(
     resources=None,
     egress="none",
     ledgers=None,
+    restart=None,
     request_id=None,
     client=None,
 ):
@@ -213,7 +214,9 @@ def spawn(
 
     `ledgers` maps this sandbox's binding names to `"read"` or `"append"`; a
     child never gets more than its parent. Retrying with the same `request_id`
-    returns the original child. Children end when this sandbox ends.
+    returns the original child. Children end when this sandbox ends. With
+    `restart="unless-stopped"`, a child restarts as the same replica even after
+    its VM dies; `"on-failure"` restarts only confirmed failures.
     """
     client = _client(client)
     definition = {
@@ -233,6 +236,8 @@ def spawn(
         definition["command"] = command
     if resources is not None:
         definition["resources"] = resources
+    if restart is not None:
+        definition["restart"] = restart
     headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
     client.call("POST", "/children", body=definition, headers=headers)
     return Child(name, client)

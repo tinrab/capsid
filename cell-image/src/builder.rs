@@ -14,8 +14,13 @@ pub const PREPARER: &str = "cell-builder-0.1.0/umoci-0.6.0/ext4-9";
 pub const BUNDLE_SCHEMA_VERSION: u32 = 9;
 /// Smallest published application filesystem.
 pub const MIN_OUTPUT_MIB: u64 = 32;
-/// Maximum application output allocation.
-pub const MAX_OUTPUT_MIB: u64 = 512;
+/// Maximum application output allocation. Browser and agent images often
+/// expand to a few GiB.
+pub const MAX_OUTPUT_MIB: u64 = 8192;
+/// Largest OCI archive a preparation accepts.
+pub const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Largest single cached object: a source archive or a prepared filesystem.
+pub const MAX_OBJECT_BYTES: u64 = MAX_OUTPUT_MIB * 1024 * 1024;
 /// Ext4 block size used by this recipe.
 pub const BLOCK_SIZE: u64 = 4096;
 

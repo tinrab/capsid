@@ -103,6 +103,34 @@ The agent-swarm feature: a sandbox starts and manages other sandboxes.
 - [ ] Deferred: brokered secrets and egress credentials through the same
   protocol, replacing the separate broker URL.
 
+## Agent swarm evaluation (2026-10-30)
+
+`just test-crawler-swarm` runs `examples/crawler`: a coordinator sandbox starts
+headless-Chromium crawlers as its children, which load real public sites and
+report through ledgers. Release build, one host: 4 crawlers load 8 sites in
+9 s end to end (import 18 s for a 344 MB image); 8 crawlers load 24 pages in
+25 s; with one busy crawler's VM killed, 24 pages finish in 26 s.
+
+- [x] Images over 512 MiB could not be prepared: the builder's input disk had
+  16 MiB of ext4 headroom, and the source, work, and output limits were all
+  512 MiB. Builder disks now size from the archive; sources may be 4 GiB and
+  prepared filesystems 8 GiB.
+- [x] Preparation spent 23 s unpacking in a 1-vCPU, 256 MiB builder. The
+  builder now has 2 vCPUs and 1 GiB; a 344 MB image prepares in 18 s instead
+  of 38 s.
+- [x] A sandbox's 65th local socket call failed with a connection reset: the
+  gateway kept connections alive, a guest's close never reached the host
+  through the VMM's vsock, and every connection held a guest slot (64 per VM)
+  and a host slot (256) forever. The gateway now serves one request per
+  connection, with a header deadline. `test-guest-protocol` makes 150 calls.
+- [x] A crawler whose VM died lost the task it had won. With
+  `restart = "unless-stopped"`, a child restarts as the same replica after an
+  unknown outcome and redoes its own tasks; `on-failure` deliberately does not
+  retry an unknown outcome. The Python client takes `restart`.
+- [ ] Deferred: faster cold starts for burst swarms. Doubling crawlers barely
+  shortens a short swarm, because each child boots a VM and a browser; warm
+  pools for children would help.
+
 ## Done when
 
 - One versioned protocol serves every sandbox, with ledgers moved onto it.

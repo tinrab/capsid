@@ -163,6 +163,15 @@ test-ha *args:
 build-ledger-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/ledgers
 
+# Build the headless-browser crawler example as an OCI layout archive with Docker buildx.
+build-crawler-image output:
+    docker buildx build --build-context guest=examples/ledgers --output type=oci,dest={{ output }} examples/crawler
+
+# Run the crawler swarm on real websites in a disposable network namespace.
+[positional-arguments]
+test-crawler-swarm *args:
+    {{ python }} scripts/test_crawler_swarm.py "$@"
+
 # Run the guest protocol examples in real VMs; add --enrolled to use an enrolled worker.
 [positional-arguments]
 test-guest-protocol *args:

@@ -128,6 +128,22 @@ def main():
         }
         checked("session_resumes_from_its_ledger_in_a_new_attempt")
 
+        # A sandbox makes many calls over its lifetime; each connection must end.
+        chatty = root / "chatty.toml"
+        chatty.write_text(
+            'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
+            'command = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
+            "import cell\\nfor _ in range(150): cell.identity()\\nprint('done')\"]\n"
+            + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
+        )
+        session.command("deploy", chatty, timeout=300)
+        assert wait("chatty")["state"]["result"]["outcome"] == {
+            "kind": "code",
+            "value": 0,
+        }
+        assert "done" in logs("chatty")
+        checked("a_sandbox_makes_many_local_socket_calls")
+
         coordinator = definition(
             "swarm-coordinator.toml", "swarm-coordinator.toml", events=True
         )
