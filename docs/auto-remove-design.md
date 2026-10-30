@@ -7,10 +7,10 @@ retained until an operator explicitly stops or removes them.
 
 ## Alternatives
 
-| Sketch | Failure behavior | Decision |
-| --- | --- | --- |
-| CLI waits, then requests removal | A dead CLI leaves data behind; detached commands cannot clean themselves | Reject |
-| Worker immediately removes terminal instances | A fast job can lose output before its CLI first reads logs | Reject |
+| Sketch                                                                | Failure behavior                                                                | Decision  |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------- |
+| CLI waits, then requests removal                                      | A dead CLI leaves data behind; detached commands cannot clean themselves        | Reject    |
+| Worker immediately removes terminal instances                         | A fast job can lose output before its CLI first reads logs                      | Reject    |
 | Worker saves a bounded completion receipt, then uses existing removal | Restart resumes cleanup; attached and detached retries retain the actual result | Implement |
 
 The receipt transaction captures terminal metadata and log tails before it

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{ProcessIdentity, RequestId, WorkloadId},
     restart::BootTime,
-    workload::{Kind, MAX_REPLICAS, Placement, Template},
+    workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
 };
 
 #[cfg(target_os = "linux")]
@@ -204,7 +204,7 @@ pub struct ConnectionDemand {
     /// Number of eligible ready serving replicas.
     pub ready_replicas: u16,
     /// Exact serving instance and attempt identities included in this sample.
-    pub targets: Vec<crate::workload::PublicationTarget>,
+    pub targets: Vec<PublicationTarget>,
 }
 
 /// Complete HTTP observation fenced to the current publisher and policy.

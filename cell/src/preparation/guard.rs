@@ -2,10 +2,12 @@
 
 use std::{
     collections::BTreeSet,
+    env,
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::Path,
     process::{Command, Stdio},
+    thread,
     time::Duration,
 };
 
@@ -19,8 +21,8 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, ProcessIdentity},
-    host,
-    supervisor::RuntimeMode,
+    host, recovery,
+    supervisor::{RuntimeMode, VmmState},
 };
 
 const PIPELINE_SECONDS: u64 = 300;
@@ -124,7 +126,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
     };
     let path = directory.join("guard.json");
     host::atomic_json(&path, &record)?;
-    let child = Command::new(std::env::current_exe()?)
+    let child = Command::new(env::current_exe()?)
         .args(["internal", "prepare-image-worker"])
         .arg("--state-dir")
         .arg(root)
@@ -173,7 +175,7 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
             {
                 return Ok(false);
             }
-            std::thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
         }
     })();
     // No blocking root-filesystem writes precede termination after expiry.
@@ -228,7 +230,7 @@ fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
                 Err(error) => return Err(error.into()),
             }
         }
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -342,7 +344,7 @@ pub(crate) fn observe(
                 if let FormatterState::Running { process } = &latest.formatter {
                     host::terminate_process(process)?;
                 }
-                if let crate::supervisor::VmmState::Running { process } = &latest.vmm {
+                if let VmmState::Running { process } = &latest.vmm {
                     host::terminate_process(process)?;
                 }
             }
@@ -359,7 +361,7 @@ pub(crate) fn observe(
 pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
     let boot = host::boot_id()?;
-    for directory in crate::recovery::entries(&root.join("preparations"))? {
+    for directory in recovery::entries(&root.join("preparations"))? {
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() {
             return Err(io::Error::other("preparation path is not a directory"));
@@ -375,7 +377,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
             blocked.push((id, "preparation has no lifetime receipt".to_owned()));
             continue;
         }
-        crate::recovery::regular(&path)?;
+        recovery::regular(&path)?;
         let mut record: Record = host::read_json(&path)?;
         if record.schema_version != 1 || record.id != id {
             return Err(io::Error::other(

@@ -1,0 +1,234 @@
+use super::*;
+use crate::{
+    domain::{DesiredState, NamedCreation, ObservedState, OperationKind},
+    store::ControllerStore,
+    workload::{Spec, UpdatePhase},
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn spec(count: u16) -> Result<Spec> {
+    Ok(serde_json::from_value(serde_json::json!({
+        "name":"web","kind":"service","image":"mutable","egress":"none","replicas":count
+    }))?)
+}
+
+fn bind(
+    store: &mut ControllerStore,
+    workload: &Workload,
+    index: usize,
+) -> Result<crate::domain::Instance> {
+    let replica = &workload.replicas[index];
+    let revision = store.workload_revision(replica.revision)?;
+    let mut run = revision.spec.run(revision.id);
+    run.name = format!("wl-{}", replica.run_request);
+    let mut resolved: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},
+        "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+    }))?;
+    resolved.restart = revision.spec.restart;
+    let created = store
+        .create_run(
+            replica.run_request,
+            NamedCreation {
+                run,
+                manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+            },
+            resolved,
+        )?
+        .instance;
+    store.observe(
+        created.id,
+        created.attempt,
+        ObservedState::Running {
+            application_ready: true,
+            readiness: None,
+        },
+    )?;
+    store.observe_replica(
+        workload.id,
+        replica.id,
+        &replica.state,
+        State::Bound {
+            instance: created.id,
+        },
+    )?;
+    Ok(store.get(&created.id.to_string())?)
+}
+
+#[test]
+fn count_only_changes_keep_template_and_receipts_never_reapply_historical_intent() -> Result {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("controller.db");
+    let mut store = ControllerStore::open(&path)?;
+    let deploy = RequestId::new();
+    let first = store.deploy_workload(deploy, spec(1)?)?;
+    let request = RequestId::new();
+    let three = store.scale_workload("web", request, 3)?;
+    assert_eq!(three.replicas[0], first.replicas[0]);
+    assert_eq!(three.revision, first.revision);
+    assert_eq!(three.template_generation, first.template_generation);
+    assert_eq!(three.generation, first.generation + 1);
+    assert!(
+        three
+            .replicas
+            .iter()
+            .all(|replica| replica.rollout.is_none())
+    );
+    assert_eq!(store.workload_revisions("web")?.len(), 1);
+    let zero = store.scale_workload("web", RequestId::new(), 0)?;
+    assert!(zero.replicas.iter().all(|replica| matches!(
+        replica.state,
+        State::Retiring {
+            phase: RetirementPhase::Withdrawing,
+            ..
+        }
+    )));
+    for replica in &zero.replicas {
+        assert!(!super::super::launch_allowed(
+            &store.connection,
+            replica.run_request
+        )?);
+    }
+    drop(store);
+    let mut store = ControllerStore::open(&path)?;
+    assert_eq!(store.scale_workload("web", request, 3)?, zero);
+    assert_eq!(store.deploy_workload(deploy, spec(1)?)?, zero);
+    assert_eq!(store.workload_selection(request)?, Some(desired(&three)));
+    let two = store.scale_workload("web", RequestId::new(), 2)?;
+    let fresh = two
+        .replicas
+        .iter()
+        .filter(|replica| replica.state == State::Pending)
+        .collect::<Vec<_>>();
+    assert_eq!(fresh.len(), 2);
+    assert!(fresh.iter().all(|replica| {
+        zero.replicas
+            .iter()
+            .all(|old| old.id != replica.id && old.run_request != replica.run_request)
+    }));
+    Ok(())
+}
+
+#[test]
+fn retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut definition = spec(1)?;
+    definition.restart = crate::restart::Policy::UnlessStopped;
+    let first = store.deploy_workload(RequestId::new(), definition)?;
+    let instance = bind(&mut store, &first, 0)?;
+    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe(
+        instance.id,
+        instance.attempt,
+        ObservedState::Stopped { outcome: None },
+    )?;
+    store.request(instance.id, RequestId::new(), OperationKind::Start)?;
+    // Pending startup can own no established application stream, but its old
+    // create/start operation must not launch after scale acceptance.
+    let zero = store.scale_workload("web", RequestId::new(), 0)?;
+    let current = store.get(&instance.id.to_string())?;
+    assert_eq!(current.desired, DesiredState::Stopped);
+    assert_eq!(current.restart.phase, Phase::Suspended);
+    assert!(matches!(
+        store.request(instance.id, RequestId::new(), OperationKind::Start),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(zero.replicas[0].retirement_launches().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
+    let good = bind(&mut store, &first, 2)?;
+    let one = store.scale_workload("web", RequestId::new(), 1)?;
+    assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
+    store.request(good.id, RequestId::new(), OperationKind::Stop)?;
+    store.reconcile_workload(first.id)?;
+    let current = store.workload("web")?;
+    assert_eq!(current.replicas.len(), 3);
+    assert_eq!(
+        current.replicas[2].run_request,
+        first.replicas[2].run_request
+    );
+    assert!(store.manually_stopped(&store.get(&good.id.to_string())?)?);
+    Ok(())
+}
+
+#[test]
+fn one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
+    for index in 0..3 {
+        bind(&mut store, &first, index)?;
+    }
+    let mut changed = spec(3)?;
+    changed.command = vec!["replacement".into()];
+    let updated = store.deploy_workload(RequestId::new(), changed)?;
+    assert_eq!(
+        updated
+            .replicas
+            .iter()
+            .filter(|replica| replica.rollout.is_some())
+            .count(),
+        1
+    );
+    let failed = updated.replicas[0].rollout.as_ref().ok_or("no rollout")?;
+    store.advance_rollout(
+        first.id,
+        first.replicas[0].id,
+        failed,
+        UpdatePhase::Failed {
+            reason: "readiness".into(),
+        },
+        None,
+    )?;
+    store.reconcile_workload(first.id)?;
+    let next = store.workload("web")?;
+    assert!(next.replicas[1].rollout.is_some());
+    assert!(next.replicas[2].rollout.is_none());
+    let scaled = store.scale_workload("web", RequestId::new(), 4)?;
+    assert_eq!(scaled.template_generation, updated.template_generation);
+    assert_eq!(
+        scaled.replicas[0].rollout.as_ref(),
+        Some(&crate::workload::Rollout {
+            phase: UpdatePhase::Failed {
+                reason: "readiness".into()
+            },
+            ..failed.clone()
+        })
+    );
+    assert_eq!(scaled.replicas[3].generation, updated.template_generation);
+    Ok(())
+}
+
+#[test]
+fn jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_allocation() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut job = spec(1)?;
+    job.kind = Kind::Job;
+    let first = store.deploy_workload(RequestId::new(), job)?;
+    let request = RequestId::new();
+    assert!(matches!(
+        store.scale_workload("web", request, 2),
+        Err(StoreError::Conflict(_))
+    ));
+    assert_eq!(store.workload("web")?, first);
+    assert!(store.workload_selection(request)?.is_none());
+    for read_only in [false, true] {
+        let mounted: Spec = serde_json::from_value(serde_json::json!({
+            "name":"mounted","kind":"service","image":"mutable","replicas":2,
+            "mounts":[{"volume":"data","target":"/data","read_only":read_only}]
+        }))?;
+        assert!(store.deploy_workload(request, mounted).is_err());
+    }
+    assert!(store.workload_selection(request)?.is_none());
+    assert_eq!(store.workloads()?.len(), 1);
+    Ok(())
+}

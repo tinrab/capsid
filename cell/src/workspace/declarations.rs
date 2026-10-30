@@ -1,12 +1,11 @@
 //! Initial workspace selections, with names resolved before deferred execution.
 
-use std::io;
-use std::str::FromStr;
+use std::{io, slice, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
 use super::Access;
-use crate::domain::WorkspaceId;
+use crate::domain::{self, WorkspaceId};
 
 /// Original workspace selection for CLI input and workload declarations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +41,7 @@ impl MountRequest {
     pub fn validate_all(mounts: &[Self]) -> io::Result<()> {
         validate_targets(mounts.iter().map(|value| value.target.as_str()))?;
         for mount in mounts {
-            crate::domain::validate_instance_selector(&mount.workspace)?;
+            domain::validate_instance_selector(&mount.workspace)?;
         }
         Ok(())
     }
@@ -109,7 +108,7 @@ impl FromStr for MountRequest {
             })?,
             access: access.unwrap_or(Access::ReadOnly),
         };
-        Self::validate_all(std::slice::from_ref(&value))?;
+        Self::validate_all(slice::from_ref(&value))?;
         Ok(value)
     }
 }

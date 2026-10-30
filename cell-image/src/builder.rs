@@ -87,7 +87,7 @@ pub struct BuilderResult {
     pub preparer: String,
 }
 
-/// Additive failure report. Older hosts can still read the existing text marker.
+/// A typed failure report, printed on the serial console as `CELL_BUILDER_FAILURE:`.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuilderFailure {

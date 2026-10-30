@@ -4,13 +4,13 @@ use super::super::{
     Certificate, Endpoint, Identity, Role, digest, now, present, private_read,
     registry::{Registry, controllers},
 };
-use crate::versions;
 use crate::{
-    domain::{AgentTag, AttemptId, NodeId, WorkloadId},
+    domain::{AgentTag, AttemptId, ClusterId, NodeId, WorkloadId},
     ports::PublishedPort,
     publication::wire::Route,
     store::ControllerStore,
-    workload::{Lifecycle, Publication},
+    versions,
+    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Publication},
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub(super) struct Close {
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     pub version: u32,
-    pub cluster: crate::domain::ClusterId,
+    pub cluster: ClusterId,
     pub node: NodeId,
     pub epoch: NonZeroU64,
     pub workload: WorkloadId,
@@ -235,7 +235,7 @@ pub(in crate::cluster) fn execute(
     if let Observation::Serving {
         route, connections, ..
     } = &request.observation
-        && (!route.valid() || connections.len() > crate::workload::MAX_OWNED_REPLICAS)
+        && (!route.valid() || connections.len() > MAX_OWNED_REPLICAS)
     {
         return Err(invalid("invalid proxy route observation"));
     }
@@ -243,12 +243,9 @@ pub(in crate::cluster) fn execute(
     let revision = store
         .workload_revision(workload.revision)
         .map_err(io::Error::other)?;
-    if revision.spec.kind != crate::workload::Kind::Service
+    if revision.spec.kind != Kind::Service
         || !workload.managed_publications()
-        || !matches!(
-            revision.spec.placement,
-            crate::workload::Placement::Cluster { .. }
-        )
+        || !matches!(revision.spec.placement, Placement::Cluster { .. })
         || request.ports.iter().any(|p| {
             !revision
                 .spec
@@ -368,8 +365,16 @@ pub(in crate::cluster) fn execute(
         observation,
         closed: false,
     };
-    tx.execute("INSERT INTO proxy_routes VALUES(?1,?2,?3) ON CONFLICT(node) DO UPDATE SET record=excluded.record",
-        params![member.node.to_string(),workload.id.to_string(),serde_json::to_string(&record).map_err(io::Error::other)?]).map_err(io::Error::other)?;
+    tx.execute(
+        "INSERT INTO proxy_routes VALUES(?1,?2,?3) ON CONFLICT(node) DO UPDATE
+        SET record=excluded.record",
+        params![
+            member.node.to_string(),
+            workload.id.to_string(),
+            serde_json::to_string(&record).map_err(io::Error::other)?
+        ],
+    )
+    .map_err(io::Error::other)?;
     let controllers = controllers(&tx)?;
     tx.commit().map_err(io::Error::other)?;
     serde_json::to_vec(&Snapshot {
@@ -388,9 +393,16 @@ pub(in crate::cluster) fn execute(
 
 fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec<u8>> {
     // Revocation can remove authority but must not prevent proof of listener release.
-    let record: Option<String> = registry.connection.query_row(
-        "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE c.hash=?1 AND c.expires>?2 AND n.role='proxy'",
-        params![peer,now()?], |r|r.get(0)).optional().map_err(io::Error::other)?;
+    let record: Option<String> = registry
+        .connection
+        .query_row(
+            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
+            c.hash=?1 AND c.expires>?2 AND n.role='proxy'",
+            params![peer, now()?],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
     let certificate: Certificate = serde_json::from_str(&record.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,

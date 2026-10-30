@@ -8,12 +8,7 @@ use cell_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
-use crate::{
-    domain::{AttemptId, Instance},
-    host,
-    runs::RunError,
-    store::{ControllerStore, StoreError},
-};
+use crate::{domain::AttemptId, host};
 
 /// Maximum retained bytes for each application or serial log.
 pub const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
@@ -83,54 +78,27 @@ impl RetainedLog {
     }
 }
 
-/// A chunk of one attempt's retained application or serial output, from
-/// `offset`. A finished remote attempt is read from the controller's retained
-/// completion logs, and a local attempt from its directory. A running remote
-/// attempt's live output is only reachable through its worker.
+/// A chunk of a local attempt's application or serial output, from `offset`.
+/// `api::select` decides that an attempt's output is local and that the
+/// attempt belongs to its instance; an attempt that has not started yet has
+/// no output.
 #[cfg(target_os = "linux")]
-pub(crate) fn retained(
+pub(crate) fn local(
     root: &Path,
-    store: &ControllerStore,
-    instance: &Instance,
-    attempt: Option<AttemptId>,
+    attempt: AttemptId,
     offset: u64,
     serial: bool,
-) -> Result<GuestResult, RunError> {
-    let selected = attempt.unwrap_or(instance.attempt);
-    if instance.worker.is_some()
-        && let Some(log) = store.remote_completion_log(instance.id, selected, serial)?
-    {
-        return Ok(log.chunk(offset));
-    }
-    let attempt = store.attempt(&instance.id.to_string(), selected)?;
-    if instance
-        .completion
-        .as_ref()
-        .is_some_and(|completion| completion.attempt.id == attempt.id)
-        && let Some(log) = store.completion_log(instance.id, serial)?
-    {
-        return Ok(log.chunk(offset));
-    }
-    if instance.worker.is_some() {
-        return Err(StoreError::Conflict(
-            "remote attempt logs are read through the worker running it".into(),
-        )
-        .into());
-    }
+) -> io::Result<GuestResult> {
     let name = if serial {
         "serial-log.json"
     } else {
         "application-log.json"
     };
-    let log = match host::read_json::<RetainedLog>(
-        &root
-            .join("attempts")
-            .join(attempt.id.to_string())
-            .join(name),
-    ) {
+    let path = root.join("attempts").join(attempt.to_string()).join(name);
+    let log = match host::read_json::<RetainedLog>(&path) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => RetainedLog::default(),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
     log.validate()?;
     Ok(log.chunk(offset))

@@ -1,7 +1,9 @@
 //! Defaults belong to the installation containing the invoked executable.
 
+use crate::context::DEFAULT_SOCKET;
 use serde::Deserialize;
 use std::{
+    env,
     fs::File,
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -31,7 +33,7 @@ pub(super) struct Installation {
 }
 
 pub(super) fn current() -> io::Result<Option<Installation>> {
-    from_executable(&std::env::current_exe()?)
+    from_executable(&env::current_exe()?)
 }
 
 fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
@@ -140,7 +142,7 @@ fn from_executable(executable: &Path) -> io::Result<Option<Installation>> {
 pub(super) fn local_socket() -> io::Result<PathBuf> {
     Ok(current()?
         .map(|i| i.service.socket)
-        .unwrap_or_else(|| crate::context::DEFAULT_SOCKET.into()))
+        .unwrap_or_else(|| DEFAULT_SOCKET.into()))
 }
 
 #[cfg(test)]

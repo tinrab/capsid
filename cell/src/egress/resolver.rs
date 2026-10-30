@@ -3,22 +3,23 @@
 //! The gateway owner must also install the node/namespace destination firewall:
 //! userspace address checks cannot detect a subsequent host DNAT to a protected IP.
 
-use std::collections::BTreeSet;
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::{
+    collections::BTreeSet,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddrV4},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use hickory_resolver::TokioResolver;
-use hickory_resolver::config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig};
-use hickory_resolver::net::NetError;
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::{
+    TokioResolver,
+    config::{LookupIpStrategy, NameServerConfig, ResolveHosts, ResolverConfig},
+    net::{NetError, runtime::TokioRuntimeProvider},
+};
 use ipnet::Ipv4Net;
-use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::{net::TcpStream, sync::Semaphore};
 
-use super::NetworkOptions;
-use super::access::Destination;
+use super::{NetworkOptions, access::Destination};
 
 #[cfg(test)]
 mod tests;
@@ -113,7 +114,7 @@ pub struct Resolver {
 impl Resolver {
     /// Use the node-selected upstream and actual node/control interface addresses.
     /// `node_addresses` must come from the trusted namespace/firewall setup owner.
-    pub fn new(options: &NetworkOptions, node_addresses: &[Ipv4Addr]) -> io::Result<Self> {
+    pub fn create(options: &NetworkOptions, node_addresses: &[Ipv4Addr]) -> io::Result<Self> {
         options.validate()?;
         if node_addresses.len() > 1024 {
             return Err(io::Error::new(

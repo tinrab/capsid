@@ -1,13 +1,25 @@
 use super::*;
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::{
+    error::Error,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::egress::access::{Destination, Operation};
-use crate::egress::grants::{Response, Target};
+use crate::{
+    domain::EgressGrantId,
+    egress::{
+        access::{Destination, Operation},
+        grants::{Response, Target},
+    },
+    error::Category,
+};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     reservation: Reservation,
@@ -53,7 +65,7 @@ fn fixture(limit: u64) -> io::Result<Arc<Fixture>> {
     Ok(Arc::new(Fixture {
         reservation: Reservation {
             id: RequestId::new(),
-            grant: crate::domain::EgressGrantId::new(),
+            grant: EgressGrantId::new(),
             target: Target::Proxy {
                 destination: Destination::authority("example.com:443", None)?,
                 operation: Operation::Connect,
@@ -79,7 +91,7 @@ async fn read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte()
         inner,
         Arc::clone(&authority),
         &authority.reservation,
-        Instant::now() + std::time::Duration::from_secs(30),
+        Instant::now() + Duration::from_secs(30),
         activity,
     )?;
     stream.write_all(b"ab").await?;
@@ -96,13 +108,10 @@ async fn read_and_write_share_one_credit_pool_and_cannot_forward_an_extra_byte()
         .await
         .err()
         .ok_or("extra byte was forwarded")?;
-    assert_eq!(
-        crate::error::Category::from_io(&error),
-        crate::error::Category::QuotaExceeded
-    );
+    assert_eq!(Category::from_io(&error), Category::QuotaExceeded);
     let mut extra = [0; 1];
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), peer.read(&mut extra))
+        tokio::time::timeout(Duration::from_millis(20), peer.read(&mut extra))
             .await
             .is_err()
     );
@@ -121,9 +130,9 @@ async fn expired_or_unavailable_authority_does_not_write_to_the_underlying_strea
         let (inner, mut peer) = tokio::io::duplex(64);
         let (activity, _) = watch::channel(Instant::now());
         let deadline = if expired {
-            Instant::now() - std::time::Duration::from_secs(1)
+            Instant::now() - Duration::from_secs(1)
         } else {
-            Instant::now() + std::time::Duration::from_secs(30)
+            Instant::now() + Duration::from_secs(30)
         };
         let mut stream = Metered::new(
             inner,
@@ -139,7 +148,7 @@ async fn expired_or_unavailable_authority_does_not_write_to_the_underlying_strea
         );
         let mut byte = [0; 1];
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), peer.read(&mut byte))
+            tokio::time::timeout(Duration::from_millis(20), peer.read(&mut byte))
                 .await
                 .is_err()
         );
@@ -151,7 +160,7 @@ async fn expired_or_unavailable_authority_does_not_write_to_the_underlying_strea
 fn network_latency_consumes_deadline_without_relying_on_worker_wall_clock() -> Result {
     let fixture = fixture(4096)?;
     let authorized = Authorized {
-        sent_at: Instant::now() - std::time::Duration::from_secs(2),
+        sent_at: Instant::now() - Duration::from_secs(2),
         response: Response {
             now_millis: 1000,
             reply: Reply::Reservation(fixture.reservation.clone()),

@@ -1,12 +1,12 @@
 //! Reconcile accepted checkpoint intent without repeating guest execution or restore admission.
 
 use super::{CaptureIntent, Manifest, Record, State, directory, invalid};
-use crate::versions;
 use crate::{
     domain::ObservedState,
     host,
     store::ControllerStore,
-    supervisor::{Snapshot, VmmState},
+    supervisor::{Snapshot, SupervisorConfig, VmmState},
+    versions,
     worker::Worker,
 };
 use serde::Deserialize;
@@ -142,8 +142,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
             {
                 return Err(invalid("checkpoint manifest changed its accepted owner"));
             }
-            let config: crate::supervisor::SupervisorConfig =
-                host::read_json(&attempt.join("supervisor.json"))?;
+            let config: SupervisorConfig = host::read_json(&attempt.join("supervisor.json"))?;
             if manifest.spec != config.spec {
                 return Err(invalid(
                     "checkpoint manifest changed instance configuration",
@@ -170,8 +169,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         }
     } else if !host::process_is_live(&snapshot.supervisor)? {
         record.last_error = Some("source supervisor is unavailable; waiting for owned VMM termination before checkpoint recovery".into());
-        let config: crate::supervisor::SupervisorConfig =
-            host::read_json(&attempt.join("supervisor.json"))?;
+        let config: SupervisorConfig = host::read_json(&attempt.join("supervisor.json"))?;
         if config.instance != record.instance || config.attempt != record.source_attempt {
             return Err(invalid("checkpoint recovery changed the source VMM owner"));
         }

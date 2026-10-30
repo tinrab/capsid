@@ -1,5 +1,6 @@
 use std::{
-    net::SocketAddr,
+    error::Error,
+    net::{SocketAddr, TcpListener},
     thread,
     time::{Duration, Instant},
 };
@@ -13,10 +14,10 @@ use crate::{
 };
 use serde_json::json;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn address() -> io::Result<SocketAddr> {
-    std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()
+    TcpListener::bind("127.0.0.1:0")?.local_addr()
 }
 
 /// One controller as the daemon runs it: its store and its cluster service.

@@ -3,22 +3,67 @@
 use crate::domain::{AttemptId, InstanceId, LedgerId, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, io, str::FromStr, sync::LazyLock};
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+    str::FromStr,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-/// Appends committed by this process, so waiting readers wake on a commit
-/// instead of polling. A wake only means "read again"; it names no ledger.
-static COMMITS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+/// Longest a ledger read waits for new entries, as a guest or operator asks.
+pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
 
-/// Record that an append committed.
-pub(crate) fn committed() {
-    COMMITS.send_modify(|count| *count = count.wrapping_add(1));
+/// Appends a controller store committed, so a reader waits for one instead of
+/// polling. Subscribe before reading, then wait for a change.
+#[derive(Debug)]
+pub struct Commits {
+    /// Changes when any ledger changes, for readers that know only a name.
+    any: watch::Sender<u64>,
+    /// Changes when that ledger changes; created by its first subscriber.
+    ledgers: Mutex<HashMap<LedgerId, watch::Sender<u64>>>,
 }
 
-/// Subscribe before reading, then wait on the receiver for a later commit.
-pub(crate) fn commits() -> watch::Receiver<u64> {
-    COMMITS.subscribe()
+impl Default for Commits {
+    fn default() -> Self {
+        Self {
+            any: watch::Sender::new(0),
+            ledgers: Mutex::default(),
+        }
+    }
+}
+
+impl Commits {
+    /// Record an append to `ledger`.
+    pub(crate) fn committed(&self, ledger: LedgerId) {
+        let bump = |count: &mut u64| *count = count.wrapping_add(1);
+        self.any.send_modify(bump);
+        if let Some(sender) = self
+            .ledgers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&ledger)
+        {
+            sender.send_modify(bump);
+        }
+    }
+
+    /// Changes to `ledger`.
+    pub(crate) fn ledger(&self, ledger: LedgerId) -> watch::Receiver<u64> {
+        self.ledgers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(ledger)
+            .or_insert_with(|| watch::Sender::new(0))
+            .subscribe()
+    }
+
+    /// Changes to any ledger.
+    pub(crate) fn any(&self) -> watch::Receiver<u64> {
+        self.any.subscribe()
+    }
 }
 
 /// Maximum named ledgers retained by one controller.
@@ -404,8 +449,15 @@ pub struct LeaseRequest {
 pub enum LedgerOperation {
     /// Append one entry; requires `Access::Append`.
     Append(AppendRequest),
-    /// Read committed entries.
-    Read(Query),
+    /// Read committed entries. When none are at `query.from`, the deciding
+    /// controller may wait up to `wait_millis` for an append before replying.
+    Read {
+        /// Entries to read.
+        query: Query,
+        /// Longest wait for an append, bounded by `guest::MAX_DECISION_WAIT`.
+        #[serde(default)]
+        wait_millis: u64,
+    },
     /// Store a snapshot; requires `Access::Append`.
     Snapshot(SnapshotRequest),
     /// Acquire, renew, or release the lease; requires `Access::Append`.

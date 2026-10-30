@@ -1,12 +1,13 @@
 //! Durable worker command identities, independent of transport retries.
 
-use std::num::NonZeroU64;
+use std::{io::Result, num::NonZeroU64};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId, WorkerRecord},
     logs::RetainedLog,
+    remote_management::Intent,
 };
 
 /// Maximum encoded command size at the worker boundary.
@@ -15,7 +16,7 @@ pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
 pub const ACTIVE_CAPACITY: i64 = 128;
 
 /// Digest used by both ends of a command receipt.
-pub fn command_receipt(command: &Command) -> std::io::Result<Receipt> {
+pub fn command_receipt(command: &Command) -> Result<Receipt> {
     use sha2::{Digest, Sha256};
     Ok(Receipt {
         sequence: command.sequence,
@@ -29,7 +30,7 @@ pub fn command_receipt(command: &Command) -> std::io::Result<Receipt> {
 pub struct Command {
     /// Independent, bounded management-guest ownership.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub management: Vec<crate::remote_management::Intent>,
+    pub management: Vec<Intent>,
     /// Explicit grants to collect unpinned historical attempts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collect: Vec<AttemptId>,

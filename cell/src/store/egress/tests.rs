@@ -1,7 +1,12 @@
 use super::*;
-use crate::egress::access::{Destination, Limits, Operation, Permission, Policy};
+use crate::{
+    domain::{NamedCreation, PreparationId, SecretReference},
+    egress::access::{Destination, Limits, Operation, Permission, Policy},
+    workload::{AcquisitionState, Spec},
+};
+use std::{error::Error, fs, path::Path};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn policy(host: &str) -> std::io::Result<Definition> {
     Ok(Definition::Policy(Policy {
@@ -58,7 +63,7 @@ fn replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Resul
     assert_eq!(store.egress_revision(second.reference)?, second);
     drop(store);
     // Rebuild the projection from accepted history, not merely from SQLite WAL.
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(store.egress_named("agent")?, Some(replacement));
     assert_eq!(
@@ -71,7 +76,7 @@ fn replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Resul
 
 #[test]
 fn changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let request = RequestId::new();
     let first = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
     let second = store.put_egress(
@@ -107,7 +112,7 @@ fn changed_replays_and_stale_mutations_leave_current_policy_intact() -> Result {
 
 #[test]
 fn invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let request = RequestId::new();
     let mut invalid = policy("example.com:443")?;
     let Definition::Policy(ref mut spec) = invalid else {
@@ -139,7 +144,7 @@ fn broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Resu
         upstream: Destination::authority("api.example.com:443", None)?,
         methods: vec!["POST".into()],
         paths: vec!["/v1/messages".into()],
-        secret: crate::domain::SecretReference {
+        secret: SecretReference {
             id: Uuid::new_v4(),
             revision: NonZeroU64::MIN,
         },
@@ -175,7 +180,7 @@ fn broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Resu
 
 #[test]
 fn catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     for index in 0..65 {
         store.put_egress(
             RequestId::new(),
@@ -198,7 +203,7 @@ fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes(
     use crate::domain::{InstanceSpec, RunSource, RunSpec};
     use crate::egress::EgressPolicy;
 
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store.put_egress(
         RequestId::new(),
         "agent-policy",
@@ -212,10 +217,10 @@ fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes(
     }))?;
     let request = RequestId::new();
     let source = RunSource::Preparation {
-        preparation: crate::domain::PreparationId::new(),
+        preparation: PreparationId::new(),
     };
     store.begin_run(request, run.clone(), source.clone())?;
-    let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
+    let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":selection
     }))?;
     let workload = store.deploy_workload(RequestId::new(), declaration.clone())?;
@@ -246,7 +251,7 @@ fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes(
         "name":"agent", "image":"fixture", "argv":["/bin/true"], "env":{},
         "resources":crate::domain::ResourceLimits::default(), "egress":selection
     }))?;
-    let input = crate::domain::NamedCreation {
+    let input = NamedCreation {
         run,
         manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
     };
@@ -257,7 +262,7 @@ fn declarations_and_creation_keep_the_selected_revision_after_catalogue_changes(
         created.instance.id
     );
     let acquisition = store.request_revision_source(workload.revision)?;
-    let state = crate::workload::AcquisitionState::Ready {
+    let state = AcquisitionState::Ready {
         template: None,
         manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
         resolved: Box::new(spec),
@@ -281,7 +286,7 @@ fn missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Res
     use crate::domain::{RunSource, RunSpec};
     use crate::egress::EgressPolicy;
 
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let selected = Reference {
         id: Uuid::new_v4(),
         revision: NonZeroU64::MIN,
@@ -297,13 +302,13 @@ fn missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Res
                 request,
                 run,
                 RunSource::Preparation {
-                    preparation: crate::domain::PreparationId::new()
+                    preparation: PreparationId::new()
                 }
             )
             .is_err()
     );
     assert!(store.run_intent(request)?.is_none());
-    let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
+    let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":EgressPolicy::Restricted(selected)
     }))?;
     assert!(

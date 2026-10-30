@@ -1,17 +1,24 @@
 //! Local durable intent, operation deduplication, and the separate worker journal.
 
-use crate::versions;
-use std::{fmt, path::Path, str::FromStr, time::Duration};
+use crate::{
+    controllers::Status,
+    domain::{
+        self, Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
+        NodeId, ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId,
+        RunIntent, RunSpec, RunState, StartupStage, VolumeId,
+    },
+    ledger::Commits,
+    logs::{COMPLETION_RETENTION, RetainedLog},
+    restart::{Origin, Phase, Policy},
+    retention::HISTORY_CAPACITY,
+    versions,
+    volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState},
+    workload::{Lifecycle, State, UpdateStrategy},
+};
+use std::{fmt, fs, io::ErrorKind, path::Path, str::FromStr, sync::Arc, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
-
-use crate::domain::{
-    Attempt, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation,
-    ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId, RunIntent,
-    RunSource, RunSpec, RunStage, RunState, StartupStage, VolumeId, WorkerRecord,
-};
-use crate::volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState};
 
 mod controller_volumes;
 mod migrations;
@@ -52,8 +59,6 @@ mod node;
 mod publications;
 pub(crate) mod volumes;
 pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
-#[cfg(test)]
-mod remote_history_tests;
 mod remote_logs;
 mod restarts;
 mod retention;
@@ -206,8 +211,8 @@ fn worker_authority(connection: &Connection) -> Result<Option<AuthorityEpoch>, S
 /// Check independent worker ownership before opening or migrating controller state.
 pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     let path = root.join("worker.db");
-    match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
         Ok(metadata) if !metadata.file_type().is_file() => {
             return Err(StoreError::Authority(
@@ -251,7 +256,7 @@ enum VolumeRequest {
         spec: VolumeSpec,
         volume: VolumeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker: Option<crate::domain::NodeId>,
+        worker: Option<NodeId>,
     },
     Remove {
         volume: VolumeId,
@@ -305,7 +310,7 @@ fn resolve_mounts(
 fn validate_mounts(
     connection: &Connection,
     mounts: &[Mount],
-    worker: Option<crate::domain::NodeId>,
+    worker: Option<NodeId>,
 ) -> Result<(), StoreError> {
     let requests: Vec<_> = mounts
         .iter()
@@ -460,13 +465,18 @@ impl ControllerStore {
     }
 
     /// This controller's view of the controller group.
-    pub fn controllers(&self) -> crate::controllers::Status {
+    pub fn controllers(&self) -> Status {
         self.connection.status()
     }
     /// Open or initialize local state. The parent directory must already exist.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let connection = authority::Connection::open(path)?;
         Ok(Self { connection })
+    }
+
+    /// Ledger appends this store's database accepted, for waiting readers.
+    pub(crate) fn ledger_commits(&self) -> Arc<Commits> {
+        self.connection.ledger_commits()
     }
 
     /// Reserve an upload's immutable target and input before guest side effects.
@@ -630,13 +640,8 @@ impl ControllerStore {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let operation = request_in_transaction(
-            &transaction,
-            id,
-            request,
-            action,
-            crate::restart::Origin::Operator,
-        )?;
+        let operation =
+            request_in_transaction(&transaction, id, request, action, Origin::Operator)?;
         transaction.commit()?;
         Ok(operation)
     }
@@ -647,8 +652,8 @@ impl ControllerStore {
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
-        application: &crate::logs::RetainedLog,
-        serial: &crate::logs::RetainedLog,
+        application: &RetainedLog,
+        serial: &RetainedLog,
     ) -> Result<bool, StoreError> {
         let mut instance = self.get(&id.to_string())?;
         if instance.attempt != attempt
@@ -666,7 +671,7 @@ impl ControllerStore {
             log.validate()
                 .map_err(|error| StoreError::Conflict(error.to_string()))?;
         }
-        instance.completion = Some(crate::domain::Completion {
+        instance.completion = Some(Completion {
             attempt: Attempt {
                 id: attempt,
                 instance: id,
@@ -682,8 +687,11 @@ impl ControllerStore {
             "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
             params![id.to_string(), &application.bytes, &serial.bytes],
         )?;
-        transaction.execute("DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1)",
-            [crate::logs::COMPLETION_RETENTION as i64])?;
+        transaction.execute(
+            "DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM
+            completion_logs ORDER BY rowid DESC LIMIT ?1)",
+            [COMPLETION_RETENTION as i64],
+        )?;
         transaction.execute(
             "UPDATE instances SET record=?1 WHERE id=?2",
             params![serde_json::to_string(&instance)?, id.to_string()],
@@ -693,7 +701,7 @@ impl ControllerStore {
             id,
             RequestId::new(),
             OperationKind::Remove,
-            crate::restart::Origin::Operator,
+            Origin::Operator,
         )?;
         transaction.commit()?;
         Ok(true)
@@ -704,8 +712,8 @@ impl ControllerStore {
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
-        application: &crate::logs::RetainedLog,
-        serial: &crate::logs::RetainedLog,
+        application: &RetainedLog,
+        serial: &RetainedLog,
     ) -> Result<(), StoreError> {
         let mut instance = self.get(&id.to_string())?;
         if instance.attempt != attempt || instance.completion.is_some() {
@@ -715,7 +723,7 @@ impl ControllerStore {
             log.validate()
                 .map_err(|error| StoreError::Conflict(error.to_string()))?;
         }
-        instance.completion = Some(crate::domain::Completion {
+        instance.completion = Some(Completion {
             attempt: Attempt {
                 id: attempt,
                 instance: id,
@@ -731,7 +739,11 @@ impl ControllerStore {
             "INSERT INTO completion_logs(instance,application,serial) VALUES(?1,?2,?3)",
             params![id.to_string(), &application.bytes, &serial.bytes],
         )?;
-        tx.execute("DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1)",[crate::logs::COMPLETION_RETENTION as i64])?;
+        tx.execute(
+            "DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM
+            completion_logs ORDER BY rowid DESC LIMIT ?1)",
+            [COMPLETION_RETENTION as i64],
+        )?;
         tx.execute(
             "UPDATE instances SET record=?1 WHERE id=?2",
             params![serde_json::to_string(&instance)?, id.to_string()],
@@ -746,7 +758,7 @@ impl ControllerStore {
         &self,
         id: InstanceId,
         serial: bool,
-    ) -> Result<Option<crate::logs::RetainedLog>, StoreError> {
+    ) -> Result<Option<RetainedLog>, StoreError> {
         let instance = self.get(&id.to_string())?;
         let Some(completion) = instance.completion else {
             return Ok(None);
@@ -769,7 +781,7 @@ impl ControllerStore {
         let start = end
             .checked_sub(bytes.len() as u64)
             .ok_or_else(|| StoreError::Conflict("invalid completion log offsets".into()))?;
-        let log = crate::logs::RetainedLog { start, end, bytes };
+        let log = RetainedLog { start, end, bytes };
         log.validate()
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
         Ok(Some(log))
@@ -783,7 +795,7 @@ impl ControllerStore {
         observed: ObservedState,
     ) -> Result<bool, StoreError> {
         let mut instance = self.get(&id.to_string())?;
-        if !crate::domain::accepts_observation(&instance, attempt, &observed) {
+        if !domain::accepts_observation(&instance, attempt, &observed) {
             return Ok(false);
         }
         let observation = observed.clone();
@@ -816,7 +828,10 @@ impl ControllerStore {
             ],
         )?;
         let records = {
-            let mut statement = transaction.prepare("SELECT record FROM operations WHERE json_extract(record, '$.instance')=?1 AND json_extract(record, '$.state.kind')='pending'")?;
+            let mut statement = transaction.prepare(
+                "SELECT record FROM operations WHERE json_extract(record,
+                '$.instance')=?1 AND json_extract(record, '$.state.kind')='pending'",
+            )?;
             statement
                 .query_map([id.to_string()], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -874,17 +889,17 @@ fn request_in_transaction(
     id: InstanceId,
     request: RequestId,
     action: OperationKind,
-    origin: crate::restart::Origin<'_>,
+    origin: Origin<'_>,
 ) -> Result<Operation, StoreError> {
     if action == OperationKind::Create {
         return Err(StoreError::Conflict(
             "use create with an instance specification".to_owned(),
         ));
     }
-    if matches!(origin, crate::restart::Origin::Operator) {
+    if matches!(origin, Origin::Operator) {
         pools::access(transaction, id, true)?;
     }
-    if matches!(origin, crate::restart::Origin::Operator) && request.is_internal() {
+    if matches!(origin, Origin::Operator) && request.is_internal() {
         return Err(StoreError::Conflict(
             "request ID belongs to an automatic restart operation".into(),
         ));
@@ -940,7 +955,7 @@ fn request_in_transaction(
         workspaces::instance_removing(transaction, id)?;
     }
     if instance.job_group.is_some()
-        && matches!(origin, crate::restart::Origin::Operator)
+        && matches!(origin, Origin::Operator)
         && match action {
             OperationKind::Stop => {
                 instance.desired == DesiredState::Absent
@@ -957,7 +972,7 @@ fn request_in_transaction(
         ));
     }
     if action == OperationKind::Start
-        && matches!(origin, crate::restart::Origin::Operator)
+        && matches!(origin, Origin::Operator)
         && let Some(node) = instance.worker
     {
         drain::admit(transaction, node)?;
@@ -971,7 +986,7 @@ fn request_in_transaction(
         ));
     }
     if action == OperationKind::Start
-        && !matches!(origin, crate::restart::Origin::Job { .. })
+        && !matches!(origin, Origin::Job { .. })
         && workloads::owner(transaction, id)?.is_some_and(|workload| workload.job.is_some())
     {
         return Err(StoreError::Conflict(
@@ -980,9 +995,14 @@ fn request_in_transaction(
     }
     if action == OperationKind::Start
         && workloads::owner(transaction, id)?.is_some_and(|workload| {
-            workload.state != crate::workload::Lifecycle::Active
-                || !workload.replicas.iter().any(|replica| matches!(replica.state,crate::workload::State::Bound { instance: current } if current==id)
-                    && !replica.rollout.as_ref().is_some_and(|rollout| !rollout.phase.terminal() && rollout.settings.strategy==crate::workload::UpdateStrategy::StopBeforeStart))
+            workload.state != Lifecycle::Active
+                || !workload.replicas.iter().any(|replica| {
+                    matches!(replica.state,State::Bound { instance: current } if current==id)
+                        && !replica.rollout.as_ref().is_some_and(|rollout| {
+                            !rollout.phase.terminal()
+                                && rollout.settings.strategy == UpdateStrategy::StopBeforeStart
+                        })
+                })
         })
     {
         return Err(StoreError::Conflict(
@@ -1009,13 +1029,13 @@ fn request_in_transaction(
         ));
     }
     if action == OperationKind::Start {
-        if retention::history_count(transaction, id)? >= crate::retention::HISTORY_CAPACITY {
+        if retention::history_count(transaction, id)? >= HISTORY_CAPACITY {
             return Err(StoreError::Busy(
                 "attempt history collection is pending; stop and removal remain available",
             ));
         }
-        let unknown_recovery = matches!(origin, crate::restart::Origin::Policy { .. })
-            && instance.spec.restart == crate::restart::Policy::UnlessStopped
+        let unknown_recovery = matches!(origin, Origin::Policy { .. })
+            && instance.spec.restart == Policy::UnlessStopped
             && matches!(instance.observed, ObservedState::Unknown { .. });
         if (!stopped && !unknown_recovery)
             || (instance.desired != DesiredState::Stopped && !unknown_recovery)
@@ -1030,8 +1050,8 @@ fn request_in_transaction(
             instance: id,
             observed: instance.observed.clone(),
         };
-        if let crate::restart::Origin::Policy { previous: trigger }
-        | crate::restart::Origin::Job {
+        if let Origin::Policy { previous: trigger }
+        | Origin::Job {
             previous: Some(trigger),
         } = origin
             && matches!(trigger, ObservedState::Unknown { .. })
@@ -1058,14 +1078,14 @@ fn request_in_transaction(
         };
         if !instance.spec.restart.is_never() {
             match origin {
-                crate::restart::Origin::Operator
-                | crate::restart::Origin::Rollout
-                | crate::restart::Origin::Job { .. } => instance.restart.consecutive = 0,
-                crate::restart::Origin::Policy { .. } => {
+                Origin::Operator | Origin::Rollout | Origin::Job { .. } => {
+                    instance.restart.consecutive = 0
+                }
+                Origin::Policy { .. } => {
                     instance.restart.restarts = instance.restart.restarts.saturating_add(1)
                 }
             }
-            instance.restart.phase = crate::restart::Phase::Watching {
+            instance.restart.phase = Phase::Watching {
                 running_since: None,
             };
         }
@@ -1093,13 +1113,11 @@ fn request_in_transaction(
         jobs::instance_removing(transaction, &instance)?;
         instance.observed = ObservedState::Deleting;
     }
-    if matches!(
-        origin,
-        crate::restart::Origin::Operator | crate::restart::Origin::Rollout
-    ) && matches!(action, OperationKind::Stop | OperationKind::Remove)
+    if matches!(origin, Origin::Operator | Origin::Rollout)
+        && matches!(action, OperationKind::Stop | OperationKind::Remove)
         && !instance.spec.restart.is_never()
     {
-        instance.restart.phase = crate::restart::Phase::Suspended;
+        instance.restart.phase = Phase::Suspended;
     }
     transaction.execute(
         "UPDATE instances SET record=?1 WHERE id=?2",
@@ -1118,9 +1136,6 @@ fn request_in_transaction(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod run_intent_tests;
 
 fn bind_copy_in(
     connection: &Connection,

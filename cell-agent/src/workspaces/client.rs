@@ -1,14 +1,17 @@
 //! One trusted client process owns SSHFS and a bounded, nonblocking byte pump.
 
-use std::fs;
-use std::io;
-use std::os::fd::{AsFd, OwnedFd};
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::{
+    fs, io,
+    os::fd::{AsFd, OwnedFd},
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
 
-use rustix::event::{PollFd, PollFlags, Timespec};
-use rustix::fs::OFlags;
+use rustix::{
+    event::{PollFd, PollFlags, Timespec},
+    fs::OFlags,
+};
 use vsock::{VMADDR_CID_HOST, VsockStream};
 
 use cell_protocol::workspace::{self, ClientRequest, DataResponse};
@@ -156,7 +159,7 @@ fn pump(
     stream: &VsockStream,
     input: &fs::File,
     output: &fs::File,
-    child: &mut std::process::Child,
+    child: &mut Child,
 ) -> io::Result<()> {
     let mut to_client = Pending::default();
     let mut to_storage = Pending::default();

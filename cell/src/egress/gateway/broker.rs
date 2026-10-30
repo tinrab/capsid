@@ -1,8 +1,6 @@
 //! Fixed-upstream TLS and narrowly forwarded request/response metadata.
 
-use std::io;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{io, sync::Arc, time::Duration};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
 use rustls::pki_types::ServerName;
@@ -10,7 +8,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
 
-use crate::egress::access::BrokerRoute;
+use crate::{egress::access::BrokerRoute, error::Category, secrets::Value};
 
 pub(super) fn connector() -> io::Result<TlsConnector> {
     let certificates = rustls_native_certs::load_native_certs();
@@ -47,7 +45,7 @@ pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker TLS handshake timed out"))?
         .map_err(|error| {
-            if crate::error::Category::retained(&error).is_some() {
+            if Category::retained(&error).is_some() {
                 return error;
             }
             io::Error::new(
@@ -60,7 +58,7 @@ pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
 pub(super) fn inject(
     headers: &mut HeaderMap,
     route: &BrokerRoute,
-    credential: crate::secrets::Value,
+    credential: Value,
 ) -> io::Result<()> {
     let bytes = credential.expose();
     if bytes.is_empty() || bytes.len() > 4096 || !bytes.iter().all(|byte| (33..=126).contains(byte))

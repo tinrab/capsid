@@ -1,16 +1,18 @@
 //! Worker mTLS authenticates the source; the controller selects storage authority.
 
-use std::io;
-use std::num::NonZeroU64;
-use std::path::Path;
-use std::sync::Arc;
+use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
 use super::{registry::Registry, sessions::Session, worker::load_membership};
-use crate::node::Capability;
-use crate::workspace::data::{self, Source};
+use crate::{
+    client::Attachment,
+    domain::NodeId,
+    node::Capability,
+    store::ControllerStore,
+    workspace::data::{self, Source},
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,12 +23,12 @@ pub(super) struct Request {
 
 pub(super) fn execute(
     root: &Path,
-    store: &crate::store::ControllerStore,
+    store: &ControllerStore,
     registry: &mut Registry<'_>,
     peer: &str,
     epoch: NonZeroU64,
     body: &[u8],
-) -> io::Result<(Vec<u8>, Source, crate::domain::NodeId)> {
+) -> io::Result<(Vec<u8>, Source, NodeId)> {
     let request: Request = serde_json::from_slice(body).map_err(io::Error::other)?;
     registry.with_execution(peer, request.session, epoch, |report| {
         if !report.has(Capability::WorkspaceData) {
@@ -49,7 +51,7 @@ pub(crate) async fn connect(
     root: &Path,
     session: Session,
     source: Source,
-) -> io::Result<crate::client::Attachment> {
+) -> io::Result<Attachment> {
     let member = load_membership(root)?;
     let config = Arc::new(super::pki::client(
         &member.cluster,

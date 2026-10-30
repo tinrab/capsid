@@ -1,15 +1,23 @@
 //! Enrolled execution grants. Sessions authenticate owners independently of body claims.
 
-use crate::versions;
-use std::{io, num::NonZeroU64};
+use crate::{
+    domain::{AttemptId, CleanupState, InstanceId, NodeId, ProcessIdentity},
+    egress::{
+        EgressPolicy,
+        grants::{self, Handle, Scope},
+    },
+    error::BoundaryError,
+    host,
+    node::Capability,
+    secrets::HostKey,
+    store::{ControllerStore, StoreError},
+    versions,
+};
+use std::{io, num::NonZeroU64, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 use super::{registry::Registry, sessions::Session};
-use crate::domain::{AttemptId, CleanupState, InstanceId, ProcessIdentity};
-use crate::egress::grants::{self, Handle, Scope};
-use crate::node::Capability;
-use crate::store::ControllerStore;
 
 pub(super) const PATH: &str = "/worker/v1/egress";
 pub(super) const CREDENTIAL_PATH: &str = "/worker/v1/egress-credential";
@@ -21,11 +29,7 @@ mod tests;
 mod worker;
 pub(crate) use worker::{MEMORY_MIB, Source, Task};
 
-pub(crate) fn require(
-    root: &std::path::Path,
-    node: crate::domain::NodeId,
-    policy: crate::egress::EgressPolicy,
-) -> io::Result<()> {
+pub(crate) fn require(root: &Path, node: NodeId, policy: EgressPolicy) -> io::Result<()> {
     if policy.policy().is_none() {
         return Ok(());
     }
@@ -90,8 +94,8 @@ fn denied() -> io::Error {
         "enrolled network authority denied",
     )
 }
-fn store_error(error: crate::store::StoreError) -> io::Error {
-    crate::error::BoundaryError::from(error).into_io()
+fn store_error(error: StoreError) -> io::Error {
+    BoundaryError::from(error).into_io()
 }
 
 pub(super) fn execute(
@@ -101,7 +105,7 @@ pub(super) fn execute(
     epoch: NonZeroU64,
     body: &[u8],
     credential: bool,
-    key: Option<&crate::secrets::HostKey>,
+    key: Option<&HostKey>,
 ) -> io::Result<Vec<u8>> {
     if body.len() > BODY_LIMIT {
         return Err(denied());
@@ -125,7 +129,7 @@ pub(super) fn execute(
                 Ok(())
             }
         };
-        let now = i64::try_from(crate::host::unix_millis()?).map_err(io::Error::other)?;
+        let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
         match request.action {
             Action::Launch {
                 instance,

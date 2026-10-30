@@ -1,7 +1,8 @@
 //! Own management I/O until an HTTP upgrade ends, and fence its original authority.
 
-use super::super::peers::Binding;
-use super::*;
+use super::{super::peers::Binding, *};
+use crate::client::Stream;
+use std::future;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, DuplexStream};
 use tokio_util::sync::CancellationToken;
 
@@ -59,7 +60,7 @@ impl Peer {
     }
 }
 
-pub(super) async fn serve<T: crate::client::Stream + 'static>(
+pub(super) async fn serve<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,
@@ -68,7 +69,7 @@ pub(super) async fn serve<T: crate::client::Stream + 'static>(
     let monitoring = async {
         match transport {
             Some(peer) => peer.monitor(&context).await,
-            None => std::future::pending().await,
+            None => future::pending().await,
         }
     };
     let serving = bridge(stream, |socket| {

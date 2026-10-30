@@ -1,12 +1,17 @@
 //! Authorize one fixed client-to-storage stream; guest bytes carry no authority.
 
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    io,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use axum::body::Bytes;
-use axum::http::{Request, StatusCode};
+use axum::{
+    body::Bytes,
+    http::{Request, StatusCode},
+};
 use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper_util::rt::TokioIo;
@@ -14,12 +19,17 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{DetachMode, Grant, Intent, MountState};
-use crate::cluster::attachments::{self, Broker, Operation, Target};
-use crate::domain::{
-    AttemptId, DesiredState, InstanceId, NodeId, WorkspaceAttachmentId, WorkspaceGrantId,
+use crate::{
+    client::Attachment,
+    cluster::attachments::{self, Broker, Operation, Target},
+    domain::{
+        AttemptId, DesiredState, Instance, InstanceId, NodeId, WorkspaceAttachmentId,
+        WorkspaceGrantId,
+    },
+    error::BoundaryError,
+    node::Capability,
+    store::ControllerStore,
 };
-use crate::node::Capability;
-use crate::store::ControllerStore;
 
 pub(crate) const PROTOCOL: &str = "cell-workspace-v1";
 pub(crate) const GLOBAL_LIMIT: usize = 128;
@@ -74,7 +84,7 @@ pub(crate) fn authorize(
     source: Source,
     node: Option<NodeId>,
     opening: bool,
-) -> io::Result<(super::Attachment, crate::domain::Instance)> {
+) -> io::Result<(super::Attachment, Instance)> {
     let attachment = store
         .workspace_attachment(source.attachment)
         .map_err(io::Error::other)?;
@@ -174,10 +184,7 @@ pub(crate) fn check_destination(
     Ok(())
 }
 
-pub(crate) fn admit(
-    socket: &Path,
-    authority: &GrantSpec,
-) -> io::Result<std::os::unix::net::UnixStream> {
+pub(crate) fn admit(socket: &Path, authority: &GrantSpec) -> io::Result<UnixStream> {
     let mut wire = crate::host::connect_vsock(
         socket,
         cell_protocol::workspace::DATA_PORT,
@@ -203,10 +210,7 @@ pub(crate) fn admit(
     Ok(socket.into())
 }
 
-pub(crate) async fn backend(
-    plan: Plan,
-    broker: Arc<Broker>,
-) -> io::Result<crate::client::Attachment> {
+pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> io::Result<Attachment> {
     match plan.destination {
         Destination::Local { socket } => {
             let socket = tokio::task::spawn_blocking(move || admit(&socket, &plan.authority))
@@ -244,7 +248,7 @@ pub(crate) async fn http_open<T>(
     stream: T,
     path: &str,
     body: &impl Serialize,
-) -> io::Result<crate::client::Attachment>
+) -> io::Result<Attachment>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -282,10 +286,7 @@ where
             .await
             .map_err(io::Error::other)?
             .to_bytes();
-        return Err(crate::error::BoundaryError::response(
-            status.as_u16(),
-            &body,
-        ));
+        return Err(BoundaryError::response(status.as_u16(), &body));
     }
     Ok(Box::new(TokioIo::new(
         hyper::upgrade::on(&mut response)

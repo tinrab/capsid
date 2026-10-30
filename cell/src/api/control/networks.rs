@@ -1,6 +1,14 @@
 //! Private networks and service connections.
 
-use super::*;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    host,
+    private_network::Route,
+    supervisor::{self, SupervisorConfig},
+};
+use axum::http::StatusCode;
+use serde_json::Value;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -29,11 +37,11 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "private backend attempt changed".into(),
                 ));
             }
-            encode(crate::private_network::Route {
+            encode(Route {
                 service,
                 attempt: target.attempt,
                 port: request.port,
-                socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                socket: supervisor::vm_root(root, &config).join("vsock.sock"),
             })
         }
         Action::NetworkCreate(request) => {

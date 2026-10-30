@@ -2,13 +2,13 @@
 
 Dear maintainer. Thank you for investing the time and energy to help
 make this project as useful as possible. Maintaining a project is difficult,
-sometimes unrewarding work.  Sure, you will get to contribute cool
+sometimes unrewarding work. Sure, you will get to contribute cool
 features to the project. But most of your time will be spent reviewing,
 cleaning up, documenting, answering questions, justifying design
 decisions - while everyone has all the fun! But remember - the quality
 of the maintainers work is what distinguishes the good projects from the
-great.  So please be proud of your work, even the unglamourous parts,
-and encourage a culture of appreciation and respect for *every* aspect
+great. So please be proud of your work, even the unglamourous parts,
+and encourage a culture of appreciation and respect for _every_ aspect
 of improving the project - not just the hot new features.
 
 This document is a manual for maintainers old and new. It explains what
@@ -22,19 +22,19 @@ speak up!
 
 It is every maintainer's responsibility to:
 
-* Expose a clear roadmap for improving their component.
-* Deliver prompt feedback and decisions on pull requests.
-* Be available to anyone with questions, bug reports, criticism etc. on their component.
+- Expose a clear roadmap for improving their component.
+- Deliver prompt feedback and decisions on pull requests.
+- Be available to anyone with questions, bug reports, criticism etc. on their component.
   This includes IRC and GitHub issues and pull requests.
-* Make sure their component respects the philosophy, design and roadmap of the project.
+- Make sure their component respects the philosophy, design and roadmap of the project.
 
 ## How are decisions made?
 
 This project is an open-source project with an open design philosophy. This
 means that the repository is the source of truth for EVERY aspect of the
-project, including its philosophy, design, roadmap and APIs. *If it's
+project, including its philosophy, design, roadmap and APIs. _If it's
 part of the project, it's in the repo. It's in the repo, it's part of
-the project.*
+the project._
 
 As a result, all decisions can be expressed as changes to the
 repository. An implementation change is a change to the source code. An
@@ -77,9 +77,9 @@ In the case where maintainers cannot find agreement on a specific change, mainta
 
 ### How are maintainers added?
 
-The best maintainers have a vested interest in the project.  Maintainers
+The best maintainers have a vested interest in the project. Maintainers
 are first and foremost contributors that have shown they are committed to
-the long term success of the project.  Contributors wanting to become
+the long term success of the project. Contributors wanting to become
 maintainers are expected to be deeply involved in contributing code,
 pull request review, and triage of issues in the project for more than two months.
 

@@ -1,12 +1,13 @@
 use super::*;
-use crate::node::Capability;
 use crate::{
     domain::{CleanupState, ClusterId, OperationKind, RequestId, WorkerRecord},
     execution::{Command, Delivery},
-    node::{Capacity, Scheduling},
+    node::{Capability, Capacity, Scheduling},
+    placement::{self, Candidate},
 };
+use std::{error::Error, fs, slice};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -17,7 +18,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().join("controller.db"))?;
         let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
@@ -34,7 +35,7 @@ impl Fixture {
             .instance;
         source.request(parent.id, RequestId::new(), OperationKind::Stop)?;
         let command = source
-            .worker_command(node, None, false)?
+            .worker_command(node, None)?
             .ok_or("no stopped command")?;
         let delivery = Delivery {
             cluster,
@@ -44,7 +45,7 @@ impl Fixture {
             command,
         };
         worker.accept_execution(&delivery)?;
-        source.worker_command(node, worker.execution_receipt()?.as_ref(), false)?;
+        source.worker_command(node, worker.execution_receipt()?.as_ref())?;
         worker.save(&WorkerRecord {
             instance: parent.id,
             attempt: parent.attempt,
@@ -80,9 +81,6 @@ impl Fixture {
             runtime: "firecracker".into(),
             diagnostic_unjailed: true,
             scheduling: Some(Scheduling {
-                history_version: Some(1),
-                jobs_version: Some(1),
-                version: 1,
                 labels: Default::default(),
                 public_egress: false,
                 overhead_mib: 128,
@@ -122,22 +120,15 @@ impl Fixture {
         }
     }
 
-    fn deliver(&mut self) -> std::result::Result<Command, Box<dyn std::error::Error>> {
+    fn deliver(&mut self) -> std::result::Result<Command, Box<dyn Error>> {
         let command = self
             .source
-            .worker_command(
-                self.report.id,
-                self.worker.execution_receipt()?.as_ref(),
-                false,
-            )?
+            .worker_command(self.report.id, self.worker.execution_receipt()?.as_ref())?
             .ok_or("no new command")?;
         self.delivery.command = command.clone();
         self.worker.accept_execution(&self.delivery)?;
-        self.source.worker_command(
-            self.report.id,
-            self.worker.execution_receipt()?.as_ref(),
-            false,
-        )?;
+        self.source
+            .worker_command(self.report.id, self.worker.execution_receipt()?.as_ref())?;
         Ok(command)
     }
 
@@ -154,9 +145,7 @@ impl Fixture {
         Ok(())
     }
 
-    fn grant(
-        &mut self,
-    ) -> std::result::Result<(protocol::Request, Lease), Box<dyn std::error::Error>> {
+    fn grant(&mut self) -> std::result::Result<(protocol::Request, Lease), Box<dyn Error>> {
         let request = self.request();
         let lease = self.source.begin_management(&request, &self.report)?;
         self.deliver()?;
@@ -168,9 +157,12 @@ impl Fixture {
 #[test]
 fn offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::new()?;
-    std::fs::write(f.root.path().join("daemon.lock"), b"")?;
+    fs::write(f.root.path().join("daemon.lock"), b"")?;
     let images = Connection::open(f.root.path().join("images.db"))?;
-    images.execute_batch("CREATE TABLE preparations(id TEXT PRIMARY KEY,record TEXT NOT NULL); PRAGMA user_version=2;")?;
+    images.execute_batch(
+        "CREATE TABLE preparations(id TEXT PRIMARY KEY,record TEXT NOT NULL);
+        PRAGMA user_version=2;",
+    )?;
     assert!(crate::recovery::inspect(f.root.path())?.quiescent);
     let (_, lease) = f.grant()?;
     for state in [
@@ -219,7 +211,7 @@ fn management_grant_replay_blocks_lifecycle_until_termination_and_preserves_app_
     let command = f.deliver()?;
     assert_eq!(
         command.management.as_slice(),
-        std::slice::from_ref(&lease.intent)
+        slice::from_ref(&lease.intent)
     );
     assert!(f.source.management_accepted(lease.intent.id)?);
     assert!(f.worker.management_busy(original.id)?);
@@ -307,7 +299,7 @@ fn source_reconstruction_and_worker_reopen_preserve_close_and_unproven_ownership
     f.send_observation()?;
     let controller = f.root.path().join("controller.db");
     drop(f.source);
-    std::fs::remove_file(&controller)?;
+    fs::remove_file(&controller)?;
     f.source = ControllerStore::open(&controller)?;
     drop(f.worker);
     f.worker = WorkerJournal::open(&f.root.path().join("worker.db"))?;
@@ -472,7 +464,7 @@ fn released_helper_is_retired_and_cannot_reappear_as_helper_or_application() -> 
     )?;
     let mut next = f
         .source
-        .worker_command(f.report.id, f.worker.execution_receipt()?.as_ref(), false)?
+        .worker_command(f.report.id, f.worker.execution_receipt()?.as_ref())?
         .ok_or("no start")?;
     next.instance.attempt = lease.intent.id;
     let current = next
@@ -583,7 +575,7 @@ fn empty_management_fields_preserve_existing_wire_bytes_and_command_fingerprint(
     assert_eq!(bytes, serde_json::to_vec(&parsed)?);
     assert!(
         f.source
-            .worker_command(f.report.id, f.worker.execution_receipt()?.as_ref(), false)?
+            .worker_command(f.report.id, f.worker.execution_receipt()?.as_ref())?
             .is_none()
     );
     let observation = crate::execution::Observation {
@@ -703,19 +695,19 @@ fn placement_charges_management_memory_until_termination_and_scratch_until_relea
             report.capacity.storage_available_bytes = (512 + 300) * 1024 * 1024;
         }
         let spec = f.source.get("managed")?.spec;
-        let candidates = [crate::placement::Candidate {
+        let candidates = [Candidate {
             node: report.id,
             report: report.clone(),
         }];
         assert_eq!(
-            crate::placement::select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
+            placement::select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
             report.id
         );
         let request = f.request();
         let lease = f.source.begin_management(&request, &report)?;
         f.deliver()?;
         assert!(matches!(
-            crate::placement::select(&f.source.connection, RequestId::new(), &spec, &candidates),
+            placement::select(&f.source.connection, RequestId::new(), &spec, &candidates),
             Err(StoreError::Busy(_))
         ));
         f.worker.observe_management(&Observation {
@@ -726,8 +718,7 @@ fn placement_charges_management_memory_until_termination_and_scratch_until_relea
             },
         })?;
         f.send_observation()?;
-        let after =
-            crate::placement::select(&f.source.connection, RequestId::new(), &spec, &candidates);
+        let after = placement::select(&f.source.connection, RequestId::new(), &spec, &candidates);
         if memory_bound {
             assert_eq!(after?, report.id);
         } else {
@@ -742,7 +733,7 @@ fn placement_charges_management_memory_until_termination_and_scratch_until_relea
         })?;
         f.send_observation()?;
         assert_eq!(
-            crate::placement::select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
+            placement::select(&f.source.connection, RequestId::new(), &spec, &candidates)?,
             report.id
         );
     }

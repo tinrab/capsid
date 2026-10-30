@@ -1,8 +1,18 @@
 //! Named private TCP services, independent of guest internet access.
 
-use crate::domain::{NetworkId, RequestId, ServiceId};
+use crate::{
+    domain::{AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId},
+    ports::PublishedPort,
+};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt, io, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
+use std::{
+    collections::BTreeSet,
+    fmt, io,
+    net::Ipv4Addr,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 /// Conservative allowance for one bounded TCP gateway and its connection threads.
 pub(crate) fn gateway_memory_mib(attached: bool) -> u64 {
@@ -15,7 +25,7 @@ pub const MAX_PORTS: usize = 16;
 
 /// Validate the guest forwarding limit across both ways of declaring listening ports.
 pub(crate) fn tcp_ports(
-    published_ports: &[crate::ports::PublishedPort],
+    published_ports: &[PublishedPort],
     attachment: Option<&Attachment>,
 ) -> io::Result<BTreeSet<NonZeroU16>> {
     let ports: BTreeSet<_> = published_ports
@@ -195,13 +205,13 @@ pub struct Inspection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Member {
     /// Instance identity.
-    pub instance: crate::domain::InstanceId,
+    pub instance: InstanceId,
     /// Operator-selected instance name.
     pub name: String,
     /// Current boot identity.
-    pub attempt: crate::domain::AttemptId,
+    pub attempt: AttemptId,
     /// Execution worker, or the controller's local worker.
-    pub worker: Option<crate::domain::NodeId>,
+    pub worker: Option<NodeId>,
     /// Whether this attempt may initiate private connections.
     pub active: bool,
     /// Whether this attempt may receive connections to its provided services.
@@ -232,12 +242,12 @@ pub struct ConnectionStatus {
     /// Network-scoped service and destination port.
     pub destination: ServicePort,
     /// Ready instance identities, subject to live worker authentication at admission.
-    pub ready_backends: Vec<crate::domain::InstanceId>,
+    pub ready_backends: Vec<InstanceId>,
     /// Current admission problem, if any.
     pub denial: Option<Denial>,
 }
 
-pub(crate) fn active(instance: &crate::domain::Instance) -> bool {
+pub(crate) fn active(instance: &Instance) -> bool {
     use crate::domain::{DesiredState, ObservedState, StartupStage};
     instance.desired == DesiredState::Running
         && matches!(
@@ -250,7 +260,7 @@ pub(crate) fn active(instance: &crate::domain::Instance) -> bool {
         )
 }
 
-pub(crate) fn ready(instance: &crate::domain::Instance) -> bool {
+pub(crate) fn ready(instance: &Instance) -> bool {
     use crate::domain::{DesiredState, ObservedState};
     instance.desired == DesiredState::Running
         && (matches!(
@@ -331,17 +341,16 @@ pub struct RemoveRequest {
 #[serde(deny_unknown_fields)]
 pub struct Context {
     /// Instance that owns this source network namespace.
-    pub instance: crate::domain::InstanceId,
+    pub instance: InstanceId,
     /// Current source boot identity.
-    pub attempt: crate::domain::AttemptId,
+    pub attempt: AttemptId,
     /// Immutable source access rules.
     pub attachment: Attachment,
     /// Worker-validated immutable service catalogue for local DNS.
     pub network: Network,
     /// Host-only controller socket used for connection authorization.
-    pub api_socket: std::path::PathBuf,
-    /// Host-side socket protocol. Older local supervisors use the HTTP API.
-    #[serde(default)]
+    pub api_socket: PathBuf,
+    /// Host-side socket protocol.
     pub gateway_kind: GatewayKind,
 }
 
@@ -359,8 +368,8 @@ pub enum GatewayKind {
 /// Check actual application ownership before authorizing a source connection.
 #[cfg(target_os = "linux")]
 pub(crate) fn verify_source(
-    root: &std::path::Path,
-    instance: &crate::domain::Instance,
+    root: &Path,
+    instance: &Instance,
     request: &ConnectRequest,
 ) -> io::Result<()> {
     use crate::{
@@ -408,9 +417,9 @@ pub(crate) fn verify_source(
 #[serde(deny_unknown_fields)]
 pub struct ConnectRequest {
     /// Calling instance, determined by the worker-owned attachment.
-    pub instance: crate::domain::InstanceId,
+    pub instance: InstanceId,
     /// Calling run attempt.
-    pub attempt: crate::domain::AttemptId,
+    pub attempt: AttemptId,
     /// Original synthetic destination before namespace NAT.
     pub address: Ipv4Addr,
     /// Original TCP destination port.
@@ -423,9 +432,9 @@ pub struct Route {
     /// Immutable private service identity.
     pub service: ServiceId,
     /// Current destination run attempt.
-    pub attempt: crate::domain::AttemptId,
+    pub attempt: AttemptId,
     /// Controller-derived local Firecracker vsock endpoint.
-    pub socket: std::path::PathBuf,
+    pub socket: PathBuf,
     /// Declared private guest port.
     pub port: NonZeroU16,
 }
@@ -513,19 +522,6 @@ mod tests {
         attachment.allow.clear();
         attachment.network = NetworkId::new();
         assert!(network.validate_attachment(&attachment).is_err());
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod compatibility_tests {
-    #[test]
-    fn omitted_private_attachment_preserves_launch_shape() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let value = serde_json::json!({"name":"legacy","image":"hello","resources":crate::domain::ResourceLimits::default()});
-        let run: crate::domain::RunSpec = serde_json::from_value(value)?;
-        assert!(run.private_network.is_none());
-        assert!(serde_json::to_value(&run)?.get("private_network").is_none());
         Ok(())
     }
 }

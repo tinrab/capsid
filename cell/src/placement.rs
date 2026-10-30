@@ -1,15 +1,14 @@
 //! A placement decision and its resource reservation share the creation transaction.
 
-use crate::versions;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 
-use crate::node::Capability;
 use crate::{
-    domain::{Instance, InstanceSpec, NodeId, ObservedState, RequestId},
-    node::Inspection,
-    store::StoreError,
+    domain::{Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId},
+    execution::ACTIVE_CAPACITY,
+    node::{Capability, Inspection},
+    store::{StoreError, drain, failure, job_groups, workloads},
 };
 
 pub(crate) struct Candidate {
@@ -27,7 +26,7 @@ pub(crate) fn select<'a>(
 ) -> Result<NodeId, StoreError> {
     select_for(
         connection,
-        crate::store::workloads::publisher(connection, request)?,
+        workloads::publisher(connection, request)?,
         spec,
         candidates,
         None,
@@ -40,14 +39,9 @@ pub(crate) fn admit_restart(
     instance: &Instance,
     candidates: &[Candidate],
 ) -> Result<(), StoreError> {
-    let candidates = candidates.iter().filter(|candidate| {
-        Some(candidate.node) == instance.worker
-            && candidate
-                .report
-                .scheduling
-                .as_ref()
-                .is_some_and(|capabilities| capabilities.jobs_version == Some(versions::CLUSTER))
-    });
+    let candidates = candidates
+        .iter()
+        .filter(|candidate| Some(candidate.node) == instance.worker);
     select_for(
         connection,
         instance.publisher,
@@ -60,10 +54,10 @@ pub(crate) fn admit_restart(
 
 fn select_for<'a>(
     connection: &Connection,
-    workload: Option<crate::domain::WorkloadId>,
+    workload: Option<WorkloadId>,
     spec: &InstanceSpec,
     candidates: impl IntoIterator<Item = &'a Candidate>,
-    restarting: Option<crate::domain::InstanceId>,
+    restarting: Option<InstanceId>,
 ) -> Result<NodeId, StoreError> {
     let mut storage_node = None;
     for mount in &spec.mounts {
@@ -92,10 +86,10 @@ fn select_for<'a>(
         .collect::<Result<Vec<_>, StoreError>>()?;
     let mut choices = Vec::new();
     // Queued work explains whether it waits for capacity or for a capable worker.
-    let mut rejected = std::collections::BTreeSet::new();
+    let mut rejected = BTreeSet::new();
     for candidate in candidates {
-        if crate::store::failure::unavailable(connection, candidate.node)?.is_some()
-            || crate::store::drain::draining(connection, candidate.node)?.is_some()
+        if failure::unavailable(connection, candidate.node)?.is_some()
+            || drain::draining(connection, candidate.node)?.is_some()
         {
             rejected.insert(Rejection::Unavailable);
             continue;
@@ -131,9 +125,8 @@ fn select_for<'a>(
             }
             None => 0,
         };
-        let missing = if capabilities.version != 1
-            || !candidate.report.has(Capability::Execution)
-            || candidate.report.architecture != "x86_64"
+        let missing = if !candidate.report.has(Capability::Execution)
+            || candidate.report.architecture != cell_image::ARCHITECTURE
             || candidate.report.runtime != "firecracker"
             || candidate.report.operating_system != "linux"
         {
@@ -204,9 +197,7 @@ fn select_for<'a>(
             }
             active += 1;
             siblings += usize::from(workload.is_some() && instance.publisher == workload);
-            if Some(instance.id) != restarting
-                && !crate::store::job_groups::dormant(connection, instance)?
-            {
+            if Some(instance.id) != restarting && !job_groups::dormant(connection, instance)? {
                 cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
                 ram = ram.saturating_add(memory(&instance.spec));
             }
@@ -219,7 +210,7 @@ fn select_for<'a>(
             memory_mib: ram,
             disk_bytes: disk,
         };
-        if active + i64::from(restarting.is_none()) > crate::execution::ACTIVE_CAPACITY
+        if active + i64::from(restarting.is_none()) > ACTIVE_CAPACITY
             || cpu > capacity.logical_cpus as u64
             || !reservations.fits_memory(capacity.memory_total_mib, 0)
             || !crate::admission::Reservations::default()
@@ -255,7 +246,7 @@ enum Rejection {
 
 impl Rejection {
     /// A capable but full worker means waiting; otherwise name the missing capability.
-    fn explain(rejected: &std::collections::BTreeSet<Self>) -> &'static str {
+    fn explain(rejected: &BTreeSet<Self>) -> &'static str {
         match rejected.first() {
             None => "placement blocked: no online enrolled worker is available",
             Some(Self::Capacity) => {

@@ -1,12 +1,23 @@
 //! Metadata-only secret management; values are bounded raw request bodies.
 
-use super::*;
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::RequestId,
+    secrets::{self, EXPECTED_HEADER, REQUEST_HEADER, Reference},
+};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
+use serde_json::Value;
 
 pub(super) struct Put {
     pub name: String,
     pub request_id: RequestId,
-    pub expected: Option<crate::secrets::Reference>,
-    pub value: crate::secrets::Value,
+    pub expected: Option<Reference>,
+    pub value: secrets::Value,
 }
 
 pub(super) async fn put(
@@ -15,7 +26,7 @@ pub(super) async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    crate::secrets::validate_name(&name)?;
+    secrets::validate_name(&name)?;
     if !state.secret_key_configured {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -32,7 +43,7 @@ pub(super) async fn put(
             "secret input requires application/octet-stream".into(),
         ));
     }
-    let request_id = header(&headers, crate::secrets::REQUEST_HEADER)?
+    let request_id = header(&headers, REQUEST_HEADER)?
         .ok_or_else(|| {
             ApiError(
                 StatusCode::BAD_REQUEST,
@@ -41,7 +52,7 @@ pub(super) async fn put(
         })?
         .parse::<RequestId>()
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid secret request ID".into()))?;
-    let expected = header(&headers, crate::secrets::EXPECTED_HEADER)?
+    let expected = header(&headers, EXPECTED_HEADER)?
         .map(str::parse)
         .transpose()
         .map_err(|_| {
@@ -50,7 +61,7 @@ pub(super) async fn put(
                 "invalid expected secret reference".into(),
             )
         })?;
-    let value = crate::secrets::Value::read_from(body.as_ref())?;
+    let value = secrets::Value::read_from(body.as_ref())?;
     state
         .call(Action::SecretPut(Put {
             name,
@@ -90,6 +101,6 @@ pub(super) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    crate::secrets::validate_name(&name)?;
+    secrets::validate_name(&name)?;
     state.call(Action::Secret(name)).await
 }

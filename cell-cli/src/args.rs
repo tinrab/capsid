@@ -1,6 +1,20 @@
 //! Command-line syntax shared by the command handlers.
 
-use super::*;
+use super::{
+    checkpoint, cluster, context, egress, forward, job_group, key_value, ledger, peer, pool, proxy,
+    secret, template, workload, workspace,
+};
+use cell::{
+    domain::{AttemptId, PreparationId, PullPolicy, RequestId},
+    preparation,
+};
+use clap::{Parser, Subcommand};
+use std::{
+    ffi::OsString,
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+};
 
 /// How the commands map onto Cell's model, shown under `cell --help`.
 const CONCEPTS: &str = "\
@@ -97,8 +111,8 @@ pub(super) enum Commands {
     },
     /// Copy files between the invoking machine and one guest.
     Cp {
-        source: std::ffi::OsString,
-        destination: std::ffi::OsString,
+        source: OsString,
+        destination: OsString,
         /// Preserve a selected application boot while retrying a running copy.
         #[arg(long)]
         attempt: Option<AttemptId>,
@@ -279,10 +293,10 @@ pub(super) enum Commands {
         registry_ca: Vec<PathBuf>,
         /// Public IPv4 recursive DNS server used by guest egress.
         #[arg(long, default_value = "1.1.1.1")]
-        dns_upstream: std::net::Ipv4Addr,
+        dns_upstream: Ipv4Addr,
         /// Additional public management addresses that guests must not reach.
         #[arg(long)]
-        egress_deny: Vec<std::net::Ipv4Addr>,
+        egress_deny: Vec<Ipv4Addr>,
     },
     /// Save and select local or SSH daemon targets.
     Context {
@@ -320,10 +334,10 @@ pub(super) enum Commands {
         control_only: bool,
         /// Public IPv4 recursive DNS server used by guest egress.
         #[arg(long, default_value = "1.1.1.1")]
-        dns_upstream: std::net::Ipv4Addr,
+        dns_upstream: Ipv4Addr,
         /// Additional public management addresses that guests must not reach.
         #[arg(long)]
-        egress_deny: Vec<std::net::Ipv4Addr>,
+        egress_deny: Vec<Ipv4Addr>,
     },
     /// Enroll and run a traffic proxy on the invoking machine.
     Proxy {
@@ -539,7 +553,7 @@ pub(super) enum NodeCommands {
         #[arg(long)]
         enrollment_file: PathBuf,
         #[arg(long)]
-        address: std::net::SocketAddr,
+        address: SocketAddr,
     },
     /// Verify enrolled local worker credentials against their controller over mTLS.
     Probe {

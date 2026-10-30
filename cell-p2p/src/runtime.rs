@@ -1,23 +1,35 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, core::transport::ListenerId, swarm::ConnectionId,
 };
 use serde::Serialize;
-use tokio::io::AsyncWriteExt;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::Instant;
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{broadcast, mpsc, oneshot, watch},
+    task::{JoinHandle, JoinSet},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::config::Validated;
-use crate::{Config, Error, Identity, Result, Stream};
+use crate::{
+    Config, Error, Identity, Result, Stream,
+    admission::{Permits, Pools},
+    behaviour::{self, Behaviour},
+    config::Validated,
+    diagnostics::Counters,
+    memory,
+    relay::Budget,
+    traffic::Traffic,
+};
 
 mod driver;
 
@@ -141,7 +153,7 @@ enum Command {
         peer: PeerId,
         protocol: StreamProtocol,
         deadline: Instant,
-        permit: crate::admission::Permits,
+        permit: Permits,
         priority: bool,
         reply: oneshot::Sender<Result<Stream>>,
     },
@@ -169,9 +181,9 @@ pub struct Handle {
     priority: mpsc::Sender<Command>,
     status: watch::Receiver<Status>,
     events: broadcast::Sender<Event>,
-    pools: crate::admission::Pools,
+    pools: Pools,
     cancelled: CancellationToken,
-    failures: Arc<crate::diagnostics::Counters>,
+    failures: Arc<Counters>,
 }
 
 impl Handle {
@@ -369,13 +381,13 @@ impl Runtime {
             ));
         }
         let cancelled = CancellationToken::new();
-        let failures = Arc::new(crate::diagnostics::Counters::default());
+        let failures = Arc::new(Counters::default());
         let relay_budget = validated
             .config
             .relay_server
             .as_ref()
-            .map(|limits| Arc::new(crate::relay::Budget::new(limits)));
-        let mut swarm = crate::behaviour::build(
+            .map(|limits| Arc::new(Budget::new(limits)));
+        let mut swarm = behaviour::build(
             identity,
             &validated,
             cancelled.clone(),
@@ -408,13 +420,13 @@ impl Runtime {
             subscriptions: BTreeSet::new(),
             retries: Vec::new(),
             limits: limits.clone(),
-            memory_reservation: crate::memory::reservation(&validated.config),
+            memory_reservation: memory::reservation(&validated.config),
             last_error: None,
             failures: BTreeMap::new(),
             stopped: false,
         });
-        let pools = crate::admission::Pools::new(&validated);
-        let traffic = Arc::new(crate::traffic::Traffic::new(limits.bulk_bytes_per_second));
+        let pools = Pools::new(&validated);
+        let traffic = Arc::new(Traffic::new(limits.bulk_bytes_per_second));
         let handle = Handle {
             config: Arc::clone(&validated),
             commands: command_tx,
@@ -566,17 +578,17 @@ struct Validation {
 
 struct Driver {
     validated: Arc<Validated>,
-    swarm: Swarm<crate::behaviour::Behaviour>,
+    swarm: Swarm<Behaviour>,
     commands: mpsc::Receiver<Command>,
     priority: mpsc::Receiver<Command>,
     incoming_tx: mpsc::Sender<Incoming>,
     status: watch::Sender<Status>,
     events: broadcast::Sender<Event>,
-    pools: crate::admission::Pools,
-    traffic: Arc<crate::traffic::Traffic>,
-    relay_budget: Option<Arc<crate::relay::Budget>>,
+    pools: Pools,
+    traffic: Arc<Traffic>,
+    relay_budget: Option<Arc<Budget>>,
     cancelled: CancellationToken,
-    failures: Arc<crate::diagnostics::Counters>,
+    failures: Arc<Counters>,
     validator: Option<Validator>,
     opens: JoinSet<()>,
     validations: JoinSet<Validation>,
@@ -592,7 +604,7 @@ struct PendingOpen {
     peer: PeerId,
     protocol: StreamProtocol,
     deadline: Instant,
-    permit: crate::admission::Permits,
+    permit: Permits,
     priority: bool,
     reply: oneshot::Sender<Result<Stream>>,
 }

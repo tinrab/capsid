@@ -1,7 +1,8 @@
 //! Local HTTP publication limits. Every publication of this service uses HTTP/1.1.
 
-use std::io;
+use std::{collections::BTreeMap, io};
 
+use crate::domain::AttemptId;
 use serde::{Deserialize, Serialize};
 
 /// Explicit HTTP publication and bounded admission, independent of autoscaling.
@@ -62,9 +63,9 @@ pub struct HttpInspection {
     /// Admitted requests still waiting for an upstream slot.
     pub waiting: u32,
     /// Active requests by exact VM attempt, including withdrawn attempts.
-    pub active: std::collections::BTreeMap<crate::domain::AttemptId, u32>,
+    pub active: BTreeMap<AttemptId, u32>,
     /// Bounded rejection counters, without request data.
-    pub failures: std::collections::BTreeMap<String, u64>,
+    pub failures: BTreeMap<String, u64>,
     /// Last failed stage and I/O category, excluding peer-controlled text.
     pub last_error: Option<String>,
 }

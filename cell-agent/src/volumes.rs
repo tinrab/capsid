@@ -1,8 +1,8 @@
 use std::{
     fs, io,
-    os::fd::AsRawFd,
-    os::unix::fs::FileTypeExt,
+    os::{fd::AsRawFd, unix::fs::FileTypeExt},
     path::PathBuf,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -92,7 +92,7 @@ impl Mounted {
                 match umount2(&target, MntFlags::empty()) {
                     Ok(()) => break,
                     Err(nix::errno::Errno::EBUSY) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(20))
+                        thread::sleep(Duration::from_millis(20))
                     }
                     Err(error) => {
                         return Err(io::Error::other(format!(

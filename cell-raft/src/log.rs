@@ -1,6 +1,7 @@
 //! Durable Raft log and vote in SQLite. Every write commits before returning.
 
 use std::{
+    error::Error,
     fmt::Debug,
     io,
     ops::{Bound, RangeBounds},
@@ -40,7 +41,7 @@ pub(crate) fn connect(path: &Path) -> io::Result<Connection> {
     Ok(connection)
 }
 
-fn failed(error: impl std::error::Error + 'static) -> StorageError<NodeId> {
+fn failed(error: impl Error + 'static) -> StorageError<NodeId> {
     StorageIOError::write(&error).into()
 }
 

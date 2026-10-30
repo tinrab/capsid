@@ -1,14 +1,16 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    error::Error,
     io,
-    path::Path,
+    ops::Range,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use super::*;
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 /// Appends every command; replies with the new length.
 #[derive(Default)]
@@ -83,7 +85,7 @@ struct Cluster {
 }
 
 impl Cluster {
-    fn new(timing: Timing) -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new(timing: Timing) -> std::result::Result<Self, Box<dyn Error>> {
         Ok(Self {
             root: tempfile::tempdir()?,
             shared: Arc::default(),
@@ -92,11 +94,11 @@ impl Cluster {
         })
     }
 
-    fn path(&self, id: NodeId) -> std::path::PathBuf {
+    fn path(&self, id: NodeId) -> PathBuf {
         self.root.path().join(format!("member-{id}.db"))
     }
 
-    async fn start(&mut self, id: NodeId) -> std::result::Result<Raft, Box<dyn std::error::Error>> {
+    async fn start(&mut self, id: NodeId) -> std::result::Result<Raft, Box<dyn Error>> {
         let router = Router {
             from: id,
             shared: Arc::clone(&self.shared),
@@ -125,7 +127,7 @@ impl Cluster {
         Ok(())
     }
 
-    fn raft(&self, id: NodeId) -> std::result::Result<Raft, Box<dyn std::error::Error>> {
+    fn raft(&self, id: NodeId) -> std::result::Result<Raft, Box<dyn Error>> {
         Ok(self
             .shared
             .lock()
@@ -151,10 +153,7 @@ impl Cluster {
     }
 
     /// The leader seen by a majority of the reachable members in `among`.
-    async fn leader(
-        &self,
-        among: &[NodeId],
-    ) -> std::result::Result<NodeId, Box<dyn std::error::Error>> {
+    async fn leader(&self, among: &[NodeId]) -> std::result::Result<NodeId, Box<dyn Error>> {
         wait(|| {
             let shared = self.shared.lock().ok()?;
             let leaders: Vec<_> = among
@@ -181,9 +180,7 @@ impl Cluster {
     }
 }
 
-async fn wait<T>(
-    mut probe: impl FnMut() -> Option<T>,
-) -> std::result::Result<T, Box<dyn std::error::Error>> {
+async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> std::result::Result<T, Box<dyn Error>> {
     for _ in 0..200 {
         if let Some(value) = probe() {
             return Ok(value);
@@ -199,7 +196,7 @@ fn voters(ids: &[NodeId]) -> BTreeMap<NodeId, BasicNode> {
         .collect()
 }
 
-fn commands(range: std::ops::Range<u32>) -> Vec<String> {
+fn commands(range: Range<u32>) -> Vec<String> {
     range.map(|value| format!("command-{value}")).collect()
 }
 

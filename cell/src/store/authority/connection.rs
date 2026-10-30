@@ -1,8 +1,36 @@
 //! Connections to one database of the group, and transactions whose changes
 //! are accepted through Raft.
 
-use super::*;
-use crate::store::open_version;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    ops::Deref,
+    path::Path,
+    sync::{
+        Arc, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use rusqlite::{
+    Connection as Sqlite, OptionalExtension, TransactionBehavior,
+    fallible_streaming_iterator::FallibleStreamingIterator,
+    hooks::{Action, AuthAction, AuthContext, Authorization},
+    session::{ChangesetIter, Session},
+};
+
+use super::{
+    AuthorityEpoch, CONTROLLER, HISTORY_TABLE, Leadership, NOT_LEADER, REGISTRY, Shared,
+    StoreError, invalid, shared,
+};
+use crate::{
+    controllers::Status,
+    domain::LedgerId,
+    ledger::Commits,
+    store::{authority::group::Proposal, open_version},
+    versions,
+};
+use cell_raft::{APPLIED_TABLE, BasicNode, ChangeMembers, NodeId};
 
 /// Reads use the local database; every mutation is accepted through Raft.
 pub(crate) struct Connection {
@@ -227,7 +255,8 @@ impl Connection {
         let tables = self
             .projection
             .prepare(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>?1",
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE
+                    'sqlite_%' AND name<>?1",
             )?
             .query_map([APPLIED_TABLE], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -248,6 +277,11 @@ impl Connection {
             _permit: permit,
             _writer: writer,
         })
+    }
+
+    /// Appends accepted through this database's group.
+    pub(crate) fn ledger_commits(&self) -> Arc<Commits> {
+        Arc::clone(&self.shared.commits)
     }
 
     pub(crate) fn transaction(&mut self) -> Result<Transaction<'_>, StoreError> {
@@ -329,6 +363,7 @@ impl Transaction<'_> {
             transaction.commit()?;
             return Ok(());
         }
+        let appended = appended_ledgers(&payload)?;
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
@@ -344,7 +379,11 @@ impl Transaction<'_> {
             }
             Err(error) => Err(error),
         };
-        if outcome.is_err() {
+        if outcome.is_ok() {
+            for ledger in appended {
+                shared.commits.committed(ledger);
+            }
+        } else {
             // The change may or may not have been accepted. No caller,
             // reconciliation loop, or helper may read possibly stale intent;
             // restart re-applies the committed log.
@@ -360,4 +399,25 @@ impl<'a> Deref for Transaction<'a> {
     fn deref(&self) -> &Self::Target {
         &self.transaction
     }
+}
+
+/// Ledgers that a changeset appends entries to.
+fn appended_ledgers(payload: &[u8]) -> Result<BTreeSet<LedgerId>, StoreError> {
+    let mut input: &[u8] = payload;
+    let reader: &mut dyn Read = &mut input;
+    let mut changes = ChangesetIter::start_strm(&reader)?;
+    let mut ledgers = BTreeSet::new();
+    while let Some(change) = changes.next()? {
+        let operation = change.op()?;
+        if operation.table_name() == "ledger_entries" && operation.code() == Action::SQLITE_INSERT {
+            let ledger = change
+                .new_value(0)?
+                .as_str()
+                .map_err(rusqlite::Error::from)?;
+            if let Ok(ledger) = ledger.parse() {
+                ledgers.insert(ledger);
+            }
+        }
+    }
+    Ok(ledgers)
 }

@@ -1,10 +1,15 @@
 //! Cluster bootstrap, worker enrollment, and renewable authenticated identities.
 
-use crate::versions;
+use crate::{
+    domain::{ClusterId, NodeId, RequestId},
+    host,
+    node::Destination,
+    store, supervisor, versions,
+};
 use std::{
     fs::{self, File},
     io::{self, Read},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     str::FromStr,
@@ -13,8 +18,6 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
-
-use crate::domain::{ClusterId, NodeId, RequestId};
 
 pub mod agent;
 pub(crate) mod attachments;
@@ -44,7 +47,6 @@ pub use sessions::{Availability, Node};
 
 pub use controllers::join_controller;
 pub(crate) use dispatch::placement_candidates;
-pub(crate) use dispatch::require_job_worker;
 pub(crate) use dispatch::require_secret_worker;
 pub(crate) use dispatch::worker_inventory;
 pub(crate) use dispatch::{Request as ControlRequest, execute as execute_control, require_worker};
@@ -70,8 +72,8 @@ impl TryFrom<SocketAddr> for Endpoint {
     type Error = io::Error;
     fn try_from(value: SocketAddr) -> io::Result<Self> {
         let private = match value.ip() {
-            std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
-            std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+            IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+            IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
         };
         if !private || value.port() == 0 {
             return Err(io::Error::other(
@@ -170,13 +172,13 @@ pub struct Info {
 
 impl Info {
     /// Capture the selected controller destination without transport fallback.
-    pub fn control_destination(&self, target: Endpoint) -> io::Result<crate::node::Destination> {
+    pub fn control_destination(&self, target: Endpoint) -> io::Result<Destination> {
         self.validate()?;
         match self.control_transport {
-            ControlTransport::Tcp => Ok(crate::node::Destination::Tcp {
+            ControlTransport::Tcp => Ok(Destination::Tcp {
                 endpoint: target.into(),
             }),
-            ControlTransport::Libp2p => Ok(crate::node::Destination::Libp2p {
+            ControlTransport::Libp2p => Ok(Destination::Libp2p {
                 peer: self
                     .libp2p
                     .ok_or_else(|| io::Error::other("controller PeerId is missing"))?,
@@ -351,7 +353,7 @@ fn present(path: &Path) -> io::Result<bool> {
 
 /// Prevent a joined or partially enrolling worker from becoming an unrelated controller.
 pub(crate) fn check_standalone(root: &Path) -> io::Result<()> {
-    if crate::store::cluster_worker(root).map_err(io::Error::other)?
+    if store::cluster_worker(root).map_err(io::Error::other)?
         || present(&root.join("membership.json"))?
         || present(&root.join("enrollment.pending.json"))?
     {
@@ -375,7 +377,7 @@ fn initialize(
         ));
     }
     let directory = root.join("cluster");
-    crate::supervisor::private_directory(&directory)?;
+    supervisor::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -418,7 +420,7 @@ fn initialize(
         if p2p::configured(root)? {
             identity.info.libp2p = Some(cell_p2p::Identity::load(&root.join("peer"))?.peer_id());
         }
-        crate::host::atomic_json(&pending, &identity)?;
+        host::atomic_json(&pending, &identity)?;
         identity
     };
     identity.info.validate()?;
@@ -431,7 +433,7 @@ fn initialize(
         ));
     }
     registry::Registry::initialize(&directory, &identity)?;
-    crate::host::atomic_json(&committed, &identity)?;
+    host::atomic_json(&committed, &identity)?;
     fs::remove_file(pending)?;
     File::open(directory)?.sync_all()?;
     Ok(identity)

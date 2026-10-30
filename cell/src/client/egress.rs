@@ -1,14 +1,23 @@
 //! Bounded raw credential delivery, separate from ordinary JSON responses.
 
-use super::*;
+use super::Client;
+use crate::{
+    egress::{gateway::AUTHORITY_TIMEOUT, grants::CredentialRequest},
+    secrets::Value,
+};
+use axum::{
+    body::Bytes,
+    http::{Method, Request},
+};
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use std::io;
 use zeroize::Zeroizing;
 
 impl Client {
-    pub(crate) async fn egress_credential(
-        &self,
-        value: &crate::egress::grants::CredentialRequest,
-    ) -> io::Result<crate::secrets::Value> {
-        tokio::time::timeout(crate::egress::gateway::AUTHORITY_TIMEOUT, async {
+    pub(crate) async fn egress_credential(&self, value: &CredentialRequest) -> io::Result<Value> {
+        tokio::time::timeout(AUTHORITY_TIMEOUT, async {
             let socket = self.connect().await?;
             let (mut sender, connection) = http1::Builder::new()
                 .max_headers(16)
@@ -74,7 +83,7 @@ impl Client {
                 if bytes.is_empty() || !bytes.iter().all(|byte| (33..=126).contains(byte)) {
                     return Err(io::Error::other("invalid credential header value"));
                 }
-                crate::secrets::Value::read_from(bytes.as_slice())
+                Value::read_from(bytes.as_slice())
             };
             let (_, result) = tokio::join!(connection, operation);
             result

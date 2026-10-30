@@ -8,9 +8,9 @@ use crate::{
         Control, Decision, Mode, Source,
         queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
     },
-    domain::{DesiredState, WorkloadId},
+    domain::{DesiredState, ObservedState, RequestId, WorkloadId},
     restart::BootTime,
-    workload::{Lifecycle, PublicationTarget, Workload},
+    workload::{Lifecycle, MAX_REPLICAS, PublicationTarget, Workload},
 };
 
 fn conflict(message: &str) -> StoreError {
@@ -31,7 +31,11 @@ fn read(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
 }
 
 fn save(connection: &Connection, id: WorkloadId, state: &State) -> Result<(), StoreError> {
-    connection.execute("INSERT INTO autoscale_queues(workload,record) VALUES(?1,?2) ON CONFLICT(workload) DO UPDATE SET record=excluded.record", params![id.to_string(), serde_json::to_string(state)?])?;
+    connection.execute(
+        "INSERT INTO autoscale_queues(workload,record) VALUES(?1,?2) ON
+        CONFLICT(workload) DO UPDATE SET record=excluded.record",
+        params![id.to_string(), serde_json::to_string(state)?],
+    )?;
     Ok(())
 }
 
@@ -97,7 +101,7 @@ fn current_target(
 
 fn selected<'a>(
     state: &'a mut State,
-    id: crate::domain::RequestId,
+    id: RequestId,
     authority: &Authority,
     target: &PublicationTarget,
 ) -> Result<&'a mut Retirement, StoreError> {
@@ -115,8 +119,15 @@ fn selected<'a>(
 
 impl ControllerStore {
     pub(crate) fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<(), StoreError> {
-        let pending = self.connection.prepare("SELECT workload FROM autoscale_queues WHERE json_extract(record,'$.retirement.phase.kind') IN ('quiescing','idle','cancelling','retiring') ORDER BY workload")?
-            .query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>,_>>()?;
+        let pending = self
+            .connection
+            .prepare(
+                "SELECT workload FROM autoscale_queues WHERE
+            json_extract(record,'$.retirement.phase.kind') IN
+            ('quiescing','idle','cancelling','retiring') ORDER BY workload",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
         for target in pending {
             let workload = self.workload(&target)?;
             let control = self.autoscale(workload.id)?;
@@ -329,7 +340,7 @@ impl ControllerStore {
         };
         if report.sequence == 0
             || report.queued > 1_000_000_000_000
-            || report.workers.len() > usize::from(crate::workload::MAX_REPLICAS)
+            || report.workers.len() > usize::from(MAX_REPLICAS)
             || (report.queued == 0) != report.oldest_waiting_ms.is_none()
         {
             return Err(conflict(
@@ -416,7 +427,7 @@ impl ControllerStore {
             .filter(|authority| authority.policy_generation == owner.generation)
             .ok_or_else(|| conflict("retirement has no current reporter"))?;
         state.retirement = Some(Retirement {
-            id: crate::domain::RequestId::new(),
+            id: RequestId::new(),
             target: target.clone(),
             policy_generation: owner.generation,
             workload_generation: current.generation,
@@ -466,7 +477,7 @@ impl ControllerStore {
                 Phase::Retiring { .. } => {
                     let instance = super::find_instance(&tx, operation.target.instance)?;
                     if instance.attempt != operation.target.attempt
-                        || instance.observed == crate::domain::ObservedState::Removed
+                        || instance.observed == ObservedState::Removed
                     {
                         operation.phase = Phase::Completed;
                     }
@@ -481,9 +492,9 @@ impl ControllerStore {
                 if instance.attempt != operation.target.attempt
                     || matches!(
                         instance.observed,
-                        crate::domain::ObservedState::Stopped { .. }
-                            | crate::domain::ObservedState::Failed { .. }
-                            | crate::domain::ObservedState::Removed
+                        ObservedState::Stopped { .. }
+                            | ObservedState::Failed { .. }
+                            | ObservedState::Removed
                     )
                 {
                     operation.phase = Phase::Cancelled;

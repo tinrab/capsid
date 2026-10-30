@@ -1,5 +1,9 @@
 use super::{Action, Grant, Reply, Request, Ticket, read};
-use crate::cluster::{self, transport, worker::load_membership};
+use crate::{
+    client::Stream,
+    cluster::{self, transport, worker::load_membership},
+    worker::ManagementHandle,
+};
 use axum::http::Method;
 use std::{
     io,
@@ -13,7 +17,7 @@ use tokio::sync::watch;
 #[derive(Clone)]
 pub(crate) struct Context {
     pub current: watch::Receiver<Option<cluster::sessions::Session>>,
-    pub management: crate::worker::ManagementHandle,
+    pub management: ManagementHandle,
 }
 
 async fn control(root: &Path, request: &Request) -> io::Result<Reply> {
@@ -60,7 +64,7 @@ pub(in crate::cluster) async fn serve<T>(
     origin: Option<cluster::p2p::Origin>,
 ) -> io::Result<()>
 where
-    T: crate::client::Stream + AsFd + 'static,
+    T: Stream + AsFd + 'static,
 {
     let selected = (*context.current.borrow_and_update()).ok_or_else(|| {
         io::Error::new(
@@ -98,7 +102,7 @@ where
         .map_err(|error| {
             io::Error::new(error.kind(), format!("reading attachment ticket: {error}"))
         })?;
-    if grant != Grant::new(member.cluster.id, &ticket, grant.proxy)? {
+    if grant != Grant::create(member.cluster.id, &ticket, grant.proxy)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "attachment payload differs from its signed operation",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::secrets::MAX_SECRET_BYTES;
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -263,7 +264,7 @@ fn rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -> Res
                 &key,
                 "credential",
                 None,
-                &vec![0; crate::secrets::MAX_SECRET_BYTES + 1]
+                &vec![0; MAX_SECRET_BYTES + 1]
             )
             .is_err()
     );
@@ -284,7 +285,11 @@ fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     // Failure after the key binding and catalogue INSERTs exercises atomic rollback.
-    store.connection.execute_batch_unreplicated("CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN NEW.kind='managed_secret' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
+    store.connection.execute_batch_unreplicated(
+        "CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN
+        NEW.kind='managed_secret' BEGIN SELECT RAISE(ABORT,'injected receipt
+        failure'); END;",
+    )?;
     let request = RequestId::new();
     assert!(
         store

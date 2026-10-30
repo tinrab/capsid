@@ -1,9 +1,12 @@
 //! Standalone peer commands. Networking and local API behavior live in cell-p2p.
 
-use std::io;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use cell_p2p::{
     Config, Identity, PeerId, Runtime, Validator,
@@ -13,7 +16,7 @@ use clap::Subcommand;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn profile(path: &std::path::Path) -> io::Result<Config> {
+pub(super) async fn profile(path: &Path) -> io::Result<Config> {
     serde_json::from_slice(&read(path, 128 * 1024).await?).map_err(io::Error::other)
 }
 
@@ -131,7 +134,7 @@ pub(super) async fn run(command: Commands) -> io::Result<()> {
             let validator: Option<Validator> = validate_announcements.then(|| {
                 Arc::new(|message: cell_p2p::GossipMessage| {
                     Box::pin(async move { local::valid_announcement(&message.data) })
-                        as std::pin::Pin<Box<dyn Future<Output = bool> + Send>>
+                        as Pin<Box<dyn Future<Output = bool> + Send>>
                 }) as Validator
             });
             let runtime = Runtime::start(Identity::load(&state_dir)?, config, validator)
@@ -292,7 +295,7 @@ async fn reply(stream: &mut tokio::net::UnixStream) -> io::Result<serde_json::Va
     }
 }
 
-async fn read(path: &std::path::Path, maximum: usize) -> io::Result<Vec<u8>> {
+async fn read(path: &Path, maximum: usize) -> io::Result<Vec<u8>> {
     let file = tokio::fs::File::open(path).await?;
     let mut bytes = Vec::new();
     file.take(maximum as u64 + 1)

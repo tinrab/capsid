@@ -15,7 +15,26 @@ use scaling::{
 };
 
 use crate::{
+    autoscale::Action,
+    domain::DesiredState,
+    domain::Instance,
+    domain::JobRunId,
+    domain::OperationKind,
+    domain::ReplicaId,
+    domain::RunSource,
+    domain::RunState,
     domain::{InstanceId, RequestId, RevisionId, VolumeId, WorkloadId},
+    drain::Mode,
+    restart::Origin,
+    workload::AcquisitionState,
+    workload::Http,
+    workload::Kind,
+    workload::MAX_WORKLOADS,
+    workload::Placement,
+    workload::PublicationTarget,
+    workload::Source,
+    workload::Template,
+    workload::UpdateSettings,
     workload::{
         DesiredSelection, Lifecycle, Replica, Revision, Rollout, Selection, Spec, State,
         UpdatePhase, UpdateStrategy, Workload,
@@ -24,12 +43,12 @@ use crate::{
 
 fn template_mounts(
     connection: &Connection,
-    template: &crate::workload::Template,
+    template: &Template,
 ) -> Result<Vec<crate::volume::Mount>, StoreError> {
     let mounts = resolve_mounts(connection, &template.mounts)?;
     let target = match &template.placement {
-        crate::workload::Placement::Local => None,
-        crate::workload::Placement::Cluster { .. } => {
+        Placement::Local => None,
+        Placement::Cluster { .. } => {
             if let Some(mount) = mounts.first() {
                 Some(
                     super::find_volume(connection, &mount.volume.to_string())?
@@ -63,7 +82,7 @@ pub(super) enum Request {
         workload: WorkloadId,
         selection: DesiredSelection,
         #[serde(default)]
-        job: Option<crate::domain::JobRunId>,
+        job: Option<JobRunId>,
     },
     Rollback {
         target: String,
@@ -74,7 +93,7 @@ pub(super) enum Request {
     Autoscale {
         target: String,
         workload: WorkloadId,
-        action: crate::autoscale::Action,
+        action: Action,
     },
     AutomaticScale {
         workload: WorkloadId,
@@ -93,7 +112,7 @@ pub(super) enum Request {
     RetryJob {
         target: String,
         workload: WorkloadId,
-        job: crate::domain::JobRunId,
+        job: JobRunId,
         allow_unknown: bool,
     },
 }
@@ -257,8 +276,14 @@ pub(crate) fn publisher(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<WorkloadId>, StoreError> {
-    let record = connection.query_row("SELECT w.record FROM workloads w JOIN workload_launches l ON l.workload=w.id WHERE l.request=?1",
-        [request.to_string()], |row| row.get::<_,String>(0)).optional()?;
+    let record = connection
+        .query_row(
+            "SELECT w.record FROM workloads w JOIN workload_launches l ON
+        l.workload=w.id WHERE l.request=?1",
+            [request.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
     record
         .map(|record| {
             serde_json::from_str::<Workload>(&record)
@@ -286,10 +311,14 @@ pub(super) fn launch_allowed(
     connection: &Connection,
     request: RequestId,
 ) -> Result<bool, StoreError> {
-    let record: Option<String> = connection.query_row(
-        "SELECT w.record FROM workloads w JOIN workload_launches l ON l.workload=w.id WHERE l.request=?1",
-        [request.to_string()], |row| row.get(0),
-    ).optional()?;
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT w.record FROM workloads w JOIN workload_launches l ON
+            l.workload=w.id WHERE l.request=?1",
+            [request.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
     let Some(record) = record else {
         return Ok(true);
     };
@@ -308,7 +337,7 @@ pub(super) fn launch_allowed(
 pub(super) fn created(
     connection: &Connection,
     request: RequestId,
-) -> Result<Option<crate::domain::Instance>, StoreError> {
+) -> Result<Option<Instance>, StoreError> {
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM instances WHERE creation_request=?1",
@@ -340,9 +369,9 @@ fn insert_launch(
 fn begin_rollout(
     connection: &Connection,
     workload: &mut Workload,
-    replica_id: crate::domain::ReplicaId,
+    replica_id: ReplicaId,
     selected: Selection,
-    settings: crate::workload::UpdateSettings,
+    settings: UpdateSettings,
 ) -> Result<(), StoreError> {
     let replica = workload
         .replicas
@@ -394,10 +423,8 @@ fn start_node_migration(
         return Ok(());
     }
     let definition = revision(connection, workload.revision)?;
-    if !matches!(
-        definition.spec.placement,
-        crate::workload::Placement::Cluster { .. }
-    ) || definition.spec.has_exclusive_storage()
+    if !matches!(definition.spec.placement, Placement::Cluster { .. })
+        || definition.spec.has_exclusive_storage()
         || !workload.managed_publications() && !definition.spec.publish.is_empty()
     {
         return Ok(());
@@ -423,8 +450,8 @@ fn start_node_migration(
         let Some(policy) = super::drain::policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode,crate::drain::Mode::Draining{deadline_ms} if now>=deadline_ms)
-            || instance.desired != crate::domain::DesiredState::Running
+        if matches!(policy.mode,Mode::Draining{deadline_ms} if now>=deadline_ms)
+            || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
         {
@@ -463,10 +490,7 @@ fn start_node_migration(
     Ok(())
 }
 
-fn manual_stop(
-    connection: &Connection,
-    instance: &crate::domain::Instance,
-) -> Result<bool, StoreError> {
+fn manual_stop(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
     let record: String = connection.query_row(
         "SELECT record FROM operations WHERE id=?1",
         [instance.operation.to_string()],
@@ -476,7 +500,7 @@ fn manual_stop(
     Ok(operation.source.is_operator()
         && matches!(
             operation.action,
-            crate::domain::OperationKind::Stop | crate::domain::OperationKind::Remove
+            OperationKind::Stop | OperationKind::Remove
         ))
 }
 
@@ -484,7 +508,7 @@ fn cleanup_request(
     connection: &rusqlite::Transaction<'_>,
     instance: InstanceId,
     request: RequestId,
-    action: crate::domain::OperationKind,
+    action: OperationKind,
 ) -> Result<crate::domain::Operation, StoreError> {
     let old: Option<String> = connection
         .query_row(
@@ -503,9 +527,9 @@ fn cleanup_request(
         request,
         action,
         if operator {
-            crate::restart::Origin::Operator
+            Origin::Operator
         } else {
-            crate::restart::Origin::Rollout
+            Origin::Rollout
         },
     )
 }
@@ -514,7 +538,7 @@ pub(super) fn deploy_with_source(
     tx: &rusqlite::Transaction<'_>,
     id: RequestId,
     spec: Spec,
-    source: Option<&crate::domain::RunSource>,
+    source: Option<&RunSource>,
 ) -> Result<Workload, StoreError> {
     spec.validate()
         .map_err(|error| StoreError::Conflict(error.to_string()))?;
@@ -535,7 +559,7 @@ pub(super) fn deploy_with_source(
     if spec.events {
         ensure_events(tx, &events_name(&spec.name))?;
     }
-    if matches!(spec.source, crate::workload::Source::Template(_)) && source.is_none() {
+    if matches!(spec.source, Source::Template(_)) && source.is_none() {
         return Err(StoreError::Conflict(
             "template workloads require source resolution before acceptance".into(),
         ));
@@ -602,7 +626,7 @@ pub(super) fn deploy_with_source(
                 [],
                 |row| row.get(0),
             )?;
-            if count >= crate::workload::MAX_WORKLOADS as i64 {
+            if count >= MAX_WORKLOADS as i64 {
                 return Err(StoreError::Busy("local workload capacity is full"));
             }
             let workload = Workload {
@@ -614,7 +638,7 @@ pub(super) fn deploy_with_source(
                 name: spec.name.clone(),
                 revision: RevisionId::new(),
                 state: Lifecycle::Active,
-                job: (spec.kind == crate::workload::Kind::Job).then(crate::domain::JobRunId::new),
+                job: (spec.kind == Kind::Job).then(JobRunId::new),
                 replicas: Vec::new(),
                 desired_replicas: spec.replicas,
             };
@@ -648,7 +672,7 @@ pub(super) fn deploy_with_source(
     if let Some(source) = source {
         let revision = revision(tx, workload.revision)?;
         let current = super::workload_sources::read(tx, workload.revision)?;
-        if current.state == crate::workload::AcquisitionState::Deferred {
+        if current.state == AcquisitionState::Deferred {
             super::workload_sources::accept_template(tx, &revision, source)?;
         }
     }
@@ -676,7 +700,7 @@ pub(super) fn deploy_with_source(
 pub(super) fn retire_selected(
     connection: &rusqlite::Transaction<'_>,
     workload: &mut Workload,
-    target: &crate::workload::PublicationTarget,
+    target: &PublicationTarget,
 ) -> Result<(), StoreError> {
     let replica = workload
         .replicas
@@ -690,9 +714,7 @@ pub(super) fn retire_selected(
         })
         .ok_or_else(|| StoreError::Conflict("selected idle replica is no longer current".into()))?;
     let instance = super::find_instance(connection, target.instance)?;
-    if instance.attempt != target.attempt
-        || instance.desired != crate::domain::DesiredState::Running
-    {
+    if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(StoreError::Conflict(
             "selected idle attempt is no longer current".into(),
         ));
@@ -724,19 +746,16 @@ pub(super) fn scale_in_transaction(
 }
 
 impl ControllerStore {
-    pub(crate) fn manually_stopped(
-        &self,
-        instance: &crate::domain::Instance,
-    ) -> Result<bool, StoreError> {
+    pub(crate) fn manually_stopped(&self, instance: &Instance) -> Result<bool, StoreError> {
         manual_stop(&self.connection, instance)
     }
 
-    /// Controller-owned cleanup, including receipts from older delegated removal.
+    /// Controller-owned cleanup of a workload's instance.
     pub(crate) fn service_request(
         &mut self,
         instance: InstanceId,
         request: RequestId,
-        action: crate::domain::OperationKind,
+        action: OperationKind,
     ) -> Result<crate::domain::Operation, StoreError> {
         let tx = self
             .connection
@@ -747,16 +766,24 @@ impl ControllerStore {
     }
     /// Memory reserved until every declared service publisher has terminated.
     pub(crate) fn publication_memory_mib(&self) -> Result<u64, StoreError> {
-        let count: u32 = self.connection.query_row("SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.job') IS NULL AND json_array_length(json_extract(r.record,'$.spec.publish'))>0", [], |row| row.get(0))?;
-        let mut query = self.connection.prepare("SELECT r.record FROM workloads w JOIN workload_revisions r ON r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND json_extract(w.record,'$.job') IS NULL AND json_array_length(json_extract(r.record,'$.spec.publish'))>0")?;
+        let count: u32 = self.connection.query_row(
+            "SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON
+            r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND
+            json_extract(w.record,'$.job') IS NULL AND
+            json_array_length(json_extract(r.record,'$.spec.publish'))>0",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut query = self.connection.prepare(
+            "SELECT r.record FROM workloads w JOIN workload_revisions r ON
+            r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND
+            json_extract(w.record,'$.job') IS NULL AND
+            json_array_length(json_extract(r.record,'$.spec.publish'))>0",
+        )?;
         let mut additional = 0;
         for record in query.query_map([], |row| row.get::<_, String>(0))? {
             let revision: Revision = serde_json::from_str(&record?)?;
-            additional += revision
-                .spec
-                .http
-                .as_ref()
-                .map_or(0, crate::workload::Http::memory_mib);
+            additional += revision.spec.http.as_ref().map_or(0, Http::memory_mib);
         }
         Ok(u64::from(count) * crate::publication::RESERVATION_MIB + additional)
     }
@@ -835,23 +862,30 @@ impl ControllerStore {
     }
 
     /// Include historical launches whose execution or disk cleanup still owns resources.
-    pub(crate) fn workload_instances(
-        &self,
-        id: WorkloadId,
-    ) -> Result<Vec<crate::domain::Instance>, StoreError> {
-        self.connection.prepare("SELECT i.record FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.workload=?1 AND json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id")?
+    pub(crate) fn workload_instances(&self, id: WorkloadId) -> Result<Vec<Instance>, StoreError> {
+        self.connection
+            .prepare(
+                "SELECT i.record FROM workload_launches l JOIN instances i ON
+            i.creation_request=l.request WHERE l.workload=?1 AND
+            json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id",
+            )?
             .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-            .map(|record| Ok(serde_json::from_str(&record?)?)).collect()
+            .map(|record| Ok(serde_json::from_str(&record?)?))
+            .collect()
     }
 
     /// Prepared images retained by revisions eligible for pinned rollback.
     pub(crate) fn workload_images(&self) -> Result<Vec<String>, StoreError> {
-        let mut query = self.connection.prepare("SELECT DISTINCT json_extract(i.record,'$.spec.image') FROM instances i JOIN workload_launches l ON l.request=i.creation_request JOIN workloads w ON w.id=l.workload WHERE w.name IS NOT NULL")?;
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT json_extract(i.record,'$.spec.image') FROM instances i
+            JOIN workload_launches l ON l.request=i.creation_request JOIN workloads
+            w ON w.id=l.workload WHERE w.name IS NOT NULL",
+        )?;
         let mut images = query
             .query_map([], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         for source in self.revision_sources()? {
-            if let crate::workload::AcquisitionState::Ready { resolved, .. } = source.state {
+            if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);
             }
         }
@@ -901,7 +935,7 @@ impl ControllerStore {
         &mut self,
         id: RequestId,
         spec: Spec,
-        source: Option<crate::domain::RunSource>,
+        source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
         let tx = self
             .connection
@@ -993,7 +1027,7 @@ impl ControllerStore {
         }
         if !matches!(
             super::workload_sources::read(&tx, prior.id)?.state,
-            crate::workload::AcquisitionState::Ready { .. }
+            AcquisitionState::Ready { .. }
         ) {
             return Err(StoreError::Conflict(
                 "revision has no pinned image; acquisition never completed".into(),
@@ -1061,7 +1095,7 @@ impl ControllerStore {
     pub(crate) fn advance_rollout(
         &mut self,
         id: WorkloadId,
-        replica_id: crate::domain::ReplicaId,
+        replica_id: ReplicaId,
         expected: &Rollout,
         phase: UpdatePhase,
         promote: Option<InstanceId>,
@@ -1095,20 +1129,15 @@ impl ControllerStore {
                 };
             }
             if let Some(mut intent) = find_intent(&tx, expected.selection.run_request)?
-                && matches!(intent.state, crate::domain::RunState::Pending { .. })
+                && matches!(intent.state, RunState::Pending { .. })
             {
-                intent.state = crate::domain::RunState::Cancelled;
+                intent.state = RunState::Cancelled;
                 save_intent(&tx, &intent)?;
             }
             if let Some(created) = created(&tx, expected.selection.run_request)?
-                && created.desired != crate::domain::DesiredState::Absent
+                && created.desired != DesiredState::Absent
             {
-                cleanup_request(
-                    &tx,
-                    created.id,
-                    expected.cancel_stop,
-                    crate::domain::OperationKind::Stop,
-                )?;
+                cleanup_request(&tx, created.id, expected.cancel_stop, OperationKind::Stop)?;
             }
         }
         if let Some(instance) = promote {
@@ -1172,14 +1201,14 @@ impl ControllerStore {
             }
             for (request, stop) in launches {
                 if let Some(instance) = created(&tx, request)?
-                    && instance.desired != crate::domain::DesiredState::Absent
+                    && instance.desired != DesiredState::Absent
                 {
-                    cleanup_request(&tx, instance.id, stop, crate::domain::OperationKind::Stop)?;
+                    cleanup_request(&tx, instance.id, stop, OperationKind::Stop)?;
                 }
                 if let Some(mut intent) = find_intent(&tx, request)?
-                    && matches!(intent.state, crate::domain::RunState::Pending { .. })
+                    && matches!(intent.state, RunState::Pending { .. })
                 {
-                    intent.state = crate::domain::RunState::Cancelled;
+                    intent.state = RunState::Cancelled;
                     save_intent(&tx, &intent)?;
                 }
             }
@@ -1202,7 +1231,7 @@ impl ControllerStore {
     pub(crate) fn observe_replica(
         &mut self,
         id: WorkloadId,
-        replica_id: crate::domain::ReplicaId,
+        replica_id: ReplicaId,
         expected: &State,
         state: State,
     ) -> Result<(), StoreError> {
@@ -1232,7 +1261,7 @@ impl ControllerStore {
     pub(crate) fn block_replica(
         &mut self,
         id: WorkloadId,
-        replica_id: crate::domain::ReplicaId,
+        replica_id: ReplicaId,
         reason: Option<String>,
     ) -> Result<(), StoreError> {
         let tx = self

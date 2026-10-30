@@ -4,8 +4,11 @@ use super::{ControllerStore, StoreError};
 #[cfg(test)]
 mod tests;
 use crate::{
+    domain::DesiredState,
     domain::{NodeId, ObservedState, RequestId, WorkloadId},
     drain::{self, Blocker, Mode, Phase, Policy},
+    job::State,
+    workload::UpdatePhase,
     workload::{Lifecycle, Placement},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -102,7 +105,11 @@ impl ControllerStore {
                 request_id: request,
                 mode,
             };
-            tx.execute("INSERT INTO node_policies VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET record=excluded.record",params![node.to_string(),serde_json::to_string(&value)?])?;
+            tx.execute(
+                "INSERT INTO node_policies VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
+                record=excluded.record",
+                params![node.to_string(), serde_json::to_string(&value)?],
+            )?;
             tx.execute(
                 "INSERT INTO requests(kind,request,record) VALUES('node_policy',?1,?2)",
                 params![request.to_string(), serde_json::to_string(&input)?],
@@ -172,13 +179,21 @@ impl ControllerStore {
             .into_iter()
             .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
         {
-            if instance.desired == crate::domain::DesiredState::Absent {
+            if instance.desired == DesiredState::Absent {
                 result.blockers.push(Blocker::RemovingInstance {
                     instance: instance.id,
                 });
                 continue;
             }
-            let owner: Option<(String,String)> = self.connection.query_row("SELECT l.workload,l.request FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE i.id=?1",[instance.id.to_string()],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let owner: Option<(String, String)> = self
+                .connection
+                .query_row(
+                    "SELECT l.workload,l.request FROM workload_launches l JOIN instances i ON
+                i.creation_request=l.request WHERE i.id=?1",
+                    [instance.id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
             let blocker = if let Some((owner, launch)) = owner {
                 let launch: RequestId = launch
                     .parse()
@@ -193,7 +208,7 @@ impl ControllerStore {
                         instance: instance.id,
                         active: !matches!(
                             run.state,
-                            crate::job::State::Unknown { .. } | crate::job::State::Finished { .. }
+                            State::Unknown { .. } | State::Finished { .. }
                         ),
                     }
                 } else {
@@ -203,7 +218,7 @@ impl ControllerStore {
                         && !revision.spec.has_exclusive_storage()
                         && (workload.managed_publications() || revision.spec.publish.is_empty())
                         && !instance.spec.has_exclusive_storage()
-                        && instance.desired == crate::domain::DesiredState::Running;
+                        && instance.desired == DesiredState::Running;
                     let mut reason = if progressing {
                         "waiting for service replacement".to_owned()
                     } else {
@@ -225,9 +240,7 @@ impl ControllerStore {
                             if !rollout.phase.terminal() {
                                 progressing = true;
                                 reason = format!("service replacement: {:?}", rollout.phase);
-                            } else if let crate::workload::UpdatePhase::Failed { reason: failure } =
-                                &rollout.phase
-                            {
+                            } else if let UpdatePhase::Failed { reason: failure } = &rollout.phase {
                                 let same_drain = rollout.migration.as_ref().is_some_and(|m| {
                                     m.node == node
                                         && result

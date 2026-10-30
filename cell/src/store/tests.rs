@@ -1,12 +1,20 @@
 use super::*;
+use crate::{
+    domain::{CleanupState, NamedCreation, NodeId, PreparationId, RunSource, WorkerRecord},
+    logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
+};
+use std::error::Error;
+
+mod remote_history;
+mod run_intent;
 
 #[test]
-fn volume_location_binds_replays_and_partitions_provisioning_capacity()
--> Result<(), Box<dyn std::error::Error>> {
+fn volume_location_binds_replays_and_partitions_provisioning_capacity() -> Result<(), Box<dyn Error>>
+{
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
-    let node = crate::domain::NodeId::new();
+    let node = NodeId::new();
     let request = RequestId::new();
     let spec = VolumeSpec {
         filesystem: crate::volume::Filesystem::Ext4,
@@ -62,7 +70,7 @@ fn volume_location_binds_replays_and_partitions_provisioning_capacity()
             .id,
         first.id
     );
-    for changed in [None, Some(crate::domain::NodeId::new())] {
+    for changed in [None, Some(NodeId::new())] {
         assert!(matches!(
             store.create_volume_on(request, spec.clone(), changed),
             Err(StoreError::Conflict(_))
@@ -77,10 +85,10 @@ fn volume_location_binds_replays_and_partitions_provisioning_capacity()
 }
 
 #[test]
-fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn std::error::Error>> {
+fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-    let node = crate::domain::NodeId::new();
+    let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
@@ -99,7 +107,7 @@ fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn s
         read_only: false,
     }];
     validate_mounts(&store.connection, &mounts, Some(node))?;
-    for wrong in [None, Some(crate::domain::NodeId::new())] {
+    for wrong in [None, Some(NodeId::new())] {
         assert!(matches!(
             validate_mounts(&store.connection, &mounts, wrong),
             Err(StoreError::Conflict(_))
@@ -123,7 +131,7 @@ fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn s
 
 #[test]
 fn upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -168,7 +176,7 @@ use crate::domain::ResourceLimits;
 
 #[test]
 fn known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let instance = store.create(RequestId::new(), spec("known-exit"))?.instance;
     let known = ObservedState::Stopped {
@@ -198,7 +206,7 @@ fn known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
 
 #[test]
 fn known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let instance = store
         .create(RequestId::new(), spec("known-failure"))?
@@ -220,7 +228,7 @@ fn known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
 
 #[test]
 fn automatic_completion_survives_reopen_and_name_reuse_without_reexecuting()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -234,9 +242,9 @@ fn automatic_completion_survives_reopen_and_name_reuse_without_reexecuting()
         outcome: Some(cell_protocol::ExitOutcome::Code(23)),
     };
     store.observe(id, attempt, observed.clone())?;
-    let mut app = crate::logs::RetainedLog::default();
+    let mut app = RetainedLog::default();
     app.append(9, b"once\n")?;
-    let mut serial = crate::logs::RetainedLog::default();
+    let mut serial = RetainedLog::default();
     serial.append(0, b"boot\n")?;
     assert!(store.begin_auto_remove(id, attempt, &app, &serial)?);
     let pending = store.get(&id.to_string())?;
@@ -276,7 +284,7 @@ fn automatic_completion_survives_reopen_and_name_reuse_without_reexecuting()
 
 #[test]
 fn receipt_and_removal_intent_roll_back_together_when_the_transaction_fails()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut input = spec("atomic");
     input.auto_remove = true;
@@ -286,7 +294,11 @@ fn receipt_and_removal_intent_roll_back_together_when_the_transaction_fails()
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.connection.execute_batch_unreplicated("CREATE TRIGGER deny_remove BEFORE INSERT ON operations WHEN json_extract(NEW.record,'$.action')='remove' BEGIN SELECT RAISE(ABORT,'injected removal failure'); END;")?;
+    store.connection.execute_batch_unreplicated(
+        "CREATE TRIGGER deny_remove BEFORE INSERT ON operations WHEN
+        json_extract(NEW.record,'$.action')='remove' BEGIN SELECT
+        RAISE(ABORT,'injected removal failure'); END;",
+    )?;
     assert!(
         store
             .begin_auto_remove(
@@ -321,7 +333,7 @@ fn receipt_and_removal_intent_roll_back_together_when_the_transaction_fails()
 
 #[test]
 fn unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbids_start()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut input = spec("unknown");
     input.auto_remove = true;
@@ -361,7 +373,7 @@ fn unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbids_sta
         &Default::default(),
         &Default::default()
     )?);
-    let bad = crate::logs::RetainedLog {
+    let bad = RetainedLog {
         start: 0,
         end: 10,
         bytes: vec![1],
@@ -376,13 +388,13 @@ fn unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbids_sta
 }
 
 #[test]
-fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
--> Result<(), Box<dyn std::error::Error>> {
+fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> Result<(), Box<dyn Error>>
+{
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut first = None;
-    let mut app = crate::logs::RetainedLog::default();
-    app.append(0, &vec![240; crate::logs::LOG_CAPACITY + 4])?;
-    for index in 0..=crate::logs::COMPLETION_RETENTION {
+    let mut app = RetainedLog::default();
+    app.append(0, &vec![240; LOG_CAPACITY + 4])?;
+    for index in 0..=COMPLETION_RETENTION {
         let mut input = spec(&format!("bounded-{index}"));
         input.auto_remove = true;
         let instance = store.create(RequestId::new(), input)?.instance;
@@ -404,17 +416,14 @@ fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    assert_eq!(rows, crate::logs::COMPLETION_RETENTION as i64);
-    assert_eq!(
-        bytes,
-        (2 * crate::logs::LOG_CAPACITY * crate::logs::COMPLETION_RETENTION) as i64
-    );
+    assert_eq!(rows, COMPLETION_RETENTION as i64);
+    assert_eq!(bytes, (2 * LOG_CAPACITY * COMPLETION_RETENTION) as i64);
     let id = first.ok_or("missing first result")?;
     let evicted = store
         .completion_log(id, false)?
         .ok_or("missing completion")?;
     assert!(evicted.bytes.is_empty());
-    assert_eq!(evicted.end, (crate::logs::LOG_CAPACITY + 4) as u64);
+    assert_eq!(evicted.end, (LOG_CAPACITY + 4) as u64);
     assert!(matches!(
         evicted.chunk(0),
         cell_protocol::GuestResult::Logs {
@@ -452,7 +461,7 @@ fn spec(name: &str) -> InstanceSpec {
     }
 }
 
-fn named(name: &str) -> Result<NamedCreation, Box<dyn std::error::Error>> {
+fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
     Ok(NamedCreation {
         run: RunSpec {
             template: None,
@@ -483,8 +492,8 @@ fn named(name: &str) -> Result<NamedCreation, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn named_creation_pins_resolution_and_input_after_reopen_and_removal()
--> Result<(), Box<dyn std::error::Error>> {
+fn named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result<(), Box<dyn Error>>
+{
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -540,7 +549,7 @@ fn named_creation_pins_resolution_and_input_after_reopen_and_removal()
 
 #[test]
 fn creation_retry_survives_database_reopen_without_allocating_another_attempt()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("controller.db");
     let request = RequestId::new();
@@ -569,7 +578,7 @@ fn creation_retry_survives_database_reopen_without_allocating_another_attempt()
 
 #[test]
 fn volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reuse()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let spec = VolumeSpec {
@@ -644,7 +653,7 @@ fn volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reu
 
 #[test]
 fn pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -665,7 +674,7 @@ fn pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
     }];
     let request = RequestId::new();
     let source = RunSource::Preparation {
-        preparation: crate::domain::PreparationId::new(),
+        preparation: PreparationId::new(),
     };
     let intent = store.begin_run(request, input.clone(), source.clone())?;
     assert_eq!(intent.mounts[0].volume, volume.id);
@@ -710,8 +719,7 @@ fn pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
 }
 
 #[test]
-fn start_archives_outcomes_and_retry_never_changes_a_later_attempt()
--> Result<(), Box<dyn std::error::Error>> {
+fn start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -791,7 +799,7 @@ fn start_archives_outcomes_and_retry_never_changes_a_later_attempt()
 
 #[test]
 fn stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -831,8 +839,7 @@ fn stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution
 }
 
 #[test]
-fn removal_preserves_request_tombstone_while_allowing_name_reuse()
--> Result<(), Box<dyn std::error::Error>> {
+fn removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
     let request = RequestId::new();
@@ -857,8 +864,7 @@ fn removal_preserves_request_tombstone_while_allowing_name_reuse()
 }
 
 #[test]
-fn worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn std::error::Error>>
-{
+fn worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let record = WorkerRecord {
         instance: InstanceId::new(),
@@ -869,7 +875,7 @@ fn worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn 
             stage: StartupStage::Boot,
             reason: None,
         },
-        cleanup: crate::domain::CleanupState::Pending,
+        cleanup: CleanupState::Pending,
     };
     let path = dir.path().join("worker.db");
     WorkerJournal::open(&path)?.save(&record)?;
@@ -883,7 +889,7 @@ fn worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn 
 
 #[test]
 fn repeated_stop_requests_all_complete_and_do_not_leave_creation_pending()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
     let creation = store.create(RequestId::new(), spec("hello"))?;

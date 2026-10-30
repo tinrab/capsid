@@ -6,9 +6,7 @@ kind = "job"
 image = "ledger-examples"
 command = ["python", "/app/session.py"]
 egress = "none"
-ledgers = [
-  { name = "session", access = "append" },
-]
+ledgers = [{ name = "session", access = "append" }]
 
 [resources]
 cpu = 1

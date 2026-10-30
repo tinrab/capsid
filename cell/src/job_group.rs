@@ -1,11 +1,13 @@
 //! Durable queues of ordinary finite jobs sharing an execution budget.
 
-use std::io;
-use std::num::NonZeroU16;
+use std::{io, num::NonZeroU16};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId};
+use crate::{
+    domain::{self, AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId},
+    job::Run,
+};
 
 /// Bound retained groups, including removed identities and their replay receipts.
 pub const MAX_GROUPS: usize = 128;
@@ -35,7 +37,7 @@ pub struct Spec {
 impl Spec {
     /// Validate operator input before persistence or launch side effects.
     pub fn validate(&self) -> io::Result<()> {
-        crate::domain::validate_instance_name(&self.name)?;
+        domain::validate_instance_name(&self.name)?;
         if self.concurrency.get() > MAX_CONCURRENCY {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -135,7 +137,7 @@ pub struct Member {
     /// Whether this member owns one group execution slot.
     pub admitted: bool,
     /// Current finite run, including result and uncertainty details.
-    pub run: crate::job::Run,
+    pub run: Run,
     /// Retained execution environment, if creation was accepted.
     pub instance: Option<InstanceId>,
     /// Current application boot, if allocated.

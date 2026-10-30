@@ -1,10 +1,12 @@
 //! Durable storage authority. Terminal identities are retained to fence delayed requests.
 
-use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read as _, Write as _},
+    os::unix::fs::OpenOptionsExt as _,
+    path::Path,
+};
 
 use cell_protocol::workspace::{
     Access, GrantSpec, GrantStatus, MAX_GRANTS, MAX_NEW_GRANTS, MAX_SESSIONS, MAX_WORKSPACES,
@@ -116,7 +118,7 @@ impl Journal {
                 "invalid storage journal version or bounds",
             ));
         }
-        let mut uids = std::collections::BTreeSet::new();
+        let mut uids = BTreeSet::new();
         for (id, workspace) in &self.workspaces {
             identity(id)?;
             workspace.quota.validate()?;
@@ -127,7 +129,7 @@ impl Journal {
                 return Err(io::Error::other("invalid or reused storage UID"));
             }
         }
-        let mut writers = std::collections::BTreeSet::new();
+        let mut writers = BTreeSet::new();
         for (id, grant) in &self.grants {
             authority(&grant.spec)?;
             if id != &grant.spec.id {

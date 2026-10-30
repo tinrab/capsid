@@ -10,11 +10,11 @@ mechanisms. Bounded local scaling has completed its acceptance checks. See
 
 ## Shapes considered
 
-| Shape | Concrete representation | Consequence |
-| --- | --- | --- |
-| Additional instances beside a primary | Existing `Workload` plus `extra_instances` | Replica zero owns different lifecycle and update rules. Scale-to-zero and primary loss require special cases. |
-| Nested declarations | One internal `Workload` per replica | Reuses reconciliation but invents workload identities and namespaces for replicas. Parent removal and revisions acquire another ownership layer. |
-| Uniform replica records | Declaration plus independently identified replica records | Every replica has the same launch, rollout, stop, drain, and removal rules. The declaration owns desired configuration and publication. |
+| Shape                                 | Concrete representation                                   | Consequence                                                                                                                                      |
+| ------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Additional instances beside a primary | Existing `Workload` plus `extra_instances`                | Replica zero owns different lifecycle and update rules. Scale-to-zero and primary loss require special cases.                                    |
+| Nested declarations                   | One internal `Workload` per replica                       | Reuses reconciliation but invents workload identities and namespaces for replicas. Parent removal and revisions acquire another ownership layer. |
+| Uniform replica records               | Declaration plus independently identified replica records | Every replica has the same launch, rollout, stop, drain, and removal rules. The declaration owns desired configuration and publication.          |
 
 Use uniform replica records. An instance is one retained execution environment;
 a VM attempt is one boot of that environment. A replica is a service-owned

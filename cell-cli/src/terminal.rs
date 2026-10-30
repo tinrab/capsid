@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeSet,
     fs::File,
+    future,
     io::{self, Read, Write},
     os::{
         fd::{AsFd, AsRawFd},
@@ -10,6 +11,7 @@ use std::{
     },
 };
 
+use crate::output;
 use cell_protocol::{
     ExitOutcome, MAX_FRAME_BYTES,
     session::{CHUNK, Event, Input, Size},
@@ -226,7 +228,7 @@ impl Terminal {
                         Event::Data { offset: start, stderr, bytes } if start == offset && bytes.len() <= CHUNK => {
                             offset = offset.checked_add(bytes.len() as u64).ok_or_else(|| io::Error::other("output offset overflow"))?;
                             if stderr { io::stderr().write_all(&bytes)?; io::stderr().flush()?; }
-                            else { crate::output::stdout().write_all(&bytes)?; crate::output::stdout().flush()?; }
+                            else { output::stdout().write_all(&bytes)?; output::stdout().flush()?; }
                         }
                         Event::Gap { offset: first } if first >= offset => {
                             eprintln!("exec output bytes {offset}..{first} exceeded retained history");
@@ -273,7 +275,7 @@ impl Terminal {
 async fn read_input(input: &mut Option<Source>, bytes: &mut [u8]) -> io::Result<usize> {
     match input {
         Some(input) => input.read(bytes).await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 

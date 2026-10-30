@@ -1,7 +1,13 @@
 //! Declared jobs and services, rollouts, scaling, and autoscaling.
 
-use super::*;
-use crate::store::Resource;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    host,
+    store::{Resource, StoreError},
+    workload::{Http, Placement, RevisionInspection, runtime, sources},
+};
+use serde_json::Value;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -16,7 +22,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             request.spec.validate()?;
             worker.validate_egress(request.spec.egress)?;
             if let Some(workload) = store.workload_deployment(request.request_id, &request.spec)? {
-                let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+                let mut inspection = runtime::inspect(root, store, workload)?;
                 inspection.submission = store.workload_selection(request.request_id)?;
                 inspection.job_submission = store
                     .job_submission(request.request_id)?
@@ -26,7 +32,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             }
             store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if request.spec.private_network.is_some()
-                && matches!(request.spec.placement, crate::workload::Placement::Local)
+                && matches!(request.spec.placement, Placement::Local)
             {
                 crate::egress::preflight_private()?;
             }
@@ -47,21 +53,16 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         worker.reserve_publications(store.publication_memory_mib()?);
                         worker.admit_publication(
                             &store.list()?,
-                            request
-                                .spec
-                                .http
-                                .as_ref()
-                                .map_or(0, crate::workload::Http::memory_mib),
+                            request.spec.http.as_ref().map_or(0, Http::memory_mib),
                         )?;
                     }
                     Err(error) => return Err(error.into()),
                 }
             }
-            let source =
-                crate::workload::sources::select_template(root, worker, store, &request.spec)?;
+            let source = sources::select_template(root, worker, store, &request.spec)?;
             let workload =
                 store.deploy_workload_with_source(request.request_id, request.spec, source)?;
-            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.submission = store.workload_selection(request.request_id)?;
             inspection.job_submission = store
                 .job_submission(request.request_id)?
@@ -78,7 +79,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 request.allow_unknown,
                 &host::boot_time()?,
             )?;
-            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
                 .job_submission(request.request_id)?
                 .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
@@ -90,7 +91,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 .workload_revisions(&target)?
                 .into_iter()
                 .map(|revision| {
-                    Ok(crate::workload::RevisionInspection {
+                    Ok(RevisionInspection {
                         source: store.revision_source(revision.id)?,
                         revision,
                     })
@@ -101,7 +102,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         Action::WorkloadRollback(target, request) => {
             let workload =
                 store.rollback_workload(&target, request.request_id, request.revision)?;
-            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.submission = store.workload_selection(request.request_id)?;
             encode(inspection)
         }
@@ -113,13 +114,13 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             } else {
                 store.scale_workload(&target, request.request_id, request.replicas)?
             };
-            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.submission = store.workload_selection(request.request_id)?;
             encode(inspection)
         }
         Action::Autoscale(target, request) => {
             let workload = store.mutate_autoscale(&target, &request)?;
-            encode(crate::workload::runtime::inspect(root, store, workload)?)
+            encode(runtime::inspect(root, store, workload)?)
         }
         Action::AutoscaleQueue(target) => {
             let workload = store.workload(&target)?;
@@ -132,14 +133,12 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             encode(store.report_autoscale_queue(&target, &report, &host::boot_time()?)?)
         }
         Action::Workloads => encode(store.workloads()?),
-        Action::Workload(target) => encode(crate::workload::runtime::inspect(
-            root,
-            store,
-            store.workload(&target)?,
-        )?),
+        Action::Workload(target) => {
+            encode(runtime::inspect(root, store, store.workload(&target)?)?)
+        }
         Action::WorkloadRemove(target, request) => {
             let workload = store.remove_workload(&target, request.request_id)?;
-            encode(crate::workload::runtime::inspect(root, store, workload)?)
+            encode(runtime::inspect(root, store, workload)?)
         }
         _ => unreachable!("action routed to the wrong resource handler"),
     }

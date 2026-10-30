@@ -1,18 +1,21 @@
 //! Exercise live HTTP sockets, cancellation and exact-attempt accounting without KVM.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixListener;
-use std::sync::RwLock;
-use std::time::Instant;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{Shutdown, TcpListener, TcpStream},
+    os::unix::net::{UnixListener, UnixStream},
+    slice,
+    sync::{RwLock, atomic::AtomicBool, mpsc},
+    time::Instant,
+};
 
 use crate::network::{Backends, Destination};
 
 use super::*;
 
 struct TestGuest {
-    stream: std::os::unix::net::UnixStream,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    stream: UnixStream,
+    stop: Arc<AtomicBool>,
     relay: Option<JoinHandle<io::Result<()>>>,
 }
 
@@ -39,10 +42,10 @@ impl TestGuest {
                 accepted: true,
             },
         )?;
-        let (upstream, stream) = std::os::unix::net::UnixStream::pair()?;
+        let (upstream, stream) = UnixStream::pair()?;
         stream.set_read_timeout(Some(Duration::from_secs(3)))?;
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stop);
         let relay = thread::spawn(move || {
             cell_protocol::forwarding::relay(upstream.into(), socket.into(), cancel)
@@ -70,7 +73,7 @@ impl Write for TestGuest {
 }
 impl Drop for TestGuest {
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Write);
+        let _ = self.stream.shutdown(Shutdown::Write);
         if let Some(relay) = self.relay.take() {
             let deadline = Instant::now() + Duration::from_secs(3);
             while !relay.is_finished() && Instant::now() < deadline {
@@ -90,12 +93,12 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::new(vec![Endpoint {
+    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
         destination: Destination::Local(path),
         attempt,
         ports: vec![binding.clone()],
     }])?));
-    let ports = Publications::bind(std::slice::from_ref(&binding), &Http::default(), routing)?;
+    let ports = Publications::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
@@ -129,12 +132,12 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> io::Result<()>
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::new(vec![Endpoint {
+    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
         destination: Destination::Local(path),
         attempt,
         ports: vec![binding.clone()],
     }])?));
-    let ports = Publications::bind(std::slice::from_ref(&binding), &Http::default(), routing)?;
+    let ports = Publications::bind(slice::from_ref(&binding), &Http::default(), routing)?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
@@ -225,7 +228,7 @@ fn headers(reader: &mut impl BufRead) -> io::Result<String> {
 fn test_http_waiting_client_disconnect_releases_demand_and_body_reservation() -> io::Result<()> {
     let binding = binding()?;
     let ports = Publications::bind(
-        std::slice::from_ref(&binding),
+        slice::from_ref(&binding),
         &Http::default(),
         Arc::new(RwLock::new(Backends::default())),
     )?;
@@ -252,13 +255,13 @@ fn test_http_response_lease_survives_withdrawal_until_the_stream_ends() -> io::R
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::new(vec![Endpoint {
+    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
         destination: Destination::Local(path),
         attempt,
         ports: vec![binding.clone()],
     }])?));
     let ports = Publications::bind(
-        std::slice::from_ref(&binding),
+        slice::from_ref(&binding),
         &Http::default(),
         Arc::clone(&routing),
     )?;
@@ -266,7 +269,7 @@ fn test_http_response_lease_survives_withdrawal_until_the_stream_ends() -> io::R
         generation: 1,
         accepting: true,
     })?;
-    let (finish, finished) = std::sync::mpsc::channel();
+    let (finish, finished) = mpsc::channel();
     let backend = thread::spawn(move || -> io::Result<()> {
         let mut reader = BufReader::new(TestGuest::accept(guest, attempt)?);
         assert!(headers(&mut reader)?.starts_with("GET /stream HTTP/1.1"));
@@ -315,18 +318,14 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
         attempt: AttemptId::new(),
         ..first.clone()
     };
-    let routing = Arc::new(RwLock::new(Backends::new(vec![first.clone()])?));
+    let routing = Arc::new(RwLock::new(Backends::create(vec![first.clone()])?));
     let limits = Http {
         body_bytes: 1,
         buffer_bytes: 1024,
         max_active: 64,
         ..Http::default()
     };
-    let ports = Publications::bind(
-        std::slice::from_ref(&binding),
-        &limits,
-        Arc::clone(&routing),
-    )?;
+    let ports = Publications::bind(slice::from_ref(&binding), &limits, Arc::clone(&routing))?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,
@@ -355,7 +354,7 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
     *routing
         .write()
         .map_err(|_| io::Error::other("route lock failed"))? =
-        Backends::new(vec![first, second.clone()])?;
+        Backends::create(vec![first, second.clone()])?;
     assert_eq!(
         waiting
             .select(&binding, &mut cursor)?
@@ -377,7 +376,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     let guest = UnixListener::bind(&path)?;
     let binding = binding()?;
     let attempt = AttemptId::new();
-    let routing = Arc::new(RwLock::new(Backends::new(vec![Endpoint {
+    let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
         destination: Destination::Local(path),
         attempt,
         ports: vec![binding.clone()],
@@ -386,7 +385,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
         response_timeout_ms: 200,
         ..Http::default()
     };
-    let ports = Publications::bind(std::slice::from_ref(&binding), &limits, routing)?;
+    let ports = Publications::bind(slice::from_ref(&binding), &limits, routing)?;
     ports.policy(&Policy {
         generation: 1,
         accepting: true,

@@ -1,7 +1,20 @@
 //! Update only tables whose boot, attempt, and subnet ownership match the journal.
 
-use super::*;
-use crate::versions;
+use super::{Lease, NetworkLease, SLOTS, command};
+use crate::{
+    cluster, host,
+    supervisor::{Snapshot, VmmState},
+    versions,
+};
+use rustix::fs::MetadataExt;
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io,
+    net::Ipv4Addr,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(in crate::egress) fn apply_existing(
     root: &Path,
@@ -23,7 +36,7 @@ pub(in crate::egress) fn apply_existing(
             return Err(io::Error::other("too many network attempt directories"));
         }
         let directory = entry?.path();
-        let lease: Lease = match crate::cluster::private_read(&directory.join("network.json")) {
+        let lease: Lease = match cluster::private_read(&directory.join("network.json")) {
             Ok(lease) => lease,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
@@ -58,16 +71,11 @@ pub(in crate::egress) fn apply_existing(
                     && table.get("name").and_then(|v| v.as_str()) == Some(&lease.table())
             });
         if !present {
-            let snapshot: crate::supervisor::Snapshot =
-                host::read_json(&directory.join("status.json"))?;
+            let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
             if snapshot.attempt != lease.attempt
                 || snapshot.host_boot_id != boot
                 || snapshot.supervisor != lease.supervisor
-                || !matches!(
-                    snapshot.vmm,
-                    crate::supervisor::VmmState::NotStarted
-                        | crate::supervisor::VmmState::Exited { .. }
-                )
+                || !matches!(snapshot.vmm, VmmState::NotStarted | VmmState::Exited { .. })
             {
                 return Err(io::Error::other(
                     "execution may be live without its node protection table",
@@ -200,6 +208,8 @@ pub(super) fn refresh(network: &NetworkLease) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::egress::NetworkOptions;
+    use crate::egress::linux::AttemptId;
 
     #[test]
     fn update_preserves_old_protections_and_requires_table_and_subnet_ownership() -> io::Result<()>

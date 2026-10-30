@@ -36,11 +36,6 @@ pub enum EgressPolicy {
 }
 
 impl EgressPolicy {
-    /// Preserve the serialized shape of older isolated requests.
-    pub fn is_none(&self) -> bool {
-        *self == Self::None
-    }
-
     /// The pinned policy served by the attempt's host gateway, if any.
     pub fn policy(&self) -> Option<access::Reference> {
         match self {
@@ -52,6 +47,18 @@ impl EgressPolicy {
     /// Whether the guest reaches public destinations directly.
     pub fn public(&self) -> bool {
         matches!(self, Self::Public | Self::Brokered(_))
+    }
+
+    /// Whether a sandbox with this policy may give a child `child`. A child
+    /// uses no policy, plain public access if its parent has it, or its
+    /// parent's own pinned policy, so it never gains broker routes.
+    pub fn permits_child(&self, child: &Self) -> bool {
+        match child {
+            Self::None => true,
+            Self::Public => self.public(),
+            Self::Restricted(reference) => self.policy() == Some(*reference),
+            Self::Brokered(_) => child == self,
+        }
     }
 
     /// Whether every destination `other` may reach is also reachable under this policy.
@@ -99,26 +106,13 @@ mod linux;
 pub(crate) mod protection;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    NetworkLease, NetworkOptions, cleanup, preflight, preflight_private, run_dns, run_gateway,
-    run_proxy,
+    NetworkLease, NetworkOptions, NetworkPlan, cleanup, preflight, preflight_private, run_dns,
+    run_gateway, run_proxy,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn omitted_run_egress_remains_isolated_and_keeps_its_wire_shape()
-    -> Result<(), serde_json::Error> {
-        let value = serde_json::json!({"name":"old", "image":"hello", "resources":crate::domain::ResourceLimits::default()});
-        let run: crate::domain::RunSpec = serde_json::from_value(value)?;
-        assert_eq!(run.egress, EgressPolicy::None);
-        assert!(serde_json::to_value(&run)?.get("egress").is_none());
-        let mut public = run.clone();
-        public.egress = EgressPolicy::Public;
-        assert_ne!(run, public);
-        Ok(())
-    }
 
     #[test]
     fn private_backends_never_reach_more_than_their_caller() {

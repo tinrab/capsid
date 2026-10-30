@@ -18,11 +18,11 @@ The builder checks descriptor sizes and digests, uncompressed layer DiffIDs, and
 
 Pinned Linux amd64 fixtures passed real-KVM application runs:
 
-| Base | Application used for verification | Identity |
-| --- | --- | --- |
-| Alpine | Image-provided musl-linked BusyBox and shell | UID/GID 0 |
-| Debian trixie slim | Repository-owned dynamically linked C probe using the image's glibc 2.41 | UID/GID 0 |
-| Distroless base Debian 13, nonroot | Same C probe using the image's glibc 2.41, without a shell | UID/GID 65532 |
+| Base                               | Application used for verification                                        | Identity      |
+| ---------------------------------- | ------------------------------------------------------------------------ | ------------- |
+| Alpine                             | Image-provided musl-linked BusyBox and shell                             | UID/GID 0     |
+| Debian trixie slim                 | Repository-owned dynamically linked C probe using the image's glibc 2.41 | UID/GID 0     |
+| Distroless base Debian 13, nonroot | Same C probe using the image's glibc 2.41, without a shell               | UID/GID 65532 |
 
 Debian and distroless fixtures append a probe layer and process configuration to the pinned bases. Their derived manifests differ from the upstream manifests; receipts retain both identities. The probe uses the standard ELF loader path and `libc.so.6`, without a Nix library search path. The host verifies and copies opaque blobs; only the builder unpacks application layers.
 
@@ -82,30 +82,30 @@ scope and reproduction commands.
 
 ## Commands
 
-| Command | Current behavior |
-| --- | --- |
-| `cell image import SOURCE --name NAME` | Uploads local content, waits for preparation, and prints the local name. |
-| `cell image import SOURCE --name NAME --request-id UUID` | Reuses the original operation when its input matches. Changed input with the same request ID fails. |
-| `cell image ls --json` | Lists local names and their preparation state. |
-| `cell image usage --json` | Reports charged cache bytes, reserved bytes, object counts, receipts, and the node limit. |
-| `cell image prune` | Removes unreferenced cache data while retaining named images. |
-| `cell image prune --all` | Also removes unused named images and their aliases. Retained instances and live operations stay protected. |
-| `cell image prune --request-id UUID --json` | Starts or observes one durable collection operation. Changed policy with the same ID fails. |
-| `cell image inspect NAME_OR_PREPARATION_ID` | Reports source reference and archive, OCI manifest, platform, preparation and attempt IDs, process defaults, prepared identity, cleanup state, and referenced cache usage. |
-| `cell pull IMAGE` | Fetches and prepares an anonymous registry image on the selected node. |
-| `cell run NAME` | Runs a local image or registry reference with a generated instance name, acquiring missing registry content automatically. |
-| `cell run --pull never NAME` | Starts no registry acquisition and fails if local content is absent. |
-| `cell inspect --request UUID` | Reads the original run request or its committed creation. |
-| `cell cancel UUID` | Prevents a waiting run request from creating an application instance. |
-| `cell run --request-id UUID NAME` | Reuses the original creation when launch input matches, before consulting current image names. |
-| `cell run --name INSTANCE NAME -- ARG...` | Replaces the image command arguments. |
-| `cell run --entrypoint EXECUTABLE NAME -- ARG...` | Replaces the entrypoint and clears the image command. |
-| `cell run --entrypoint '' NAME -- EXECUTABLE ARG...` | Clears the image entrypoint and command. |
-| `cell run --env KEY=VALUE NAME` | Overrides one environment default. The option is repeatable. |
-| `cell run --user USER[:GROUP] --workdir /PATH NAME` | Overrides image identity and working directory. |
-| `cell run --stop-signal SIGNAL NAME` | Overrides the image stop signal. |
-| `cell exec INSTANCE -- COMMAND...` | Inherits the instance's resolved identity, groups, directory, and environment. |
-| `cell exec --user USER[:GROUP] --workdir /PATH --env KEY=VALUE INSTANCE -- COMMAND...` | Overrides settings for this exec only. |
+| Command                                                                                | Current behavior                                                                                                                                                           |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cell image import SOURCE --name NAME`                                                 | Uploads local content, waits for preparation, and prints the local name.                                                                                                   |
+| `cell image import SOURCE --name NAME --request-id UUID`                               | Reuses the original operation when its input matches. Changed input with the same request ID fails.                                                                        |
+| `cell image ls --json`                                                                 | Lists local names and their preparation state.                                                                                                                             |
+| `cell image usage --json`                                                              | Reports charged cache bytes, reserved bytes, object counts, receipts, and the node limit.                                                                                  |
+| `cell image prune`                                                                     | Removes unreferenced cache data while retaining named images.                                                                                                              |
+| `cell image prune --all`                                                               | Also removes unused named images and their aliases. Retained instances and live operations stay protected.                                                                 |
+| `cell image prune --request-id UUID --json`                                            | Starts or observes one durable collection operation. Changed policy with the same ID fails.                                                                                |
+| `cell image inspect NAME_OR_PREPARATION_ID`                                            | Reports source reference and archive, OCI manifest, platform, preparation and attempt IDs, process defaults, prepared identity, cleanup state, and referenced cache usage. |
+| `cell pull IMAGE`                                                                      | Fetches and prepares an anonymous registry image on the selected node.                                                                                                     |
+| `cell run NAME`                                                                        | Runs a local image or registry reference with a generated instance name, acquiring missing registry content automatically.                                                 |
+| `cell run --pull never NAME`                                                           | Starts no registry acquisition and fails if local content is absent.                                                                                                       |
+| `cell inspect --request UUID`                                                          | Reads the original run request or its committed creation.                                                                                                                  |
+| `cell cancel UUID`                                                                     | Prevents a waiting run request from creating an application instance.                                                                                                      |
+| `cell run --request-id UUID NAME`                                                      | Reuses the original creation when launch input matches, before consulting current image names.                                                                             |
+| `cell run --name INSTANCE NAME -- ARG...`                                              | Replaces the image command arguments.                                                                                                                                      |
+| `cell run --entrypoint EXECUTABLE NAME -- ARG...`                                      | Replaces the entrypoint and clears the image command.                                                                                                                      |
+| `cell run --entrypoint '' NAME -- EXECUTABLE ARG...`                                   | Clears the image entrypoint and command.                                                                                                                                   |
+| `cell run --env KEY=VALUE NAME`                                                        | Overrides one environment default. The option is repeatable.                                                                                                               |
+| `cell run --user USER[:GROUP] --workdir /PATH NAME`                                    | Overrides image identity and working directory.                                                                                                                            |
+| `cell run --stop-signal SIGNAL NAME`                                                   | Overrides the image stop signal.                                                                                                                                           |
+| `cell exec INSTANCE -- COMMAND...`                                                     | Inherits the instance's resolved identity, groups, directory, and environment.                                                                                             |
+| `cell exec --user USER[:GROUP] --workdir /PATH --env KEY=VALUE INSTANCE -- COMMAND...` | Overrides settings for this exec only.                                                                                                                                     |
 
 Arguments remain an array. Shell syntax has meaning only when the selected executable is a shell. Without overrides, the command is image `Entrypoint` followed by image `Cmd`. Empty resolved commands fail before instance creation. The last value wins for duplicate environment keys. Empty values are preserved, and host environment variables are not inherited.
 
@@ -160,17 +160,17 @@ Failed preparation and pull records include `state.category` alongside the
 existing `state.reason`. The CLI includes that category in image-operation
 errors, such as `image preparation [invalid_input]: ...`.
 
-| Category | Meaning |
-| --- | --- |
-| `invalid_input` | Image parsing, required metadata, or content integrity checks failed. |
-| `content_unavailable` | Required registry or cached content could not be acquired. |
-| `guest_incompatible` | The image platform or configured guest-bundle version is unsupported. |
-| `conversion_failed` | Builder execution, unpacking, filesystem creation, or publication failed without a more specific known cause. |
-| `resource_limit` | A known storage or memory limit prevented completion. |
-| `deadline_exceeded` | A bounded operation reached its deadline. |
-| `interrupted` | A supervisor, acquisition worker, or host disappeared during the operation. |
-| `unknown_outcome` | The underlying execution cannot be established safely. |
-| `unclassified` | An older guest or stored record supplied only a human diagnostic. |
+| Category              | Meaning                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `invalid_input`       | Image parsing, required metadata, or content integrity checks failed.                                         |
+| `content_unavailable` | Required registry or cached content could not be acquired.                                                    |
+| `guest_incompatible`  | The image platform or configured guest-bundle version is unsupported.                                         |
+| `conversion_failed`   | Builder execution, unpacking, filesystem creation, or publication failed without a more specific known cause. |
+| `resource_limit`      | A known storage or memory limit prevented completion.                                                         |
+| `deadline_exceeded`   | A bounded operation reached its deadline.                                                                     |
+| `interrupted`         | A supervisor, acquisition worker, or host disappeared during the operation.                                   |
+| `unknown_outcome`     | The underlying execution cannot be established safely.                                                        |
+| `unclassified`        | An older guest or stored record supplied only a human diagnostic.                                             |
 
 Categories come from typed failures and operation state. The host does not
 guess them from error-message wording. New builder guests emit an additional
@@ -186,8 +186,7 @@ operation's pinned attempt to establish that stage. A later instance attempt
 does not replace the original diagnosis.
 
 An application that starts and exits nonzero keeps its actual exit status.
-For example, `exit 23` returns 23 and records a stopped application with code
-23. It does not become an image-preparation or launch error. Unknown outcomes
+For example, `exit 23` returns 23 and records a stopped application with code 23. It does not become an image-preparation or launch error. Unknown outcomes
 remain distinct from confirmed exits.
 
 A category does not grant permission to repeat an uncertain operation. Retry
@@ -257,24 +256,24 @@ The daemon selects a trusted guest bundle through `daemon --guest-assets PATH` o
 
 Each preparation has an operation ID and a separate builder attempt ID. Builders receive an opaque input disk, a work disk, and an output disk. They have no network device, registry credentials, or host filesystem mounts.
 
-| Resource | Current limit |
-| --- | --- |
-| Encoded input archive | 512 MiB |
-| Expanded layer stream bytes | 1 GiB |
-| Layer entries and materialized files | 100,000 each |
-| Layers | 128 |
-| Individual OCI JSON document | 1 MiB |
-| Process defaults | 32 KiB |
-| Builder CPU and guest RAM | 1 vCPU, 256 MiB |
-| Builder memory admission reservation | 384 MiB |
-| Active builders per node | 2 by default; `daemon --builder-concurrency 1..=4` |
-| Work disk and maximum output disk | 512 MiB each |
-| Published output disk | Estimated from contents, rounded to MiB, minimum 32 MiB |
-| VMM execution deadline | 180 seconds |
-| Host scratch formatter deadline | 60 seconds per invocation |
+| Resource                             | Current limit                                                                                 |
+| ------------------------------------ | --------------------------------------------------------------------------------------------- |
+| Encoded input archive                | 512 MiB                                                                                       |
+| Expanded layer stream bytes          | 1 GiB                                                                                         |
+| Layer entries and materialized files | 100,000 each                                                                                  |
+| Layers                               | 128                                                                                           |
+| Individual OCI JSON document         | 1 MiB                                                                                         |
+| Process defaults                     | 32 KiB                                                                                        |
+| Builder CPU and guest RAM            | 1 vCPU, 256 MiB                                                                               |
+| Builder memory admission reservation | 384 MiB                                                                                       |
+| Active builders per node             | 2 by default; `daemon --builder-concurrency 1..=4`                                            |
+| Work disk and maximum output disk    | 512 MiB each                                                                                  |
+| Published output disk                | Estimated from contents, rounded to MiB, minimum 32 MiB                                       |
+| VMM execution deadline               | 180 seconds                                                                                   |
+| Host scratch formatter deadline      | 60 seconds per invocation                                                                     |
 | Complete preparation worker deadline | 300 seconds, including host copying, allocation, hashing, publication, and descendant reaping |
-| Retained builder serial log | 64 KiB |
-| External-tool diagnostic tail | 4 KiB before control-character escaping |
+| Retained builder serial log          | 64 KiB                                                                                        |
+| External-tool diagnostic tail        | 4 KiB before control-character escaping                                                       |
 
 [Combined resource verification](../verification/preparation-resource-refresh.md)
 records malformed-input limits, shared application/builder admission, bounded

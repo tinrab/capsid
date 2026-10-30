@@ -7,6 +7,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use crate::domain::{InstanceSpec, RunSpec};
+use cell_image::{ARCHITECTURE, FIRECRACKER_VERSION};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -35,6 +37,9 @@ struct Artifact {
     size_bytes: u64,
 }
 
+/// Version of the prepared image manifest format.
+const MANIFEST_SCHEMA: u32 = 2;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -48,6 +53,67 @@ struct Manifest {
     argv: Vec<String>,
     env: BTreeMap<String, String>,
     process: cell_protocol::ProcessSettings,
+}
+
+/// One artifact a transfer manifest names by content.
+#[derive(Debug, Clone)]
+pub struct Content {
+    /// Hex SHA-256, also the artifact's content ID.
+    pub sha256: String,
+    /// Exact size.
+    pub size_bytes: u64,
+}
+
+/// Encode a transfer manifest for a kernel, runtime, and application named
+/// by content, with the application's launch defaults.
+pub fn transfer_manifest(
+    [kernel, runtime, application]: [Content; 3],
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    process: cell_protocol::ProcessSettings,
+) -> Result<Vec<u8>, ImageError> {
+    let artifact = |content: Content| Artifact {
+        path: content.sha256.clone().into(),
+        sha256: content.sha256,
+        size_bytes: content.size_bytes,
+    };
+    serde_json::to_vec(&Manifest {
+        schema_version: MANIFEST_SCHEMA,
+        architecture: ARCHITECTURE.to_owned(),
+        guest_protocol_version: cell_protocol::VERSION,
+        firecracker_version: FIRECRACKER_VERSION.to_owned(),
+        kernel: artifact(kernel),
+        runtime: artifact(runtime),
+        application: artifact(application),
+        argv,
+        env,
+        process,
+    })
+    .map_err(|e| ImageError::Invalid(e.to_string()))
+}
+
+/// A manifest naming one artifact, at `path`, as kernel, runtime, and
+/// application, launching `argv`.
+#[cfg(test)]
+pub(crate) fn test_manifest(path: &str, sha256: &str, size_bytes: u64, argv: &str) -> Vec<u8> {
+    let artifact = || Artifact {
+        path: path.into(),
+        sha256: sha256.to_owned(),
+        size_bytes,
+    };
+    serde_json::to_vec(&Manifest {
+        schema_version: MANIFEST_SCHEMA,
+        architecture: ARCHITECTURE.to_owned(),
+        guest_protocol_version: cell_protocol::VERSION,
+        firecracker_version: FIRECRACKER_VERSION.to_owned(),
+        kernel: artifact(),
+        runtime: artifact(),
+        application: artifact(),
+        argv: vec![argv.to_owned()],
+        env: BTreeMap::new(),
+        process: Default::default(),
+    })
+    .unwrap_or_default()
 }
 
 /// A checksum-verified artifact within the prepared image directory.
@@ -108,24 +174,20 @@ impl PreparedImage {
     }
     /// Export a transport manifest referring to artifact content IDs, never client paths.
     pub fn transfer_manifest(&self) -> Result<Vec<u8>, ImageError> {
-        let artifact = |value: &VerifiedArtifact| Artifact {
-            path: value.sha256.clone().into(),
+        let content = |value: &VerifiedArtifact| Content {
             sha256: value.sha256.clone(),
             size_bytes: value.size_bytes,
         };
-        serde_json::to_vec(&Manifest {
-            schema_version: 2,
-            architecture: "x86_64".to_owned(),
-            guest_protocol_version: cell_protocol::VERSION,
-            firecracker_version: "1.17.0".to_owned(),
-            kernel: artifact(&self.kernel),
-            runtime: artifact(&self.runtime),
-            application: artifact(&self.application),
-            argv: self.argv.clone(),
-            env: self.env.clone(),
-            process: self.process.clone(),
-        })
-        .map_err(|e| ImageError::Invalid(e.to_string()))
+        transfer_manifest(
+            [
+                content(&self.kernel),
+                content(&self.runtime),
+                content(&self.application),
+            ],
+            self.argv.clone(),
+            self.env.clone(),
+            self.process.clone(),
+        )
     }
     /// Verify schema, compatibility, paths, sizes, and all artifact checksums.
     pub fn load(path: &Path) -> Result<Self, ImageError> {
@@ -244,10 +306,10 @@ fn read_manifest(path: &Path) -> Result<Manifest, ImageError> {
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|e| ImageError::Invalid(e.to_string()))?;
-    if manifest.schema_version != 2
+    if manifest.schema_version != MANIFEST_SCHEMA
         || manifest.guest_protocol_version != cell_protocol::VERSION
-        || manifest.architecture != "x86_64"
-        || manifest.firecracker_version != "1.17.0"
+        || manifest.architecture != ARCHITECTURE
+        || manifest.firecracker_version != FIRECRACKER_VERSION
     {
         return Err(ImageError::Invalid(
             "unsupported manifest, architecture, runtime, or Firecracker version".to_owned(),
@@ -300,10 +362,10 @@ pub fn process_defaults(
 
 /// Resolve named-image overrides once, before the controller commits creation.
 pub fn resolve_run(
-    input: &crate::domain::RunSpec,
+    input: &RunSpec,
     prepared: &str,
     defaults: &cell_image::ImageDefaults,
-) -> Result<crate::domain::InstanceSpec, ImageError> {
+) -> Result<InstanceSpec, ImageError> {
     let mut process = process_defaults(defaults)?;
     process.readiness = input.readiness.clone();
     if let Some(value) = &input.user {
@@ -323,7 +385,7 @@ pub fn resolve_run(
         .map_err(|error| ImageError::Invalid(error.to_string()))?;
     environment.retain(|name, _| !input.secret_environment.contains_key(name));
     environment.extend(input.environment.clone());
-    Ok(crate::domain::InstanceSpec {
+    Ok(InstanceSpec {
         workspaces: Vec::new(),
         private_network: input.private_network.clone(),
         secret_environment: input.secret_environment.clone(),
@@ -607,10 +669,10 @@ mod tests {
             size_bytes: 20,
         };
         let manifest = Manifest {
-            schema_version: 2,
-            architecture: "x86_64".to_owned(),
+            schema_version: MANIFEST_SCHEMA,
+            architecture: ARCHITECTURE.to_owned(),
             guest_protocol_version: cell_protocol::VERSION,
-            firecracker_version: "1.17.0".to_owned(),
+            firecracker_version: FIRECRACKER_VERSION.to_owned(),
             kernel: artifact(),
             runtime: artifact(),
             application: artifact(),

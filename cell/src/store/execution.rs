@@ -1,17 +1,22 @@
 //! Accepted worker intent and observations share the existing execution journal.
 
-use crate::versions;
+use crate::{
+    domain::{
+        Attempt, AttemptId, CleanupState, DesiredState, Instance, InstanceId, ObservedState,
+        WorkerRecord,
+    },
+    execution::{self, Completion, Delivery, Observation, Receipt},
+    logs::RetainedLog,
+    ports,
+    retention::{COLLECTION_BATCH, HISTORY_CAPACITY},
+    versions,
+};
 use std::{collections::HashSet, io, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use super::{StoreError, WorkerJournal, agent, node};
-use crate::{
-    domain::{Attempt, AttemptId, CleanupState, Instance, InstanceId, ObservedState},
-    execution::{self, Completion, Delivery, Observation, Receipt},
-    logs::RetainedLog,
-};
 
 const MAX_ACTIVE: i64 = execution::ACTIVE_CAPACITY;
 
@@ -21,11 +26,11 @@ pub(super) struct Intent {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     collect: Vec<AttemptId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    collected: Vec<crate::domain::WorkerRecord>,
+    collected: Vec<WorkerRecord>,
     instance: Instance,
     command: NonZeroU64,
     pub(super) observation: NonZeroU64,
-    ownership: Option<crate::domain::WorkerRecord>,
+    ownership: Option<WorkerRecord>,
     completion: Option<Completion>,
 }
 
@@ -35,7 +40,8 @@ fn conflict(reason: &str) -> io::Error {
 
 pub(super) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreError> {
     let tables: i64 = connection.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('execution_head','execution_intents','execution_attempts','execution_outbox','execution_retired_attempts')",
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+            ('execution_head','execution_intents','execution_attempts','execution_outbox','execution_retired_attempts')",
         [], |r| r.get(0),
     )?;
     if tables != 5 {
@@ -110,10 +116,13 @@ pub(super) fn intent(connection: &Connection, id: InstanceId) -> io::Result<Inte
 
 pub(super) fn save(connection: &Connection, value: &Intent) -> io::Result<()> {
     let id = value.instance.id.to_string();
-    connection.execute(
-        "INSERT INTO execution_intents VALUES(?1,?2) ON CONFLICT(instance) DO UPDATE SET record=excluded.record",
-        params![id, serde_json::to_string(value)?],
-    ).map_err(io::Error::other)?;
+    connection
+        .execute(
+            "INSERT INTO execution_intents VALUES(?1,?2) ON CONFLICT(instance) DO
+            UPDATE SET record=excluded.record",
+            params![id, serde_json::to_string(value)?],
+        )
+        .map_err(io::Error::other)?;
     let observation = Observation {
         management: super::management::worker_observations(connection, value.instance.id)?,
         collected: value.collected.clone(),
@@ -123,10 +132,13 @@ pub(super) fn save(connection: &Connection, value: &Intent) -> io::Result<()> {
         ownership: value.ownership.clone(),
         completion: value.completion.clone(),
     };
-    connection.execute(
-        "INSERT INTO execution_outbox VALUES(?1,?2) ON CONFLICT(instance) DO UPDATE SET record=excluded.record",
-        params![id, serde_json::to_string(&observation)?],
-    ).map_err(io::Error::other)?;
+    connection
+        .execute(
+            "INSERT INTO execution_outbox VALUES(?1,?2) ON CONFLICT(instance) DO
+            UPDATE SET record=excluded.record",
+            params![id, serde_json::to_string(&observation)?],
+        )
+        .map_err(io::Error::other)?;
     Ok(())
 }
 
@@ -207,7 +219,7 @@ impl WorkerJournal {
         crate::restart::validate(incoming.spec.restart, incoming.spec.auto_remove)?;
         incoming.spec.validate_storage()?;
         super::volumes::validate_mounts(&tx, incoming, delivery.node)?;
-        crate::ports::validate(&incoming.spec.published_ports)?;
+        ports::validate(&incoming.spec.published_ports)?;
         if !crate::image::valid_content_id(&incoming.spec.image)
             || incoming.spec.argv.first().is_none_or(|v| v.is_empty())
         {
@@ -217,7 +229,7 @@ impl WorkerJournal {
             ));
         }
         let ids: HashSet<_> = command.attempts.iter().map(|a| a.id).collect();
-        if command.attempts.len() > crate::retention::HISTORY_CAPACITY + 1
+        if command.attempts.len() > HISTORY_CAPACITY + 1
             || ids.len() != command.attempts.len()
             || !ids.contains(&incoming.attempt)
             || command.attempts.iter().any(|a| a.instance != incoming.id)
@@ -228,7 +240,7 @@ impl WorkerJournal {
         }
         let granted: HashSet<_> = command.collect.iter().copied().collect();
         if granted.len() != command.collect.len()
-            || granted.len() > crate::retention::COLLECTION_BATCH
+            || granted.len() > COLLECTION_BATCH
             || granted.iter().any(|id| {
                 !ids.contains(id)
                     || *id == incoming.attempt
@@ -258,7 +270,7 @@ impl WorkerJournal {
                     && old.instance.startup_workspaces != incoming.startup_workspaces)
                 || matches!(old.instance.observed, ObservedState::Removed)
                     && (incoming.attempt != old.instance.attempt
-                        || incoming.desired != crate::domain::DesiredState::Absent)
+                        || incoming.desired != DesiredState::Absent)
             {
                 return Err(conflict(
                     "execution command changes immutable instance ownership",
@@ -274,7 +286,7 @@ impl WorkerJournal {
                     )
                     .optional()
                     .map_err(io::Error::other)?;
-                let proof: Option<crate::domain::WorkerRecord> =
+                let proof: Option<WorkerRecord> =
                     proof.map(|r| serde_json::from_str(&r)).transpose()?;
                 // An unknown outcome is fine once termination is confirmed:
                 // the controller retries one only under `unless-stopped`.
@@ -309,7 +321,7 @@ impl WorkerJournal {
                         )
                         .optional()
                         .map_err(io::Error::other)?;
-                    let proof: Option<crate::domain::WorkerRecord> =
+                    let proof: Option<WorkerRecord> =
                         proof.map(|r| serde_json::from_str(&r)).transpose()?;
                     if proof.is_none_or(|p| {
                         p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
@@ -326,11 +338,23 @@ impl WorkerJournal {
                         params![attempt.id.to_string(), incoming.id.to_string()],
                     )
                     .map_err(io::Error::other)?;
-                    tx.execute("DELETE FROM attempts WHERE id=?1 AND json_extract(record,'$.cleanup')='resources_removed'",[attempt.id.to_string()]).map_err(io::Error::other)?;
+                    tx.execute(
+                        "DELETE FROM attempts WHERE id=?1 AND
+                        json_extract(record,'$.cleanup')='resources_removed'",
+                        [attempt.id.to_string()],
+                    )
+                    .map_err(io::Error::other)?;
                 }
             }
         } else {
-            let active: i64 = tx.query_row("SELECT count(*) FROM execution_intents WHERE json_extract(record,'$.instance.observed.kind')<>'removed'", [], |r| r.get(0)).map_err(io::Error::other)?;
+            let active: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM execution_intents WHERE
+                json_extract(record,'$.instance.observed.kind')<>'removed'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(io::Error::other)?;
             if active >= MAX_ACTIVE {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -362,7 +386,9 @@ impl WorkerJournal {
             if owner.is_none()
                 && tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt=?1) OR EXISTS(SELECT 1 FROM execution_management WHERE id=?1)",
+                        "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1
+                            FROM execution_retired_attempts WHERE attempt=?1) OR EXISTS(SELECT 1
+                            FROM execution_management WHERE id=?1)",
                         [attempt.id.to_string()],
                         |r| r.get::<_, bool>(0),
                     )
@@ -455,7 +481,7 @@ impl WorkerJournal {
         if accepted.instance.attempt != instance.attempt
             || accepted.instance.spec != instance.spec
             || accepted.instance.worker != instance.worker
-            || accepted.instance.desired != crate::domain::DesiredState::Running
+            || accepted.instance.desired != DesiredState::Running
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -474,12 +500,19 @@ impl WorkerJournal {
         &self,
         after: Option<InstanceId>,
     ) -> io::Result<Vec<Attempt>> {
-        let mut query=self.connection.prepare("SELECT record FROM execution_intents WHERE json_array_length(record,'$.collect')>0 ORDER BY instance<=?1,instance LIMIT ?2").map_err(io::Error::other)?;
+        let mut query = self
+            .connection
+            .prepare(
+                "SELECT record FROM execution_intents WHERE
+            json_array_length(record,'$.collect')>0 ORDER BY instance<=?1,instance
+            LIMIT ?2",
+            )
+            .map_err(io::Error::other)?;
         let records = query
             .query_map(
                 params![
                     after.map(|id| id.to_string()).unwrap_or_default(),
-                    crate::retention::COLLECTION_BATCH as i64
+                    COLLECTION_BATCH as i64
                 ],
                 |r| r.get::<_, String>(0),
             )
@@ -494,7 +527,7 @@ impl WorkerJournal {
                     && Some(attempt.id) != value.instance.previous_attempt
                 {
                     pending.push(attempt);
-                    if pending.len() == crate::retention::COLLECTION_BATCH {
+                    if pending.len() == COLLECTION_BATCH {
                         return Ok(pending);
                     }
                 }
@@ -503,10 +536,7 @@ impl WorkerJournal {
         Ok(pending)
     }
 
-    pub(crate) fn collected_execution(
-        &mut self,
-        record: &crate::domain::WorkerRecord,
-    ) -> io::Result<()> {
+    pub(crate) fn collected_execution(&mut self, record: &WorkerRecord) -> io::Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -530,7 +560,7 @@ impl WorkerJournal {
                 |r| r.get(0),
             )
             .map_err(io::Error::other)?;
-        let proof: crate::domain::WorkerRecord = serde_json::from_str(&proof)?;
+        let proof: WorkerRecord = serde_json::from_str(&proof)?;
         if proof.instance != record.instance || proof.cleanup != CleanupState::ResourcesRemoved {
             return Err(conflict("cleanup has no durable local removal proof"));
         }
@@ -691,10 +721,7 @@ impl WorkerJournal {
     }
 }
 
-pub(super) fn ownership_changed(
-    connection: &Connection,
-    record: &crate::domain::WorkerRecord,
-) -> io::Result<()> {
+pub(super) fn ownership_changed(connection: &Connection, record: &WorkerRecord) -> io::Result<()> {
     let row: Option<String> = connection
         .query_row(
             "SELECT record FROM execution_intents WHERE instance=?1",

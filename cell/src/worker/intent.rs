@@ -1,43 +1,47 @@
 //! The runtime consumes accepted intent and reports facts to its owner.
 
-use std::io;
+use std::{
+    io,
+    num::NonZeroU64,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
-    domain::{Attempt, AttemptId, Instance, InstanceId, ObservedState},
+    checkpoint::{RestoreSource, State},
+    domain::{
+        Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, WorkerRecord,
+    },
+    egress::grants::{Handle, Scope},
+    error::BoundaryError,
+    host,
     logs::RetainedLog,
+    secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, StoreError, WorkerJournal},
 };
 
 /// State required to reconcile a VM, without granting controller authority.
 pub trait IntentStore {
     /// Current acknowledged-intent sequence for enrolled authority requests.
-    fn accepted_command(&self, _instance: &Instance) -> io::Result<std::num::NonZeroU64> {
+    fn accepted_command(&self, _instance: &Instance) -> io::Result<NonZeroU64> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this runtime has no enrolled command sequence",
         ))
     }
     /// Restricted gateway authority endpoint, when this runtime has its own adapter.
-    fn restricted_authority(&self) -> Option<std::path::PathBuf> {
+    fn restricted_authority(&self) -> Option<PathBuf> {
         None
     }
     /// Confirm ledger cleanup only after local process/network termination proof.
-    fn finish_egress(
-        &mut self,
-        _owner: crate::egress::grants::Scope,
-        _proof: Option<crate::domain::WorkerRecord>,
-    ) -> io::Result<()> {
+    fn finish_egress(&mut self, _owner: Scope, _proof: Option<WorkerRecord>) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this runtime cannot confirm restricted network cleanup",
         ))
     }
     /// Resolve restricted access from accepted intent, never guest-supplied scope.
-    fn launch_egress_grant(
-        &mut self,
-        _instance: &Instance,
-        _node: crate::domain::NodeId,
-    ) -> io::Result<crate::egress::grants::Handle> {
+    fn launch_egress_grant(&mut self, _instance: &Instance, _node: NodeId) -> io::Result<Handle> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this runtime cannot issue restricted network grants",
@@ -56,7 +60,7 @@ pub trait IntentStore {
         &self,
         _instance: InstanceId,
         _attempt: AttemptId,
-    ) -> io::Result<Option<crate::checkpoint::RestoreSource>> {
+    ) -> io::Result<Option<RestoreSource>> {
         Ok(None)
     }
     /// Resolve only an accepted current application attempt. Remote runtimes
@@ -64,8 +68,8 @@ pub trait IntentStore {
     fn launch_environment(
         &self,
         instance: &Instance,
-        _key: Option<&crate::secrets::HostKey>,
-    ) -> io::Result<Option<crate::secrets::LaunchEnvironment>> {
+        _key: Option<&HostKey>,
+    ) -> io::Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             Ok(None)
         } else {
@@ -104,19 +108,11 @@ pub trait IntentStore {
 }
 
 impl IntentStore for ControllerStore {
-    fn finish_egress(
-        &mut self,
-        owner: crate::egress::grants::Scope,
-        _proof: Option<crate::domain::WorkerRecord>,
-    ) -> io::Result<()> {
-        let now = i64::try_from(crate::host::unix_millis()?).map_err(io::Error::other)?;
+    fn finish_egress(&mut self, owner: Scope, _proof: Option<WorkerRecord>) -> io::Result<()> {
+        let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
         ControllerStore::confirm_egress_termination(self, &owner, now).map_err(io::Error::other)
     }
-    fn launch_egress_grant(
-        &mut self,
-        instance: &Instance,
-        node: crate::domain::NodeId,
-    ) -> io::Result<crate::egress::grants::Handle> {
+    fn launch_egress_grant(&mut self, instance: &Instance, node: NodeId) -> io::Result<Handle> {
         let accepted = self
             .get(&instance.id.to_string())
             .map_err(io::Error::other)?;
@@ -129,20 +125,20 @@ impl IntentStore for ControllerStore {
                 "network handoff requires the accepted local attempt",
             ));
         }
-        let scope = crate::egress::grants::Scope {
+        let scope = Scope {
             cluster: None,
             node,
             instance: instance.id,
             attempt: instance.attempt,
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
         let grant = self
             .ensure_egress_grant(scope, now)
-            .map_err(|error| crate::error::BoundaryError::from(error).into_io())?;
-        Ok(crate::egress::grants::Handle {
+            .map_err(|error| BoundaryError::from(error).into_io())?;
+        Ok(Handle {
             grant: grant.id,
             scope: grant.scope,
         })
@@ -156,24 +152,21 @@ impl IntentStore for ControllerStore {
             .checkpoints()
             .map_err(io::Error::other)?
             .iter()
-            .any(|record| {
-                record.instance == instance
-                    && matches!(record.state, crate::checkpoint::State::Creating)
-            }))
+            .any(|record| record.instance == instance && matches!(record.state, State::Creating)))
     }
     fn checkpoint_restore_source(
         &self,
         instance: InstanceId,
         attempt: AttemptId,
-    ) -> io::Result<Option<crate::checkpoint::RestoreSource>> {
+    ) -> io::Result<Option<RestoreSource>> {
         self.checkpoint_restore(instance, attempt)
             .map_err(io::Error::other)
     }
     fn launch_environment(
         &self,
         instance: &Instance,
-        key: Option<&crate::secrets::HostKey>,
-    ) -> io::Result<Option<crate::secrets::LaunchEnvironment>> {
+        key: Option<&HostKey>,
+    ) -> io::Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
         }
@@ -183,7 +176,7 @@ impl IntentStore for ControllerStore {
         if accepted.attempt != instance.attempt
             || accepted.spec != instance.spec
             || accepted.worker.is_some()
-            || accepted.desired != crate::domain::DesiredState::Running
+            || accepted.desired != DesiredState::Running
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -237,7 +230,7 @@ impl IntentStore for ControllerStore {
 }
 
 impl IntentStore for WorkerJournal {
-    fn accepted_command(&self, instance: &Instance) -> io::Result<std::num::NonZeroU64> {
+    fn accepted_command(&self, instance: &Instance) -> io::Result<NonZeroU64> {
         self.accepted_execution_command(instance)
     }
     fn management_busy(&self, id: InstanceId) -> io::Result<bool> {

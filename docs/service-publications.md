@@ -82,19 +82,19 @@ the publisher does not parse HTTP, terminate TLS, or retry application requests.
 `cell workload inspect NAME` includes `publication` for a new service with
 published ports:
 
-| Field | Meaning |
-| --- | --- |
-| `bound` | The live publisher reports ownership of every declared host listener |
-| `process` | Current-boot publisher PID and start ticks, or `null` while recovering |
-| `generation` | Last acknowledged route generation; an error can invalidate membership |
-| `targets` | Complete acknowledged revision, instance, and attempt set |
-| `target` | Derived compatibility field containing the sole target, or `null` for zero or multiple targets |
-| `connections` | Active connections keyed by attempt UUID, including handshakes |
-| `error` | Bind, routing, or recovery diagnostic, or `null` |
-| `http` | HTTP limits, policy generation, waiting requests, active requests per attempt, and bounded failure counters, or absent for TCP |
-| `sampled_at` | Boot-relative time of the live publisher's last accounting sample, or absent while recovering |
-| `route_fencing_version` | Safe acknowledgement of captured handshakes; absent in older publishers |
-| `route_set_version` | Route-set capability of the actual live publisher; absent in older publishers |
+| Field                   | Meaning                                                                                                                        |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `bound`                 | The live publisher reports ownership of every declared host listener                                                           |
+| `process`               | Current-boot publisher PID and start ticks, or `null` while recovering                                                         |
+| `generation`            | Last acknowledged route generation; an error can invalidate membership                                                         |
+| `targets`               | Complete acknowledged revision, instance, and attempt set                                                                      |
+| `target`                | Derived compatibility field containing the sole target, or `null` for zero or multiple targets                                 |
+| `connections`           | Active connections keyed by attempt UUID, including handshakes                                                                 |
+| `error`                 | Bind, routing, or recovery diagnostic, or `null`                                                                               |
+| `http`                  | HTTP limits, policy generation, waiting requests, active requests per attempt, and bounded failure counters, or absent for TCP |
+| `sampled_at`            | Boot-relative time of the live publisher's last accounting sample, or absent while recovering                                  |
+| `route_fencing_version` | Safe acknowledgement of captured handshakes; absent in older publishers                                                        |
+| `route_set_version`     | Route-set capability of the actual live publisher; absent in older publishers                                                  |
 
 A target is an acknowledged selection. Route-fencing capability 1 ensures that
 the acknowledgement includes every captured old-target handshake. Older live

@@ -2,11 +2,11 @@
 
 use std::{
     fs::File,
-    io,
-    io::{Read as _, Write as _},
+    io::{self, Read as _, Write as _},
     path::PathBuf,
 };
 
+use crate::output;
 use cell::{
     client::Client,
     domain::{AttemptId, RequestId},
@@ -193,7 +193,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             match result.state {
                 ClaimState::Active { selection } => {
                     if !json {
-                        writeln!(crate::output::stdout(), "{}", selection.instance)?;
+                        writeln!(output::stdout(), "{}", selection.instance)?;
                     }
                     Ok(())
                 }

@@ -127,29 +127,29 @@ outcomes, timing, capacity, and inspection.
 
 ## Definition fields
 
-| Field | Meaning and default |
-| --- | --- |
-| `name` | Required, 1 to 63 letters, digits, hyphens, or underscores; UUIDs are reserved for identity selectors |
-| `kind` | Required; `"service"` |
-| `image` | Required local image name or registry reference |
-| `replicas` | Service: 0..16, default 1. Job: exactly 1. Exclusive named volumes: at most 1. |
-| `autoscale` | Optional local service connection policy, disabled by default; see [local autoscaling](#autoscale-a-local-service) |
-| `restart` | `"never"` by default, or explicit `"on-failure"` and `"unless-stopped"` |
-| `pull` | `"missing"` or `"never"`, as with `cell run --pull` |
-| `command` | Argument array overriding the image command; empty uses image defaults |
-| `entrypoint` | Optional executable override; `""` clears the image entrypoint |
-| `environment` | Table of environment overrides |
-| `working_directory`, `user`, `stop_signal` | Optional image-local process overrides, using ordinary run semantics |
-| `publish` | Array using `run -p` syntax; addresses bind on the daemon's host and default to loopback |
-| `egress` | `"public"` by default, or `"none"`; this declaration ignores the invoking client's `CELL_EGRESS` |
-| `resources.cpu` | `1`, constrained by ordinary VM admission |
-| `resources.memory` | `"512MiB"`, constrained by ordinary VM admission |
-| `resources.writable` | `"2048MiB"`, constrained by ordinary private disk admission |
-| `update` | Replacement strategy and startup/drain deadlines; see [updates and rollback](updates.md) |
-| `mounts` | Array of existing named-volume selections, shown below |
-| `ledgers` | Array of `{ name, access }` bindings (`"read"` or `"append"`) to existing ledgers, reachable from the guest through its local socket at `/run/cell/cell.sock` (`/v1/ledgers/...`); see `examples/ledgers/` and its `cell.py` client |
-| `children` | Optional `{ max, cpu, memory, images }` budget for children the guest starts through its local socket (`POST /v1/children`); children may bind only this workload's ledgers, reach no further, and end when it does; see [the guest socket](guest.md) |
-| `events` | `false` by default; `true` creates the ledger `NAME-events`, where the controller records revision changes, rollout phases, and which instance each replica runs, keeping the newest 1000 entries |
+| Field                                      | Meaning and default                                                                                                                                                                                                                                   |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                                     | Required, 1 to 63 letters, digits, hyphens, or underscores; UUIDs are reserved for identity selectors                                                                                                                                                 |
+| `kind`                                     | Required; `"service"`                                                                                                                                                                                                                                 |
+| `image`                                    | Required local image name or registry reference                                                                                                                                                                                                       |
+| `replicas`                                 | Service: 0..16, default 1. Job: exactly 1. Exclusive named volumes: at most 1.                                                                                                                                                                        |
+| `autoscale`                                | Optional local service connection policy, disabled by default; see [local autoscaling](#autoscale-a-local-service)                                                                                                                                    |
+| `restart`                                  | `"never"` by default, or explicit `"on-failure"` and `"unless-stopped"`                                                                                                                                                                               |
+| `pull`                                     | `"missing"` or `"never"`, as with `cell run --pull`                                                                                                                                                                                                   |
+| `command`                                  | Argument array overriding the image command; empty uses image defaults                                                                                                                                                                                |
+| `entrypoint`                               | Optional executable override; `""` clears the image entrypoint                                                                                                                                                                                        |
+| `environment`                              | Table of environment overrides                                                                                                                                                                                                                        |
+| `working_directory`, `user`, `stop_signal` | Optional image-local process overrides, using ordinary run semantics                                                                                                                                                                                  |
+| `publish`                                  | Array using `run -p` syntax; addresses bind on the daemon's host and default to loopback                                                                                                                                                              |
+| `egress`                                   | `"public"` by default, or `"none"`; this declaration ignores the invoking client's `CELL_EGRESS`                                                                                                                                                      |
+| `resources.cpu`                            | `1`, constrained by ordinary VM admission                                                                                                                                                                                                             |
+| `resources.memory`                         | `"512MiB"`, constrained by ordinary VM admission                                                                                                                                                                                                      |
+| `resources.writable`                       | `"2048MiB"`, constrained by ordinary private disk admission                                                                                                                                                                                           |
+| `update`                                   | Replacement strategy and startup/drain deadlines; see [updates and rollback](updates.md)                                                                                                                                                              |
+| `mounts`                                   | Array of existing named-volume selections, shown below                                                                                                                                                                                                |
+| `ledgers`                                  | Array of `{ name, access }` bindings (`"read"` or `"append"`) to existing ledgers, reachable from the guest through its local socket at `/run/cell/cell.sock` (`/v1/ledgers/...`); see `examples/ledgers/` and its `cell.py` client                   |
+| `children`                                 | Optional `{ max, cpu, memory, images }` budget for children the guest starts through its local socket (`POST /v1/children`); children may bind only this workload's ledgers, reach no further, and end when it does; see [the guest socket](guest.md) |
+| `events`                                   | `false` by default; `true` creates the ledger `NAME-events`, where the controller records revision changes, rollout phases, and which instance each replica runs, keeping the newest 1000 entries                                                     |
 
 Resource quantities use integral `MiB`, `GiB`, or `TiB`, subject to the existing
 resource limits. Parsed quantities, default values, environment table ordering,

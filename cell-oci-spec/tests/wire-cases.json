@@ -5,11 +5,7 @@
       "detail": "example",
       "message": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ErrorResponse": {
@@ -19,45 +15,25 @@
           "detail": "example",
           "message": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "RepositoryList": {
-      "repositories": [
-        "example"
-      ],
+      "repositories": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "TagList": {
       "name": "example",
-      "tags": [
-        "example"
-      ],
+      "tags": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     }
   },
@@ -65,11 +41,7 @@
     "Apparmor": {
       "enabled": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Cgroup": {
@@ -79,34 +51,22 @@
       "v1": false,
       "v2": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Features": {
       "annotations": {
         "example": "example"
       },
-      "hooks": [
-        "example"
-      ],
+      "hooks": ["example"],
       "linux": {
         "apparmor": {
           "enabled": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
-        "capabilities": [
-          "CAP_CHOWN"
-        ],
+        "capabilities": ["CAP_CHOWN"],
         "cgroup": {
           "rdma": false,
           "systemd": false,
@@ -114,11 +74,7 @@
           "v1": false,
           "v2": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "intelRdt": {
@@ -126,127 +82,67 @@
           "monitoring": false,
           "schemata": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "memoryPolicy": {
-          "flags": [
-            "example"
-          ],
-          "modes": [
-            "example"
-          ],
+          "flags": ["example"],
+          "modes": ["example"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "mountExtensions": {
           "idmap": {
             "enabled": false,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
-        "namespaces": [
-          "mount"
-        ],
+        "namespaces": ["mount"],
         "netDevices": {
           "enabled": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "seccomp": {
-          "actions": [
-            "SCMP_ACT_ALLOW"
-          ],
-          "archs": [
-            "SCMP_ARCH_X86_64"
-          ],
+          "actions": ["SCMP_ACT_ALLOW"],
+          "archs": ["SCMP_ARCH_X86_64"],
           "enabled": false,
-          "knownFlags": [
-            "SECCOMP_FILTER_FLAG_TSYNC"
-          ],
-          "operators": [
-            "SCMP_CMP_EQ"
-          ],
-          "supportedFlags": [
-            "SECCOMP_FILTER_FLAG_TSYNC"
-          ],
+          "knownFlags": ["SECCOMP_FILTER_FLAG_TSYNC"],
+          "operators": ["SCMP_CMP_EQ"],
+          "supportedFlags": ["SECCOMP_FILTER_FLAG_TSYNC"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "selinux": {
           "enabled": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
-      "mountOptions": [
-        "example"
-      ],
+      "mountOptions": ["example"],
       "ociVersionMax": "1.3.0",
       "ociVersionMin": "1.3.0",
-      "potentiallyUnsafeConfigAnnotations": [
-        "example"
-      ],
+      "potentiallyUnsafeConfigAnnotations": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "IDMap": {
       "enabled": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "IntelRdt": {
@@ -254,27 +150,17 @@
       "monitoring": false,
       "schemata": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Linux": {
       "apparmor": {
         "enabled": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
-      "capabilities": [
-        "CAP_CHOWN"
-      ],
+      "capabilities": ["CAP_CHOWN"],
       "cgroup": {
         "rdma": false,
         "systemd": false,
@@ -282,11 +168,7 @@
         "v1": false,
         "v2": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "intelRdt": {
@@ -294,180 +176,94 @@
         "monitoring": false,
         "schemata": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "memoryPolicy": {
-        "flags": [
-          "example"
-        ],
-        "modes": [
-          "example"
-        ],
+        "flags": ["example"],
+        "modes": ["example"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "mountExtensions": {
         "idmap": {
           "enabled": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
-      "namespaces": [
-        "mount"
-      ],
+      "namespaces": ["mount"],
       "netDevices": {
         "enabled": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "seccomp": {
-        "actions": [
-          "SCMP_ACT_ALLOW"
-        ],
-        "archs": [
-          "SCMP_ARCH_X86_64"
-        ],
+        "actions": ["SCMP_ACT_ALLOW"],
+        "archs": ["SCMP_ARCH_X86_64"],
         "enabled": false,
-        "knownFlags": [
-          "SECCOMP_FILTER_FLAG_TSYNC"
-        ],
-        "operators": [
-          "SCMP_CMP_EQ"
-        ],
-        "supportedFlags": [
-          "SECCOMP_FILTER_FLAG_TSYNC"
-        ],
+        "knownFlags": ["SECCOMP_FILTER_FLAG_TSYNC"],
+        "operators": ["SCMP_CMP_EQ"],
+        "supportedFlags": ["SECCOMP_FILTER_FLAG_TSYNC"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "selinux": {
         "enabled": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "MemoryPolicy": {
-      "flags": [
-        "example"
-      ],
-      "modes": [
-        "example"
-      ],
+      "flags": ["example"],
+      "modes": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "MountExtensions": {
       "idmap": {
         "enabled": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "NetDevices": {
       "enabled": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Seccomp": {
-      "actions": [
-        "SCMP_ACT_ALLOW"
-      ],
-      "archs": [
-        "SCMP_ARCH_X86_64"
-      ],
+      "actions": ["SCMP_ACT_ALLOW"],
+      "archs": ["SCMP_ARCH_X86_64"],
       "enabled": false,
-      "knownFlags": [
-        "SECCOMP_FILTER_FLAG_TSYNC"
-      ],
-      "operators": [
-        "SCMP_CMP_EQ"
-      ],
-      "supportedFlags": [
-        "SECCOMP_FILTER_FLAG_TSYNC"
-      ],
+      "knownFlags": ["SECCOMP_FILTER_FLAG_TSYNC"],
+      "operators": ["SCMP_CMP_EQ"],
+      "supportedFlags": ["SECCOMP_FILTER_FLAG_TSYNC"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Selinux": {
       "enabled": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     }
   },
@@ -483,29 +279,17 @@
       "platform": {
         "architecture": "amd64",
         "os": "linux",
-        "os.features": [
-          "example"
-        ],
+        "os.features": ["example"],
         "os.version": "6.1",
         "variant": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "size": 0,
-      "urls": [
-        "https://example.invalid/blob"
-      ],
+      "urls": ["https://example.invalid/blob"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "History": {
@@ -515,24 +299,14 @@
       "created_by": "example",
       "empty_layer": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ImageConfig": {
       "ArgsEscaped": false,
-      "Cmd": [
-        "example"
-      ],
-      "Entrypoint": [
-        "example"
-      ],
-      "Env": [
-        "KEY=value"
-      ],
+      "Cmd": ["example"],
+      "Entrypoint": ["example"],
+      "Env": ["KEY=value"],
       "ExposedPorts": {
         "example": {}
       },
@@ -546,11 +320,7 @@
       },
       "WorkingDir": "/example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ImageConfiguration": {
@@ -558,15 +328,9 @@
       "author": "example",
       "config": {
         "ArgsEscaped": false,
-        "Cmd": [
-          "example"
-        ],
-        "Entrypoint": [
-          "example"
-        ],
-        "Env": [
-          "KEY=value"
-        ],
+        "Cmd": ["example"],
+        "Entrypoint": ["example"],
+        "Env": ["KEY=value"],
         "ExposedPorts": {
           "example": {}
         },
@@ -580,11 +344,7 @@
         },
         "WorkingDir": "/example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "created": "2026-10-21T00:00:00Z",
@@ -596,39 +356,23 @@
           "created_by": "example",
           "empty_layer": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "os": "linux",
-      "os.features": [
-        "example"
-      ],
+      "os.features": ["example"],
       "os.version": "6.1",
       "rootfs": {
-        "diff_ids": [
-          "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        ],
+        "diff_ids": ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
         "type": "layers",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "variant": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ImageIndex": {
@@ -648,29 +392,17 @@
           "platform": {
             "architecture": "amd64",
             "os": "linux",
-            "os.features": [
-              "example"
-            ],
+            "os.features": ["example"],
             "os.version": "6.1",
             "variant": "example",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "size": 0,
-          "urls": [
-            "https://example.invalid/blob"
-          ],
+          "urls": ["https://example.invalid/blob"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -687,37 +419,21 @@
         "platform": {
           "architecture": "amd64",
           "os": "linux",
-          "os.features": [
-            "example"
-          ],
+          "os.features": ["example"],
           "os.version": "6.1",
           "variant": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "size": 0,
-        "urls": [
-          "https://example.invalid/blob"
-        ],
+        "urls": ["https://example.invalid/blob"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ImageManifest": {
@@ -736,29 +452,17 @@
         "platform": {
           "architecture": "amd64",
           "os": "linux",
-          "os.features": [
-            "example"
-          ],
+          "os.features": ["example"],
           "os.version": "6.1",
           "variant": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "size": 0,
-        "urls": [
-          "https://example.invalid/blob"
-        ],
+        "urls": ["https://example.invalid/blob"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "layers": [
@@ -773,29 +477,17 @@
           "platform": {
             "architecture": "amd64",
             "os": "linux",
-            "os.features": [
-              "example"
-            ],
+            "os.features": ["example"],
             "os.version": "6.1",
             "variant": "example",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "size": 0,
-          "urls": [
-            "https://example.invalid/blob"
-          ],
+          "urls": ["https://example.invalid/blob"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -812,76 +504,44 @@
         "platform": {
           "architecture": "amd64",
           "os": "linux",
-          "os.features": [
-            "example"
-          ],
+          "os.features": ["example"],
           "os.version": "6.1",
           "variant": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "size": 0,
-        "urls": [
-          "https://example.invalid/blob"
-        ],
+        "urls": ["https://example.invalid/blob"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "OciLayout": {
       "imageLayoutVersion": "1.0.0",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Platform": {
       "architecture": "amd64",
       "os": "linux",
-      "os.features": [
-        "example"
-      ],
+      "os.features": ["example"],
       "os.version": "6.1",
       "variant": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "RootFs": {
-      "diff_ids": [
-        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      ],
+      "diff_ids": ["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
       "type": "layers",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     }
   },
@@ -890,17 +550,11 @@
       "height": 1,
       "width": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ContainerProcessState": {
-      "fds": [
-        "example"
-      ],
+      "fds": ["example"],
       "metadata": "example",
       "ociVersion": "1.3.0",
       "pid": 1,
@@ -914,30 +568,18 @@
         "pid": 1,
         "status": "creating",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ExecCpuAffinity": {
       "final": "0",
       "initial": "0",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "FreeBSD": {
@@ -946,11 +588,7 @@
           "mode": 1,
           "path": "null",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -958,9 +596,7 @@
         "allow": {
           "chflags": false,
           "mlock": false,
-          "mount": [
-            "example"
-          ],
+          "mount": ["example"],
           "quotas": false,
           "rawSockets": false,
           "reservedPorts": false,
@@ -968,66 +604,42 @@
           "socketAf": false,
           "suser": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "enforceStatfs": 1,
         "host": "inherit",
         "interface": "example",
         "ip4": "disable",
-        "ip4Addr": [
-          "example"
-        ],
+        "ip4Addr": ["example"],
         "ip6": "disable",
-        "ip6Addr": [
-          "example"
-        ],
+        "ip6Addr": ["example"],
         "parent": "example",
         "sysvmsg": "disable",
         "sysvsem": "disable",
         "sysvshm": "disable",
         "vnet": "inherit",
-        "vnetInterfaces": [
-          "example"
-        ],
+        "vnetInterfaces": ["example"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "FreeBSDDevice": {
       "mode": 1,
       "path": "null",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "FreeBSDJail": {
       "allow": {
         "chflags": false,
         "mlock": false,
-        "mount": [
-          "example"
-        ],
+        "mount": ["example"],
         "quotas": false,
         "rawSockets": false,
         "reservedPorts": false,
@@ -1035,46 +647,30 @@
         "socketAf": false,
         "suser": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "enforceStatfs": 1,
       "host": "inherit",
       "interface": "example",
       "ip4": "disable",
-      "ip4Addr": [
-        "example"
-      ],
+      "ip4Addr": ["example"],
       "ip6": "disable",
-      "ip6Addr": [
-        "example"
-      ],
+      "ip6Addr": ["example"],
       "parent": "example",
       "sysvmsg": "disable",
       "sysvsem": "disable",
       "sysvshm": "disable",
       "vnet": "inherit",
-      "vnetInterfaces": [
-        "example"
-      ],
+      "vnetInterfaces": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "FreeBSDJailAllow": {
       "chflags": false,
       "mlock": false,
-      "mount": [
-        "example"
-      ],
+      "mount": ["example"],
       "quotas": false,
       "rawSockets": false,
       "reservedPorts": false,
@@ -1082,183 +678,107 @@
       "socketAf": false,
       "suser": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "HardwareConfig": {
       "deviceTree": "example",
-      "dtdevs": [
-        "example"
-      ],
+      "dtdevs": ["example"],
       "iomems": [
         {
           "firstGFN": 1,
           "firstMFN": 1,
           "nrMFNs": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
-      "irqs": [
-        1
-      ],
+      "irqs": [1],
       "memory": 1,
       "vcpus": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Hook": {
-      "args": [
-        "example"
-      ],
-      "env": [
-        "KEY=value"
-      ],
+      "args": ["example"],
+      "env": ["KEY=value"],
       "path": "/example",
       "timeout": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Hooks": {
       "createContainer": [
         {
-          "args": [
-            "example"
-          ],
-          "env": [
-            "KEY=value"
-          ],
+          "args": ["example"],
+          "env": ["KEY=value"],
           "path": "/example",
           "timeout": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "createRuntime": [
         {
-          "args": [
-            "example"
-          ],
-          "env": [
-            "KEY=value"
-          ],
+          "args": ["example"],
+          "env": ["KEY=value"],
           "path": "/example",
           "timeout": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "poststart": [
         {
-          "args": [
-            "example"
-          ],
-          "env": [
-            "KEY=value"
-          ],
+          "args": ["example"],
+          "env": ["KEY=value"],
           "path": "/example",
           "timeout": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "poststop": [
         {
-          "args": [
-            "example"
-          ],
-          "env": [
-            "KEY=value"
-          ],
+          "args": ["example"],
+          "env": ["KEY=value"],
           "path": "/example",
           "timeout": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "prestart": [
         {
-          "args": [
-            "example"
-          ],
-          "env": [
-            "KEY=value"
-          ],
+          "args": ["example"],
+          "env": ["KEY=value"],
           "path": "/example",
           "timeout": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "startContainer": [
         {
-          "args": [
-            "example"
-          ],
-          "env": [
-            "KEY=value"
-          ],
+          "args": ["example"],
+          "env": ["KEY=value"],
           "path": "/example",
           "timeout": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "IoMemoryRange": {
@@ -1266,11 +786,7 @@
       "firstMFN": 1,
       "nrMFNs": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Linux": {
@@ -1285,11 +801,7 @@
           "type": "c",
           "uid": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1299,11 +811,7 @@
           "hostID": 1,
           "size": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1312,32 +820,18 @@
         "enableMonitoring": false,
         "l3CacheSchema": "L3:0=fff",
         "memBwSchema": "MB:0=100",
-        "schemata": [
-          "example"
-        ],
+        "schemata": ["example"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
-      "maskedPaths": [
-        "example"
-      ],
+      "maskedPaths": ["example"],
       "memoryPolicy": {
-        "flags": [
-          "MPOL_F_NUMA_BALANCING"
-        ],
+        "flags": ["MPOL_F_NUMA_BALANCING"],
         "mode": "MPOL_BIND",
         "nodes": "0",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "mountLabel": "example",
@@ -1346,11 +840,7 @@
           "path": "/example",
           "type": "pid",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1358,30 +848,18 @@
         "example": {
           "name": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       },
       "personality": {
         "domain": "LINUX",
-        "flags": [
-          "extension"
-        ],
+        "flags": ["extension"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
-      "readonlyPaths": [
-        "example"
-      ],
+      "readonlyPaths": ["example"],
       "resources": {
         "blockIO": {
           "leafWeight": 100,
@@ -1391,11 +869,7 @@
               "minor": 1,
               "rate": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -1405,11 +879,7 @@
               "minor": 1,
               "rate": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -1419,11 +889,7 @@
               "minor": 1,
               "rate": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -1433,11 +899,7 @@
               "minor": 1,
               "rate": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -1449,20 +911,12 @@
               "minor": 1,
               "weight": 100,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "cpu": {
@@ -1476,11 +930,7 @@
           "realtimeRuntime": 1,
           "shares": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "devices": [
@@ -1491,11 +941,7 @@
             "minor": 1,
             "type": "c",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -1504,11 +950,7 @@
             "limit": 1,
             "pageSize": "2MB",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -1523,11 +965,7 @@
           "swappiness": 1,
           "useHierarchy": false,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "network": {
@@ -1537,30 +975,18 @@
               "name": "example",
               "priority": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "pids": {
           "limit": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "rdma": {
@@ -1568,11 +994,7 @@
             "hcaHandles": 1,
             "hcaObjects": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         },
@@ -1580,23 +1002,15 @@
           "example": "example"
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "rootfsPropagation": "private",
       "seccomp": {
-        "architectures": [
-          "SCMP_ARCH_X86"
-        ],
+        "architectures": ["SCMP_ARCH_X86"],
         "defaultAction": "SCMP_ACT_ERRNO",
         "defaultErrnoRet": 1,
-        "flags": [
-          "SECCOMP_FILTER_FLAG_LOG"
-        ],
+        "flags": ["SECCOMP_FILTER_FLAG_LOG"],
         "listenerMetadata": "example",
         "listenerPath": "/example",
         "syscalls": [
@@ -1609,33 +1023,19 @@
                 "value": 1,
                 "valueTwo": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
             "errnoRet": 1,
-            "names": [
-              "example"
-            ],
+            "names": ["example"],
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "sysctl": {
@@ -1646,11 +1046,7 @@
           "nanosecs": 1,
           "secs": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       },
@@ -1660,20 +1056,12 @@
           "hostID": 1,
           "size": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxBlockIO": {
@@ -1684,11 +1072,7 @@
           "minor": 1,
           "rate": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1698,11 +1082,7 @@
           "minor": 1,
           "rate": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1712,11 +1092,7 @@
           "minor": 1,
           "rate": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1726,11 +1102,7 @@
           "minor": 1,
           "rate": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -1742,55 +1114,29 @@
           "minor": 1,
           "weight": 100,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxBlockIODevice": {
       "major": 1,
       "minor": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxCapabilities": {
-      "ambient": [
-        "example"
-      ],
-      "bounding": [
-        "example"
-      ],
-      "effective": [
-        "example"
-      ],
-      "inheritable": [
-        "example"
-      ],
-      "permitted": [
-        "example"
-      ],
+      "ambient": ["example"],
+      "bounding": ["example"],
+      "effective": ["example"],
+      "inheritable": ["example"],
+      "permitted": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxCpu": {
@@ -1804,11 +1150,7 @@
       "realtimeRuntime": 1,
       "shares": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxDevice": {
@@ -1820,11 +1162,7 @@
       "type": "c",
       "uid": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxDeviceCgroup": {
@@ -1834,22 +1172,14 @@
       "minor": 1,
       "type": "c",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxHugepageLimit": {
       "limit": 1,
       "pageSize": "2MB",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxIdMapping": {
@@ -1857,11 +1187,7 @@
       "hostID": 1,
       "size": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxIntelRdt": {
@@ -1869,37 +1195,23 @@
       "enableMonitoring": false,
       "l3CacheSchema": "L3:0=fff",
       "memBwSchema": "MB:0=100",
-      "schemata": [
-        "example"
-      ],
+      "schemata": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxInterfacePriority": {
       "name": "example",
       "priority": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxIoPriority": {
       "class": "IOPRIO_CLASS_RT",
       "priority": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxMemory": {
@@ -1913,46 +1225,28 @@
       "swappiness": 1,
       "useHierarchy": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxMemoryPolicy": {
-      "flags": [
-        "MPOL_F_NUMA_BALANCING"
-      ],
+      "flags": ["MPOL_F_NUMA_BALANCING"],
       "mode": "MPOL_BIND",
       "nodes": "0",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxNamespace": {
       "path": "/example",
       "type": "pid",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxNetDevice": {
       "name": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxNetwork": {
@@ -1962,54 +1256,32 @@
           "name": "example",
           "priority": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxPersonality": {
       "domain": "LINUX",
-      "flags": [
-        "extension"
-      ],
+      "flags": ["extension"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxPids": {
       "limit": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxRdma": {
       "hcaHandles": 1,
       "hcaObjects": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxResources": {
@@ -2021,11 +1293,7 @@
             "minor": 1,
             "rate": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2035,11 +1303,7 @@
             "minor": 1,
             "rate": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2049,11 +1313,7 @@
             "minor": 1,
             "rate": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2063,11 +1323,7 @@
             "minor": 1,
             "rate": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2079,20 +1335,12 @@
             "minor": 1,
             "weight": 100,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "cpu": {
@@ -2106,11 +1354,7 @@
         "realtimeRuntime": 1,
         "shares": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "devices": [
@@ -2121,11 +1365,7 @@
           "minor": 1,
           "type": "c",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -2134,11 +1374,7 @@
           "limit": 1,
           "pageSize": "2MB",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -2153,11 +1389,7 @@
         "swappiness": 1,
         "useHierarchy": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "network": {
@@ -2167,30 +1399,18 @@
             "name": "example",
             "priority": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "pids": {
         "limit": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "rdma": {
@@ -2198,11 +1418,7 @@
           "hcaHandles": 1,
           "hcaObjects": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       },
@@ -2210,22 +1426,14 @@
         "example": "example"
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxSeccomp": {
-      "architectures": [
-        "SCMP_ARCH_X86"
-      ],
+      "architectures": ["SCMP_ARCH_X86"],
       "defaultAction": "SCMP_ACT_ERRNO",
       "defaultErrnoRet": 1,
-      "flags": [
-        "SECCOMP_FILTER_FLAG_LOG"
-      ],
+      "flags": ["SECCOMP_FILTER_FLAG_LOG"],
       "listenerMetadata": "example",
       "listenerPath": "/example",
       "syscalls": [
@@ -2238,33 +1446,19 @@
               "value": 1,
               "valueTwo": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
           "errnoRet": 1,
-          "names": [
-            "example"
-          ],
+          "names": ["example"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxSeccompArg": {
@@ -2273,11 +1467,7 @@
       "value": 1,
       "valueTwo": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxSyscall": {
@@ -2289,24 +1479,14 @@
           "value": 1,
           "valueTwo": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "errnoRet": 1,
-      "names": [
-        "example"
-      ],
+      "names": ["example"],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxThrottleDevice": {
@@ -2314,22 +1494,14 @@
       "minor": 1,
       "rate": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxTimeOffset": {
       "nanosecs": 1,
       "secs": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "LinuxWeightDevice": {
@@ -2338,11 +1510,7 @@
       "minor": 1,
       "weight": 100,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Mount": {
@@ -2353,17 +1521,11 @@
           "hostID": 1,
           "size": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
-      "options": [
-        "example"
-      ],
+      "options": ["example"],
       "source": "example",
       "type": "c",
       "uidMappings": [
@@ -2372,20 +1534,12 @@
           "hostID": 1,
           "size": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "PosixRlimit": {
@@ -2393,40 +1547,20 @@
       "soft": 1,
       "type": "RLIMIT_NOFILE",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Process": {
       "apparmorProfile": "example",
-      "args": [
-        "example"
-      ],
+      "args": ["example"],
       "capabilities": {
-        "ambient": [
-          "example"
-        ],
-        "bounding": [
-          "example"
-        ],
-        "effective": [
-          "example"
-        ],
-        "inheritable": [
-          "example"
-        ],
-        "permitted": [
-          "example"
-        ],
+        "ambient": ["example"],
+        "bounding": ["example"],
+        "effective": ["example"],
+        "inheritable": ["example"],
+        "permitted": ["example"],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "commandLine": "example",
@@ -2434,37 +1568,23 @@
         "height": 1,
         "width": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "cwd": "/example",
-      "env": [
-        "KEY=value"
-      ],
+      "env": ["KEY=value"],
       "execCPUAffinity": {
         "final": "0",
         "initial": "0",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "ioPriority": {
         "class": "IOPRIO_CLASS_RT",
         "priority": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "noNewPrivileges": false,
@@ -2475,85 +1595,55 @@
           "soft": 1,
           "type": "RLIMIT_NOFILE",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "scheduler": {
         "deadline": 1,
-        "flags": [
-          "SCHED_FLAG_RESET_ON_FORK"
-        ],
+        "flags": ["SCHED_FLAG_RESET_ON_FORK"],
         "nice": 1,
         "period": 1,
         "policy": "SCHED_OTHER",
         "priority": 1,
         "runtime": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "selinuxLabel": "example",
       "terminal": false,
       "user": {
-        "additionalGids": [
-          1
-        ],
+        "additionalGids": [1],
         "gid": 1,
         "uid": 1,
         "umask": 1,
         "username": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Root": {
       "path": "/example",
       "readonly": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Scheduler": {
       "deadline": 1,
-      "flags": [
-        "SCHED_FLAG_RESET_ON_FORK"
-      ],
+      "flags": ["SCHED_FLAG_RESET_ON_FORK"],
       "nice": 1,
       "period": 1,
       "policy": "SCHED_OTHER",
       "priority": 1,
       "runtime": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Solaris": {
@@ -2567,44 +1657,28 @@
           "lowerLink": "example",
           "macAddress": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "cappedCPU": {
         "ncpus": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "cappedMemory": {
         "physical": "example",
         "swap": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "limitpriv": "example",
       "maxShmMemory": "example",
       "milestone": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "SolarisAnet": {
@@ -2616,32 +1690,20 @@
       "lowerLink": "example",
       "macAddress": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "SolarisCappedCPU": {
       "ncpus": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "SolarisCappedMemory": {
       "physical": "example",
       "swap": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Spec": {
@@ -2655,11 +1717,7 @@
             "mode": 1,
             "path": "null",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2667,9 +1725,7 @@
           "allow": {
             "chflags": false,
             "mlock": false,
-            "mount": [
-              "example"
-            ],
+            "mount": ["example"],
             "quotas": false,
             "rawSockets": false,
             "reservedPorts": false,
@@ -2677,169 +1733,99 @@
             "socketAf": false,
             "suser": false,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "enforceStatfs": 1,
           "host": "inherit",
           "interface": "example",
           "ip4": "disable",
-          "ip4Addr": [
-            "example"
-          ],
+          "ip4Addr": ["example"],
           "ip6": "disable",
-          "ip6Addr": [
-            "example"
-          ],
+          "ip6Addr": ["example"],
           "parent": "example",
           "sysvmsg": "disable",
           "sysvsem": "disable",
           "sysvshm": "disable",
           "vnet": "inherit",
-          "vnetInterfaces": [
-            "example"
-          ],
+          "vnetInterfaces": ["example"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "hooks": {
         "createContainer": [
           {
-            "args": [
-              "example"
-            ],
-            "env": [
-              "KEY=value"
-            ],
+            "args": ["example"],
+            "env": ["KEY=value"],
             "path": "/example",
             "timeout": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "createRuntime": [
           {
-            "args": [
-              "example"
-            ],
-            "env": [
-              "KEY=value"
-            ],
+            "args": ["example"],
+            "env": ["KEY=value"],
             "path": "/example",
             "timeout": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "poststart": [
           {
-            "args": [
-              "example"
-            ],
-            "env": [
-              "KEY=value"
-            ],
+            "args": ["example"],
+            "env": ["KEY=value"],
             "path": "/example",
             "timeout": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "poststop": [
           {
-            "args": [
-              "example"
-            ],
-            "env": [
-              "KEY=value"
-            ],
+            "args": ["example"],
+            "env": ["KEY=value"],
             "path": "/example",
             "timeout": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "prestart": [
           {
-            "args": [
-              "example"
-            ],
-            "env": [
-              "KEY=value"
-            ],
+            "args": ["example"],
+            "env": ["KEY=value"],
             "path": "/example",
             "timeout": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "startContainer": [
           {
-            "args": [
-              "example"
-            ],
-            "env": [
-              "KEY=value"
-            ],
+            "args": ["example"],
+            "env": ["KEY=value"],
             "path": "/example",
             "timeout": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "hostname": "example",
@@ -2855,11 +1841,7 @@
             "type": "c",
             "uid": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2869,11 +1851,7 @@
             "hostID": 1,
             "size": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2882,32 +1860,18 @@
           "enableMonitoring": false,
           "l3CacheSchema": "L3:0=fff",
           "memBwSchema": "MB:0=100",
-          "schemata": [
-            "example"
-          ],
+          "schemata": ["example"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
-        "maskedPaths": [
-          "example"
-        ],
+        "maskedPaths": ["example"],
         "memoryPolicy": {
-          "flags": [
-            "MPOL_F_NUMA_BALANCING"
-          ],
+          "flags": ["MPOL_F_NUMA_BALANCING"],
           "mode": "MPOL_BIND",
           "nodes": "0",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "mountLabel": "example",
@@ -2916,11 +1880,7 @@
             "path": "/example",
             "type": "pid",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -2928,30 +1888,18 @@
           "example": {
             "name": "example",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         },
         "personality": {
           "domain": "LINUX",
-          "flags": [
-            "extension"
-          ],
+          "flags": ["extension"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
-        "readonlyPaths": [
-          "example"
-        ],
+        "readonlyPaths": ["example"],
         "resources": {
           "blockIO": {
             "leafWeight": 100,
@@ -2961,11 +1909,7 @@
                 "minor": 1,
                 "rate": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
@@ -2975,11 +1919,7 @@
                 "minor": 1,
                 "rate": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
@@ -2989,11 +1929,7 @@
                 "minor": 1,
                 "rate": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
@@ -3003,11 +1939,7 @@
                 "minor": 1,
                 "rate": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
@@ -3019,20 +1951,12 @@
                 "minor": 1,
                 "weight": 100,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "cpu": {
@@ -3046,11 +1970,7 @@
             "realtimeRuntime": 1,
             "shares": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "devices": [
@@ -3061,11 +1981,7 @@
               "minor": 1,
               "type": "c",
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -3074,11 +1990,7 @@
               "limit": 1,
               "pageSize": "2MB",
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -3093,11 +2005,7 @@
             "swappiness": 1,
             "useHierarchy": false,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "network": {
@@ -3107,30 +2015,18 @@
                 "name": "example",
                 "priority": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "pids": {
             "limit": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "rdma": {
@@ -3138,11 +2034,7 @@
               "hcaHandles": 1,
               "hcaObjects": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           },
@@ -3150,23 +2042,15 @@
             "example": "example"
           },
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "rootfsPropagation": "private",
         "seccomp": {
-          "architectures": [
-            "SCMP_ARCH_X86"
-          ],
+          "architectures": ["SCMP_ARCH_X86"],
           "defaultAction": "SCMP_ACT_ERRNO",
           "defaultErrnoRet": 1,
-          "flags": [
-            "SECCOMP_FILTER_FLAG_LOG"
-          ],
+          "flags": ["SECCOMP_FILTER_FLAG_LOG"],
           "listenerMetadata": "example",
           "listenerPath": "/example",
           "syscalls": [
@@ -3179,33 +2063,19 @@
                   "value": 1,
                   "valueTwo": 1,
                   "x-cell-test-extension": {
-                    "nested": [
-                      1,
-                      true,
-                      "retained"
-                    ]
+                    "nested": [1, true, "retained"]
                   }
                 }
               ],
               "errnoRet": 1,
-              "names": [
-                "example"
-              ],
+              "names": ["example"],
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "sysctl": {
@@ -3216,11 +2086,7 @@
             "nanosecs": 1,
             "secs": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         },
@@ -3230,20 +2096,12 @@
             "hostID": 1,
             "size": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "mounts": [
@@ -3255,17 +2113,11 @@
               "hostID": 1,
               "size": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
-          "options": [
-            "example"
-          ],
+          "options": ["example"],
           "source": "example",
           "type": "c",
           "uidMappings": [
@@ -3274,51 +2126,27 @@
               "hostID": 1,
               "size": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "ociVersion": "1.3.0",
       "process": {
         "apparmorProfile": "example",
-        "args": [
-          "example"
-        ],
+        "args": ["example"],
         "capabilities": {
-          "ambient": [
-            "example"
-          ],
-          "bounding": [
-            "example"
-          ],
-          "effective": [
-            "example"
-          ],
-          "inheritable": [
-            "example"
-          ],
-          "permitted": [
-            "example"
-          ],
+          "ambient": ["example"],
+          "bounding": ["example"],
+          "effective": ["example"],
+          "inheritable": ["example"],
+          "permitted": ["example"],
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "commandLine": "example",
@@ -3326,37 +2154,23 @@
           "height": 1,
           "width": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "cwd": "/example",
-        "env": [
-          "KEY=value"
-        ],
+        "env": ["KEY=value"],
         "execCPUAffinity": {
           "final": "0",
           "initial": "0",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "ioPriority": {
           "class": "IOPRIO_CLASS_RT",
           "priority": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "noNewPrivileges": false,
@@ -3367,67 +2181,43 @@
             "soft": 1,
             "type": "RLIMIT_NOFILE",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "scheduler": {
           "deadline": 1,
-          "flags": [
-            "SCHED_FLAG_RESET_ON_FORK"
-          ],
+          "flags": ["SCHED_FLAG_RESET_ON_FORK"],
           "nice": 1,
           "period": 1,
           "policy": "SCHED_OTHER",
           "priority": 1,
           "runtime": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "selinuxLabel": "example",
         "terminal": false,
         "user": {
-          "additionalGids": [
-            1
-          ],
+          "additionalGids": [1],
           "gid": 1,
           "uid": 1,
           "umask": 1,
           "username": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "root": {
         "path": "/example",
         "readonly": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "solaris": {
@@ -3441,123 +2231,75 @@
             "lowerLink": "example",
             "macAddress": "example",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "cappedCPU": {
           "ncpus": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "cappedMemory": {
           "physical": "example",
           "swap": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "limitpriv": "example",
         "maxShmMemory": "example",
         "milestone": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "vm": {
         "hwConfig": {
           "deviceTree": "example",
-          "dtdevs": [
-            "example"
-          ],
+          "dtdevs": ["example"],
           "iomems": [
             {
               "firstGFN": 1,
               "firstMFN": 1,
               "nrMFNs": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
-          "irqs": [
-            1
-          ],
+          "irqs": [1],
           "memory": 1,
           "vcpus": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "hypervisor": {
-          "parameters": [
-            "example"
-          ],
+          "parameters": ["example"],
           "path": "/example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "image": {
           "format": "raw",
           "path": "/example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "kernel": {
           "initrd": "/example",
-          "parameters": [
-            "example"
-          ],
+          "parameters": ["example"],
           "path": "/example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "windows": {
@@ -3569,44 +2311,26 @@
             "id": "example",
             "idType": "class",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "hyperv": {
           "utilityVMPath": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "ignoreFlushesDuringBoot": false,
-        "layerFolders": [
-          "example"
-        ],
+        "layerFolders": ["example"],
         "network": {
-          "DNSSearchList": [
-            "example"
-          ],
+          "DNSSearchList": ["example"],
           "allowUnqualifiedDNSQuery": false,
-          "endpointList": [
-            "example"
-          ],
+          "endpointList": ["example"],
           "networkNamespace": "example",
           "networkSharedContainerName": "example",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "resources": {
@@ -3616,11 +2340,7 @@
                 "group": 1,
                 "mask": 1,
                 "x-cell-test-extension": {
-                  "nested": [
-                    1,
-                    true,
-                    "retained"
-                  ]
+                  "nested": [1, true, "retained"]
                 }
               }
             ],
@@ -3628,21 +2348,13 @@
             "maximum": 1,
             "shares": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "memory": {
             "limit": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "storage": {
@@ -3650,36 +2362,20 @@
             "iops": 1,
             "sandboxSize": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           },
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "servicing": false,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       },
       "zos": {
         "namespaces": [
@@ -3687,20 +2383,12 @@
             "path": "/example",
             "type": "pid",
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       }
     },
@@ -3714,144 +2402,86 @@
       "pid": 1,
       "status": "creating",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "User": {
-      "additionalGids": [
-        1
-      ],
+      "additionalGids": [1],
       "gid": 1,
       "uid": 1,
       "umask": 1,
       "username": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Vm": {
       "hwConfig": {
         "deviceTree": "example",
-        "dtdevs": [
-          "example"
-        ],
+        "dtdevs": ["example"],
         "iomems": [
           {
             "firstGFN": 1,
             "firstMFN": 1,
             "nrMFNs": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
-        "irqs": [
-          1
-        ],
+        "irqs": [1],
         "memory": 1,
         "vcpus": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "hypervisor": {
-        "parameters": [
-          "example"
-        ],
+        "parameters": ["example"],
         "path": "/example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "image": {
         "format": "raw",
         "path": "/example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "kernel": {
         "initrd": "/example",
-        "parameters": [
-          "example"
-        ],
+        "parameters": ["example"],
         "path": "/example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "VmHypervisor": {
-      "parameters": [
-        "example"
-      ],
+      "parameters": ["example"],
       "path": "/example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "VmImage": {
       "format": "raw",
       "path": "/example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "VmKernel": {
       "initrd": "/example",
-      "parameters": [
-        "example"
-      ],
+      "parameters": ["example"],
       "path": "/example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "Windows": {
@@ -3863,44 +2493,26 @@
           "id": "example",
           "idType": "class",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "hyperv": {
         "utilityVMPath": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "ignoreFlushesDuringBoot": false,
-      "layerFolders": [
-        "example"
-      ],
+      "layerFolders": ["example"],
       "network": {
-        "DNSSearchList": [
-          "example"
-        ],
+        "DNSSearchList": ["example"],
         "allowUnqualifiedDNSQuery": false,
-        "endpointList": [
-          "example"
-        ],
+        "endpointList": ["example"],
         "networkNamespace": "example",
         "networkSharedContainerName": "example",
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "resources": {
@@ -3910,11 +2522,7 @@
               "group": 1,
               "mask": 1,
               "x-cell-test-extension": {
-                "nested": [
-                  1,
-                  true,
-                  "retained"
-                ]
+                "nested": [1, true, "retained"]
               }
             }
           ],
@@ -3922,21 +2530,13 @@
           "maximum": 1,
           "shares": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "memory": {
           "limit": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "storage": {
@@ -3944,39 +2544,23 @@
           "iops": 1,
           "sandboxSize": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         },
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "servicing": false,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsCPUGroupAffinity": {
       "group": 1,
       "mask": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsCPUResources": {
@@ -3985,11 +2569,7 @@
           "group": 1,
           "mask": 1,
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
@@ -3997,60 +2577,36 @@
       "maximum": 1,
       "shares": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsDevice": {
       "id": "example",
       "idType": "class",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsHyperV": {
       "utilityVMPath": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsMemoryResources": {
       "limit": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsNetwork": {
-      "DNSSearchList": [
-        "example"
-      ],
+      "DNSSearchList": ["example"],
       "allowUnqualifiedDNSQuery": false,
-      "endpointList": [
-        "example"
-      ],
+      "endpointList": ["example"],
       "networkNamespace": "example",
       "networkSharedContainerName": "example",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsResources": {
@@ -4060,11 +2616,7 @@
             "group": 1,
             "mask": 1,
             "x-cell-test-extension": {
-              "nested": [
-                1,
-                true,
-                "retained"
-              ]
+              "nested": [1, true, "retained"]
             }
           }
         ],
@@ -4072,21 +2624,13 @@
         "maximum": 1,
         "shares": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "memory": {
         "limit": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "storage": {
@@ -4094,19 +2638,11 @@
         "iops": 1,
         "sandboxSize": 1,
         "x-cell-test-extension": {
-          "nested": [
-            1,
-            true,
-            "retained"
-          ]
+          "nested": [1, true, "retained"]
         }
       },
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "WindowsStorageResources": {
@@ -4114,11 +2650,7 @@
       "iops": 1,
       "sandboxSize": 1,
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ZOS": {
@@ -4127,31 +2659,19 @@
           "path": "/example",
           "type": "pid",
           "x-cell-test-extension": {
-            "nested": [
-              1,
-              true,
-              "retained"
-            ]
+            "nested": [1, true, "retained"]
           }
         }
       ],
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     },
     "ZOSNamespace": {
       "path": "/example",
       "type": "pid",
       "x-cell-test-extension": {
-        "nested": [
-          1,
-          true,
-          "retained"
-        ]
+        "nested": [1, true, "retained"]
       }
     }
   }

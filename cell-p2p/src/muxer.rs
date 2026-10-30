@@ -20,6 +20,10 @@
 
 //! Standard Yamux with an explicit receive window instead of the wrapper's 1 GiB default.
 
+use crate::{
+    memory::{INTERNAL_STREAMS, STREAM_WINDOW_BYTES},
+    relay::{Budget, Io},
+};
 use futures_util::{
     io::{AsyncRead, AsyncWrite},
     ready,
@@ -40,13 +44,13 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct Config {
     maximum: usize,
-    relay: Option<Arc<crate::relay::Budget>>,
+    relay: Option<Arc<Budget>>,
 }
 
 impl Config {
-    pub fn new(limits: &crate::Limits, relay: Option<Arc<crate::relay::Budget>>) -> Self {
+    pub fn new(limits: &crate::Limits, relay: Option<Arc<Budget>>) -> Self {
         Self {
-            maximum: limits.streams + limits.management_streams + crate::memory::INTERNAL_STREAMS,
+            maximum: limits.streams + limits.management_streams + INTERNAL_STREAMS,
             relay,
         }
     }
@@ -58,9 +62,7 @@ impl Config {
     ) -> Muxer<C> {
         let mut config = yamux::Config::default();
         config.set_max_num_streams(self.maximum);
-        config.set_max_connection_receive_window(Some(
-            self.maximum * crate::memory::STREAM_WINDOW_BYTES,
-        ));
+        config.set_max_connection_receive_window(Some(self.maximum * STREAM_WINDOW_BYTES));
         Muxer {
             connection: yamux::Connection::new(socket, config, mode),
             maximum: self.maximum,
@@ -102,7 +104,7 @@ pub(crate) struct Muxer<C> {
     maximum: usize,
     incoming: VecDeque<yamux::Stream>,
     waker: Option<Waker>,
-    relay: Option<Arc<crate::relay::Budget>>,
+    relay: Option<Arc<Budget>>,
 }
 
 impl<C: AsyncRead + AsyncWrite + Unpin> Muxer<C> {
@@ -116,7 +118,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin> Muxer<C> {
 }
 
 impl<C: AsyncRead + AsyncWrite + Unpin> StreamMuxer for Muxer<C> {
-    type Substream = crate::relay::Io<yamux::Stream>;
+    type Substream = Io<yamux::Stream>;
     type Error = io::Error;
 
     fn poll_inbound(
@@ -124,12 +126,10 @@ impl<C: AsyncRead + AsyncWrite + Unpin> StreamMuxer for Muxer<C> {
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<Self::Substream>> {
         if let Some(stream) = self.incoming.pop_front() {
-            return Poll::Ready(crate::relay::Io::new(stream, self.relay.clone()));
+            return Poll::Ready(Io::create(stream, self.relay.clone()));
         }
         if let Poll::Ready(result) = self.inbound(cx) {
-            return Poll::Ready(
-                result.and_then(|stream| crate::relay::Io::new(stream, self.relay.clone())),
-            );
+            return Poll::Ready(result.and_then(|stream| Io::create(stream, self.relay.clone())));
         }
         self.waker = Some(cx.waker().clone());
         Poll::Pending
@@ -142,7 +142,7 @@ impl<C: AsyncRead + AsyncWrite + Unpin> StreamMuxer for Muxer<C> {
         self.connection.poll_new_outbound(cx).map(|result| {
             result
                 .map_err(io_error)
-                .and_then(|stream| crate::relay::Io::new(stream, self.relay.clone()))
+                .and_then(|stream| Io::create(stream, self.relay.clone()))
         })
     }
 

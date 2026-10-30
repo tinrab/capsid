@@ -3,6 +3,7 @@
 use super::{StoreError, WorkerJournal};
 use crate::domain::{AgentId, AgentTag};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::{io::Error, num::NonZeroU64};
 
 pub(super) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), StoreError> {
     let row: Option<(i64, Option<String>, i64)> = connection
@@ -19,12 +20,12 @@ pub(super) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
                 id: id
                     .parse()
                     .map_err(|_| StoreError::Conflict("invalid worker agent identity".into()))?,
-                generation: std::num::NonZeroU64::new(
-                    u64::try_from(generation).map_err(std::io::Error::other)?,
-                )
-                .ok_or_else(|| StoreError::Conflict("invalid worker agent generation".into()))?,
+                generation: NonZeroU64::new(u64::try_from(generation).map_err(Error::other)?)
+                    .ok_or_else(|| {
+                        StoreError::Conflict("invalid worker agent generation".into())
+                    })?,
             }),
-            u64::try_from(epoch).map_err(std::io::Error::other)?,
+            u64::try_from(epoch).map_err(Error::other)?,
         )),
         _ => Err(StoreError::Conflict(
             "worker agent history is missing or invalid".into(),
@@ -71,7 +72,7 @@ impl WorkerJournal {
             .map_or(0, |v| v.generation.get())
             .checked_add(1)
             .filter(|v| *v <= i64::MAX as u64)
-            .and_then(std::num::NonZeroU64::new)
+            .and_then(NonZeroU64::new)
             .ok_or_else(|| StoreError::Conflict("worker agent generation exhausted".into()))?;
         let tag = AgentTag {
             id: AgentId::new(),
@@ -81,17 +82,14 @@ impl WorkerJournal {
             "UPDATE agent_state SET agent=?1,generation=?2 WHERE id=1",
             params![
                 tag.id.to_string(),
-                i64::try_from(generation.get()).map_err(std::io::Error::other)?
+                i64::try_from(generation.get()).map_err(Error::other)?
             ],
         )?;
         tx.commit()?;
         Ok((tag, epoch))
     }
 
-    pub(crate) fn accept_controller_epoch(
-        &mut self,
-        epoch: std::num::NonZeroU64,
-    ) -> Result<(), StoreError> {
+    pub(crate) fn accept_controller_epoch(&mut self, epoch: NonZeroU64) -> Result<(), StoreError> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -101,7 +99,7 @@ impl WorkerJournal {
         }
         tx.execute(
             "UPDATE agent_state SET controller_epoch=?1 WHERE id=1",
-            [i64::try_from(epoch.get()).map_err(std::io::Error::other)?],
+            [i64::try_from(epoch.get()).map_err(Error::other)?],
         )?;
         tx.commit()?;
         Ok(())
@@ -125,10 +123,10 @@ mod tests {
         )?;
         let (first, epoch) = journal.begin_agent()?;
         assert_eq!((first.generation.get(), epoch), (1, 0));
-        journal.accept_controller_epoch(std::num::NonZeroU64::new(4).ok_or("zero")?)?;
+        journal.accept_controller_epoch(NonZeroU64::new(4).ok_or("zero")?)?;
         assert!(
             journal
-                .accept_controller_epoch(std::num::NonZeroU64::new(3).ok_or("zero")?)
+                .accept_controller_epoch(NonZeroU64::new(3).ok_or("zero")?)
                 .is_err()
         );
         drop(journal);

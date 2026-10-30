@@ -1,10 +1,10 @@
 # Remote attachment transport choices
 
-| Design | Connection flow | Consequence |
-| --- | --- | --- |
-| Direct worker listener | Controller dials an advertised worker address | Requires inbound reachability, another listener, and certificate address management. |
-| RPC frames in execution polling | Existing durable execution channel carries input and output | Couples terminal backpressure and disconnects to lifecycle reconciliation; polling adds input latency. |
-| Separate outbound attachment channels | Worker polls for bounded tickets, then opens an mTLS HTTP upgrade per attachment | Works behind worker firewalls and keeps streaming traffic outside durable execution delivery. |
+| Design                                | Connection flow                                                                  | Consequence                                                                                            |
+| ------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Direct worker listener                | Controller dials an advertised worker address                                    | Requires inbound reachability, another listener, and certificate address management.                   |
+| RPC frames in execution polling       | Existing durable execution channel carries input and output                      | Couples terminal backpressure and disconnects to lifecycle reconciliation; polling adds input latency. |
+| Separate outbound attachment channels | Worker polls for bounded tickets, then opens an mTLS HTTP upgrade per attachment | Works behind worker firewalls and keeps streaming traffic outside durable execution delivery.          |
 
 Use separate outbound channels. The protected controller API authorizes a node,
 instance, and attempt before publishing a short-lived ticket. An authenticated

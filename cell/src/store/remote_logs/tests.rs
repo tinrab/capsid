@@ -4,10 +4,11 @@ use crate::{
         CleanupState, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId, WorkerRecord,
     },
     execution::{Observation, command_receipt},
+    logs::COMPLETION_RETENTION,
 };
-use std::num::NonZeroU64;
+use std::{error::Error, fs, num::NonZeroU64, path::Path};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
     serde_json::from_value(
@@ -33,11 +34,9 @@ fn terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replac
     let first = store
         .create_on(RequestId::new(), spec("remote")?, Some(node))?
         .instance;
-    let command = store
-        .worker_command(node, None, false)?
-        .ok_or("no command")?;
+    let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command_receipt(&command)?;
-    store.worker_command(node, Some(&receipt), false)?;
+    store.worker_command(node, Some(&receipt))?;
     let mut instance = first.clone();
     instance.observed = ObservedState::Stopped {
         outcome: Some(cell_protocol::ExitOutcome::Code(7)),
@@ -128,7 +127,7 @@ fn terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replac
         b"old-output"
     );
     drop(store);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let store = ControllerStore::open(&path)?;
     assert_eq!(
         store
@@ -142,7 +141,7 @@ fn terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replac
 
 #[test]
 fn tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store
         .create_on(RequestId::new(), spec("one")?, Some(NodeId::new()))?
         .instance;
@@ -157,7 +156,7 @@ fn tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result
             .remote_completion_log(other.id, first.attempt, false)?
             .is_none()
     );
-    for _ in 0..crate::logs::COMPLETION_RETENTION {
+    for _ in 0..COMPLETION_RETENTION {
         store.retain_remote_completion(other.id, AttemptId::new(), &output)?;
     }
     assert!(
@@ -169,7 +168,7 @@ fn tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result
         store
             .connection
             .query_row("SELECT count(*) FROM remote_attempt_logs", [], |r| r.get(0))?;
-    assert_eq!(count, crate::logs::COMPLETION_RETENTION as i64);
+    assert_eq!(count, COMPLETION_RETENTION as i64);
     let invalid = Completion {
         application: RetainedLog {
             start: 1,

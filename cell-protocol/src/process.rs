@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, str::FromStr};
+use std::{collections::BTreeMap, io, num::NonZeroU16, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -102,7 +102,7 @@ pub enum ReadinessProbe {
     /// HTTP GET on guest IPv4 loopback. Only 200..299 succeeds; redirects fail.
     Http {
         /// Guest loopback TCP port.
-        port: std::num::NonZeroU16,
+        port: NonZeroU16,
         /// Origin-form path and optional query. No host or scheme is accepted.
         path: String,
         /// Minimum time between check starts, in milliseconds.

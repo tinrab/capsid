@@ -1,12 +1,27 @@
 //! Worker-owned attachment execution with no controller database or inbound port.
 
-use super::super::{sessions::Session, transport, worker::load_membership};
-use super::{Claim, Failure, Operation, Poll, Ticket, direct::Handshake};
-use crate::{domain::DesiredState, host, store::WorkerJournal, supervisor::SupervisorConfig};
+use super::{
+    super::{sessions::Session, transport, worker::load_membership},
+    Claim, Failure, Operation, Poll, Ticket,
+    direct::Handshake,
+};
+use crate::{
+    domain::{AttemptId, DesiredState, ObservedState},
+    host,
+    logs::RetainedLog,
+    remote_management::{self, Desired},
+    store::WorkerJournal,
+    supervisor::{Snapshot, SupervisorConfig},
+    worker::ManagementHandle,
+    workspace::{data::NODE_LIMIT, storage},
+};
 use axum::http::Method;
 use std::{
+    collections::BTreeMap,
     io,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
+    thread,
     time::Duration,
 };
 use tokio::{io::AsyncWriteExt, sync::watch, task::JoinSet};
@@ -17,12 +32,12 @@ pub(crate) struct Task {
     task: tokio::task::JoinHandle<()>,
 }
 impl Task {
-    pub(crate) fn start(root: PathBuf, management: crate::worker::ManagementHandle) -> Self {
+    pub(crate) fn start(root: PathBuf, management: ManagementHandle) -> Self {
         let (session, mut current) = watch::channel(None);
         let (stop, mut stopping) = watch::channel(false);
         let task = tokio::spawn(async move {
             let mut channels = JoinSet::new();
-            let mut active = std::collections::BTreeMap::new();
+            let mut active = BTreeMap::new();
             let mut poll_error = None;
             loop {
                 while let Some(result) = channels.try_join_next() {
@@ -60,11 +75,7 @@ impl Task {
                     if let Ok(tickets) = result {
                         for ticket in tickets {
                             let data = ticket.operation.is_data();
-                            let limit = if data {
-                                crate::workspace::data::NODE_LIMIT
-                            } else {
-                                super::NODE_LIMIT
-                            };
+                            let limit = if data { NODE_LIMIT } else { super::NODE_LIMIT };
                             if active.values().filter(|value| **value == data).count() >= limit {
                                 continue;
                             }
@@ -100,10 +111,7 @@ impl Task {
             task,
         }
     }
-    pub(crate) fn direct(
-        &self,
-        management: crate::worker::ManagementHandle,
-    ) -> super::direct::worker::Context {
+    pub(crate) fn direct(&self, management: ManagementHandle) -> super::direct::worker::Context {
         super::direct::worker::Context {
             current: self.session.subscribe(),
             management,
@@ -127,15 +135,15 @@ impl Task {
 }
 
 pub(super) enum Prepared {
-    Tcp(std::os::unix::net::UnixStream),
+    Tcp(UnixStream),
     Managed {
         request: cell_protocol::copy::Request,
-        id: crate::domain::AttemptId,
+        id: AttemptId,
         staging: PathBuf,
     },
-    WorkspaceData(std::os::unix::net::UnixStream),
+    WorkspaceData(UnixStream),
     Result(Vec<u8>),
-    Stream(std::os::unix::net::UnixStream),
+    Stream(UnixStream),
 }
 
 fn validate_workspace_action(action: &cell_protocol::GuestAction) -> io::Result<()> {
@@ -182,8 +190,8 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             })?;
         if intent.instance != instance.id
             || intent.request.to_string() != *request_id
-            || intent.action_digest != crate::remote_management::action_digest(action)?
-            || intent.desired != crate::remote_management::Desired::Open
+            || intent.action_digest != remote_management::action_digest(action)?
+            || intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
         {
             return Err(io::Error::new(
@@ -222,7 +230,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "application-log.json"
         };
         // An attempt that has not started its application has no output yet.
-        let log = match host::read_json::<crate::logs::RetainedLog>(&directory.join(name)) {
+        let log = match host::read_json::<RetainedLog>(&directory.join(name)) {
             Ok(log) => log,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
             Err(error) => return Err(error),
@@ -238,7 +246,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             "attachment attempt is no longer current and running",
         ));
     }
-    let snapshot: crate::supervisor::Snapshot = host::read_json(&directory.join("status.json"))?;
+    let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
     if snapshot.attempt != ticket.target.attempt
         || snapshot.host_boot_id != host::boot_id()?
         || !host::process_is_live(&snapshot.supervisor)?
@@ -252,7 +260,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
     let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
     match &ticket.operation {
         Operation::WorkspaceClient { request_id, action } => {
-            let (socket, _) = crate::workspace::storage::execution_endpoint(root, &instance)?;
+            let (socket, _) = storage::execution_endpoint(root, &instance)?;
             let result =
                 host::guest_request(&socket, ticket.target.attempt, request_id, action.clone())?;
             let mut bytes = Vec::new();
@@ -273,7 +281,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "workspace data ticket changed authority",
                 ));
             }
-            let socket = crate::workspace::storage::endpoint(root, &instance)?;
+            let socket = storage::endpoint(root, &instance)?;
             Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
                 &socket, grant,
             )?))
@@ -285,8 +293,8 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "workspace RPC differs from the authorized storage execution",
                 ));
             }
-            let socket = crate::workspace::storage::endpoint(root, &instance)?;
-            let response = crate::workspace::storage::exchange(&socket, request)?;
+            let socket = storage::endpoint(root, &instance)?;
+            let response = storage::exchange(&socket, request)?;
             let mut bytes = Vec::new();
             cell_protocol::write_frame(&mut bytes, &response)?;
             Ok(Prepared::Result(bytes))
@@ -298,7 +306,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                 .published_ports
                 .iter()
                 .any(|declared| declared.guest_port == *port)
-                || !matches!(snapshot.observed, crate::domain::ObservedState::Running { application_ready, .. }
+                || !matches!(snapshot.observed, ObservedState::Running { application_ready, .. }
                     if application_ready || instance.spec.process.readiness.is_none())
                 || config.instance != instance.id
                 || config.attempt != ticket.target.attempt
@@ -326,7 +334,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
             {
                 return Err(io::Error::other("guest rejected declared TCP attachment"));
             }
-            let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+            let socket: UnixStream = wire.into_socket().into();
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
             socket.set_nonblocking(true)?;
@@ -348,7 +356,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     action: action.clone(),
                 },
             )?;
-            let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+            let socket: UnixStream = wire.into_socket().into();
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
             socket.set_nonblocking(true)?;
@@ -388,7 +396,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                 },
             )?;
             // The controller consumes the guest's first event before upgrading the public API.
-            let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+            let socket: UnixStream = wire.into_socket().into();
             socket.set_nonblocking(true)?;
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
@@ -402,7 +410,7 @@ async fn serve(
     root: &Path,
     session: Session,
     ticket: Ticket,
-    management: crate::worker::ManagementHandle,
+    management: ManagementHandle,
 ) -> io::Result<()> {
     // Claim transport capacity before any guest side effect. A ticket that cannot
     // obtain a stream expires unclaimed, so the controller knows it never started.
@@ -428,7 +436,7 @@ pub(super) async fn answer<
     session: Session,
     ticket: Ticket,
     mut channel: T,
-    management: crate::worker::ManagementHandle,
+    management: ManagementHandle,
 ) -> io::Result<()> {
     let directory = root.to_owned();
     let prepared = tokio::task::spawn_blocking(move || prepare(&directory, session, &ticket))
@@ -460,7 +468,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
     root: &Path,
     prepared: Prepared,
     mut channel: T,
-    management: crate::worker::ManagementHandle,
+    management: ManagementHandle,
 ) -> io::Result<()> {
     match prepared {
         Prepared::WorkspaceData(socket) => {
@@ -538,7 +546,7 @@ async fn transfer<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send
 
 fn wait_management_image(
     root: &Path,
-    id: crate::domain::AttemptId,
+    id: AttemptId,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
     let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
@@ -556,7 +564,7 @@ fn wait_management_image(
                     "management grant was retired before image installation",
                 )
             })?;
-        if intent.desired != crate::remote_management::Desired::Open
+        if intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
             || journal
                 .management_observations(intent.instance)?
@@ -576,7 +584,7 @@ fn wait_management_image(
         }) {
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(100));
     }
 }
 

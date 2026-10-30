@@ -1,6 +1,8 @@
-use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll, ready};
+use std::{
+    future, io, mem,
+    pin::Pin,
+    task::{Context, Poll, ready},
+};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
@@ -68,7 +70,7 @@ impl Reader {
         }
         let packet = Packet {
             kind: self.header[0],
-            bytes: std::mem::take(&mut self.bytes),
+            bytes: mem::take(&mut self.bytes),
         };
         self.header_read = 0;
         self.read = 0;
@@ -123,7 +125,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Tunnel<T> {
         if self.terminal {
             return Ok(());
         }
-        let packet = std::future::poll_fn(|cx| self.reader.poll(&mut self.io, cx)).await?;
+        let packet = future::poll_fn(|cx| self.reader.poll(&mut self.io, cx)).await?;
         match packet.kind {
             COMPLETE => {
                 self.terminal = true;
@@ -271,7 +273,7 @@ where
         let upload = async {
             let mut reader = Reader::default();
             loop {
-                let packet = std::future::poll_fn(|cx| reader.poll(&mut local_read, cx)).await?;
+                let packet = future::poll_fn(|cx| reader.poll(&mut local_read, cx)).await?;
                 match packet.kind {
                     DATA => remote_write.write_all(&packet.bytes).await?,
                     FIN => return remote_write.shutdown().await,

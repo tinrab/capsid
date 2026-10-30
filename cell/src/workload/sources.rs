@@ -1,17 +1,19 @@
 //! Acquire a revision once; replica creation consumes its immutable selection.
 
-use crate::versions;
 use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
-    domain::{NamedCreation, PullPolicy, RequestId, RunSource, RunStage},
-    image,
-    preparation::{Availability, ImageJobs, PreparationState},
+    cluster,
+    domain::{NamedCreation, PullPolicy, RequestId, RevisionId, RunSource, RunStage},
+    fault, image,
+    preparation::{Availability, ImageJobs, PreparationState, PreparedRecord},
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
     runs::RunError,
     storage::ArtifactCache,
     store::{ControllerStore, Creation, StoreError},
+    template::files,
+    volume::MountRequest,
     worker::Worker,
 };
 
@@ -30,8 +32,8 @@ pub(crate) fn select_template(
     };
     let _cache = ArtifactCache::open(root).try_lock()?;
     let record = store.template(target)?;
-    let run = definition.run(crate::domain::RevisionId::new());
-    let (manifest, mut spec) = crate::template::files::select(root, &record, &run)?;
+    let run = definition.run(RevisionId::new());
+    let (manifest, mut spec) = files::select(root, &record, &run)?;
     spec.mounts = store.resolve_mounts(&run.mounts)?;
     spec.workspaces = store.resolve_workspaces(&run.workspaces)?;
     worker.validate(&spec)?;
@@ -90,7 +92,7 @@ fn pin(
     store: &mut ControllerStore,
     revision: &Revision,
     source: &Acquisition,
-    image: crate::preparation::PreparedRecord,
+    image: PreparedRecord,
 ) -> Result<(), RunError> {
     let mut resolved =
         image::resolve_run(&revision.spec.run(revision.id), &image.id, &image.defaults)
@@ -273,7 +275,7 @@ pub(crate) fn launch(
     run.mounts = revision
         .mounts
         .iter()
-        .map(|mount| crate::volume::MountRequest {
+        .map(|mount| MountRequest {
             volume: mount.volume.to_string(),
             target: mount.target.clone(),
             read_only: mount.read_only,
@@ -294,7 +296,7 @@ pub(crate) fn launch(
             _ => Ok(None),
         };
     };
-    if crate::fault::run_blocked(root, "run_prepared", request)? {
+    if fault::run_blocked(root, "run_prepared", request)? {
         return Ok(None);
     }
     let _guard = ArtifactCache::open(root).try_lock()?;
@@ -305,7 +307,7 @@ pub(crate) fn launch(
         super::Placement::Local => {
             worker.validate(&spec)?;
             if replacement || template.is_some() {
-                crate::fault::service_capacity(root, request)?;
+                fault::service_capacity(root, request)?;
             }
             worker.admit_replacement(
                 &spec.resources,
@@ -319,19 +321,7 @@ pub(crate) fn launch(
         }
         super::Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;
-            let mut candidates = crate::cluster::placement_candidates(root, labels)?;
-            if revision.spec.kind == super::Kind::Job {
-                candidates.retain(|node| {
-                    node.report
-                        .scheduling
-                        .as_ref()
-                        .is_some_and(|s| s.jobs_version == Some(versions::CLUSTER))
-                });
-                if candidates.is_empty() {
-                    return Err(io::Error::new(io::ErrorKind::WouldBlock,
-                        "placement blocked: no matching online worker supports finite jobs; check worker labels and upgrade the agent").into());
-                }
-            }
+            let candidates = cluster::placement_candidates(root, labels)?;
             Ok(Some(store.create_scheduled_run(
                 request,
                 NamedCreation { run, manifest },

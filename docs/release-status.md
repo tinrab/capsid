@@ -8,8 +8,8 @@ applications. Hostile-code containment remains unqualified.
 
 ## Current candidate
 
-| Artifact | State formats | Recorded acceptance |
-| --- | --- | --- |
+| Artifact                                                                                       | State formats                            | Recorded acceptance                                                                      |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------- |
 | [Alpha candidate](../.artifacts/alpha3-storage-1b1ba0ca/cell-linux-amd64-0.1.0-alpha.3.tar.gz) | Controller 36, worker 23, guest bundle 7 | 105 checks across eight drivers, including complete normal persistent-storage acceptance |
 
 The candidate includes the removal-retry fix found during
@@ -51,12 +51,12 @@ identities. Native acceptance above uses the candidate's identified static CLI.
 These archives retain their own evidence. Their results do not automatically
 qualify the current candidate, and current checks do not extend their scope.
 
-| Artifact | Recorded evidence |
-| --- | --- |
+| Artifact                                                                                        | Recorded evidence                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Alpha.2 candidate](../.artifacts/alpha2-native-82c568ae/cell-linux-amd64-0.1.0-alpha.2.tar.gz) | Controller 36, worker 23; [92 native checks](../.artifacts/alpha2-native-82c568ae/summary.json) with named-volume acceptance deferred; contains the removal-retry bug fixed in alpha.3 |
-| [Alpha.1 candidate](../.artifacts/alpha-native-29p1oek4/cell-linux-amd64-0.1.0-alpha.1.tar.gz) | Controller 36, worker 23; [89 native checks](../.artifacts/alpha-native-29p1oek4/summary.json), with persistent-volume and operator acceptance open |
-| [Quiet-supervisor archive](../.artifacts/quiet-supervisor-release/cell-linux-amd64.tar.gz) | Controller 35, worker 22; 406 Rust tests and 45 diagnostic checks for VM survival, cluster faults, fresh execution, and compatibility |
-| [Recovery-volume archive](../.artifacts/remote-volume-recovery-release/cell-linux-amd64.tar.gz) | Controller 35, worker 22; 406 Rust tests and 55 checks for remote recovery, standalone restore, fresh execution, and compatibility |
+| [Alpha.1 candidate](../.artifacts/alpha-native-29p1oek4/cell-linux-amd64-0.1.0-alpha.1.tar.gz)  | Controller 36, worker 23; [89 native checks](../.artifacts/alpha-native-29p1oek4/summary.json), with persistent-volume and operator acceptance open                                    |
+| [Quiet-supervisor archive](../.artifacts/quiet-supervisor-release/cell-linux-amd64.tar.gz)      | Controller 35, worker 22; 406 Rust tests and 45 diagnostic checks for VM survival, cluster faults, fresh execution, and compatibility                                                  |
+| [Recovery-volume archive](../.artifacts/remote-volume-recovery-release/cell-linux-amd64.tar.gz) | Controller 35, worker 22; 406 Rust tests and 55 checks for remote recovery, standalone restore, fresh execution, and compatibility                                                     |
 
 The quiet-supervisor archive SHA-256 is
 `abd9ac1a80108019258e6e02ea794cf7ec64bf9f7c09b7d1a149c2e3d184f470`.

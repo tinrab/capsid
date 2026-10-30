@@ -14,7 +14,6 @@ use super::{
 };
 use crate::{
     domain::{DesiredState, Instance, InstanceId, ObservedState, RequestId, WorkloadId},
-    guest::egress_within,
     ledger::{Access, validate_name},
     workload::{Lifecycle, Placement, Source, Spec, Template, Workload},
 };
@@ -144,7 +143,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
             ));
         }
     }
-    if !egress_within(&spec.egress, &parent.spec.egress) {
+    if !parent.spec.egress.permits_child(&spec.egress) {
         return Err(denied("a child cannot reach further than its parent"));
     }
     for binding in &spec.ledgers {

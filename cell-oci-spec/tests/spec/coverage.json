@@ -209,9 +209,7 @@
           "wire": "mountOptions"
         },
         {
-          "docs": [
-            "Linux is specific to Linux."
-          ],
+          "docs": ["Linux is specific to Linux."],
           "go": "*Linux",
           "name": "linux",
           "optional": true,
@@ -401,9 +399,7 @@
       ],
       "MemoryPolicy": [
         {
-          "docs": [
-            "modes is the list of known memory policy modes, e.g., \"MPOL_INTERLEAVE\"."
-          ],
+          "docs": ["modes is the list of known memory policy modes, e.g., \"MPOL_INTERLEAVE\"."],
           "go": "[]string",
           "name": "modes",
           "optional": true,
@@ -425,9 +421,7 @@
       ],
       "MountExtensions": [
         {
-          "docs": [
-            "IDMap represents the status of idmap mounts support."
-          ],
+          "docs": ["IDMap represents the status of idmap mounts support."],
           "go": "*IDMap",
           "name": "idmap",
           "optional": true,
@@ -548,9 +542,7 @@
     "models": {
       "Descriptor": [
         {
-          "docs": [
-            "MediaType is the media type of the object this schema refers to."
-          ],
+          "docs": ["MediaType is the media type of the object this schema refers to."],
           "go": "string",
           "name": "media_type",
           "optional": false,
@@ -559,9 +551,7 @@
           "wire": "mediaType"
         },
         {
-          "docs": [
-            "Digest is the digest of the targeted content."
-          ],
+          "docs": ["Digest is the digest of the targeted content."],
           "go": "digest.Digest",
           "name": "digest",
           "optional": false,
@@ -570,9 +560,7 @@
           "wire": "digest"
         },
         {
-          "docs": [
-            "Size specifies the size in bytes of the blob."
-          ],
+          "docs": ["Size specifies the size in bytes of the blob."],
           "go": "int64",
           "name": "size",
           "optional": false,
@@ -581,9 +569,7 @@
           "wire": "size"
         },
         {
-          "docs": [
-            "URLs specifies a list of URLs from which this object MAY be downloaded"
-          ],
+          "docs": ["URLs specifies a list of URLs from which this object MAY be downloaded"],
           "go": "[]string",
           "name": "urls",
           "optional": true,
@@ -592,9 +578,7 @@
           "wire": "urls"
         },
         {
-          "docs": [
-            "Annotations contains arbitrary metadata relating to the targeted content."
-          ],
+          "docs": ["Annotations contains arbitrary metadata relating to the targeted content."],
           "go": "map[string]string",
           "name": "annotations",
           "optional": true,
@@ -629,9 +613,7 @@
           "wire": "platform"
         },
         {
-          "docs": [
-            "ArtifactType is the IANA media type of this artifact."
-          ],
+          "docs": ["ArtifactType is the IANA media type of this artifact."],
           "go": "string",
           "name": "artifact_type",
           "optional": true,
@@ -653,9 +635,7 @@
           "wire": "created"
         },
         {
-          "docs": [
-            "CreatedBy is the command which created the layer."
-          ],
+          "docs": ["CreatedBy is the command which created the layer."],
           "go": "string",
           "name": "created_by",
           "optional": true,
@@ -664,9 +644,7 @@
           "wire": "created_by"
         },
         {
-          "docs": [
-            "Author is the author of the build point."
-          ],
+          "docs": ["Author is the author of the build point."],
           "go": "string",
           "name": "author",
           "optional": true,
@@ -675,9 +653,7 @@
           "wire": "author"
         },
         {
-          "docs": [
-            "Comment is a custom message set when creating the layer."
-          ],
+          "docs": ["Comment is a custom message set when creating the layer."],
           "go": "string",
           "name": "comment",
           "optional": true,
@@ -686,9 +662,7 @@
           "wire": "comment"
         },
         {
-          "docs": [
-            "EmptyLayer is used to mark if the history item created a filesystem diff."
-          ],
+          "docs": ["EmptyLayer is used to mark if the history item created a filesystem diff."],
           "go": "bool",
           "name": "empty_layer",
           "optional": true,
@@ -710,9 +684,7 @@
           "wire": "User"
         },
         {
-          "docs": [
-            "ExposedPorts a set of ports to expose from a container running this image."
-          ],
+          "docs": ["ExposedPorts a set of ports to expose from a container running this image."],
           "go": "map[string]struct{}",
           "name": "exposed_ports",
           "optional": true,
@@ -721,9 +693,7 @@
           "wire": "ExposedPorts"
         },
         {
-          "docs": [
-            "Env is a list of environment variables to be used in a container."
-          ],
+          "docs": ["Env is a list of environment variables to be used in a container."],
           "go": "[]string",
           "name": "env",
           "optional": true,
@@ -743,9 +713,7 @@
           "wire": "Entrypoint"
         },
         {
-          "docs": [
-            "Cmd defines the default arguments to the entrypoint of the container."
-          ],
+          "docs": ["Cmd defines the default arguments to the entrypoint of the container."],
           "go": "[]string",
           "name": "cmd",
           "optional": true,
@@ -776,9 +744,7 @@
           "wire": "WorkingDir"
         },
         {
-          "docs": [
-            "Labels contains arbitrary metadata for the container."
-          ],
+          "docs": ["Labels contains arbitrary metadata for the container."],
           "go": "map[string]string",
           "name": "labels",
           "optional": true,
@@ -853,9 +819,7 @@
           "wire": "architecture"
         },
         {
-          "docs": [
-            "OS specifies the operating system, for example `linux` or `windows`."
-          ],
+          "docs": ["OS specifies the operating system, for example `linux` or `windows`."],
           "go": "string",
           "name": "os",
           "optional": false,
@@ -911,9 +875,7 @@
           "wire": "config"
         },
         {
-          "docs": [
-            "RootFS references the layer content addresses used by the image."
-          ],
+          "docs": ["RootFS references the layer content addresses used by the image."],
           "go": "RootFS",
           "name": "rootfs",
           "optional": false,
@@ -922,9 +884,7 @@
           "wire": "rootfs"
         },
         {
-          "docs": [
-            "History describes the history of each layer."
-          ],
+          "docs": ["History describes the history of each layer."],
           "go": "[]History",
           "name": "history",
           "optional": true,
@@ -935,9 +895,7 @@
       ],
       "ImageIndex": [
         {
-          "docs": [
-            "Document schema version, which must be 2."
-          ],
+          "docs": ["Document schema version, which must be 2."],
           "go": "uint32",
           "name": "schema_version",
           "optional": false,
@@ -968,9 +926,7 @@
           "wire": "artifactType"
         },
         {
-          "docs": [
-            "Manifests references platform specific manifests."
-          ],
+          "docs": ["Manifests references platform specific manifests."],
           "go": "[]Descriptor",
           "name": "manifests",
           "optional": false,
@@ -990,9 +946,7 @@
           "wire": "subject"
         },
         {
-          "docs": [
-            "Annotations contains arbitrary metadata for the image index."
-          ],
+          "docs": ["Annotations contains arbitrary metadata for the image index."],
           "go": "map[string]string",
           "name": "annotations",
           "optional": true,
@@ -1003,9 +957,7 @@
       ],
       "ImageManifest": [
         {
-          "docs": [
-            "Document schema version, which must be 2."
-          ],
+          "docs": ["Document schema version, which must be 2."],
           "go": "uint32",
           "name": "schema_version",
           "optional": false,
@@ -1048,9 +1000,7 @@
           "wire": "config"
         },
         {
-          "docs": [
-            "Layers is an indexed list of layers referenced by the manifest."
-          ],
+          "docs": ["Layers is an indexed list of layers referenced by the manifest."],
           "go": "[]Descriptor",
           "name": "layers",
           "optional": false,
@@ -1070,9 +1020,7 @@
           "wire": "subject"
         },
         {
-          "docs": [
-            "Annotations contains arbitrary metadata for the image manifest."
-          ],
+          "docs": ["Annotations contains arbitrary metadata for the image manifest."],
           "go": "map[string]string",
           "name": "annotations",
           "optional": true,
@@ -1106,9 +1054,7 @@
           "wire": "architecture"
         },
         {
-          "docs": [
-            "OS specifies the operating system, for example `linux` or `windows`."
-          ],
+          "docs": ["OS specifies the operating system, for example `linux` or `windows`."],
           "go": "string",
           "name": "os",
           "optional": false,
@@ -1155,9 +1101,7 @@
       ],
       "RootFs": [
         {
-          "docs": [
-            "Type is the type of the rootfs."
-          ],
+          "docs": ["Type is the type of the rootfs."],
           "go": "string",
           "name": "kind",
           "optional": false,
@@ -1200,9 +1144,7 @@
     "models": {
       "Box": [
         {
-          "docs": [
-            "Height is the vertical dimension of a box."
-          ],
+          "docs": ["Height is the vertical dimension of a box."],
           "go": "uint",
           "name": "height",
           "optional": false,
@@ -1211,9 +1153,7 @@
           "wire": "height"
         },
         {
-          "docs": [
-            "Width is the horizontal dimension of a box."
-          ],
+          "docs": ["Width is the horizontal dimension of a box."],
           "go": "uint",
           "name": "width",
           "optional": false,
@@ -1224,9 +1164,7 @@
       ],
       "ContainerProcessState": [
         {
-          "docs": [
-            "Version is the version of the specification that is supported."
-          ],
+          "docs": ["Version is the version of the specification that is supported."],
           "go": "string",
           "name": "version",
           "optional": false,
@@ -1248,9 +1186,7 @@
           "wire": "fds"
         },
         {
-          "docs": [
-            "Pid is the process ID as seen by the runtime."
-          ],
+          "docs": ["Pid is the process ID as seen by the runtime."],
           "go": "int",
           "name": "pid",
           "optional": false,
@@ -1259,9 +1195,7 @@
           "wire": "pid"
         },
         {
-          "docs": [
-            "Opaque metadata."
-          ],
+          "docs": ["Opaque metadata."],
           "go": "string",
           "name": "metadata",
           "optional": true,
@@ -1270,9 +1204,7 @@
           "wire": "metadata"
         },
         {
-          "docs": [
-            "State of the container."
-          ],
+          "docs": ["State of the container."],
           "go": "State",
           "name": "state",
           "optional": false,
@@ -1303,9 +1235,7 @@
       ],
       "FreeBSD": [
         {
-          "docs": [
-            "Devices which are accessible in the container"
-          ],
+          "docs": ["Devices which are accessible in the container"],
           "go": "[]FreeBSDDevice",
           "name": "devices",
           "optional": true,
@@ -1314,9 +1244,7 @@
           "wire": "devices"
         },
         {
-          "docs": [
-            "Jail definition for this container"
-          ],
+          "docs": ["Jail definition for this container"],
           "go": "*FreeBSDJail",
           "name": "jail",
           "optional": true,
@@ -1327,9 +1255,7 @@
       ],
       "FreeBSDDevice": [
         {
-          "docs": [
-            "Path to the device, relative to /dev."
-          ],
+          "docs": ["Path to the device, relative to /dev."],
           "go": "string",
           "name": "path",
           "optional": false,
@@ -1338,9 +1264,7 @@
           "wire": "path"
         },
         {
-          "docs": [
-            "FileMode permission bits for the device."
-          ],
+          "docs": ["FileMode permission bits for the device."],
           "go": "*os.FileMode",
           "name": "mode",
           "optional": true,
@@ -1363,9 +1287,7 @@
           "wire": "parent"
         },
         {
-          "docs": [
-            "Whether to use parent UTS names or override in the container"
-          ],
+          "docs": ["Whether to use parent UTS names or override in the container"],
           "go": "FreeBSDSharing",
           "name": "host",
           "optional": true,
@@ -1374,9 +1296,7 @@
           "wire": "host"
         },
         {
-          "docs": [
-            "IPv4 address sharing for the container"
-          ],
+          "docs": ["IPv4 address sharing for the container"],
           "go": "FreeBSDSharing",
           "name": "ip4",
           "optional": true,
@@ -1385,9 +1305,7 @@
           "wire": "ip4"
         },
         {
-          "docs": [
-            "IPv4 addresses for the container"
-          ],
+          "docs": ["IPv4 addresses for the container"],
           "go": "[]string",
           "name": "ip4_addr",
           "optional": true,
@@ -1396,9 +1314,7 @@
           "wire": "ip4Addr"
         },
         {
-          "docs": [
-            "IPv6 address sharing for the container"
-          ],
+          "docs": ["IPv6 address sharing for the container"],
           "go": "FreeBSDSharing",
           "name": "ip6",
           "optional": true,
@@ -1407,9 +1323,7 @@
           "wire": "ip6"
         },
         {
-          "docs": [
-            "IPv6 addresses for the container"
-          ],
+          "docs": ["IPv6 addresses for the container"],
           "go": "[]string",
           "name": "ip6_addr",
           "optional": true,
@@ -1418,9 +1332,7 @@
           "wire": "ip6Addr"
         },
         {
-          "docs": [
-            "Which network stack to use for the container"
-          ],
+          "docs": ["Which network stack to use for the container"],
           "go": "FreeBSDSharing",
           "name": "vnet",
           "optional": true,
@@ -1429,9 +1341,7 @@
           "wire": "vnet"
         },
         {
-          "docs": [
-            "If set, Ip4Addr and Ip6Addr addresses will be added to this interface"
-          ],
+          "docs": ["If set, Ip4Addr and Ip6Addr addresses will be added to this interface"],
           "go": "string",
           "name": "interface",
           "optional": true,
@@ -1440,9 +1350,7 @@
           "wire": "interface"
         },
         {
-          "docs": [
-            "List interfaces to be moved to the container's vnet"
-          ],
+          "docs": ["List interfaces to be moved to the container's vnet"],
           "go": "[]string",
           "name": "vnet_interfaces",
           "optional": true,
@@ -1451,9 +1359,7 @@
           "wire": "vnetInterfaces"
         },
         {
-          "docs": [
-            "SystemV IPC message sharing for the container"
-          ],
+          "docs": ["SystemV IPC message sharing for the container"],
           "go": "FreeBSDSharing",
           "name": "sysvmsg",
           "optional": true,
@@ -1462,9 +1368,7 @@
           "wire": "sysvmsg"
         },
         {
-          "docs": [
-            "SystemV semaphore message sharing for the container"
-          ],
+          "docs": ["SystemV semaphore message sharing for the container"],
           "go": "FreeBSDSharing",
           "name": "sysvsem",
           "optional": true,
@@ -1473,9 +1377,7 @@
           "wire": "sysvsem"
         },
         {
-          "docs": [
-            "SystemV memory sharing for the container"
-          ],
+          "docs": ["SystemV memory sharing for the container"],
           "go": "FreeBSDSharing",
           "name": "sysvshm",
           "optional": true,
@@ -1484,9 +1386,7 @@
           "wire": "sysvshm"
         },
         {
-          "docs": [
-            "Mount visibility (see jail(8) for details)"
-          ],
+          "docs": ["Mount visibility (see jail(8) for details)"],
           "go": "*int",
           "name": "enforce_statfs",
           "optional": true,
@@ -1495,9 +1395,7 @@
           "wire": "enforceStatfs"
         },
         {
-          "docs": [
-            "Jail capabilities"
-          ],
+          "docs": ["Jail capabilities"],
           "go": "*FreeBSDJailAllow",
           "name": "allow",
           "optional": true,
@@ -1602,9 +1500,7 @@
           "wire": "deviceTree"
         },
         {
-          "docs": [
-            "Number of virtual cpus for the VM."
-          ],
+          "docs": ["Number of virtual cpus for the VM."],
           "go": "*uint32",
           "name": "vcpus",
           "optional": true,
@@ -1613,9 +1509,7 @@
           "wire": "vcpus"
         },
         {
-          "docs": [
-            "Maximum memory in bytes allocated to the VM."
-          ],
+          "docs": ["Maximum memory in bytes allocated to the VM."],
           "go": "*uint64",
           "name": "memory",
           "optional": true,
@@ -1624,9 +1518,7 @@
           "wire": "memory"
         },
         {
-          "docs": [
-            "Host device tree nodes to passthrough to the VM."
-          ],
+          "docs": ["Host device tree nodes to passthrough to the VM."],
           "go": "[]string",
           "name": "dtdevs",
           "optional": true,
@@ -1635,9 +1527,7 @@
           "wire": "dtdevs"
         },
         {
-          "docs": [
-            "Allow auto-translated domains to access specific hardware I/O memory pages."
-          ],
+          "docs": ["Allow auto-translated domains to access specific hardware I/O memory pages."],
           "go": "[]IOMems",
           "name": "iomems",
           "optional": true,
@@ -1646,9 +1536,7 @@
           "wire": "iomems"
         },
         {
-          "docs": [
-            "Allows VM to access specific physical IRQs."
-          ],
+          "docs": ["Allows VM to access specific physical IRQs."],
           "go": "[]uint32",
           "name": "irqs",
           "optional": true,
@@ -1786,9 +1674,7 @@
           "wire": "firstGFN"
         },
         {
-          "docs": [
-            "Physical page number of iomem regions."
-          ],
+          "docs": ["Physical page number of iomem regions."],
           "go": "*uint64",
           "name": "first_mfn",
           "optional": false,
@@ -1797,9 +1683,7 @@
           "wire": "firstMFN"
         },
         {
-          "docs": [
-            "Number of pages to be mapped."
-          ],
+          "docs": ["Number of pages to be mapped."],
           "go": "*uint64",
           "name": "nr_mfns",
           "optional": false,
@@ -1810,9 +1694,7 @@
       ],
       "Linux": [
         {
-          "docs": [
-            "UIDMapping specifies user mappings for supporting user namespaces."
-          ],
+          "docs": ["UIDMapping specifies user mappings for supporting user namespaces."],
           "go": "[]LinuxIDMapping",
           "name": "uid_mappings",
           "optional": true,
@@ -1821,9 +1703,7 @@
           "wire": "uidMappings"
         },
         {
-          "docs": [
-            "GIDMapping specifies group mappings for supporting user namespaces."
-          ],
+          "docs": ["GIDMapping specifies group mappings for supporting user namespaces."],
           "go": "[]LinuxIDMapping",
           "name": "gid_mappings",
           "optional": true,
@@ -1832,9 +1712,7 @@
           "wire": "gidMappings"
         },
         {
-          "docs": [
-            "Sysctl are a set of key value pairs that are set for the container on start"
-          ],
+          "docs": ["Sysctl are a set of key value pairs that are set for the container on start"],
           "go": "map[string]string",
           "name": "sysctl",
           "optional": true,
@@ -1879,9 +1757,7 @@
           "wire": "namespaces"
         },
         {
-          "docs": [
-            "Devices are a list of device nodes that are created for the container"
-          ],
+          "docs": ["Devices are a list of device nodes that are created for the container"],
           "go": "[]LinuxDevice",
           "name": "devices",
           "optional": true,
@@ -1901,9 +1777,7 @@
           "wire": "netDevices"
         },
         {
-          "docs": [
-            "Seccomp specifies the seccomp security settings for the container."
-          ],
+          "docs": ["Seccomp specifies the seccomp security settings for the container."],
           "go": "*LinuxSeccomp",
           "name": "seccomp",
           "optional": true,
@@ -1912,9 +1786,7 @@
           "wire": "seccomp"
         },
         {
-          "docs": [
-            "RootfsPropagation is the rootfs mount propagation mode for the container."
-          ],
+          "docs": ["RootfsPropagation is the rootfs mount propagation mode for the container."],
           "go": "string",
           "name": "rootfs_propagation",
           "optional": true,
@@ -1923,9 +1795,7 @@
           "wire": "rootfsPropagation"
         },
         {
-          "docs": [
-            "MaskedPaths masks over the provided paths inside the container."
-          ],
+          "docs": ["MaskedPaths masks over the provided paths inside the container."],
           "go": "[]string",
           "name": "masked_paths",
           "optional": true,
@@ -1934,9 +1804,7 @@
           "wire": "maskedPaths"
         },
         {
-          "docs": [
-            "ReadonlyPaths sets the provided paths as RO inside the container."
-          ],
+          "docs": ["ReadonlyPaths sets the provided paths as RO inside the container."],
           "go": "[]string",
           "name": "readonly_paths",
           "optional": true,
@@ -1945,9 +1813,7 @@
           "wire": "readonlyPaths"
         },
         {
-          "docs": [
-            "MountLabel specifies the selinux context for the mounts in the container."
-          ],
+          "docs": ["MountLabel specifies the selinux context for the mounts in the container."],
           "go": "string",
           "name": "mount_label",
           "optional": true,
@@ -1968,9 +1834,7 @@
           "wire": "intelRdt"
         },
         {
-          "docs": [
-            "MemoryPolicy contains NUMA memory policy for the container."
-          ],
+          "docs": ["MemoryPolicy contains NUMA memory policy for the container."],
           "go": "*LinuxMemoryPolicy",
           "name": "memory_policy",
           "optional": true,
@@ -1979,9 +1843,7 @@
           "wire": "memoryPolicy"
         },
         {
-          "docs": [
-            "Personality contains configuration for the Linux personality syscall"
-          ],
+          "docs": ["Personality contains configuration for the Linux personality syscall"],
           "go": "*LinuxPersonality",
           "name": "personality",
           "optional": true,
@@ -1990,9 +1852,7 @@
           "wire": "personality"
         },
         {
-          "docs": [
-            "TimeOffsets specifies the offset for supporting time namespaces."
-          ],
+          "docs": ["TimeOffsets specifies the offset for supporting time namespaces."],
           "go": "map[string]LinuxTimeOffset",
           "name": "time_offsets",
           "optional": true,
@@ -2003,9 +1863,7 @@
       ],
       "LinuxBlockIO": [
         {
-          "docs": [
-            "Specifies per cgroup weight"
-          ],
+          "docs": ["Specifies per cgroup weight"],
           "go": "*uint16",
           "name": "weight",
           "optional": true,
@@ -2025,9 +1883,7 @@
           "wire": "leafWeight"
         },
         {
-          "docs": [
-            "Weight per cgroup per device, can override BlkioWeight"
-          ],
+          "docs": ["Weight per cgroup per device, can override BlkioWeight"],
           "go": "[]LinuxWeightDevice",
           "name": "weight_device",
           "optional": true,
@@ -2036,9 +1892,7 @@
           "wire": "weightDevice"
         },
         {
-          "docs": [
-            "IO read rate limit per cgroup per device, bytes per second"
-          ],
+          "docs": ["IO read rate limit per cgroup per device, bytes per second"],
           "go": "[]LinuxThrottleDevice",
           "name": "throttle_read_bps_device",
           "optional": true,
@@ -2047,9 +1901,7 @@
           "wire": "throttleReadBpsDevice"
         },
         {
-          "docs": [
-            "IO write rate limit per cgroup per device, bytes per second"
-          ],
+          "docs": ["IO write rate limit per cgroup per device, bytes per second"],
           "go": "[]LinuxThrottleDevice",
           "name": "throttle_write_bps_device",
           "optional": true,
@@ -2058,9 +1910,7 @@
           "wire": "throttleWriteBpsDevice"
         },
         {
-          "docs": [
-            "IO read rate limit per cgroup per device, IO per second"
-          ],
+          "docs": ["IO read rate limit per cgroup per device, IO per second"],
           "go": "[]LinuxThrottleDevice",
           "name": "throttle_read_iops_device",
           "optional": true,
@@ -2069,9 +1919,7 @@
           "wire": "throttleReadIOPSDevice"
         },
         {
-          "docs": [
-            "IO write rate limit per cgroup per device, IO per second"
-          ],
+          "docs": ["IO write rate limit per cgroup per device, IO per second"],
           "go": "[]LinuxThrottleDevice",
           "name": "throttle_write_iops_device",
           "optional": true,
@@ -2082,9 +1930,7 @@
       ],
       "LinuxBlockIODevice": [
         {
-          "docs": [
-            "Major is the device's major number."
-          ],
+          "docs": ["Major is the device's major number."],
           "go": "int64",
           "name": "major",
           "optional": false,
@@ -2093,9 +1939,7 @@
           "wire": "major"
         },
         {
-          "docs": [
-            "Minor is the device's minor number."
-          ],
+          "docs": ["Minor is the device's minor number."],
           "go": "int64",
           "name": "minor",
           "optional": false,
@@ -2106,9 +1950,7 @@
       ],
       "LinuxCapabilities": [
         {
-          "docs": [
-            "Bounding is the set of capabilities checked by the kernel."
-          ],
+          "docs": ["Bounding is the set of capabilities checked by the kernel."],
           "go": "[]string",
           "name": "bounding",
           "optional": true,
@@ -2117,9 +1959,7 @@
           "wire": "bounding"
         },
         {
-          "docs": [
-            "Effective is the set of capabilities checked by the kernel."
-          ],
+          "docs": ["Effective is the set of capabilities checked by the kernel."],
           "go": "[]string",
           "name": "effective",
           "optional": true,
@@ -2128,9 +1968,7 @@
           "wire": "effective"
         },
         {
-          "docs": [
-            "Inheritable is the capabilities preserved across execve."
-          ],
+          "docs": ["Inheritable is the capabilities preserved across execve."],
           "go": "[]string",
           "name": "inheritable",
           "optional": true,
@@ -2139,9 +1977,7 @@
           "wire": "inheritable"
         },
         {
-          "docs": [
-            "Permitted is the limiting superset for effective capabilities."
-          ],
+          "docs": ["Permitted is the limiting superset for effective capabilities."],
           "go": "[]string",
           "name": "permitted",
           "optional": true,
@@ -2150,9 +1986,7 @@
           "wire": "permitted"
         },
         {
-          "docs": [
-            "Ambient is the ambient set of capabilities that are kept."
-          ],
+          "docs": ["Ambient is the ambient set of capabilities that are kept."],
           "go": "[]string",
           "name": "ambient",
           "optional": true,
@@ -2163,9 +1997,7 @@
       ],
       "LinuxCpu": [
         {
-          "docs": [
-            "CPU shares (relative weight (ratio) vs. other cgroups with cpu shares)."
-          ],
+          "docs": ["CPU shares (relative weight (ratio) vs. other cgroups with cpu shares)."],
           "go": "*uint64",
           "name": "shares",
           "optional": true,
@@ -2174,9 +2006,7 @@
           "wire": "shares"
         },
         {
-          "docs": [
-            "CPU hardcap limit (in usecs). Allowed cpu time in a given period."
-          ],
+          "docs": ["CPU hardcap limit (in usecs). Allowed cpu time in a given period."],
           "go": "*int64",
           "name": "quota",
           "optional": true,
@@ -2197,9 +2027,7 @@
           "wire": "burst"
         },
         {
-          "docs": [
-            "CPU period to be used for hardcapping (in usecs)."
-          ],
+          "docs": ["CPU period to be used for hardcapping (in usecs)."],
           "go": "*uint64",
           "name": "period",
           "optional": true,
@@ -2208,9 +2036,7 @@
           "wire": "period"
         },
         {
-          "docs": [
-            "How much time realtime scheduling may use (in usecs)."
-          ],
+          "docs": ["How much time realtime scheduling may use (in usecs)."],
           "go": "*int64",
           "name": "realtime_runtime",
           "optional": true,
@@ -2219,9 +2045,7 @@
           "wire": "realtimeRuntime"
         },
         {
-          "docs": [
-            "CPU period to be used for realtime scheduling (in usecs)."
-          ],
+          "docs": ["CPU period to be used for realtime scheduling (in usecs)."],
           "go": "*uint64",
           "name": "realtime_period",
           "optional": true,
@@ -2230,9 +2054,7 @@
           "wire": "realtimePeriod"
         },
         {
-          "docs": [
-            "CPUs to use within the cpuset. Default is to use any CPU available."
-          ],
+          "docs": ["CPUs to use within the cpuset. Default is to use any CPU available."],
           "go": "string",
           "name": "cpus",
           "optional": true,
@@ -2265,9 +2087,7 @@
       ],
       "LinuxDevice": [
         {
-          "docs": [
-            "Path to the device."
-          ],
+          "docs": ["Path to the device."],
           "go": "string",
           "name": "path",
           "optional": false,
@@ -2276,9 +2096,7 @@
           "wire": "path"
         },
         {
-          "docs": [
-            "Device type, block, char, etc."
-          ],
+          "docs": ["Device type, block, char, etc."],
           "go": "string",
           "name": "kind",
           "optional": false,
@@ -2287,9 +2105,7 @@
           "wire": "type"
         },
         {
-          "docs": [
-            "Major is the device's major number."
-          ],
+          "docs": ["Major is the device's major number."],
           "go": "int64",
           "name": "major",
           "optional": true,
@@ -2298,9 +2114,7 @@
           "wire": "major"
         },
         {
-          "docs": [
-            "Minor is the device's minor number."
-          ],
+          "docs": ["Minor is the device's minor number."],
           "go": "int64",
           "name": "minor",
           "optional": true,
@@ -2309,9 +2123,7 @@
           "wire": "minor"
         },
         {
-          "docs": [
-            "FileMode permission bits for the device."
-          ],
+          "docs": ["FileMode permission bits for the device."],
           "go": "*os.FileMode",
           "name": "file_mode",
           "optional": true,
@@ -2320,9 +2132,7 @@
           "wire": "fileMode"
         },
         {
-          "docs": [
-            "UID of the device."
-          ],
+          "docs": ["UID of the device."],
           "go": "*uint32",
           "name": "uid",
           "optional": true,
@@ -2331,9 +2141,7 @@
           "wire": "uid"
         },
         {
-          "docs": [
-            "Gid of the device."
-          ],
+          "docs": ["Gid of the device."],
           "go": "*uint32",
           "name": "gid",
           "optional": true,
@@ -2344,9 +2152,7 @@
       ],
       "LinuxDeviceCgroup": [
         {
-          "docs": [
-            "Allow or deny"
-          ],
+          "docs": ["Allow or deny"],
           "go": "bool",
           "name": "allow",
           "optional": false,
@@ -2355,9 +2161,7 @@
           "wire": "allow"
         },
         {
-          "docs": [
-            "Device type, block, char, etc."
-          ],
+          "docs": ["Device type, block, char, etc."],
           "go": "string",
           "name": "kind",
           "optional": true,
@@ -2366,9 +2170,7 @@
           "wire": "type"
         },
         {
-          "docs": [
-            "Major is the device's major number."
-          ],
+          "docs": ["Major is the device's major number."],
           "go": "*int64",
           "name": "major",
           "optional": true,
@@ -2377,9 +2179,7 @@
           "wire": "major"
         },
         {
-          "docs": [
-            "Minor is the device's minor number."
-          ],
+          "docs": ["Minor is the device's minor number."],
           "go": "*int64",
           "name": "minor",
           "optional": true,
@@ -2388,9 +2188,7 @@
           "wire": "minor"
         },
         {
-          "docs": [
-            "Cgroup access permissions format, rwm."
-          ],
+          "docs": ["Cgroup access permissions format, rwm."],
           "go": "string",
           "name": "access",
           "optional": true,
@@ -2426,9 +2224,7 @@
       ],
       "LinuxIdMapping": [
         {
-          "docs": [
-            "ContainerID is the starting UID/GID in the container"
-          ],
+          "docs": ["ContainerID is the starting UID/GID in the container"],
           "go": "uint32",
           "name": "container_id",
           "optional": false,
@@ -2437,9 +2233,7 @@
           "wire": "containerID"
         },
         {
-          "docs": [
-            "HostID is the starting UID/GID on the host to be mapped to 'ContainerID'"
-          ],
+          "docs": ["HostID is the starting UID/GID on the host to be mapped to 'ContainerID'"],
           "go": "uint32",
           "name": "host_id",
           "optional": false,
@@ -2448,9 +2242,7 @@
           "wire": "hostID"
         },
         {
-          "docs": [
-            "Size is the number of IDs to be mapped"
-          ],
+          "docs": ["Size is the number of IDs to be mapped"],
           "go": "uint32",
           "name": "size",
           "optional": false,
@@ -2461,9 +2253,7 @@
       ],
       "LinuxIntelRdt": [
         {
-          "docs": [
-            "The identity for RDT Class of Service"
-          ],
+          "docs": ["The identity for RDT Class of Service"],
           "go": "string",
           "name": "clos_id",
           "optional": true,
@@ -2528,9 +2318,7 @@
       ],
       "LinuxInterfacePriority": [
         {
-          "docs": [
-            "Name is the name of the network interface"
-          ],
+          "docs": ["Name is the name of the network interface"],
           "go": "string",
           "name": "name",
           "optional": false,
@@ -2539,9 +2327,7 @@
           "wire": "name"
         },
         {
-          "docs": [
-            "Priority for the interface"
-          ],
+          "docs": ["Priority for the interface"],
           "go": "uint32",
           "name": "priority",
           "optional": false,
@@ -2572,9 +2358,7 @@
       ],
       "LinuxMemory": [
         {
-          "docs": [
-            "Memory limit (in bytes)."
-          ],
+          "docs": ["Memory limit (in bytes)."],
           "go": "*int64",
           "name": "limit",
           "optional": true,
@@ -2583,9 +2367,7 @@
           "wire": "limit"
         },
         {
-          "docs": [
-            "Memory reservation or soft_limit (in bytes)."
-          ],
+          "docs": ["Memory reservation or soft_limit (in bytes)."],
           "go": "*int64",
           "name": "reservation",
           "optional": true,
@@ -2594,9 +2376,7 @@
           "wire": "reservation"
         },
         {
-          "docs": [
-            "Total memory limit (memory + swap)."
-          ],
+          "docs": ["Total memory limit (memory + swap)."],
           "go": "*int64",
           "name": "swap",
           "optional": true,
@@ -2622,9 +2402,7 @@
           "wire": "kernel"
         },
         {
-          "docs": [
-            "Kernel memory limit for tcp (in bytes)"
-          ],
+          "docs": ["Kernel memory limit for tcp (in bytes)"],
           "go": "*int64",
           "name": "kernel_tcp",
           "optional": true,
@@ -2633,9 +2411,7 @@
           "wire": "kernelTCP"
         },
         {
-          "docs": [
-            "How aggressive the kernel will swap memory pages."
-          ],
+          "docs": ["How aggressive the kernel will swap memory pages."],
           "go": "*uint64",
           "name": "swappiness",
           "optional": true,
@@ -2644,9 +2420,7 @@
           "wire": "swappiness"
         },
         {
-          "docs": [
-            "DisableOOMKiller disables the OOM killer for out of memory conditions"
-          ],
+          "docs": ["DisableOOMKiller disables the OOM killer for out of memory conditions"],
           "go": "*bool",
           "name": "disable_oom_killer",
           "optional": true,
@@ -2655,9 +2429,7 @@
           "wire": "disableOOMKiller"
         },
         {
-          "docs": [
-            "Enables hierarchical memory accounting"
-          ],
+          "docs": ["Enables hierarchical memory accounting"],
           "go": "*bool",
           "name": "use_hierarchy",
           "optional": true,
@@ -2681,9 +2453,7 @@
       ],
       "LinuxMemoryPolicy": [
         {
-          "docs": [
-            "Mode for the set_mempolicy syscall."
-          ],
+          "docs": ["Mode for the set_mempolicy syscall."],
           "go": "MemoryPolicyModeType",
           "name": "mode",
           "optional": false,
@@ -2704,9 +2474,7 @@
           "wire": "nodes"
         },
         {
-          "docs": [
-            "Flags for the set_mempolicy syscall."
-          ],
+          "docs": ["Flags for the set_mempolicy syscall."],
           "go": "[]MemoryPolicyFlagType",
           "name": "flags",
           "optional": true,
@@ -2717,9 +2485,7 @@
       ],
       "LinuxNamespace": [
         {
-          "docs": [
-            "Type is the type of namespace"
-          ],
+          "docs": ["Type is the type of namespace"],
           "go": "LinuxNamespaceType",
           "name": "kind",
           "optional": false,
@@ -2742,9 +2508,7 @@
       ],
       "LinuxNetDevice": [
         {
-          "docs": [
-            "Name of the device in the container namespace"
-          ],
+          "docs": ["Name of the device in the container namespace"],
           "go": "string",
           "name": "name",
           "optional": true,
@@ -2755,9 +2519,7 @@
       ],
       "LinuxNetwork": [
         {
-          "docs": [
-            "Set class identifier for container's network packets"
-          ],
+          "docs": ["Set class identifier for container's network packets"],
           "go": "*uint32",
           "name": "class_id",
           "optional": true,
@@ -2766,9 +2528,7 @@
           "wire": "classID"
         },
         {
-          "docs": [
-            "Set priority of network traffic for container"
-          ],
+          "docs": ["Set priority of network traffic for container"],
           "go": "[]LinuxInterfacePriority",
           "name": "priorities",
           "optional": true,
@@ -2779,9 +2539,7 @@
       ],
       "LinuxPersonality": [
         {
-          "docs": [
-            "Domain for the personality"
-          ],
+          "docs": ["Domain for the personality"],
           "go": "LinuxPersonalityDomain",
           "name": "domain",
           "optional": false,
@@ -2790,9 +2548,7 @@
           "wire": "domain"
         },
         {
-          "docs": [
-            "Additional flags"
-          ],
+          "docs": ["Additional flags"],
           "go": "[]LinuxPersonalityFlag",
           "name": "flags",
           "optional": true,
@@ -2803,9 +2559,7 @@
       ],
       "LinuxPids": [
         {
-          "docs": [
-            "Maximum number of PIDs. Default is \"no limit\"."
-          ],
+          "docs": ["Maximum number of PIDs. Default is \"no limit\"."],
           "go": "*int64",
           "name": "limit",
           "optional": true,
@@ -2816,9 +2570,7 @@
       ],
       "LinuxRdma": [
         {
-          "docs": [
-            "Maximum number of HCA handles that can be opened. Default is \"no limit\"."
-          ],
+          "docs": ["Maximum number of HCA handles that can be opened. Default is \"no limit\"."],
           "go": "*uint32",
           "name": "hca_handles",
           "optional": true,
@@ -2827,9 +2579,7 @@
           "wire": "hcaHandles"
         },
         {
-          "docs": [
-            "Maximum number of HCA objects that can be created. Default is \"no limit\"."
-          ],
+          "docs": ["Maximum number of HCA objects that can be created. Default is \"no limit\"."],
           "go": "*uint32",
           "name": "hca_objects",
           "optional": true,
@@ -2840,9 +2590,7 @@
       ],
       "LinuxResources": [
         {
-          "docs": [
-            "Devices configures the device allowlist."
-          ],
+          "docs": ["Devices configures the device allowlist."],
           "go": "[]LinuxDeviceCgroup",
           "name": "devices",
           "optional": true,
@@ -2851,9 +2599,7 @@
           "wire": "devices"
         },
         {
-          "docs": [
-            "Memory restriction configuration"
-          ],
+          "docs": ["Memory restriction configuration"],
           "go": "*LinuxMemory",
           "name": "memory",
           "optional": true,
@@ -2862,9 +2608,7 @@
           "wire": "memory"
         },
         {
-          "docs": [
-            "CPU resource restriction configuration"
-          ],
+          "docs": ["CPU resource restriction configuration"],
           "go": "*LinuxCPU",
           "name": "cpu",
           "optional": true,
@@ -2873,9 +2617,7 @@
           "wire": "cpu"
         },
         {
-          "docs": [
-            "Task resource restriction configuration."
-          ],
+          "docs": ["Task resource restriction configuration."],
           "go": "*LinuxPids",
           "name": "pids",
           "optional": true,
@@ -2884,9 +2626,7 @@
           "wire": "pids"
         },
         {
-          "docs": [
-            "BlockIO restriction configuration"
-          ],
+          "docs": ["BlockIO restriction configuration"],
           "go": "*LinuxBlockIO",
           "name": "block_io",
           "optional": true,
@@ -2895,9 +2635,7 @@
           "wire": "blockIO"
         },
         {
-          "docs": [
-            "Hugetlb limits (in bytes). Default to reservation limits if supported."
-          ],
+          "docs": ["Hugetlb limits (in bytes). Default to reservation limits if supported."],
           "go": "[]LinuxHugepageLimit",
           "name": "hugepage_limits",
           "optional": true,
@@ -2906,9 +2644,7 @@
           "wire": "hugepageLimits"
         },
         {
-          "docs": [
-            "Network restriction configuration"
-          ],
+          "docs": ["Network restriction configuration"],
           "go": "*LinuxNetwork",
           "name": "network",
           "optional": true,
@@ -2930,9 +2666,7 @@
           "wire": "rdma"
         },
         {
-          "docs": [
-            "Unified resources."
-          ],
+          "docs": ["Unified resources."],
           "go": "map[string]string",
           "name": "unified",
           "optional": true,
@@ -3084,9 +2818,7 @@
       ],
       "LinuxThrottleDevice": [
         {
-          "docs": [
-            "Major is the device's major number."
-          ],
+          "docs": ["Major is the device's major number."],
           "go": "int64",
           "name": "major",
           "optional": false,
@@ -3095,9 +2827,7 @@
           "wire": "major"
         },
         {
-          "docs": [
-            "Minor is the device's minor number."
-          ],
+          "docs": ["Minor is the device's minor number."],
           "go": "int64",
           "name": "minor",
           "optional": false,
@@ -3106,9 +2836,7 @@
           "wire": "minor"
         },
         {
-          "docs": [
-            "Rate is the IO rate limit per cgroup per device"
-          ],
+          "docs": ["Rate is the IO rate limit per cgroup per device"],
           "go": "uint64",
           "name": "rate",
           "optional": false,
@@ -3119,9 +2847,7 @@
       ],
       "LinuxTimeOffset": [
         {
-          "docs": [
-            "Secs is the offset of clock (in secs) in the container"
-          ],
+          "docs": ["Secs is the offset of clock (in secs) in the container"],
           "go": "int64",
           "name": "secs",
           "optional": true,
@@ -3130,9 +2856,7 @@
           "wire": "secs"
         },
         {
-          "docs": [
-            "Nanosecs is the additional offset for Secs (in nanosecs)"
-          ],
+          "docs": ["Nanosecs is the additional offset for Secs (in nanosecs)"],
           "go": "uint32",
           "name": "nanosecs",
           "optional": true,
@@ -3143,9 +2867,7 @@
       ],
       "LinuxWeightDevice": [
         {
-          "docs": [
-            "Major is the device's major number."
-          ],
+          "docs": ["Major is the device's major number."],
           "go": "int64",
           "name": "major",
           "optional": false,
@@ -3154,9 +2876,7 @@
           "wire": "major"
         },
         {
-          "docs": [
-            "Minor is the device's minor number."
-          ],
+          "docs": ["Minor is the device's minor number."],
           "go": "int64",
           "name": "minor",
           "optional": false,
@@ -3165,9 +2885,7 @@
           "wire": "minor"
         },
         {
-          "docs": [
-            "Weight is the bandwidth rate for the device."
-          ],
+          "docs": ["Weight is the bandwidth rate for the device."],
           "go": "*uint16",
           "name": "weight",
           "optional": true,
@@ -3200,9 +2918,7 @@
           "wire": "destination"
         },
         {
-          "docs": [
-            "Type specifies the mount kind."
-          ],
+          "docs": ["Type specifies the mount kind."],
           "go": "string",
           "name": "kind",
           "optional": true,
@@ -3211,9 +2927,7 @@
           "wire": "type"
         },
         {
-          "docs": [
-            "Source specifies the source path of the mount."
-          ],
+          "docs": ["Source specifies the source path of the mount."],
           "go": "string",
           "name": "source",
           "optional": true,
@@ -3222,9 +2936,7 @@
           "wire": "source"
         },
         {
-          "docs": [
-            "Options are fstab style mount options."
-          ],
+          "docs": ["Options are fstab style mount options."],
           "go": "[]string",
           "name": "options",
           "optional": true,
@@ -3256,9 +2968,7 @@
       ],
       "PosixRlimit": [
         {
-          "docs": [
-            "Type of the rlimit to set"
-          ],
+          "docs": ["Type of the rlimit to set"],
           "go": "string",
           "name": "kind",
           "optional": false,
@@ -3267,9 +2977,7 @@
           "wire": "type"
         },
         {
-          "docs": [
-            "Hard is the hard limit for the specified type"
-          ],
+          "docs": ["Hard is the hard limit for the specified type"],
           "go": "uint64",
           "name": "hard",
           "optional": false,
@@ -3278,9 +2986,7 @@
           "wire": "hard"
         },
         {
-          "docs": [
-            "Soft is the soft limit for the specified type"
-          ],
+          "docs": ["Soft is the soft limit for the specified type"],
           "go": "uint64",
           "name": "soft",
           "optional": false,
@@ -3291,9 +2997,7 @@
       ],
       "Process": [
         {
-          "docs": [
-            "Terminal creates an interactive terminal for the container."
-          ],
+          "docs": ["Terminal creates an interactive terminal for the container."],
           "go": "bool",
           "name": "terminal",
           "optional": true,
@@ -3302,9 +3006,7 @@
           "wire": "terminal"
         },
         {
-          "docs": [
-            "ConsoleSize specifies the size of the console."
-          ],
+          "docs": ["ConsoleSize specifies the size of the console."],
           "go": "*Box",
           "name": "console_size",
           "optional": true,
@@ -3313,9 +3015,7 @@
           "wire": "consoleSize"
         },
         {
-          "docs": [
-            "User specifies user information for the process."
-          ],
+          "docs": ["User specifies user information for the process."],
           "go": "User",
           "name": "user",
           "optional": true,
@@ -3324,9 +3024,7 @@
           "wire": "user"
         },
         {
-          "docs": [
-            "Args specifies the binary and arguments for the application to execute."
-          ],
+          "docs": ["Args specifies the binary and arguments for the application to execute."],
           "go": "[]string",
           "name": "args",
           "optional": true,
@@ -3346,9 +3044,7 @@
           "wire": "commandLine"
         },
         {
-          "docs": [
-            "Env populates the process environment for the process."
-          ],
+          "docs": ["Env populates the process environment for the process."],
           "go": "[]string",
           "name": "env",
           "optional": true,
@@ -3369,9 +3065,7 @@
           "wire": "cwd"
         },
         {
-          "docs": [
-            "Capabilities are Linux capabilities that are kept for the process."
-          ],
+          "docs": ["Capabilities are Linux capabilities that are kept for the process."],
           "go": "*LinuxCapabilities",
           "name": "capabilities",
           "optional": true,
@@ -3380,9 +3074,7 @@
           "wire": "capabilities"
         },
         {
-          "docs": [
-            "Rlimits specifies rlimit options to apply to the process."
-          ],
+          "docs": ["Rlimits specifies rlimit options to apply to the process."],
           "go": "[]POSIXRlimit",
           "name": "rlimits",
           "optional": true,
@@ -3402,9 +3094,7 @@
           "wire": "noNewPrivileges"
         },
         {
-          "docs": [
-            "ApparmorProfile specifies the apparmor profile for the container."
-          ],
+          "docs": ["ApparmorProfile specifies the apparmor profile for the container."],
           "go": "string",
           "name": "apparmor_profile",
           "optional": true,
@@ -3413,9 +3103,7 @@
           "wire": "apparmorProfile"
         },
         {
-          "docs": [
-            "Specify an oom_score_adj for the container."
-          ],
+          "docs": ["Specify an oom_score_adj for the container."],
           "go": "*int",
           "name": "oom_score_adj",
           "optional": true,
@@ -3424,9 +3112,7 @@
           "wire": "oomScoreAdj"
         },
         {
-          "docs": [
-            "Scheduler specifies the scheduling attributes for a process"
-          ],
+          "docs": ["Scheduler specifies the scheduling attributes for a process"],
           "go": "*Scheduler",
           "name": "scheduler",
           "optional": true,
@@ -3446,9 +3132,7 @@
           "wire": "selinuxLabel"
         },
         {
-          "docs": [
-            "IOPriority contains the I/O priority settings for the cgroup."
-          ],
+          "docs": ["IOPriority contains the I/O priority settings for the cgroup."],
           "go": "*LinuxIOPriority",
           "name": "io_priority",
           "optional": true,
@@ -3457,9 +3141,7 @@
           "wire": "ioPriority"
         },
         {
-          "docs": [
-            "ExecCPUAffinity specifies CPU affinity for exec processes."
-          ],
+          "docs": ["ExecCPUAffinity specifies CPU affinity for exec processes."],
           "go": "*CPUAffinity",
           "name": "exec_cpu_affinity",
           "optional": true,
@@ -3470,9 +3152,7 @@
       ],
       "Root": [
         {
-          "docs": [
-            "Path is the absolute path to the container's root filesystem."
-          ],
+          "docs": ["Path is the absolute path to the container's root filesystem."],
           "go": "string",
           "name": "path",
           "optional": false,
@@ -3505,9 +3185,7 @@
           "wire": "policy"
         },
         {
-          "docs": [
-            "Nice is the nice value for the process, which affects its priority."
-          ],
+          "docs": ["Nice is the nice value for the process, which affects its priority."],
           "go": "int32",
           "name": "nice",
           "optional": true,
@@ -3516,9 +3194,7 @@
           "wire": "nice"
         },
         {
-          "docs": [
-            "Priority represents the static priority of the process."
-          ],
+          "docs": ["Priority represents the static priority of the process."],
           "go": "int32",
           "name": "priority",
           "optional": true,
@@ -3527,9 +3203,7 @@
           "wire": "priority"
         },
         {
-          "docs": [
-            "Flags is an array of scheduling flags."
-          ],
+          "docs": ["Flags is an array of scheduling flags."],
           "go": "[]LinuxSchedulerFlag",
           "name": "flags",
           "optional": true,
@@ -3551,9 +3225,7 @@
           "wire": "runtime"
         },
         {
-          "docs": [
-            "Deadline is the absolute deadline for the process to complete its execution."
-          ],
+          "docs": ["Deadline is the absolute deadline for the process to complete its execution."],
           "go": "uint64",
           "name": "deadline",
           "optional": true,
@@ -3575,9 +3247,7 @@
       ],
       "Solaris": [
         {
-          "docs": [
-            "SMF FMRI which should go \"online\" before we start the container process."
-          ],
+          "docs": ["SMF FMRI which should go \"online\" before we start the container process."],
           "go": "string",
           "name": "milestone",
           "optional": true,
@@ -3586,9 +3256,7 @@
           "wire": "milestone"
         },
         {
-          "docs": [
-            "Maximum set of privileges any process in this container can obtain."
-          ],
+          "docs": ["Maximum set of privileges any process in this container can obtain."],
           "go": "string",
           "name": "limitpriv",
           "optional": true,
@@ -3597,9 +3265,7 @@
           "wire": "limitpriv"
         },
         {
-          "docs": [
-            "The maximum amount of shared memory allowed for this container."
-          ],
+          "docs": ["The maximum amount of shared memory allowed for this container."],
           "go": "string",
           "name": "max_shm_memory",
           "optional": true,
@@ -3608,9 +3274,7 @@
           "wire": "maxShmMemory"
         },
         {
-          "docs": [
-            "Specification for automatic creation of network resources for this container."
-          ],
+          "docs": ["Specification for automatic creation of network resources for this container."],
           "go": "[]SolarisAnet",
           "name": "anet",
           "optional": true,
@@ -3619,9 +3283,7 @@
           "wire": "anet"
         },
         {
-          "docs": [
-            "Set limit on the amount of CPU time that can be used by container."
-          ],
+          "docs": ["Set limit on the amount of CPU time that can be used by container."],
           "go": "*SolarisCappedCPU",
           "name": "capped_cpu",
           "optional": true,
@@ -3630,9 +3292,7 @@
           "wire": "cappedCPU"
         },
         {
-          "docs": [
-            "The physical and swap caps on the memory that can be used by this container."
-          ],
+          "docs": ["The physical and swap caps on the memory that can be used by this container."],
           "go": "*SolarisCappedMemory",
           "name": "capped_memory",
           "optional": true,
@@ -3643,9 +3303,7 @@
       ],
       "SolarisAnet": [
         {
-          "docs": [
-            "Specify a name for the automatically created VNIC datalink."
-          ],
+          "docs": ["Specify a name for the automatically created VNIC datalink."],
           "go": "string",
           "name": "linkname",
           "optional": true,
@@ -3654,9 +3312,7 @@
           "wire": "linkname"
         },
         {
-          "docs": [
-            "Specify the link over which the VNIC will be created."
-          ],
+          "docs": ["Specify the link over which the VNIC will be created."],
           "go": "string",
           "name": "lower_link",
           "optional": true,
@@ -3665,9 +3321,7 @@
           "wire": "lowerLink"
         },
         {
-          "docs": [
-            "The set of IP addresses that the container can use."
-          ],
+          "docs": ["The set of IP addresses that the container can use."],
           "go": "string",
           "name": "allowed_address",
           "optional": true,
@@ -3676,9 +3330,7 @@
           "wire": "allowedAddress"
         },
         {
-          "docs": [
-            "Specifies whether allowedAddress limitation is to be applied to the VNIC."
-          ],
+          "docs": ["Specifies whether allowedAddress limitation is to be applied to the VNIC."],
           "go": "string",
           "name": "configure_allowed_address",
           "optional": true,
@@ -3687,9 +3339,7 @@
           "wire": "configureAllowedAddress"
         },
         {
-          "docs": [
-            "The value of the optional default router."
-          ],
+          "docs": ["The value of the optional default router."],
           "go": "string",
           "name": "defrouter",
           "optional": true,
@@ -3698,9 +3348,7 @@
           "wire": "defrouter"
         },
         {
-          "docs": [
-            "Enable one or more types of link protection."
-          ],
+          "docs": ["Enable one or more types of link protection."],
           "go": "string",
           "name": "link_protection",
           "optional": true,
@@ -3709,9 +3357,7 @@
           "wire": "linkProtection"
         },
         {
-          "docs": [
-            "Set the VNIC's macAddress"
-          ],
+          "docs": ["Set the VNIC's macAddress"],
           "go": "string",
           "name": "mac_address",
           "optional": true,
@@ -3764,9 +3410,7 @@
           "wire": "ociVersion"
         },
         {
-          "docs": [
-            "Process configures the container process."
-          ],
+          "docs": ["Process configures the container process."],
           "go": "*Process",
           "name": "process",
           "optional": true,
@@ -3775,9 +3419,7 @@
           "wire": "process"
         },
         {
-          "docs": [
-            "Root configures the container's root filesystem."
-          ],
+          "docs": ["Root configures the container's root filesystem."],
           "go": "*Root",
           "name": "root",
           "optional": true,
@@ -3786,9 +3428,7 @@
           "wire": "root"
         },
         {
-          "docs": [
-            "Hostname configures the container's hostname."
-          ],
+          "docs": ["Hostname configures the container's hostname."],
           "go": "string",
           "name": "hostname",
           "optional": true,
@@ -3797,9 +3437,7 @@
           "wire": "hostname"
         },
         {
-          "docs": [
-            "Domainname configures the container's domainname."
-          ],
+          "docs": ["Domainname configures the container's domainname."],
           "go": "string",
           "name": "domainname",
           "optional": true,
@@ -3808,9 +3446,7 @@
           "wire": "domainname"
         },
         {
-          "docs": [
-            "Mounts configures additional mounts (on top of Root)."
-          ],
+          "docs": ["Mounts configures additional mounts (on top of Root)."],
           "go": "[]Mount",
           "name": "mounts",
           "optional": true,
@@ -3819,9 +3455,7 @@
           "wire": "mounts"
         },
         {
-          "docs": [
-            "Hooks configures callbacks for container lifecycle events."
-          ],
+          "docs": ["Hooks configures callbacks for container lifecycle events."],
           "go": "*Hooks",
           "name": "hooks",
           "optional": true,
@@ -3830,9 +3464,7 @@
           "wire": "hooks"
         },
         {
-          "docs": [
-            "Annotations contains arbitrary metadata for the container."
-          ],
+          "docs": ["Annotations contains arbitrary metadata for the container."],
           "go": "map[string]string",
           "name": "annotations",
           "optional": true,
@@ -3841,9 +3473,7 @@
           "wire": "annotations"
         },
         {
-          "docs": [
-            "Linux is platform-specific configuration for Linux based containers."
-          ],
+          "docs": ["Linux is platform-specific configuration for Linux based containers."],
           "go": "*Linux",
           "name": "linux",
           "optional": true,
@@ -3852,9 +3482,7 @@
           "wire": "linux"
         },
         {
-          "docs": [
-            "Solaris is platform-specific configuration for Solaris based containers."
-          ],
+          "docs": ["Solaris is platform-specific configuration for Solaris based containers."],
           "go": "*Solaris",
           "name": "solaris",
           "optional": true,
@@ -3863,9 +3491,7 @@
           "wire": "solaris"
         },
         {
-          "docs": [
-            "Windows is platform-specific configuration for Windows based containers."
-          ],
+          "docs": ["Windows is platform-specific configuration for Windows based containers."],
           "go": "*Windows",
           "name": "windows",
           "optional": true,
@@ -3874,9 +3500,7 @@
           "wire": "windows"
         },
         {
-          "docs": [
-            "VM specifies configuration for virtual-machine-based containers."
-          ],
+          "docs": ["VM specifies configuration for virtual-machine-based containers."],
           "go": "*VM",
           "name": "vm",
           "optional": true,
@@ -3885,9 +3509,7 @@
           "wire": "vm"
         },
         {
-          "docs": [
-            "ZOS is platform-specific configuration for z/OS based containers."
-          ],
+          "docs": ["ZOS is platform-specific configuration for z/OS based containers."],
           "go": "*ZOS",
           "name": "zos",
           "optional": true,
@@ -3896,9 +3518,7 @@
           "wire": "zos"
         },
         {
-          "docs": [
-            "FreeBSD is platform-specific configuration for FreeBSD based containers."
-          ],
+          "docs": ["FreeBSD is platform-specific configuration for FreeBSD based containers."],
           "go": "*FreeBSD",
           "name": "freebsd",
           "optional": true,
@@ -3909,9 +3529,7 @@
       ],
       "State": [
         {
-          "docs": [
-            "Version is the version of the specification that is supported."
-          ],
+          "docs": ["Version is the version of the specification that is supported."],
           "go": "string",
           "name": "version",
           "optional": false,
@@ -3920,9 +3538,7 @@
           "wire": "ociVersion"
         },
         {
-          "docs": [
-            "ID is the container ID"
-          ],
+          "docs": ["ID is the container ID"],
           "go": "string",
           "name": "id",
           "optional": false,
@@ -3931,9 +3547,7 @@
           "wire": "id"
         },
         {
-          "docs": [
-            "Status is the runtime status of the container."
-          ],
+          "docs": ["Status is the runtime status of the container."],
           "go": "ContainerState",
           "name": "status",
           "optional": false,
@@ -3942,9 +3556,7 @@
           "wire": "status"
         },
         {
-          "docs": [
-            "Pid is the process ID for the container process."
-          ],
+          "docs": ["Pid is the process ID for the container process."],
           "go": "int",
           "name": "pid",
           "optional": true,
@@ -3953,9 +3565,7 @@
           "wire": "pid"
         },
         {
-          "docs": [
-            "Bundle is the path to the container's bundle directory."
-          ],
+          "docs": ["Bundle is the path to the container's bundle directory."],
           "go": "string",
           "name": "bundle",
           "optional": false,
@@ -3964,9 +3574,7 @@
           "wire": "bundle"
         },
         {
-          "docs": [
-            "Annotations are key values associated with the container."
-          ],
+          "docs": ["Annotations are key values associated with the container."],
           "go": "map[string]string",
           "name": "annotations",
           "optional": true,
@@ -3977,9 +3585,7 @@
       ],
       "User": [
         {
-          "docs": [
-            "UID is the user id."
-          ],
+          "docs": ["UID is the user id."],
           "go": "uint32",
           "name": "uid",
           "optional": true,
@@ -3988,9 +3594,7 @@
           "wire": "uid"
         },
         {
-          "docs": [
-            "GID is the group id."
-          ],
+          "docs": ["GID is the group id."],
           "go": "uint32",
           "name": "gid",
           "optional": true,
@@ -3999,9 +3603,7 @@
           "wire": "gid"
         },
         {
-          "docs": [
-            "Umask is the umask for the init process."
-          ],
+          "docs": ["Umask is the umask for the init process."],
           "go": "*uint32",
           "name": "umask",
           "optional": true,
@@ -4010,9 +3612,7 @@
           "wire": "umask"
         },
         {
-          "docs": [
-            "AdditionalGids are additional group ids set for the container's process."
-          ],
+          "docs": ["AdditionalGids are additional group ids set for the container's process."],
           "go": "[]uint32",
           "name": "additional_gids",
           "optional": true,
@@ -4021,9 +3621,7 @@
           "wire": "additionalGids"
         },
         {
-          "docs": [
-            "Username is the user name."
-          ],
+          "docs": ["Username is the user name."],
           "go": "string",
           "name": "username",
           "optional": true,
@@ -4067,9 +3665,7 @@
           "wire": "image"
         },
         {
-          "docs": [
-            "Hardware configuration that should be passed to the VM."
-          ],
+          "docs": ["Hardware configuration that should be passed to the VM."],
           "go": "*HWConfig",
           "name": "hw_config",
           "optional": true,
@@ -4080,9 +3676,7 @@
       ],
       "VmHypervisor": [
         {
-          "docs": [
-            "Path is the host path to the hypervisor used to manage the virtual machine."
-          ],
+          "docs": ["Path is the host path to the hypervisor used to manage the virtual machine."],
           "go": "string",
           "name": "path",
           "optional": false,
@@ -4091,9 +3685,7 @@
           "wire": "path"
         },
         {
-          "docs": [
-            "Parameters specifies parameters to pass to the hypervisor."
-          ],
+          "docs": ["Parameters specifies parameters to pass to the hypervisor."],
           "go": "[]string",
           "name": "parameters",
           "optional": true,
@@ -4104,9 +3696,7 @@
       ],
       "VmImage": [
         {
-          "docs": [
-            "Path is the host path to the root image that the VM kernel would boot into."
-          ],
+          "docs": ["Path is the host path to the root image that the VM kernel would boot into."],
           "go": "string",
           "name": "path",
           "optional": false,
@@ -4115,9 +3705,7 @@
           "wire": "path"
         },
         {
-          "docs": [
-            "Format is the root image format type (e.g. \"qcow2\", \"raw\", \"vhd\", etc)."
-          ],
+          "docs": ["Format is the root image format type (e.g. \"qcow2\", \"raw\", \"vhd\", etc)."],
           "go": "string",
           "name": "format",
           "optional": true,
@@ -4128,9 +3716,7 @@
       ],
       "VmKernel": [
         {
-          "docs": [
-            "Path is the host path to the kernel used to boot the virtual machine."
-          ],
+          "docs": ["Path is the host path to the kernel used to boot the virtual machine."],
           "go": "string",
           "name": "path",
           "optional": false,
@@ -4139,9 +3725,7 @@
           "wire": "path"
         },
         {
-          "docs": [
-            "Parameters specifies parameters to pass to the kernel."
-          ],
+          "docs": ["Parameters specifies parameters to pass to the kernel."],
           "go": "[]string",
           "name": "parameters",
           "optional": true,
@@ -4150,9 +3734,7 @@
           "wire": "parameters"
         },
         {
-          "docs": [
-            "InitRD is the host path to an initial ramdisk to be used by the kernel."
-          ],
+          "docs": ["InitRD is the host path to an initial ramdisk to be used by the kernel."],
           "go": "string",
           "name": "initrd",
           "optional": true,
@@ -4174,9 +3756,7 @@
           "wire": "layerFolders"
         },
         {
-          "docs": [
-            "Devices are the list of devices to be mapped into the container."
-          ],
+          "docs": ["Devices are the list of devices to be mapped into the container."],
           "go": "[]WindowsDevice",
           "name": "devices",
           "optional": true,
@@ -4229,9 +3809,7 @@
           "wire": "ignoreFlushesDuringBoot"
         },
         {
-          "docs": [
-            "HyperV contains information for running a container with Hyper-V isolation."
-          ],
+          "docs": ["HyperV contains information for running a container with Hyper-V isolation."],
           "go": "*WindowsHyperV",
           "name": "hyperv",
           "optional": true,
@@ -4240,9 +3818,7 @@
           "wire": "hyperv"
         },
         {
-          "docs": [
-            "Network restriction configuration."
-          ],
+          "docs": ["Network restriction configuration."],
           "go": "*WindowsNetwork",
           "name": "network",
           "optional": true,
@@ -4253,9 +3829,7 @@
       ],
       "WindowsCPUGroupAffinity": [
         {
-          "docs": [
-            "CPU mask relative to this CPU group."
-          ],
+          "docs": ["CPU mask relative to this CPU group."],
           "go": "uint64",
           "name": "mask",
           "optional": false,
@@ -4320,9 +3894,7 @@
           "wire": "maximum"
         },
         {
-          "docs": [
-            "Set of CPUs to affinitize for this container."
-          ],
+          "docs": ["Set of CPUs to affinitize for this container."],
           "go": "[]WindowsCPUGroupAffinity",
           "name": "affinity",
           "optional": true,
@@ -4333,9 +3905,7 @@
       ],
       "WindowsDevice": [
         {
-          "docs": [
-            "Device identifier: interface class GUID, etc."
-          ],
+          "docs": ["Device identifier: interface class GUID, etc."],
           "go": "string",
           "name": "id",
           "optional": false,
@@ -4344,9 +3914,7 @@
           "wire": "id"
         },
         {
-          "docs": [
-            "Device identifier type: \"class\", etc."
-          ],
+          "docs": ["Device identifier type: \"class\", etc."],
           "go": "string",
           "name": "id_type",
           "optional": false,
@@ -4357,9 +3925,7 @@
       ],
       "WindowsHyperV": [
         {
-          "docs": [
-            "UtilityVMPath is an optional path to the image used for the Utility VM."
-          ],
+          "docs": ["UtilityVMPath is an optional path to the image used for the Utility VM."],
           "go": "string",
           "name": "utility_vm_path",
           "optional": true,
@@ -4370,9 +3936,7 @@
       ],
       "WindowsMemoryResources": [
         {
-          "docs": [
-            "Memory limit in bytes."
-          ],
+          "docs": ["Memory limit in bytes."],
           "go": "*uint64",
           "name": "limit",
           "optional": true,
@@ -4383,9 +3947,7 @@
       ],
       "WindowsNetwork": [
         {
-          "docs": [
-            "List of HNS endpoints that the container should connect to."
-          ],
+          "docs": ["List of HNS endpoints that the container should connect to."],
           "go": "[]string",
           "name": "endpoint_list",
           "optional": true,
@@ -4394,9 +3956,7 @@
           "wire": "endpointList"
         },
         {
-          "docs": [
-            "Specifies if unqualified DNS name resolution is allowed."
-          ],
+          "docs": ["Specifies if unqualified DNS name resolution is allowed."],
           "go": "bool",
           "name": "allow_unqualified_dns_query",
           "optional": true,
@@ -4405,9 +3965,7 @@
           "wire": "allowUnqualifiedDNSQuery"
         },
         {
-          "docs": [
-            "Comma separated list of DNS suffixes to use for name resolution."
-          ],
+          "docs": ["Comma separated list of DNS suffixes to use for name resolution."],
           "go": "[]string",
           "name": "dns_search_list",
           "optional": true,
@@ -4416,9 +3974,7 @@
           "wire": "DNSSearchList"
         },
         {
-          "docs": [
-            "Name (ID) of the container that we will share with the network stack."
-          ],
+          "docs": ["Name (ID) of the container that we will share with the network stack."],
           "go": "string",
           "name": "network_shared_container_name",
           "optional": true,
@@ -4427,9 +3983,7 @@
           "wire": "networkSharedContainerName"
         },
         {
-          "docs": [
-            "name (ID) of the network namespace that will be used for the container."
-          ],
+          "docs": ["name (ID) of the network namespace that will be used for the container."],
           "go": "string",
           "name": "network_namespace",
           "optional": true,
@@ -4440,9 +3994,7 @@
       ],
       "WindowsResources": [
         {
-          "docs": [
-            "Memory restriction configuration."
-          ],
+          "docs": ["Memory restriction configuration."],
           "go": "*WindowsMemoryResources",
           "name": "memory",
           "optional": true,
@@ -4451,9 +4003,7 @@
           "wire": "memory"
         },
         {
-          "docs": [
-            "CPU resource restriction configuration."
-          ],
+          "docs": ["CPU resource restriction configuration."],
           "go": "*WindowsCPUResources",
           "name": "cpu",
           "optional": true,
@@ -4462,9 +4012,7 @@
           "wire": "cpu"
         },
         {
-          "docs": [
-            "Storage restriction configuration."
-          ],
+          "docs": ["Storage restriction configuration."],
           "go": "*WindowsStorageResources",
           "name": "storage",
           "optional": true,
@@ -4475,9 +4023,7 @@
       ],
       "WindowsStorageResources": [
         {
-          "docs": [
-            "Specifies maximum Iops for the system drive."
-          ],
+          "docs": ["Specifies maximum Iops for the system drive."],
           "go": "*uint64",
           "name": "iops",
           "optional": true,
@@ -4486,9 +4032,7 @@
           "wire": "iops"
         },
         {
-          "docs": [
-            "Specifies maximum bytes per second for the system drive."
-          ],
+          "docs": ["Specifies maximum bytes per second for the system drive."],
           "go": "*uint64",
           "name": "bps",
           "optional": true,
@@ -4497,9 +4041,7 @@
           "wire": "bps"
         },
         {
-          "docs": [
-            "Sandbox size specifies the minimum size of the system drive in bytes."
-          ],
+          "docs": ["Sandbox size specifies the minimum size of the system drive in bytes."],
           "go": "*uint64",
           "name": "sandbox_size",
           "optional": true,
@@ -4523,9 +4065,7 @@
       ],
       "ZOSNamespace": [
         {
-          "docs": [
-            "Type is the type of namespace"
-          ],
+          "docs": ["Type is the type of namespace"],
           "go": "ZOSNamespaceType",
           "name": "kind",
           "optional": false,

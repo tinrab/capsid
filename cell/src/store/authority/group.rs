@@ -1,6 +1,24 @@
 //! The Raft group member behind a controller, its transport, and leadership.
 
-use super::*;
+use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, invalid, lock_path};
+use cell_raft::{
+    BasicNode, NodeId, REJECTED, Raft, Request, Response, ServerState, Timing, Transport,
+    changeset_command,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Error,
+    mem,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+};
+use tokio::sync::watch;
 
 /// Raft requests to other controllers over the cluster's mutual TLS.
 #[derive(Clone)]
@@ -20,7 +38,7 @@ impl Transport for Peers {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (node, request);
-            Err(std::io::Error::other("controller peers require Linux"))
+            Err(Error::other("controller peers require Linux"))
         }
     }
 }
@@ -130,23 +148,18 @@ impl Group {
                     .await?;
                 }
                 Mode::Existing if sole() => {
-                    raft.trigger()
-                        .elect()
-                        .await
-                        .map_err(std::io::Error::other)?;
+                    raft.trigger().elect().await.map_err(Error::other)?;
                 }
                 // Other voters elect a leader; a joining member waits for one.
-                Mode::Existing | Mode::Joining => return Ok::<_, std::io::Error>(raft),
+                Mode::Existing | Mode::Joining => return Ok::<_, Error>(raft),
             }
             raft.wait(Some(STARTUP))
                 .current_leader(member, "controller leadership")
                 .await
-                .map_err(std::io::Error::other)?;
+                .map_err(Error::other)?;
             // Apply every committed change before the controller serves reads.
-            raft.ensure_linearizable()
-                .await
-                .map_err(std::io::Error::other)?;
-            Ok::<_, std::io::Error>(raft)
+            raft.ensure_linearizable().await.map_err(Error::other)?;
+            Ok::<_, Error>(raft)
         })??;
         let confirmed = Arc::new(AtomicU64::new(0));
         let (sender, leading) = watch::channel(false);
@@ -238,7 +251,7 @@ impl Drop for Group {
         // before the files can be reopened. A helper thread may block even when
         // this store is dropped inside another runtime.
         if let Some(runtime) = self.runtime.take() {
-            let _ = std::thread::spawn(move || runtime.shutdown_timeout(STARTUP)).join();
+            let _ = thread::spawn(move || runtime.shutdown_timeout(STARTUP)).join();
         }
     }
 }
@@ -271,7 +284,7 @@ async fn follow(
             }
             None => false,
         };
-        leading.send_if_modified(|current| std::mem::replace(current, value) != value);
+        leading.send_if_modified(|current| mem::replace(current, value) != value);
         tokio::select! {
             changed = metrics.changed() => {
                 if changed.is_err() {

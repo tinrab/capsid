@@ -1,15 +1,23 @@
-use crate::versions;
-use std::collections::BTreeSet;
-use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use crate::{
+    cluster::{self, Role, Service},
+    domain::{NodeId, RequestId},
+    host,
+    node::{Destination, Ingress},
+    supervisor, versions,
+};
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    fs, future, io,
+    net::{Ipv4Addr, TcpListener},
+    time::Duration,
+};
 
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
-use crate::cluster::{self, Role, Service};
-use crate::domain::NodeId;
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn address() -> io::Result<Multiaddr> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -59,8 +67,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let worker = temporary.path().join("worker");
-        crate::supervisor::private_directory(&controller)?;
-        crate::supervisor::private_directory(&worker)?;
+        supervisor::private_directory(&controller)?;
+        supervisor::private_directory(&worker)?;
         let worker_identity = Identity::create(&worker.join("peer"))?;
         let worker_peer = worker_identity.peer_id();
         let peer_address = address()?;
@@ -96,8 +104,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(
             destination,
             match control {
-                cluster::ControlTransport::Tcp => crate::node::Destination::Tcp { endpoint },
-                cluster::ControlTransport::Libp2p => crate::node::Destination::Libp2p {
+                cluster::ControlTransport::Tcp => Destination::Tcp { endpoint },
+                cluster::ControlTransport::Libp2p => Destination::Libp2p {
                     peer: controller_peer
                 },
             }
@@ -112,7 +120,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             control == cluster::ControlTransport::Tcp
         );
         let retained = controller.join("cluster/identity.json");
-        let bytes = std::fs::read(&retained)?;
+        let bytes = fs::read(&retained)?;
         let other = match control {
             cluster::ControlTransport::Tcp => cluster::ControlTransport::Libp2p,
             cluster::ControlTransport::Libp2p => cluster::ControlTransport::Tcp,
@@ -128,10 +136,10 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 .await
                 .is_err()
         );
-        assert_eq!(std::fs::read(retained)?, bytes);
+        assert_eq!(fs::read(retained)?, bytes);
         let grant = service.token(controller.clone(), Role::Worker, 900).await?;
         let grant_file = temporary.path().join("grant.json");
-        crate::host::atomic_json(&grant_file, &grant)?;
+        host::atomic_json(&grant_file, &grant)?;
         let enrolled = cluster::join(&worker, &grant_file, None).await?;
         assert!(!worker.join("peer/peer.sock").exists());
         let bindings = service.peer_bindings(controller.clone()).await?;
@@ -141,7 +149,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let reserved = cluster::peers::BindRequest::sign(
             &Identity::load(&controller.join("peer"))?,
             &enrolled,
-            crate::domain::RequestId::new(),
+            RequestId::new(),
         )?;
         assert!(
             service
@@ -188,7 +196,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let name =
             rustls::pki_types::ServerName::try_from(cluster::pki::worker_name(enrolled.node))?;
         let payload = [0, 255, 128, 1, 0, 13, 10, 42];
-        let route = crate::node::Ingress::Libp2p {
+        let route = Ingress::Libp2p {
             version: versions::CLUSTER,
             peer: worker_peer,
             connected: true,
@@ -213,7 +221,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
                 assert_eq!(bytes, payload);
                 stream.write_all(&bytes).await?;
                 stream.flush().await?;
-                let result = std::future::pending::<io::Result<()>>().await;
+                let result = future::pending::<io::Result<()>>().await;
                 drop(stream);
                 result
             });
@@ -235,7 +243,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             assert!(stream.read_u8().await.is_err());
             Ok::<_, io::Error>(())
         };
-        let (served, requested) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let (served, requested) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(serving, requesting)
         })
         .await?;
@@ -295,7 +303,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    crate::supervisor::private_directory(&worker)?;
+    supervisor::private_directory(&worker)?;
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
     configure(&worker, &profile(address()?, vec![permission]))?;
@@ -316,7 +324,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    crate::supervisor::private_directory(&worker)?;
+    supervisor::private_directory(&worker)?;
     configure(
         &worker,
         &profile(address()?, vec![permission(controller, vec![])]),
@@ -329,7 +337,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
         .ok_or("missing management profile")?
         .priority_protocols
         .clear();
-    crate::host::atomic_json(&path, &config)?;
+    host::atomic_json(&path, &config)?;
     let mut identity = cluster::pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
@@ -360,24 +368,21 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
         token: "a".repeat(64),
     };
     let file = temporary.path().join("grant.json");
-    crate::host::atomic_json(&file, &grant)?;
+    host::atomic_json(&file, &grant)?;
 
     let initial = profile(address()?, vec![permission(controller, vec![])]);
     assert!(cluster::join(&node, &file, Some(&initial)).await.is_err());
-    let key = std::fs::read(node.join("peer/identity.json"))?;
-    let pending = std::fs::read(node.join("enrollment.pending.json"))?;
+    let key = fs::read(node.join("peer/identity.json"))?;
+    let pending = fs::read(node.join("enrollment.pending.json"))?;
     assert!(node.join("worker.db").exists());
 
     let mut invalid = initial.clone();
     invalid.peers[0].protocols.remove(CONTROL_PROTOCOL);
-    let retained = std::fs::read(node.join("peer/config.json"))?;
+    let retained = fs::read(node.join("peer/config.json"))?;
     assert!(cluster::join(&node, &file, Some(&invalid)).await.is_err());
-    assert_eq!(std::fs::read(node.join("peer/config.json"))?, retained);
-    assert_eq!(std::fs::read(node.join("peer/identity.json"))?, key);
-    assert_eq!(
-        std::fs::read(node.join("enrollment.pending.json"))?,
-        pending
-    );
+    assert_eq!(fs::read(node.join("peer/config.json"))?, retained);
+    assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
+    assert_eq!(fs::read(node.join("enrollment.pending.json"))?, pending);
 
     let mut corrected = initial;
     corrected.limits.connections += 1;
@@ -385,11 +390,8 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let expected = super::normalize_profile(&corrected)?;
     let actual: Config = super::private_read(&node.join("peer/config.json"))?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
-    assert_eq!(std::fs::read(node.join("peer/identity.json"))?, key);
-    assert_eq!(
-        std::fs::read(node.join("enrollment.pending.json"))?,
-        pending
-    );
+    assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
+    assert_eq!(fs::read(node.join("enrollment.pending.json"))?, pending);
     Ok(())
 }
 
@@ -407,7 +409,7 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
         token: "b".repeat(64),
     };
     let file = temporary.path().join("grant.json");
-    crate::host::atomic_json(&file, &grant)?;
+    host::atomic_json(&file, &grant)?;
     let invalid = profile(address()?, vec![]);
     assert!(cluster::join(&node, &file, Some(&invalid)).await.is_err());
     assert!(!node.join("peer/identity.json").exists());
@@ -425,8 +427,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let node = temporary.path().join("node");
-        crate::supervisor::private_directory(&controller)?;
-        crate::supervisor::private_directory(&node)?;
+        supervisor::private_directory(&controller)?;
+        supervisor::private_directory(&node)?;
         let old = Identity::create(&node.join("peer"))?.peer_id();
         let replacement = temporary.path().join("replacement");
         let new = Identity::create(&replacement)?.peer_id();
@@ -467,7 +469,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             .await?;
         let grant = service.token(controller.clone(), role, 900).await?;
         let file = temporary.path().join("grant.json");
-        crate::host::atomic_json(&file, &grant)?;
+        host::atomic_json(&file, &grant)?;
         let enrolled = cluster::worker::join_as(&node, &file, None, role).await?;
         let networking = peers::inspect(&node, role).await?;
         assert_eq!(networking["node"], serde_json::json!(enrolled.node));
@@ -475,8 +477,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(networking["controller_peer"], serde_json::json!(control));
         assert_eq!(networking["authority_source"], "local_snapshot");
         assert_eq!(networking["runtime"]["available"], false);
-        let membership = std::fs::read(node.join("membership.json"))?;
-        let profile = std::fs::read(node.join("peer/config.json"))?;
+        let membership = fs::read(node.join("membership.json"))?;
+        let profile = fs::read(node.join("peer/config.json"))?;
         let original: Config = serde_json::from_slice(&profile)?;
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
         assert!(!node.join("peer-activation.json").exists());
@@ -498,12 +500,12 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         updated.limits.connections += 1;
         let reservation = peers::configure_profile(&node, &updated)?;
         assert_eq!(super::memory_reservation(&node)?, Some(reservation));
-        let valid = std::fs::read(node.join("peer/config.json"))?;
+        let valid = fs::read(node.join("peer/config.json"))?;
         updated.peers[0].protocols.remove(CONTROL_PROTOCOL);
         assert!(peers::configure_profile(&node, &updated).is_err());
-        assert_eq!(std::fs::read(node.join("peer/config.json"))?, valid);
+        assert_eq!(fs::read(node.join("peer/config.json"))?, valid);
         peers::configure_profile(&node, &original)?;
-        assert_eq!(std::fs::read(node.join("peer/config.json"))?, profile);
+        assert_eq!(fs::read(node.join("peer/config.json"))?, profile);
         let intent = Activation {
             version: versions::STATE,
             cluster: enrolled.cluster,
@@ -512,15 +514,15 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             expected: old,
             peer: new,
         };
-        crate::host::atomic_json(&node.join("peer-activation.json"), &intent)?;
+        host::atomic_json(&node.join("peer-activation.json"), &intent)?;
         let member = cluster::worker::load_membership_as(&node, role)?;
         assert!(super::Network::start(&node, &member.cluster).is_err());
         assert!(!node.join("peer/peer.sock").exists());
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(Identity::load(&node.join("peer"))?.peer_id(), new);
-        assert_eq!(std::fs::read(node.join("membership.json"))?, membership);
-        assert_eq!(std::fs::read(node.join("peer/config.json"))?, profile);
+        assert_eq!(fs::read(node.join("membership.json"))?, membership);
+        assert_eq!(fs::read(node.join("peer/config.json"))?, profile);
         // An installed local key has no authority until an administrator accepts it.
         assert!(peers::bind(&node, role).await.is_err());
         assert!(!node.join("peer/peer.sock").exists());
@@ -532,8 +534,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(bound.generation, accepted.generation);
         assert_eq!(bound.certificate_sha256, enrolled.certificate_sha256);
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
-        assert_eq!(std::fs::read(node.join("membership.json"))?, membership);
-        assert_eq!(std::fs::read(node.join("peer/config.json"))?, profile);
+        assert_eq!(fs::read(node.join("membership.json"))?, membership);
+        assert_eq!(fs::read(node.join("peer/config.json"))?, profile);
         assert!(!node.join("peer/peer.sock").exists());
         service.shutdown().await;
         let mut controller_profile: Config =
@@ -568,7 +570,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let source = temporary.path().join("source");
     let destination = temporary.path().join("destination");
     for root in [&controller, &source, &destination] {
-        crate::supervisor::private_directory(root)?;
+        supervisor::private_directory(root)?;
     }
     let source_peer = Identity::create(&source.join("peer"))?.peer_id();
     let destination_peer = Identity::create(&destination.join("peer"))?.peer_id();
@@ -641,7 +643,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     for root in [&source, &destination] {
         let grant = service.token(controller.clone(), Role::Worker, 900).await?;
         let file = temporary.path().join("grant.json");
-        crate::host::atomic_json(&file, &grant)?;
+        host::atomic_json(&file, &grant)?;
         cluster::join(root, &file, None).await?;
     }
     let source_member = cluster::worker::load_membership(&source)?;
@@ -650,7 +652,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         super::Network::start(&source, &source_member.cluster)?.ok_or("missing source runtime")?;
     let mut destination_network = super::Network::start(&destination, &destination_member.cluster)?
         .ok_or("missing destination runtime")?;
-    let route = crate::node::Ingress::Libp2p {
+    let route = Ingress::Libp2p {
         version: versions::CLUSTER,
         peer: destination_peer,
         connected: true,
@@ -696,7 +698,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
             assert!(stream.read_u8().await.is_err());
             Ok::<_, io::Error>(())
         };
-        let (served, requested) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let (served, requested) = tokio::time::timeout(Duration::from_secs(15), async {
             tokio::join!(serving, requesting)
         })
         .await?;
@@ -729,8 +731,8 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let controller = temporary.path().join("controller");
     let node = temporary.path().join("worker");
     let replacement = temporary.path().join("replacement");
-    crate::supervisor::private_directory(&controller)?;
-    crate::supervisor::private_directory(&node)?;
+    supervisor::private_directory(&controller)?;
+    supervisor::private_directory(&node)?;
     let old = Identity::create(&node.join("peer"))?.peer_id();
     let new = Identity::create(&replacement)?.peer_id();
     let listen = address()?;
@@ -770,7 +772,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
         .await?;
     let grant = service.token(controller.clone(), Role::Worker, 900).await?;
     let file = temporary.path().join("grant.json");
-    crate::host::atomic_json(&file, &grant)?;
+    host::atomic_json(&file, &grant)?;
     let enrolled = cluster::join(&node, &file, None).await?;
     let proof = cluster::peers::replacement_proof(&node, &replacement, Role::Worker)?;
     service.replace_peer(controller.clone(), old, proof).await?;

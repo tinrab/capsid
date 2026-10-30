@@ -1,6 +1,14 @@
 //! Controller-side volume catalogue operations.
 
-use super::*;
+use super::{
+    ControllerStore, StoreError, VolumeRequest, drain, failure, find_volume, resolve_mounts,
+};
+use crate::{
+    domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId},
+    remote_volumes::CAPACITY,
+    volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState},
+};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 impl ControllerStore {
     /// Resolve one volume without exposing host backing paths.
@@ -25,7 +33,7 @@ impl ControllerStore {
         &self,
         request: RequestId,
         spec: &VolumeSpec,
-        worker: Option<crate::domain::NodeId>,
+        worker: Option<NodeId>,
     ) -> Result<Option<Volume>, StoreError> {
         let record = self
             .connection
@@ -65,7 +73,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: VolumeSpec,
-        worker: Option<crate::domain::NodeId>,
+        worker: Option<NodeId>,
     ) -> Result<Volume, StoreError> {
         spec.validate()
             .map_err(|error| StoreError::Conflict(error.to_string()))?;
@@ -101,8 +109,10 @@ impl ControllerStore {
             return Err(StoreError::Conflict("volume name is already in use".into()));
         }
         let pending: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM volumes WHERE json_extract(record,'$.state.kind')='creating' AND json_extract(record,'$.worker') IS ?1",
-            [worker.map(|node|node.to_string())],
+            "SELECT COUNT(*) FROM volumes WHERE
+                json_extract(record,'$.state.kind')='creating' AND
+                json_extract(record,'$.worker') IS ?1",
+            [worker.map(|node| node.to_string())],
             |row| row.get(0),
         )?;
         if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
@@ -116,7 +126,7 @@ impl ControllerStore {
                 [node.to_string()],
                 |row| row.get(0),
             )?;
-            if retained >= crate::remote_volumes::CAPACITY as i64 {
+            if retained >= CAPACITY as i64 {
                 return Err(StoreError::Busy(
                     "worker volume catalogue is full, including retained removal records",
                 ));

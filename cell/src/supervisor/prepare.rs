@@ -1,11 +1,24 @@
 //! VM preparation, writable disk formatting, and volume configuration before boot.
 
-use super::*;
+use super::{Purpose, RuntimeMode, SupervisorConfig, private_directory, vm_root};
+use crate::{
+    disk::DiskClaims, domain::DiskStagingId, egress::EgressPolicy, host, image::PreparedImage,
+    template::files, volume_jobs,
+};
+use cell_protocol::{GuestAction, GuestResult, GuestState};
+use rustix::fs::MetadataExt;
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{self, Command},
+};
 
 pub(super) fn prepare(
     state: &Path,
     config: &SupervisorConfig,
-    claims: &mut crate::disk::DiskClaims,
+    claims: &mut DiskClaims,
 ) -> io::Result<()> {
     let root = vm_root(state, config);
     private_directory(&root)?;
@@ -84,7 +97,7 @@ pub(super) fn prepare(
     if !disk.exists()
         && let Some(template) = config.template
     {
-        crate::template::files::instantiate(state, template, &config.spec, &disk)?;
+        files::instantiate(state, template, &config.spec, &disk)?;
         if config.mode == RuntimeMode::Jailed {
             rustix::fs::chown(
                 &disk,
@@ -95,7 +108,7 @@ pub(super) fn prepare(
         }
     }
     if !disk.exists() {
-        let staging_id = crate::domain::DiskStagingId::new();
+        let staging_id = DiskStagingId::new();
         let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
         let file = OpenOptions::new()
             .read(true)
@@ -109,7 +122,7 @@ pub(super) fn prepare(
             u64::from(config.spec.resources.writable_mib) * 1024 * 1024,
         )?;
         file.sync_all()?;
-        let owner = host::process_identity(std::process::id())?;
+        let owner = host::process_identity(process::id())?;
         // Preserve the exact executable inode even during a developer rebuild.
         let mut command = Command::new("/proc/self/exe");
         command
@@ -166,7 +179,7 @@ pub(super) fn prepare(
     };
     let extra = if matches!(config.purpose, Purpose::Files { .. }) {
         " cell.management=files"
-    } else if config.spec.egress != crate::egress::EgressPolicy::None {
+    } else if config.spec.egress != EgressPolicy::None {
         " cell.egress=public"
     } else {
         ""
@@ -199,12 +212,12 @@ pub(super) fn prepare(
         ],
         "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")}
     });
-    if config.spec.egress != crate::egress::EgressPolicy::None || config.private_context.is_some() {
+    if config.spec.egress != EgressPolicy::None || config.private_context.is_some() {
         json["network-interfaces"] = serde_json::json!([{"iface_id":"eth0","host_dev_name":"guest0","guest_mac":"02:fc:00:00:00:02"}]);
     }
     for (index, mount) in config.spec.mounts.iter().enumerate() {
         let name = format!("volume-{index}.ext4");
-        let backing = crate::volume_jobs::directory(state, mount.volume).join("data.ext4");
+        let backing = volume_jobs::directory(state, mount.volume).join("data.ext4");
         if !fs::symlink_metadata(&backing)?.is_file() {
             return Err(io::Error::other("volume backing is not a regular file"));
         }

@@ -1,5 +1,6 @@
 //! Administrator actions use the selected protected local or SSH daemon API.
 
+use crate::{output::JsonFile, peer};
 use cell::{
     client::Client,
     cluster::{ControlTransport, Endpoint, Grant, Info, InitRequest, Role, TokenRequest},
@@ -7,11 +8,12 @@ use cell::{
 };
 use clap::Subcommand;
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::{self, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 #[derive(Subcommand)]
@@ -167,7 +169,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             control_transport,
         } => {
             let libp2p = match peer_config {
-                Some(path) => Some(crate::peer::profile(&path).await?),
+                Some(path) => Some(peer::profile(&path).await?),
                 None => None,
             };
             let control_transport = control_transport.unwrap_or(if libp2p.is_some() {
@@ -248,7 +250,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     .parent()
                     .filter(|v| !v.as_os_str().is_empty())
                     .unwrap_or(Path::new("."));
-                std::fs::File::open(parent)?.sync_all()?;
+                File::open(parent)?.sync_all()?;
                 Ok::<(), io::Error>(())
             }
             .await;
@@ -389,7 +391,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     }
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(250)).await;
                 value = client.get(&path).await?;
             }
         }
@@ -404,7 +406,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     "recovery request does not match the selected node",
                 ));
             }
-            let file = crate::output::JsonFile::create(&output)?;
+            let file = JsonFile::create(&output)?;
             let certificate: cell::cluster::RecoveryCertificate =
                 client.post("/v1/cluster/recover", &request).await?;
             file.publish(&certificate)?;

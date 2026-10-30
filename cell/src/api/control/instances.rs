@@ -1,6 +1,24 @@
 //! Instances, runs, attempts, exec, copy, and logs.
 
-use super::*;
+use super::{Owners, remote_attachment_guard, remote_run_options, remote_spec_options};
+use crate::{
+    api::{Action, ApiError, CopyTarget, GuestEndpoint, StartReply, attachments, encode, tcp},
+    cluster::{
+        self,
+        attachments::{Access, Target},
+        private_services,
+    },
+    domain::{DesiredState, ObservedState, OperationKind},
+    host,
+    management::preparation,
+    node::Capability,
+    remote_management::{Desired, Request},
+    retention, runs,
+    storage::ArtifactCache,
+    supervisor::{self, SupervisorConfig},
+};
+use axum::http::StatusCode;
+use serde_json::Value;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -25,7 +43,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 instance.observed,
                 ObservedState::Running { application_ready, .. }
                     if application_ready || instance.spec.process.readiness.is_none()
-            ) || instance.desired != crate::domain::DesiredState::Running
+            ) || instance.desired != DesiredState::Running
             {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
@@ -43,7 +61,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let directory = root.join("attempts").join(instance.attempt.to_string());
             if let Some(node) = instance.worker {
                 return encode(tcp::Selection::Remote {
-                    target: crate::cluster::attachments::Target {
+                    target: Target {
                         node,
                         instance: instance.id,
                         attempt: instance.attempt,
@@ -53,7 +71,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
             encode(tcp::Selection::Local {
                 endpoint: GuestEndpoint {
-                    socket: crate::supervisor::vm_root(root, &config).join("vsock.sock"),
+                    socket: supervisor::vm_root(root, &config).join("vsock.sock"),
                     attempt: instance.attempt.to_string(),
                     request_id: String::new(),
                 },
@@ -73,14 +91,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 && store.creation(request.request_id)?.is_none()
                 && store.run_intent(request.request_id)?.is_none()
             {
-                crate::cluster::require_worker(root, node)?;
-                crate::cluster::egress::require(root, node, request.run.egress)?;
+                cluster::require_worker(root, node)?;
+                cluster::egress::require(root, node, request.run.egress)?;
                 if !request.run.secret_environment.is_empty() {
-                    crate::cluster::require_secret_worker(root, node)?;
+                    cluster::require_secret_worker(root, node)?;
                 }
                 remote_run_options(&request.run)?;
             }
-            encode(crate::runs::start(
+            encode(runs::start(
                 root,
                 worker,
                 store,
@@ -90,8 +108,8 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 request.worker,
             )?)
         }
-        Action::RunStatus(id) => encode(crate::runs::status(store, id)?),
-        Action::CancelRun(id) => encode(crate::runs::cancel(store, id)?),
+        Action::RunStatus(id) => encode(runs::status(store, id)?),
+        Action::CancelRun(id) => encode(runs::cancel(store, id)?),
         Action::Create(request, transfer) => {
             if let Some(creation) = store.creation_for_request(request.request_id, &request.spec)? {
                 if creation.instance.worker != request.worker {
@@ -104,13 +122,13 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             }
             store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if let Some(node) = request.worker {
-                crate::cluster::require_worker(root, node)?;
-                crate::cluster::egress::require(root, node, request.spec.egress)?;
+                cluster::require_worker(root, node)?;
+                cluster::egress::require(root, node, request.spec.egress)?;
                 if request.spec.private_network.is_some() {
-                    crate::cluster::private_services::require(root, node)?;
+                    private_services::require(root, node)?;
                 }
                 if !request.spec.secret_environment.is_empty() {
-                    crate::cluster::require_secret_worker(root, node)?;
+                    cluster::require_secret_worker(root, node)?;
                 }
                 remote_spec_options(&request.spec)?;
             }
@@ -147,7 +165,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             )? {
                 return encode(StartReply::Accepted { operation });
             }
-            if instance.desired != crate::domain::DesiredState::Stopped
+            if instance.desired != DesiredState::Stopped
                 || !matches!(
                     instance.observed,
                     ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -181,13 +199,13 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 });
             }
             if let Some(node) = instance.worker {
-                crate::cluster::require_worker(root, node)?;
-                crate::cluster::egress::require(root, node, instance.spec.egress)?;
+                cluster::require_worker(root, node)?;
+                cluster::egress::require(root, node, instance.spec.egress)?;
                 if instance.spec.private_network.is_some() {
-                    crate::cluster::private_services::require(root, node)?;
+                    private_services::require(root, node)?;
                 }
                 if !instance.spec.secret_environment.is_empty() {
-                    crate::cluster::require_secret_worker(root, node)?;
+                    cluster::require_secret_worker(root, node)?;
                 }
             }
             store.check_secret_bindings(
@@ -195,7 +213,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 &instance.spec.secret_environment,
                 &instance.spec.env,
             )?;
-            crate::retention::admit_metadata(root)?;
+            retention::admit_metadata(root)?;
             encode(StartReply::Accepted {
                 operation: store.request(instance.id, request.request_id, OperationKind::Start)?,
             })
@@ -229,9 +247,13 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             attachments::check_expected(&instance, request.expected_attempt)?;
             if let Some(node) = instance.worker {
                 if request.expected_attempt.is_none() {
-                    return Err(ApiError(StatusCode::CONFLICT, "remote copy requires expected_attempt; use a current CLI and preserve the selected attempt".into()));
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "remote copy requires expected_attempt, so a retry never targets a new VM"
+                            .into(),
+                    ));
                 }
-                if instance.desired != crate::domain::DesiredState::Absent
+                if instance.desired != DesiredState::Absent
                     && instance.observed != ObservedState::Removed
                     && let Some(receipt) = store.cached_management_upload(
                         instance.id,
@@ -242,7 +264,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     return encode(CopyTarget::Complete { receipt });
                 }
                 if !matches!(instance.observed, ObservedState::Running { .. }) {
-                    if instance.desired != crate::domain::DesiredState::Stopped
+                    if instance.desired != DesiredState::Stopped
                         || !matches!(
                             instance.observed,
                             ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -253,7 +275,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                             "copy requires a running or confirmed stopped instance".into(),
                         ));
                     }
-                    let report=crate::cluster::placement_candidates(root,&Default::default())?.into_iter()
+                    let report=cluster::placement_candidates(root,&Default::default())?.into_iter()
                     .find(|candidate|candidate.node==node && candidate.report.has(Capability::Management))
                     .ok_or_else(||ApiError(StatusCode::CONFLICT,"stopped remote copy requires an online worker with management support".into()))?.report;
                     if !store.remote_restart_ready(&instance)? {
@@ -261,13 +283,13 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                             instance: instance.id,
                         });
                     }
-                    let prepared = crate::management::preparation::prepare(
+                    let prepared = preparation::prepare(
                         root,
                         &instance.spec.image,
                         images.management_runtime(),
                     )?;
                     let lease = store.begin_management(
-                        &crate::remote_management::Request {
+                        &Request {
                             instance: instance.id,
                             expected_attempt: instance.attempt,
                             request: request.request_id,
@@ -279,24 +301,20 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         &report,
                     )?;
                     return encode(CopyTarget::ManagedRemote {
-                        target: crate::cluster::attachments::Target {
+                        target: Target {
                             node,
                             instance: instance.id,
                             attempt: lease.intent.id,
                         },
                     });
                 }
-                crate::cluster::attachments::require_copy(root, node)?;
-                let target = crate::cluster::attachments::Target {
+                cluster::attachments::require_copy(root, node)?;
+                let target = Target {
                     node,
                     instance: instance.id,
                     attempt: instance.attempt,
                 };
-                crate::cluster::attachments::check(
-                    store,
-                    &target,
-                    crate::cluster::attachments::Access::Application,
-                )?;
+                cluster::attachments::check(store, &target, Access::Application)?;
                 if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
                     store.bind_copy(request.request_id, instance.id, &request.action)?;
                 }
@@ -307,7 +325,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 store.bind_copy(id, instance.id, &request.action)?;
             }
             if !matches!(instance.observed, ObservedState::Running { .. }) {
-                if instance.desired == crate::domain::DesiredState::Absent
+                if instance.desired == DesiredState::Absent
                     || !matches!(
                         instance.observed,
                         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -332,7 +350,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let directory = root.join("attempts").join(instance.attempt.to_string());
             remote_attachment_guard(&instance)?;
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-            let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
+            let socket = supervisor::vm_root(root, &config).join("vsock.sock");
             encode(CopyTarget::Running {
                 endpoint: GuestEndpoint {
                     socket,
@@ -343,7 +361,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         }
         Action::RemoteManagementAccepted(id) => {
             let lease = store.management_lease(id)?;
-            if lease.intent.desired != crate::remote_management::Desired::Open
+            if lease.intent.desired != Desired::Open
                 || lease.state.terminated()
                 || host::unix_millis()? >= lease.intent.expires_ms
             {
@@ -354,12 +372,6 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         Action::RemoteManagementClose(id) => {
             store.close_management(id)?;
             encode(())
-        }
-        Action::Logs(target, offset, serial, selected) => {
-            let instance = store.get(&target)?;
-            encode(crate::logs::retained(
-                root, store, &instance, selected, offset, serial,
-            )?)
         }
         _ => unreachable!("action routed to the wrong resource handler"),
     }

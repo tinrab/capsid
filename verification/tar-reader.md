@@ -57,17 +57,17 @@ in [the metadata policy report](metadata-policy.md).
 
 The replacement passed the following checks on the development host:
 
-| Check | Result |
-| --- | --- |
-| Workspace Rust tests | 575 passed; one existing test ignored |
-| Final image tests, including three later additions | 33 passed |
-| Workspace Clippy | All targets and features, warnings denied |
-| Formatting, protocol table, documentation, and Ruff | Passed |
-| Source-only export without any thirdparty directory | Locked, offline compilation passed |
-| Native metadata policy | 30 checks passed |
-| Native filesystem metadata preservation | 14 checks passed |
-| Native image input rejection | 34 cases passed, plus valid mixed-profile selection |
-| Native registry acquisition and application execution | OCI and Docker formats passed |
+| Check                                                 | Result                                              |
+| ----------------------------------------------------- | --------------------------------------------------- |
+| Workspace Rust tests                                  | 575 passed; one existing test ignored               |
+| Final image tests, including three later additions    | 33 passed                                           |
+| Workspace Clippy                                      | All targets and features, warnings denied           |
+| Formatting, protocol table, documentation, and Ruff   | Passed                                              |
+| Source-only export without any thirdparty directory   | Locked, offline compilation passed                  |
+| Native metadata policy                                | 30 checks passed                                    |
+| Native filesystem metadata preservation               | 14 checks passed                                    |
+| Native image input rejection                          | 34 cases passed, plus valid mixed-profile selection |
+| Native registry acquisition and application execution | OCI and Docker formats passed                       |
 
 Detailed reports, source identities, executable hashes, and logs are in
 `.artifacts/tar-reader/report.json`. Rebuilt schema-8 assets are in

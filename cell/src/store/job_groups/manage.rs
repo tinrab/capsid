@@ -1,12 +1,17 @@
 //! Replayable group inspection, cancellation, and retained cleanup ownership.
 
-use super::*;
-
-use crate::domain::{OperationKind, RunState};
-use crate::job::{Outcome, State as JobState};
-use crate::job_group::{Inspection, Member, Progress};
-use crate::store::{jobs, request_in_transaction};
-use crate::workload::{Lifecycle, State as ReplicaState};
+use super::{
+    ControllerStore, Request, StoreError, find, members, receipt, request, save, workloads,
+};
+use crate::{
+    domain::{JobGroupId, OperationKind, RequestId, RunState},
+    job::{Outcome, State as JobState},
+    job_group::{Group, Inspection, Member, Progress, State},
+    restart::Origin,
+    store::{jobs, request_in_transaction},
+    workload::{Lifecycle, State as ReplicaState},
+};
+use rusqlite::TransactionBehavior;
 
 fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
     target == accepted || target == group.to_string()
@@ -182,7 +187,7 @@ impl ControllerStore {
                     instance.id,
                     member.cancel,
                     OperationKind::Stop,
-                    crate::restart::Origin::Job { previous: None },
+                    Origin::Job { previous: None },
                 )?;
             } else {
                 if let Some(mut intent) = super::super::find_intent(&tx, replica.run_request)?

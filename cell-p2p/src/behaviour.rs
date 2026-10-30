@@ -1,6 +1,4 @@
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use libp2p::{
     Swarm, SwarmBuilder, allow_block_list, connection_limits, gossipsub, identify, noise, ping,
@@ -10,8 +8,13 @@ use libp2p::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::config::Validated;
-use crate::{Identity, Result};
+use crate::{
+    Identity, Result,
+    config::Validated,
+    memory::{GOSSIP_CONTROL_BYTES, INTERNAL_STREAMS},
+    muxer::Config,
+    relay::Budget,
+};
 
 mod gossip;
 pub(crate) mod streams;
@@ -37,11 +40,11 @@ pub(super) fn build(
     identity: Identity,
     validated: &Validated,
     cancelled: tokio_util::sync::CancellationToken,
-    relay_budget: Option<Arc<crate::relay::Budget>>,
+    relay_budget: Option<Arc<Budget>>,
 ) -> Result<Swarm<Behaviour>> {
     let config = &validated.config;
     let maximum_streams = config.limits.streams + config.limits.management_streams;
-    let yamux_config = || crate::muxer::Config::new(&config.limits, relay_budget.clone());
+    let yamux_config = || Config::new(&config.limits, relay_budget.clone());
     let mut swarm = SwarmBuilder::with_existing_identity(identity.key)
         .with_tokio()
         .with_tcp(
@@ -60,7 +63,7 @@ pub(super) fn build(
                 .validation_mode(gossipsub::ValidationMode::Strict)
                 .validate_messages()
                 .max_transmit_size(config.limits.gossip_bytes + 1024)
-                .max_control_message_size(crate::memory::GOSSIP_CONTROL_BYTES)
+                .max_control_message_size(GOSSIP_CONTROL_BYTES)
                 .max_publish_messages(config.limits.gossip_per_second as usize)
                 .connection_handler_queue_len(config.limits.commands)
                 .max_control_messages_sent(config.limits.events)
@@ -191,9 +194,7 @@ pub(super) fn build(
         .with_swarm_config(|config| {
             config
                 .with_idle_connection_timeout(Duration::from_secs(60))
-                .with_max_negotiating_inbound_streams(
-                    maximum_streams + crate::memory::INTERNAL_STREAMS,
-                )
+                .with_max_negotiating_inbound_streams(maximum_streams + INTERNAL_STREAMS)
                 .with_per_connection_event_buffer_size(8)
         })
         .build();

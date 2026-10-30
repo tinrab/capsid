@@ -1,7 +1,9 @@
 //! Error categories retained across local HTTP and SSH transport boundaries.
 
 use serde::{Deserialize, Serialize};
-use std::{fmt, io};
+use std::{error::Error, fmt, io};
+
+use crate::store::StoreError;
 
 /// Stable categories independent of diagnostic wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,10 +101,14 @@ impl Category {
     }
 
     /// Recover a typed boundary rejection through bounded transport wrappers.
-    pub(crate) fn retained(mut error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+    pub(crate) fn retained(mut error: &(dyn Error + 'static)) -> Option<Self> {
         for _ in 0..16 {
             if let Some(boundary) = error.downcast_ref::<BoundaryError>() {
                 return Some(boundary.code);
+            }
+            // A store rejection wrapped as an I/O error keeps its category.
+            if let Some(store) = error.downcast_ref::<StoreError>() {
+                return Some(Self::from_store(store));
             }
             error = if let Some(inner) = error
                 .downcast_ref::<io::Error>()
@@ -156,24 +162,54 @@ impl fmt::Display for BoundaryError {
         f.write_str(&self.error)
     }
 }
-impl std::error::Error for BoundaryError {}
+impl Error for BoundaryError {}
 
-impl From<crate::store::StoreError> for BoundaryError {
-    fn from(error: crate::store::StoreError) -> Self {
-        use crate::store::StoreError;
-        let category = match &error {
-            StoreError::NotFound { .. } => Category::NotFound,
-            StoreError::Busy(_) => Category::Busy,
-            StoreError::QuotaExceeded(_) => Category::QuotaExceeded,
-            StoreError::Conflict(_) => Category::Conflict,
-            StoreError::Io(error) => Category::from_io(error),
+impl Category {
+    /// Classify a store rejection.
+    pub(crate) fn from_store(error: &StoreError) -> Self {
+        match error {
+            StoreError::NotFound { .. } => Self::NotFound,
+            StoreError::Busy(_) => Self::Busy,
+            StoreError::QuotaExceeded(_) => Self::QuotaExceeded,
+            StoreError::Conflict(_) => Self::Conflict,
+            StoreError::Io(error) => Self::from_io(error),
             StoreError::Sqlite(error)
                 if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
             {
-                Category::StorageFull
+                Self::StorageFull
             }
-            _ => Category::Internal,
-        };
-        Self::new(category, error.to_string())
+            _ => Self::Internal,
+        }
+    }
+}
+
+impl From<StoreError> for BoundaryError {
+    fn from(error: StoreError) -> Self {
+        Self::new(Category::from_store(&error), error.to_string())
+    }
+}
+
+impl From<StoreError> for io::Error {
+    fn from(error: StoreError) -> Self {
+        BoundaryError::from(error).into_io()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrapped_store_rejection_keeps_its_category() {
+        let wrapped = io::Error::other(StoreError::Conflict("taken".into()));
+        assert_eq!(Category::from_io(&wrapped), Category::Conflict);
+        let twice = io::Error::other(io::Error::other(StoreError::Busy("full")));
+        assert_eq!(Category::from_io(&twice), Category::Busy);
+        let converted: io::Error = StoreError::QuotaExceeded("spent").into();
+        assert_eq!(Category::from_io(&converted), Category::QuotaExceeded);
+        assert_eq!(
+            Category::from_io(&io::Error::other("unclassified")),
+            Category::Internal
+        );
     }
 }

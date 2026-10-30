@@ -1,17 +1,18 @@
 //! Reconcile disposable pool members through ordinary local launches and removal.
 
-use crate::versions;
-use std::{io, path::Path};
-
-use super::{ClaimState, Deadline, End, MemberState, State};
 use crate::{
     domain::{DesiredState, Instance, ObservedState, RunState},
-    host,
+    fault, host,
     runs::RunError,
     store::ControllerStore,
     supervisor::{Snapshot, SupervisorConfig, VmmState},
+    versions,
     worker::Worker,
+    workload::updates,
 };
+use std::{io, path::Path};
+
+use super::{ClaimState, Deadline, End, MemberState, State};
 
 pub(crate) const DEADLINE_FILE: &str = "pool-lease.json";
 
@@ -81,7 +82,7 @@ pub(crate) fn commit_claim(
         if instance.attempt != selection.attempt || !ready(root, &instance)? {
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Exited, None)?);
         }
-        if crate::fault::run_blocked(root, "pool_claim_reserved", claim.request.request_id)? {
+        if fault::run_blocked(root, "pool_claim_reserved", claim.request.request_id)? {
             return Ok(claim);
         }
         arm(root, &claim, selection)?;
@@ -173,10 +174,10 @@ pub(crate) fn poll(
                     }
                 }
                 MemberState::Retiring => {
-                    if crate::fault::run_blocked(root, "pool_cleanup", member.run_request)? {
+                    if fault::run_blocked(root, "pool_cleanup", member.run_request)? {
                         continue;
                     }
-                    if crate::workload::updates::remove_launch(
+                    if updates::remove_launch(
                         root,
                         worker,
                         store,

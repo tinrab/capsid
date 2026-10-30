@@ -1,14 +1,33 @@
 //! Administrator-only restricted-network catalogue operations.
 
-use super::*;
-use crate::egress::access::{PutRequest, Reference, RemoveRequest};
-use crate::egress::grants::RevokeRequest;
-use crate::versions;
+use super::{Action, ApiError, ApiState, Message};
+use crate::{
+    domain::{EgressGrantId, RequestId},
+    egress::{
+        access::{PutRequest, Reference, RemoveRequest},
+        grants::{CredentialRequest, Handle, OperationFilter, Request, RevokeRequest},
+    },
+    host,
+    secrets::HostKey,
+    store::ControllerStore,
+    versions,
+    worker::Worker,
+};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{io, num::NonZeroU64, sync::Arc, time::Duration};
 
 pub(super) fn local_owner(
     worker: &Worker,
     store: &ControllerStore,
-    handle: &crate::egress::grants::Handle,
+    handle: &Handle,
 ) -> Result<(), ApiError> {
     let node = worker.inspect_node()?.id;
     let grant = store.egress_grant(handle.grant)?;
@@ -25,8 +44,8 @@ pub(super) fn local_owner(
 pub(super) fn credential_value(
     worker: &Worker,
     store: &ControllerStore,
-    key: Option<&crate::secrets::HostKey>,
-    request: &crate::egress::grants::CredentialRequest,
+    key: Option<&HostKey>,
+    request: &CredentialRequest,
 ) -> Result<crate::secrets::Value, ApiError> {
     if request.version != versions::CLUSTER {
         return Err(ApiError(
@@ -95,8 +114,7 @@ pub(super) async fn credential(
     State(state): State<ApiState>,
     request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let (slot, request) =
-        input::<crate::egress::grants::CredentialRequest>(&state, request).await?;
+    let (slot, request) = input::<CredentialRequest>(&state, request).await?;
     let value = state
         .control(|reply| Message::EgressCredential { request, reply })
         .await?;
@@ -116,20 +134,20 @@ pub(super) async fn local(
     State(state): State<ApiState>,
     request: axum::extract::Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_slot, request) = input::<crate::egress::grants::Request>(&state, request).await?;
+    let (_slot, request) = input::<Request>(&state, request).await?;
     state.call(Action::EgressLocal(Box::new(request))).await
 }
 
 pub(super) async fn grant(
     State(state): State<ApiState>,
-    Path(id): Path<crate::domain::EgressGrantId>,
+    Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressGrant(id)).await
 }
 
 pub(super) async fn revoke(
     State(state): State<ApiState>,
-    Path(id): Path<crate::domain::EgressGrantId>,
+    Path(id): Path<EgressGrantId>,
     Json(request): Json<RevokeRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressRevoke(id, request)).await
@@ -137,7 +155,7 @@ pub(super) async fn revoke(
 
 pub(super) async fn inspection(
     State(state): State<ApiState>,
-    Path(id): Path<crate::domain::EgressGrantId>,
+    Path(id): Path<EgressGrantId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::EgressInspection(id)).await
 }
@@ -153,12 +171,12 @@ pub(super) async fn status(
 #[serde(default, deny_unknown_fields)]
 pub(super) struct OperationsPage {
     after: Option<RequestId>,
-    state: crate::egress::grants::OperationFilter,
+    state: OperationFilter,
 }
 
 pub(super) async fn operations(
     State(state): State<ApiState>,
-    Path(id): Path<crate::domain::EgressGrantId>,
+    Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
 ) -> Result<Json<Value>, ApiError> {
     state
@@ -209,7 +227,7 @@ pub(super) async fn inspect(
 
 pub(super) async fn revision(
     State(state): State<ApiState>,
-    Path((id, revision)): Path<(uuid::Uuid, std::num::NonZeroU64)>,
+    Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
 ) -> Result<Json<Value>, ApiError> {
     state
         .call(Action::EgressRevision(Reference { id, revision }))

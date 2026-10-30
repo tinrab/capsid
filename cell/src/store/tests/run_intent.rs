@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::{PullPolicy, ResourceLimits};
+use crate::domain::{
+    NamedCreation, PreparationId, PullPolicy, ResourceLimits, RunSource, RunStage,
+};
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
@@ -29,7 +31,7 @@ fn input(name: &str) -> RunSpec {
 }
 fn source() -> RunSource {
     RunSource::Preparation {
-        preparation: crate::domain::PreparationId::new(),
+        preparation: PreparationId::new(),
     }
 }
 fn spec(run: &RunSpec) -> InstanceSpec {
@@ -61,7 +63,7 @@ fn named(run: &RunSpec) -> Result<NamedCreation, std::io::Error> {
 
 #[test]
 fn full_pending_queue_rejects_without_binding_id_and_cancellation_releases_capacity()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&temporary.path().join("controller.db"))?;
     let first = RequestId::new();
@@ -87,7 +89,7 @@ fn full_pending_queue_rejects_without_binding_id_and_cancellation_releases_capac
 
 #[test]
 fn pending_run_reserves_name_and_request_then_commits_creation_atomically()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().join("controller.db");
     let request = RequestId::new();
@@ -142,8 +144,7 @@ fn pending_run_reserves_name_and_request_then_commits_creation_atomically()
 }
 
 #[test]
-fn cancellation_is_terminal_and_releases_only_the_waiting_name()
--> Result<(), Box<dyn std::error::Error>> {
+fn cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&temporary.path().join("controller.db"))?;
     let request = RequestId::new();
@@ -170,8 +171,8 @@ fn cancellation_is_terminal_and_releases_only_the_waiting_name()
 }
 
 #[test]
-fn failed_run_retries_keep_failure_while_a_new_request_can_reuse_name()
--> Result<(), Box<dyn std::error::Error>> {
+fn failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> Result<(), Box<dyn Error>>
+{
     let temporary = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&temporary.path().join("controller.db"))?;
     let request = RequestId::new();

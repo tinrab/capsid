@@ -1,8 +1,10 @@
 //! Proxy commands use the invoking host's private identity and listener state.
 
+use crate::{output::JsonFile, peer};
 use clap::Subcommand;
 use std::{
     io::{self, Write},
+    net::SocketAddr,
     path::PathBuf,
 };
 
@@ -18,9 +20,9 @@ pub enum Commands {
             conflicts_with = "libp2p_ingress",
             required_unless_present = "libp2p_ingress"
         )]
-        listen: Option<std::net::SocketAddr>,
+        listen: Option<SocketAddr>,
         #[arg(long, requires = "listen", conflicts_with = "libp2p_ingress")]
-        advertise: Option<std::net::SocketAddr>,
+        advertise: Option<SocketAddr>,
         /// Receive encrypted worker traffic through the enrolled peer runtime.
         #[arg(long)]
         libp2p_ingress: bool,
@@ -120,7 +122,7 @@ pub async fn run(command: Commands) -> io::Result<()> {
             output,
             replace_pending,
         } => {
-            let file = crate::output::JsonFile::create(&output)?;
+            let file = JsonFile::create(&output)?;
             let request = cell::cluster::proxy::recovery_request(&state_dir, replace_pending)?;
             file.publish(&request)?;
             writeln!(
@@ -165,7 +167,7 @@ pub async fn run(command: Commands) -> io::Result<()> {
             peer_config,
         } => {
             let config = match peer_config {
-                Some(path) => Some(crate::peer::profile(&path).await?),
+                Some(path) => Some(peer::profile(&path).await?),
                 None => None,
             };
             cell::cluster::proxy::join(&state_dir, &enrollment_file, config.as_ref()).await?

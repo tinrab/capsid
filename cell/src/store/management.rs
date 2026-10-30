@@ -2,13 +2,16 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{io, num::NonZeroU64};
+use std::{collections::HashSet, io, num::NonZeroU64};
 
 use super::{ControllerStore, Resource, StoreError, WorkerJournal};
-use crate::node::Capability;
 use crate::{
-    domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
-    node::Inspection,
+    domain::{
+        AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId, ObservedState,
+        RequestId, WorkerRecord,
+    },
+    execution::Command,
+    node::{Capability, Inspection},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
 };
 
@@ -83,8 +86,15 @@ pub(super) fn publish(
 }
 
 fn save(connection: &super::authority::Transaction<'_>, lease: &Lease) -> Result<(), StoreError> {
-    connection.execute("INSERT INTO remote_management VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
-        params![lease.intent.id.to_string(),lease.intent.instance.to_string(),serde_json::to_string(lease)?])?;
+    connection.execute(
+        "INSERT INTO remote_management VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE
+        SET record=excluded.record",
+        params![
+            lease.intent.id.to_string(),
+            lease.intent.instance.to_string(),
+            serde_json::to_string(lease)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -100,7 +110,7 @@ pub(super) fn validate_observations(
             "too many management observations".into(),
         ));
     }
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::new();
     let mut planned = Vec::new();
     for observation in incoming {
         if !ids.insert(observation.id) {
@@ -212,7 +222,10 @@ fn admit(
         .scheduling
         .as_ref()
         .map_or(256, |s| s.public_egress_mib);
-    let mut query=connection.prepare("SELECT record FROM instances WHERE json_extract(record,'$.worker')=?1 AND json_extract(record,'$.observed.kind')<>'removed'")?;
+    let mut query = connection.prepare(
+        "SELECT record FROM instances WHERE json_extract(record,'$.worker')=?1
+        AND json_extract(record,'$.observed.kind')<>'removed'",
+    )?;
     for row in query.query_map([node.to_string()], |row| row.get::<_, String>(0))? {
         let instance: Instance = serde_json::from_str(&row?)?;
         memory = memory.saturating_add(
@@ -376,7 +389,15 @@ impl ControllerStore {
 
     /// Expiry requests cleanup; it never invents termination or extends a grant.
     pub fn expire_management(&mut self, now_ms: u64) -> Result<(), StoreError> {
-        let expired:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM remote_management WHERE json_extract(record,'$.state.kind')<>'released' AND json_extract(record,'$.intent.desired')='open' AND json_extract(record,'$.intent.expires_ms')<=?1)",[i64::try_from(now_ms).map_err(|_|StoreError::Conflict("management clock overflow".into()))?],|row|row.get(0))?;
+        let expired: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM remote_management WHERE
+            json_extract(record,'$.state.kind')<>'released' AND
+            json_extract(record,'$.intent.desired')='open' AND
+            json_extract(record,'$.intent.expires_ms')<=?1)",
+            [i64::try_from(now_ms)
+                .map_err(|_| StoreError::Conflict("management clock overflow".into()))?],
+            |row| row.get(0),
+        )?;
         if !expired {
             return Ok(());
         }
@@ -396,7 +417,16 @@ impl ControllerStore {
     /// The authenticated worker has accepted a command carrying this grant.
     pub fn management_accepted(&self, id: AttemptId) -> Result<bool, StoreError> {
         let lease = self.management_lease(id)?;
-        let accepted:Option<i64>=self.connection.query_row("SELECT json_extract(record,'$.accepted.sequence') FROM execution_channels WHERE node=?1",[lease.node.to_string()],|row|row.get(0)).optional()?.flatten();
+        let accepted: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(record,'$.accepted.sequence') FROM
+            execution_channels WHERE node=?1",
+                [lease.node.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
         Ok(lease.command.is_some_and(|issued| {
             accepted
                 .is_some_and(|accepted| accepted >= i64::try_from(issued.get()).unwrap_or(i64::MAX))
@@ -407,13 +437,16 @@ impl ControllerStore {
     pub fn cached_management_upload(
         &self,
         instance: InstanceId,
-        request: crate::domain::RequestId,
+        request: RequestId,
         action: &cell_protocol::copy::Action,
     ) -> Result<Option<cell_protocol::copy::Receipt>, StoreError> {
         if !matches!(action, cell_protocol::copy::Action::Upload { .. }) {
             return Ok(None);
         }
-        let mut query=self.connection.prepare("SELECT record FROM remote_management WHERE instance=?1 AND json_extract(record,'$.intent.request')=?2 ORDER BY rowid DESC")?;
+        let mut query = self.connection.prepare(
+            "SELECT record FROM remote_management WHERE instance=?1 AND
+            json_extract(record,'$.intent.request')=?2 ORDER BY rowid DESC",
+        )?;
         for row in query.query_map(params![instance.to_string(), request.to_string()], |row| {
             row.get::<_, String>(0)
         })? {
@@ -444,14 +477,27 @@ impl ControllerStore {
 }
 
 pub(super) fn check_worker_tables(connection: &Connection) -> Result<(), StoreError> {
-    let exists:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='execution_management' AND type='table')",[],|row|row.get(0))?;
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE
+        name='execution_management' AND type='table')",
+        [],
+        |row| row.get(0),
+    )?;
     if !exists {
         return Err(StoreError::Conflict(
             "worker management projection is missing".into(),
         ));
     }
-    if connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_management WHERE json_type(record,'$.started') IS NULL OR json_type(record,'$.started') NOT IN ('true','false'))",[],|row|row.get::<_,bool>(0))? {
-        return Err(StoreError::Conflict("worker management launch ownership is missing or invalid".into()));
+    if connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_management WHERE
+        json_type(record,'$.started') IS NULL OR json_type(record,'$.started')
+        NOT IN ('true','false'))",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(StoreError::Conflict(
+            "worker management launch ownership is missing or invalid".into(),
+        ));
     }
     Ok(())
 }
@@ -475,14 +521,32 @@ pub(super) fn locals(
     connection: &Connection,
     instance: Option<InstanceId>,
 ) -> io::Result<Vec<Local>> {
-    connection.prepare("SELECT record FROM execution_management WHERE ?1 IS NULL OR instance=?1 ORDER BY rowid").map_err(io::Error::other)?
-        .query_map([instance.map(|id|id.to_string())],|row|row.get::<_,String>(0)).map_err(io::Error::other)?
-        .map(|row|serde_json::from_str(&row.map_err(io::Error::other)?).map_err(io::Error::from)).collect()
+    connection
+        .prepare(
+            "SELECT record FROM execution_management WHERE ?1 IS NULL OR instance=?1
+        ORDER BY rowid",
+        )
+        .map_err(io::Error::other)?
+        .query_map([instance.map(|id| id.to_string())], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(io::Error::other)?
+        .map(|row| serde_json::from_str(&row.map_err(io::Error::other)?).map_err(io::Error::from))
+        .collect()
 }
 
 pub(super) fn save_local(connection: &Connection, value: &Local) -> io::Result<()> {
-    connection.execute("INSERT INTO execution_management VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
-        params![value.intent.id.to_string(),value.intent.instance.to_string(),serde_json::to_string(value)?]).map_err(io::Error::other)?;
+    connection
+        .execute(
+            "INSERT INTO execution_management VALUES(?1,?2,?3) ON CONFLICT(id) DO
+        UPDATE SET record=excluded.record",
+            params![
+                value.intent.id.to_string(),
+                value.intent.instance.to_string(),
+                serde_json::to_string(value)?
+            ],
+        )
+        .map_err(io::Error::other)?;
     Ok(())
 }
 
@@ -499,14 +563,11 @@ pub(super) fn worker_observations(
         .collect())
 }
 
-pub(super) fn accept(
-    connection: &Connection,
-    command: &crate::execution::Command,
-) -> io::Result<()> {
+pub(super) fn accept(connection: &Connection, command: &Command) -> io::Result<()> {
     let parent = &command.instance;
     let fail = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message);
     let previous = locals(connection, Some(parent.id))?;
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::new();
     if command.management.len() > protocol::CAPACITY {
         return Err(fail("too many management intents"));
     }
@@ -541,7 +602,7 @@ pub(super) fn accept(
                 )
                 .optional()
                 .map_err(io::Error::other)?;
-            let proof: Option<crate::domain::WorkerRecord> =
+            let proof: Option<WorkerRecord> =
                 proof.map(|row| serde_json::from_str(&row)).transpose()?;
             if collision
                 || command
@@ -555,8 +616,7 @@ pub(super) fn accept(
                     ObservedState::Stopped { .. } | ObservedState::Failed { .. }
                 )
                 || proof.is_none_or(|proof| {
-                    proof.instance != parent.id
-                        || proof.cleanup == crate::domain::CleanupState::Pending
+                    proof.instance != parent.id || proof.cleanup == CleanupState::Pending
                 })
             {
                 return Err(fail(

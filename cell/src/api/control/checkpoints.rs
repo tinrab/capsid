@@ -1,6 +1,17 @@
 //! Session checkpoints.
 
-use super::*;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    checkpoint::{State, quota},
+    domain::{DesiredState, OperationKind},
+    host,
+    supervisor::SupervisorConfig,
+    worker::IntentStore,
+};
+use axum::http::StatusCode;
+use serde_json::Value;
+use std::io;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -29,7 +40,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             store
                 .checkpoints()?
                 .into_iter()
-                .filter(|record| !matches!(record.state, crate::checkpoint::State::Deleted))
+                .filter(|record| !matches!(record.state, State::Deleted))
                 .collect::<Vec<_>>(),
         ),
         Action::Checkpoint(target) => encode(store.checkpoint(&target)?),
@@ -53,9 +64,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "instance is owned by another lifecycle operation".into(),
                 ));
             }
-            if instance.desired != crate::domain::DesiredState::Stopped
-                || !worker.restart_ready(&instance)?
-            {
+            if instance.desired != DesiredState::Stopped || !worker.restart_ready(&instance)? {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "restore requires a stopped instance with confirmed VMM termination".into(),
@@ -74,7 +83,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     .join("supervisor.json"),
             )?;
             manifest.verify(root, &config.firecracker)?;
-            crate::checkpoint::quota::reserve(root, manifest.stored_bytes())?;
+            quota::reserve(root, manifest.stored_bytes())?;
             worker.admit_restart(&instance, &store.list()?)?;
             let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
             worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
@@ -87,7 +96,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         }
         Action::CheckpointRemove(target, request) => {
             let record = store.checkpoint_remove_target(&target, request.request_id)?;
-            if !matches!(record.state, crate::checkpoint::State::Deleted) {
+            if !matches!(record.state, State::Deleted) {
                 let instance = store.get(&record.instance.to_string())?;
                 if record.restores.contains(&instance.attempt)
                     && !worker.instance_terminated(&instance)?

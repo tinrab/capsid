@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, io, path::Path};
 use crate::{
     cluster::{placement_candidates, require_worker},
     domain::{DesiredState, Instance, ObservedState, RequestId},
-    host, management,
+    fault, host, management,
     placement::Candidate,
     store::{ControllerStore, StoreError},
     worker::Worker,
@@ -119,7 +119,7 @@ fn advance(
             match decision(instance.spec.restart, &instance.observed) {
                 Decision::Retry => {
                     control.consecutive = control.consecutive.saturating_add(1);
-                    let delay_ms = crate::fault::restart_delay(root, delay_ms(control.consecutive));
+                    let delay_ms = fault::restart_delay(root, delay_ms(control.consecutive));
                     control.phase = Phase::Backoff { plan: Box::new(Plan {
                         attempt: instance.attempt, previous: instance.observed.clone(),
                         stop_request: RequestId::internal(), start_request: RequestId::internal(), delay_ms,
@@ -146,7 +146,7 @@ fn advance(
             }
         }
         Phase::Backoff { plan, .. } => {
-            if crate::fault::run_blocked(root, "restart_scheduled", plan.start_request)? {
+            if fault::run_blocked(root, "restart_scheduled", plan.start_request)? {
                 return Ok(());
             }
             if plan.not_before.boot_id != now.boot_id {
@@ -214,7 +214,7 @@ fn advance(
                     return save(store, instance, control);
                 }
             }
-            if crate::fault::run_blocked(root, "restart_ready", plan.start_request)? {
+            if fault::run_blocked(root, "restart_ready", plan.start_request)? {
                 return Ok(());
             }
             let started = match store.start_restart(instance.id, plan, now, &candidates) {
@@ -238,7 +238,7 @@ fn advance(
                         .get(&instance.id.to_string())
                         .map_err(io::Error::other)?,
                 )?;
-                crate::fault::checkpoint(root, "restart_committed", plan.start_request)?;
+                fault::checkpoint(root, "restart_committed", plan.start_request)?;
             }
         }
         Phase::Disabled | Phase::Suspended | Phase::Finished | Phase::Blocked { .. } => {}

@@ -1,10 +1,14 @@
 use super::*;
-use crate::cluster::{self, Enrollment, pki};
-use crate::domain::{AgentId, RequestId};
-use crate::versions;
+use crate::{
+    cluster::{self, Enrollment, pki},
+    domain::{AgentId, RequestId},
+    node::Destination,
+    supervisor, versions,
+};
 use rcgen::KeyPair;
+use std::{error::Error, net::TcpListener};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -18,9 +22,9 @@ struct Fixture {
     ports: Vec<PublishedPort>,
 }
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
-        let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let socket = TcpListener::bind("127.0.0.1:0")?;
         let endpoint = socket.local_addr()?.try_into()?;
         drop(socket);
         let identity = cluster::initialize(
@@ -55,9 +59,7 @@ impl Fixture {
             generation: 1,
             targets: Vec::new(),
         };
-        crate::supervisor::private_directory(
-            &root.path().join("publishers").join(workload.to_string()),
-        )?;
+        supervisor::private_directory(&root.path().join("publishers").join(workload.to_string()))?;
         route.write(
             &root
                 .path()
@@ -433,7 +435,10 @@ fn external_fencing_validation_and_failed_receipt_commit_leave_authority_and_own
     }
     assert!(fencing::inspect(&mut registry, NodeId::new()).is_err());
     assert!(fencing::fence(&mut registry, NodeId::new(), fencing_request(&before)).is_err());
-    registry.connection.execute_batch_unreplicated("CREATE TRIGGER fail_fence BEFORE INSERT ON proxy_fences BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
+    registry.connection.execute_batch_unreplicated(
+        "CREATE TRIGGER fail_fence BEFORE INSERT ON proxy_fences BEGIN SELECT
+        RAISE(ABORT,'injected receipt failure'); END;",
+    )?;
     assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&before)).is_err());
     let after = fencing::inspect(&mut registry, fixture.node)?;
     assert_eq!(after.sha256, before.sha256);
@@ -485,7 +490,7 @@ fn a_proxy_identity_cannot_change_between_service_and_attachment_relay_assignmen
         agent: fixture.poll().agent,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
-        destination: crate::node::Destination::Tcp {
+        destination: Destination::Tcp {
             endpoint: "127.0.0.1:45555".parse()?,
         },
     };

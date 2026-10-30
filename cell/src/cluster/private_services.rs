@@ -8,9 +8,10 @@ use super::{
     transport,
     worker::load_membership,
 };
-use crate::node::Capability;
 use crate::{
-    domain::{AttemptId, InstanceId, NodeId, ServiceId},
+    client::Stream,
+    domain::{AttemptId, DesiredState, InstanceId, NodeId, ServiceId},
+    node::{Capability, Ingress, Inspection},
     private_network::ConnectRequest,
     store::{ControllerStore, WorkerJournal},
 };
@@ -18,6 +19,7 @@ use axum::http::Method;
 use cell_protocol::{forwarding, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use std::{
+    fs::{self, Permissions},
     io,
     num::NonZeroU64,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
@@ -47,7 +49,7 @@ struct Dial {
     service: ServiceId,
     instance: InstanceId,
     attempt: AttemptId,
-    ingress: crate::node::Ingress,
+    ingress: Ingress,
     expires_ms: u64,
 }
 
@@ -69,7 +71,7 @@ fn denied(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }
 
-pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
+pub(crate) fn capable(report: &Inspection) -> bool {
     report.has(Capability::PrivateNetworks) && super::ingress::capable(report)
 }
 
@@ -217,20 +219,20 @@ pub(super) struct Task {
 impl Task {
     pub async fn start(root: PathBuf) -> io::Result<Self> {
         let path = socket(&root);
-        match std::fs::symlink_metadata(&path) {
+        match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if !metadata.file_type().is_socket()
                     || metadata.uid() != rustix::process::geteuid().as_raw()
                 {
                     return Err(denied("private gateway path is not an owned socket"));
                 }
-                std::fs::remove_file(&path)?;
+                fs::remove_file(&path)?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
         let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&path, Permissions::from_mode(0o600))?;
         let (current, session) = watch::channel(None);
         let stop = CancellationToken::new();
         let cancelled = stop.clone();
@@ -267,7 +269,7 @@ impl Task {
             connections.abort_all();
             while connections.join_next().await.is_some() {}
             drop(listener);
-            std::fs::remove_file(path)
+            fs::remove_file(path)
         });
         Ok(Self {
             current,
@@ -378,7 +380,7 @@ pub(super) async fn incoming<T>(
     current: watch::Receiver<Option<Session>>,
 ) -> io::Result<()>
 where
-    T: crate::client::Stream + 'static,
+    T: Stream + 'static,
 {
     let session =
         (*current.borrow()).ok_or_else(|| denied("private destination worker is disconnected"))?;
@@ -428,7 +430,7 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
     let instance = journal.execution_instance(dial.instance)?;
     if journal.node_id().map_err(io::Error::other)? != dial.destination_session.node
         || instance.attempt != dial.attempt
-        || instance.desired != crate::domain::DesiredState::Running
+        || instance.desired != DesiredState::Running
     {
         return Err(denied("private destination attempt is no longer active"));
     }

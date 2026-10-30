@@ -4,6 +4,7 @@
 //! the committed log after it, which openraft re-applies on start.
 
 use std::{
+    error::Error,
     io::{self, Read, Write},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -52,7 +53,7 @@ impl<M> Clone for MachineStore<M> {
     }
 }
 
-fn failed(error: impl std::error::Error + 'static) -> StorageError<NodeId> {
+fn failed(error: impl Error + 'static) -> StorageError<NodeId> {
     StorageIOError::write(&error).into()
 }
 

@@ -1,6 +1,21 @@
 //! Stable declared-service listeners, independent of controller and VM lifetimes.
 
-use crate::versions;
+use crate::{
+    autoscale::{Mode, SAMPLE_MAX_AGE_MS},
+    cluster::{self, ingress::Client, proxy::routes},
+    domain::{DesiredState, Instance, InstanceId, ObservedState, ProcessIdentity, WorkloadId},
+    fault, host,
+    network::{Backends, Destination, Endpoint, Publications, Routing},
+    ports::PublishedPort,
+    restart::BootTime,
+    store::ControllerStore,
+    supervisor::{self, SupervisorConfig},
+    versions,
+    workload::{
+        HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Revision, State,
+        Workload,
+    },
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -14,35 +29,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    domain::{DesiredState, InstanceId, ObservedState, WorkloadId},
-    host,
-    network::{Backends, Destination, Endpoint, Publications, Routing},
-    ports::PublishedPort,
-    store::ControllerStore,
-    supervisor::{self, SupervisorConfig},
-    workload::{Lifecycle, Publication, PublicationTarget, State, Workload},
-};
-
 mod http;
 pub(crate) mod wire;
 use wire::{Route, Snapshot};
 
 pub(crate) struct ConnectionSample {
-    pub http: Option<crate::workload::HttpInspection>,
-    pub process: crate::domain::ProcessIdentity,
+    pub http: Option<HttpInspection>,
+    pub process: ProcessIdentity,
     pub route_generation: u64,
     pub targets: Vec<PublicationTarget>,
     pub connections: BTreeMap<crate::domain::AttemptId, u32>,
-    pub collected_at: crate::restart::BootTime,
+    pub collected_at: BootTime,
 }
 
 /// Read a complete sample only from the live owner of the currently requested route.
 pub(crate) fn connection_sample(
     root: &Path,
     id: WorkloadId,
-    minimum: &crate::restart::BootTime,
-    now: &crate::restart::BootTime,
+    minimum: &BootTime,
+    now: &BootTime,
 ) -> io::Result<ConnectionSample> {
     let snapshot = read_snapshot(root, id)?
         .ok_or_else(|| io::Error::other("publication sample is missing"))?;
@@ -57,8 +62,7 @@ pub(crate) fn connection_sample(
     if metrics.version != versions::STATE
         || !metrics.collected_at.reached_by(now)
         || !minimum.reached_by(&metrics.collected_at)
-        || now.millis.saturating_sub(metrics.collected_at.millis)
-            > crate::autoscale::SAMPLE_MAX_AGE_MS
+        || now.millis.saturating_sub(metrics.collected_at.millis) > SAMPLE_MAX_AGE_MS
     {
         return Err(io::Error::other(
             "publication sample is stale or precedes this observer",
@@ -115,7 +119,7 @@ fn alive(snapshot: &Snapshot) -> io::Result<bool> {
 /// Inspect listener ownership without interpreting a stale PID as a live process.
 pub(crate) fn inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
     let mut publication = local_inspect(root, id)?;
-    crate::cluster::proxy::routes::merge(root, id, &mut publication)?;
+    routes::merge(root, id, &mut publication)?;
     Ok(publication)
 }
 
@@ -149,7 +153,7 @@ fn local_inspect(root: &Path, id: WorkloadId) -> io::Result<Publication> {
 
 /// Prove the publisher no longer owns any listener, including an unpublished spawn.
 pub(crate) fn stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
-    Ok(local_stopped(root, id)? && crate::cluster::proxy::routes::stopped(root, id)?)
+    Ok(local_stopped(root, id)? && routes::stopped(root, id)?)
 }
 
 fn local_stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
@@ -302,7 +306,7 @@ impl Jobs {
         &mut self,
         store: &mut ControllerStore,
         workload: &Workload,
-        revision: &crate::workload::Revision,
+        revision: &Revision,
     ) -> io::Result<()> {
         let dir = directory(&self.root, workload.id);
         supervisor::private_directory(&dir)?;
@@ -313,7 +317,7 @@ impl Jobs {
                     &serde_json::json!({"version":versions::STATE,"workload":workload.id}),
                 )?;
             }
-            crate::cluster::ingress::retain(&self.root, workload.id, &[])?;
+            cluster::ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
         }
         // A publisher withdrawn while another controller led may serve again.
@@ -347,9 +351,9 @@ impl Jobs {
             let policy = http::Policy {
                 generation: control.as_ref().map_or(0, |control| control.generation),
                 accepting: workload.desired_replicas > 0
-                    || control.as_ref().is_some_and(|control| {
-                        matches!(control.mode, crate::autoscale::Mode::Active)
-                    }),
+                    || control
+                        .as_ref()
+                        .is_some_and(|control| matches!(control.mode, Mode::Active)),
             };
             let path = dir.join("http-policy.json");
             let current = match host::read_json::<http::Policy>(&path) {
@@ -361,11 +365,8 @@ impl Jobs {
                 host::atomic_json(&path, &policy)?;
             }
         }
-        let nodes = if matches!(
-            revision.spec.placement,
-            crate::workload::Placement::Cluster { .. }
-        ) {
-            crate::cluster::placement_candidates(&self.root, &Default::default())?
+        let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
+            cluster::placement_candidates(&self.root, &Default::default())?
         } else {
             Vec::new()
         };
@@ -407,14 +408,13 @@ impl Jobs {
                     let Some(ingress) = nodes
                         .iter()
                         .find(|candidate| {
-                            candidate.node == node
-                                && crate::cluster::ingress::capable(&candidate.report)
+                            candidate.node == node && cluster::ingress::capable(&candidate.report)
                         })
                         .and_then(|candidate| candidate.report.ingress)
                     else {
                         continue;
                     };
-                    crate::cluster::ingress::prepare(
+                    cluster::ingress::prepare(
                         &self.root,
                         workload.id,
                         &target,
@@ -455,7 +455,7 @@ impl Jobs {
             .publish_route(workload.id, ready.clone())
             .map_err(io::Error::other)?;
         mirror(&self.root, workload.id, &route)?;
-        crate::cluster::ingress::retain(&self.root, workload.id, &ready)?;
+        cluster::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
 }
@@ -465,7 +465,7 @@ fn endpoint(
     id: WorkloadId,
     config: &Config,
     target: &PublicationTarget,
-    client: &Arc<crate::cluster::ingress::Client>,
+    client: &Arc<Client>,
 ) -> io::Result<Endpoint> {
     use rusqlite::OptionalExtension;
     let connection = rusqlite::Connection::open_with_flags(
@@ -476,9 +476,22 @@ fn endpoint(
     connection
         .busy_timeout(Duration::from_millis(50))
         .map_err(io::Error::other)?;
-    let record: Option<String> = connection.query_row("SELECT i.record FROM workload_launches l JOIN instances i ON i.creation_request=l.request WHERE l.workload=?1 AND l.revision=?2 AND i.id=?3 AND json_extract(i.record,'$.attempt')=?4",
-        rusqlite::params![id.to_string(),target.revision.to_string(),target.instance.to_string(),target.attempt.to_string()],|row|row.get(0)).optional().map_err(io::Error::other)?;
-    let instance: crate::domain::Instance = serde_json::from_str(&record.ok_or_else(|| {
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT i.record FROM workload_launches l JOIN instances i ON
+        i.creation_request=l.request WHERE l.workload=?1 AND l.revision=?2 AND
+        i.id=?3 AND json_extract(i.record,'$.attempt')=?4",
+            rusqlite::params![
+                id.to_string(),
+                target.revision.to_string(),
+                target.instance.to_string(),
+                target.attempt.to_string()
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let instance: Instance = serde_json::from_str(&record.ok_or_else(|| {
         io::Error::other("service target revision or attempt does not match its owned launch")
     })?)
     .map_err(io::Error::other)?;
@@ -549,7 +562,7 @@ impl Listeners {
         policy_path: &Path,
     ) -> io::Result<(
         BTreeMap<crate::domain::AttemptId, u32>,
-        Option<crate::workload::HttpInspection>,
+        Option<HttpInspection>,
     )> {
         match self {
             Self::Tcp(ports) => {
@@ -592,7 +605,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     }
     crate::ports::validate(&config.ports)?;
     host::detach_supervisor_session()?;
-    crate::fault::checkpoint(&root, "publisher_claimed", id)?;
+    fault::checkpoint(&root, "publisher_claimed", id)?;
     let mut snapshot = Snapshot {
         http: None,
         metrics: None,
@@ -608,7 +621,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     };
     host::atomic_json(&dir.join("status.json"), &snapshot)?;
     let routing: Routing = Arc::new(RwLock::new(Backends::default()));
-    let client = crate::cluster::ingress::Client::new()?;
+    let client = Client::create()?;
     let mut last_sample = Instant::now();
     let mut last_resolution = Instant::now();
     let mut publications = None;
@@ -656,7 +669,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
                             .iter()
                             .map(|target| endpoint(&root, id, &config, target, &client))
                             .collect::<io::Result<Vec<_>>>()
-                            .and_then(Backends::new)
+                            .and_then(Backends::create)
                     };
                     match resolved {
                         Ok(target) => {
@@ -714,7 +727,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         }
         thread::sleep(Duration::from_millis(25));
     }
-    crate::fault::checkpoint(&root, "publisher_stopping", id)?;
+    fault::checkpoint(&root, "publisher_stopping", id)?;
     drop(publications);
     snapshot.http = None;
     snapshot.bound = false;
@@ -728,256 +741,4 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::{AttemptId, InstanceId, RevisionId};
-
-    fn target() -> PublicationTarget {
-        PublicationTarget {
-            revision: RevisionId::new(),
-            instance: InstanceId::new(),
-            attempt: AttemptId::new(),
-        }
-    }
-
-    #[test]
-    fn route_generations_reject_backwards_and_same_generation_target_changes() {
-        let current = Route {
-            version: versions::STATE,
-            generation: 4,
-            targets: vec![target()],
-        };
-        assert!(current.follows(Some(&current)));
-        assert!(
-            !Route {
-                generation: 3,
-                ..current.clone()
-            }
-            .follows(Some(&current))
-        );
-        assert!(
-            !Route {
-                targets: Vec::new(),
-                ..current.clone()
-            }
-            .follows(Some(&current))
-        );
-        assert!(
-            Route {
-                generation: 5,
-                targets: Vec::new(),
-                ..current.clone()
-            }
-            .follows(Some(&current))
-        );
-        assert!(
-            !Route {
-                version: versions::STATE + 1,
-                generation: 5,
-                ..current.clone()
-            }
-            .follows(Some(&current))
-        );
-    }
-
-    /// Publish `targets` as the next route, as the leader's store does.
-    fn desired_route(
-        root: &Path,
-        id: WorkloadId,
-        targets: Vec<PublicationTarget>,
-    ) -> io::Result<()> {
-        let old = Route::read(&directory(root, id).join("route.json")).ok();
-        if old.as_ref().is_some_and(|old| old.targets == targets) {
-            return Ok(());
-        }
-        let route = Route {
-            version: versions::STATE,
-            generation: old.map_or(0, |old| old.generation + 1),
-            targets,
-        };
-        mirror(root, id, &route)
-    }
-
-    #[test]
-    fn test_connection_samples_require_fresh_complete_current_route_accounting() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, vec![target()])?;
-        let route = Route::read(&directory(root.path(), id).join("route.json"))?;
-        let now = crate::restart::BootTime {
-            boot_id: host::boot_id()?,
-            millis: 1_000,
-        };
-        let mut snapshot = Snapshot {
-            http: None,
-            metrics: Some(wire::ConnectionMetrics {
-                version: versions::STATE,
-                collected_at: now.clone(),
-            }),
-            version: versions::STATE,
-            workload: id,
-            host_boot_id: now.boot_id.clone(),
-            process: host::process_identity(std::process::id())?,
-            generation: route.generation,
-            bound: true,
-            targets: route.targets,
-            connections: BTreeMap::new(),
-            error: None,
-        };
-        let path = directory(root.path(), id).join("status.json");
-        host::atomic_json(&path, &snapshot)?;
-        assert!(
-            connection_sample(root.path(), id, &now, &now)?
-                .connections
-                .is_empty()
-        );
-        assert!(
-            connection_sample(
-                root.path(),
-                id,
-                &now,
-                &now.after(crate::autoscale::SAMPLE_MAX_AGE_MS + 1)
-            )
-            .is_err()
-        );
-        snapshot.metrics = None;
-        host::atomic_json(&path, &snapshot)?;
-        assert!(connection_sample(root.path(), id, &now, &now).is_err());
-        snapshot.metrics = Some(wire::ConnectionMetrics {
-            version: versions::STATE,
-            collected_at: now.clone(),
-        });
-        host::atomic_json(&path, &snapshot)?;
-        desired_route(root.path(), id, Vec::new())?;
-        assert!(connection_sample(root.path(), id, &now, &now).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn acknowledgement_requires_current_generation_complete_membership_and_no_error()
-    -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, vec![target(), target()])?;
-        let route = Route::read(&directory(root.path(), id).join("route.json"))?;
-        let snapshot = Snapshot {
-            http: None,
-            metrics: None,
-            version: versions::STATE,
-            workload: id,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
-            generation: route.generation,
-            bound: true,
-            targets: route.targets.clone(),
-            connections: BTreeMap::new(),
-            error: None,
-        };
-        let path = directory(root.path(), id).join("status.json");
-        host::atomic_json(&path, &snapshot)?;
-        assert!(acknowledged(root.path(), id)?.is_some());
-        host::atomic_json(
-            &path,
-            &Snapshot {
-                targets: vec![snapshot.targets[0].clone()],
-                ..snapshot.clone()
-            },
-        )?;
-        assert!(acknowledged(root.path(), id)?.is_none());
-        host::atomic_json(
-            &path,
-            &Snapshot {
-                generation: snapshot.generation + 1,
-                ..snapshot.clone()
-            },
-        )?;
-        assert!(acknowledged(root.path(), id)?.is_none());
-        host::atomic_json(
-            &path,
-            &Snapshot {
-                error: Some("route resolution failed".into()),
-                ..snapshot
-            },
-        )?;
-        assert!(acknowledged(root.path(), id)?.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        let removed = target();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, Vec::new())?;
-        let route = Route::read(&directory(root.path(), id).join("route.json"))?;
-        let path = directory(root.path(), id).join("status.json");
-        let snapshot = Snapshot {
-            http: None,
-            metrics: None,
-            version: versions::STATE,
-            workload: id,
-            host_boot_id: host::boot_id()?,
-            process: host::process_identity(std::process::id())?,
-            generation: route.generation,
-            bound: false,
-            targets: Vec::new(),
-            connections: BTreeMap::from([(removed.attempt, 2)]),
-            error: Some("listener bind failed".into()),
-        };
-        host::atomic_json(&path, &snapshot)?;
-        assert_eq!(
-            withdrawn(root.path(), id, &[removed.instance])?
-                .ok_or_else(|| io::Error::other("missing withdrawal"))?
-                .connections
-                .get(&removed.attempt),
-            Some(&2)
-        );
-        assert!(acknowledged(root.path(), id)?.is_none());
-        desired_route(root.path(), id, vec![removed.clone()])?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner() -> io::Result<()>
-    {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        let removed = target();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, vec![removed.clone()])?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
-        desired_route(root.path(), id, Vec::new())?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(directory(root.path(), id).join("serve.lock"))?;
-        lock.lock()?;
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
-        drop(lock);
-        assert!(withdrawn(root.path(), id, &[removed.instance])?.is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn unpublished_bootstrap_lock_prevents_premature_removal() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        let path = directory(root.path(), id).join("serve.lock");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        lock.lock()?;
-        assert!(!stopped(root.path(), id)?);
-        drop(lock);
-        assert!(stopped(root.path(), id)?);
-        Ok(())
-    }
-}
+mod tests;

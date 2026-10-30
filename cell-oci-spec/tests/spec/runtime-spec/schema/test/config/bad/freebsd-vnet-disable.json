@@ -1,11 +1,11 @@
 {
-    "ociVersion": "1.3.0",
-    "root": {
-        "path": "rootfs"
-    },
-    "freebsd": {
-        "jail": {
-            "vnet": "disable"
-        }
+  "ociVersion": "1.3.0",
+  "root": {
+    "path": "rootfs"
+  },
+  "freebsd": {
+    "jail": {
+      "vnet": "disable"
     }
+  }
 }

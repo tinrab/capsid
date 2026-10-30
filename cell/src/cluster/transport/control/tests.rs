@@ -2,18 +2,19 @@ use super::*;
 use crate::{
     cluster::{self, peers::BindRequest},
     domain::RequestId,
+    supervisor,
 };
+use std::error::Error;
 use tokio::io::AsyncReadExt as _;
+use tokio_rustls::TlsConnector;
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
-fn fixture() -> std::result::Result<
-    (tempfile::TempDir, Context, cluster::Certificate, String),
-    Box<dyn std::error::Error>,
-> {
+fn fixture()
+-> std::result::Result<(tempfile::TempDir, Context, cluster::Certificate, String), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
-    crate::supervisor::private_directory(&directory)?;
+    supervisor::private_directory(&directory)?;
     let identity = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
     Registry::initialize(&directory, &identity)?;
     let mut registry = Registry::open(&directory, &identity)?;
@@ -88,7 +89,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         let mut byte = [0];
         let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut byte)).await?;
         assert!(closed.is_err() || matches!(closed, Ok(0)));
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn Error>>(())
     };
     let (served, requested) = tokio::join!(serving, requesting);
     requested?;
@@ -135,7 +136,7 @@ async fn test_replaced_peer_closes_an_unpolled_upgraded_stream() -> Result {
         let closed = tokio::time::timeout(Duration::from_secs(5), client.read_u8()).await?;
         assert!(closed.is_err());
         assert_eq!(held.read(&mut [0]).await?, 0);
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn Error>>(())
     };
     let (served, requested) = tokio::join!(serving, requesting);
     requested?;
@@ -189,7 +190,7 @@ async fn test_upgraded_stream_retains_binary_io_and_half_close_after_http_comple
         bytes.clear();
         client.read_to_end(&mut bytes).await?;
         assert_eq!(bytes, [128, 255, 0]);
-        Ok::<_, Box<dyn std::error::Error>>(())
+        Ok::<_, Box<dyn Error>>(())
     };
     let (served, transferred) = tokio::time::timeout(Duration::from_secs(2), async {
         tokio::join!(serving, transferring)

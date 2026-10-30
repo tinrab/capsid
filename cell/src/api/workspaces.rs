@@ -1,10 +1,23 @@
 //! Workspace mutations use the protected controller management channel.
 
-use super::*;
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::WorkspaceAttachmentId,
+    workspace::{AttachRequest, CreateRequest, DetachRequest, RemoveRequest, data::Source},
+};
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde_json::Value;
+use std::{io, sync::Arc, time::Duration};
 
 pub(super) async fn create(
     State(state): State<ApiState>,
-    Json(input): Json<crate::workspace::CreateRequest>,
+    Json(input): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::WorkspaceCreate(input)).await
 }
@@ -23,22 +36,22 @@ pub(super) async fn inspect(
 pub(super) async fn attach(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(input): Json<crate::workspace::AttachRequest>,
+    Json(input): Json<AttachRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::WorkspaceAttach(target, input)).await
 }
 
 pub(super) async fn attachment(
     State(state): State<ApiState>,
-    Path(id): Path<crate::domain::WorkspaceAttachmentId>,
+    Path(id): Path<WorkspaceAttachmentId>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::WorkspaceAttachment(id)).await
 }
 
 pub(super) async fn detach(
     State(state): State<ApiState>,
-    Path(id): Path<crate::domain::WorkspaceAttachmentId>,
-    Json(input): Json<crate::workspace::DetachRequest>,
+    Path(id): Path<WorkspaceAttachmentId>,
+    Json(input): Json<DetachRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::WorkspaceDetach(id, input)).await
 }
@@ -46,7 +59,7 @@ pub(super) async fn detach(
 pub(super) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(input): Json<crate::workspace::RemoveRequest>,
+    Json(input): Json<RemoveRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state
         .call(Action::WorkspaceRemove(target, input.request_id))
@@ -63,7 +76,7 @@ pub(super) async fn data(
     let body = axum::body::to_bytes(request.into_body(), 4096)
         .await
         .map_err(io::Error::other)?;
-    let source: data::Source = serde_json::from_slice(&body).map_err(io::Error::other)?;
+    let source: Source = serde_json::from_slice(&body).map_err(io::Error::other)?;
     let permit = state.cluster.attachments.data_permit(source.grant)?;
     let plan: data::Plan =
         serde_json::from_value(state.call(Action::WorkspaceData(source)).await?.0)

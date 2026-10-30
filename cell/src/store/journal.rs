@@ -1,7 +1,15 @@
 //! Standalone worker journal and controller-authority binding.
 
-use super::*;
-use crate::versions;
+use super::{
+    AuthorityEpoch, StoreError, agent, execution, management, node, open_version, volumes,
+    worker_authority,
+};
+use crate::{
+    domain::{AttemptId, WorkerRecord},
+    versions,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::path::Path;
 
 /// Worker-local execution journal. It remains readable without the controller DB.
 pub struct WorkerJournal {
@@ -12,7 +20,8 @@ impl WorkerJournal {
     /// Drop only a record whose resource deletion is already durable.
     pub(crate) fn forget_removed(&mut self, id: AttemptId) -> Result<(), StoreError> {
         self.connection.execute(
-            "DELETE FROM attempts WHERE id=?1 AND json_extract(record,'$.cleanup')='resources_removed'",
+            "DELETE FROM attempts WHERE id=?1 AND
+                json_extract(record,'$.cleanup')='resources_removed'",
             [id.to_string()],
         )?;
         Ok(())
@@ -92,8 +101,11 @@ impl WorkerJournal {
         if previous.as_ref() == Some(&bytes) {
             return Ok(());
         }
-        tx.execute("INSERT INTO attempts (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
-            params![record.attempt.to_string(), bytes])?;
+        tx.execute(
+            "INSERT INTO attempts (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO
+            UPDATE SET record=excluded.record",
+            params![record.attempt.to_string(), bytes],
+        )?;
         execution::ownership_changed(&tx, record)?;
         tx.commit()?;
         Ok(())

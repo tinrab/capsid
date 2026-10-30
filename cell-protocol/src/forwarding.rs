@@ -2,6 +2,7 @@
 
 use std::{
     io::{self, Read, Write},
+    mem,
     net::Shutdown,
     num::NonZeroU16,
     sync::{
@@ -112,7 +113,7 @@ impl Connections {
         &mut self,
         work: impl FnOnce(Arc<AtomicBool>) -> io::Result<()> + Send + 'static,
     ) -> io::Result<bool> {
-        for job in std::mem::take(&mut self.jobs) {
+        for job in mem::take(&mut self.jobs) {
             if job.is_finished() {
                 let _ = job.join();
             } else {

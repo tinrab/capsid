@@ -17,43 +17,43 @@ A descriptor consists of a set of properties encapsulated in key-value fields.
 
 The following fields contain the primary properties that constitute a Descriptor:
 
-- **`mediaType`** *string*
+- **`mediaType`** _string_
 
   This REQUIRED property contains the media type of the referenced content.
   Values MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2].
 
   The OCI image specification defines [several of its own MIME types](media-types.md) for resources defined in the specification.
 
-- **`digest`** *string*
+- **`digest`** _string_
 
   This REQUIRED property is the _digest_ of the targeted content, conforming to the requirements outlined in [Digests](#digests).
   Retrieved content SHOULD be verified against this digest when consumed via untrusted sources.
 
-- **`size`** *int64*
+- **`size`** _int64_
 
   This REQUIRED property specifies the size, in bytes, of the raw content.
   This property exists so that a client will have an expected size for the content before processing.
   If the length of the retrieved content does not match the specified length, the content SHOULD NOT be trusted.
 
-- **`urls`** *array of strings*
+- **`urls`** _array of strings_
 
   This OPTIONAL property specifies a list of URIs from which this object MAY be downloaded.
   Each entry MUST conform to [RFC 3986][rfc3986].
   Entries SHOULD use the `http` and `https` schemes, as defined in [RFC 7230][rfc7230-s2.7].
 
-- **`annotations`** *string-string map*
+- **`annotations`** _string-string map_
 
   This OPTIONAL property contains arbitrary metadata for this descriptor.
   This OPTIONAL property MUST use the [annotation rules](annotations.md#rules).
 
-- **`data`** *string*
+- **`data`** _string_
 
   This OPTIONAL property contains an embedded representation of the referenced content.
   Values MUST conform to the Base 64 encoding, as defined in [RFC 4648][rfc4648-s4].
   The decoded data MUST be identical to the referenced content and SHOULD be verified against the [`digest`](#digests) and `size` fields by content consumers.
   See [Embedded Content](#embedded-content) for when this is appropriate.
 
-- **`artifactType`** *string*
+- **`artifactType`** _string_
 
   This OPTIONAL property contains the type of an artifact when the descriptor points to an artifact.
   This is the value of the config descriptor `mediaType` when the descriptor references an [image manifest](manifest.md).
@@ -90,7 +90,7 @@ See also [Registered Algorithms](#registered-algorithms).
 Some example digest strings include the following:
 
 | digest                                                                    | algorithm                   | Registered |
-|---------------------------------------------------------------------------|-----------------------------|------------|
+| ------------------------------------------------------------------------- | --------------------------- | ---------- |
 | `sha256:6c3c624b58dbbcd3c0dd82b4c53f04194d1247c6eebdaab7c610cf7d66709b3b` | [SHA-256](#sha-256)         | Yes        |
 | `sha512:401b09eab3c013d4ca54922bb802bec8fd5318192b0a75f201d8b372742...`   | [SHA-512](#sha-512)         | Yes        |
 | `multihash+base58:QmRZxt2b1FVZPNqd8hsiykDL3TdBDeTSPX9Kv46HmX4Gx8`         | Multihash                   | No         |
@@ -139,7 +139,7 @@ While the _algorithm_ component of the digest string allows the use of a variety
 The following algorithm identifiers are currently defined by this specification:
 
 | algorithm identifier | algorithm           |
-|----------------------|---------------------|
+| -------------------- | ------------------- |
 | `sha256`             | [SHA-256](#sha-256) |
 | `sha512`             | [SHA-512](#sha-512) |
 

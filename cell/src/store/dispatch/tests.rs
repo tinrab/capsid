@@ -1,19 +1,24 @@
 use super::*;
 use crate::{
-    domain::{DesiredState, InstanceSpec, OperationKind, RequestId, WorkerRecord},
+    domain::{
+        AttemptId, DesiredState, InstanceSpec, OperationKind, RequestId, SecretReference,
+        WorkerRecord,
+    },
+    execution::{ACTIVE_CAPACITY, Completion},
     logs::RetainedLog,
 };
+use std::{error::Error, fs, path::Path};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn secret_release_requires_current_assignment_acknowledgement_and_running_attempt() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let mut selected = spec()?;
     selected.secret_environment.insert(
         "TOKEN".into(),
-        crate::domain::SecretReference {
+        SecretReference {
             id: uuid::Uuid::new_v4(),
             revision: NonZeroU64::MIN,
         },
@@ -26,15 +31,13 @@ fn secret_release_requires_current_assignment_acknowledgement_and_running_attemp
             .secret_execution_instance(node, instance.id, instance.attempt, NonZeroU64::MIN)
             .is_err()
     );
-    let command = store
-        .worker_command(node, None, false)?
-        .ok_or("missing command")?;
+    let command = store.worker_command(node, None)?.ok_or("missing command")?;
     assert!(
         store
             .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)
             .is_err()
     );
-    store.worker_command(node, Some(&command_receipt(&command)?), false)?;
+    store.worker_command(node, Some(&command_receipt(&command)?))?;
     assert_eq!(
         store
             .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)?
@@ -49,12 +52,7 @@ fn secret_release_requires_current_assignment_acknowledgement_and_running_attemp
             command.sequence,
         ),
         (node, InstanceId::new(), instance.attempt, command.sequence),
-        (
-            node,
-            instance.id,
-            crate::domain::AttemptId::new(),
-            command.sequence,
-        ),
+        (node, instance.id, AttemptId::new(), command.sequence),
         (
             node,
             instance.id,
@@ -96,14 +94,12 @@ fn secret_release_requires_current_assignment_acknowledgement_and_running_attemp
 #[test]
 fn recovery_ownership_requires_exact_worker_instance_and_attempt_but_retains_collection() -> Result
 {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
         .create_on(RequestId::new(), spec()?, Some(node))?
         .instance;
-    let command = store
-        .worker_command(node, None, false)?
-        .ok_or("no command")?;
+    let command = store.worker_command(node, None)?.ok_or("no command")?;
     let proof = observation(
         &command,
         1,
@@ -114,7 +110,7 @@ fn recovery_ownership_requires_exact_worker_instance_and_attempt_but_retains_col
     connection
         .execute_batch("CREATE TABLE instances(id TEXT PRIMARY KEY,record TEXT NOT NULL);")?;
     initialize(&connection)?;
-    let old = crate::domain::AttemptId::new();
+    let old = AttemptId::new();
     let save = |observation| -> Result {
         connection.execute(
             "INSERT OR REPLACE INTO execution_assignments VALUES(?1,?2)",
@@ -139,14 +135,11 @@ fn recovery_ownership_requires_exact_worker_instance_and_attempt_but_retains_col
         let mut other = proof.clone();
         match mismatch {
             0 => other.instance.id = InstanceId::new(),
-            1 => other.instance.attempt = crate::domain::AttemptId::new(),
+            1 => other.instance.attempt = AttemptId::new(),
             2 => other.instance.worker = Some(NodeId::new()),
             3 => other.ownership = None,
             4 => other.ownership.as_mut().ok_or("missing proof")?.instance = InstanceId::new(),
-            _ => {
-                other.ownership.as_mut().ok_or("missing proof")?.attempt =
-                    crate::domain::AttemptId::new()
-            }
+            _ => other.ownership.as_mut().ok_or("missing proof")?.attempt = AttemptId::new(),
         }
         save(other)?;
         let (accepted, collection) = recovery_ownership(&connection, &instance)?;
@@ -166,7 +159,7 @@ fn observation(
     sequence: u64,
     state: ObservedState,
     cleanup: CleanupState,
-) -> std::result::Result<Observation, Box<dyn std::error::Error>> {
+) -> std::result::Result<Observation, Box<dyn Error>> {
     let mut instance = command.instance.clone();
     instance.observed = state.clone();
     let ownership = Some(WorkerRecord {
@@ -201,38 +194,28 @@ fn command_retries_and_controller_recovery_preserve_the_original_pending_payload
             .create_on(request, spec()?, Some(NodeId::new()))
             .is_err()
     );
-    let first = store
-        .worker_command(node, None, false)?
-        .ok_or("no command")?;
+    let first = store.worker_command(node, None)?.ok_or("no command")?;
     assert_eq!(first.instance.id, created.instance.id);
     let bytes = serde_json::to_vec(&first)?;
     store.request(created.instance.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(
-        serde_json::to_vec(
-            &store
-                .worker_command(node, None, false)?
-                .ok_or("lost pending")?
-        )?,
+        serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes
     );
     drop(store);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
-        serde_json::to_vec(
-            &store
-                .worker_command(node, None, false)?
-                .ok_or("lost pending")?
-        )?,
+        serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes
     );
     let received = command_receipt(&first)?;
     let next = store
-        .worker_command(node, Some(&received), false)?
+        .worker_command(node, Some(&received))?
         .ok_or("no stop")?;
     assert_eq!(next.sequence.get(), 2);
     assert_eq!(next.instance.desired, DesiredState::Stopped);
-    assert!(store.worker_command(node, None, false).is_err());
+    assert!(store.worker_command(node, None).is_err());
     assert_eq!(store.get("remote")?.attempt, created.instance.attempt);
     Ok(())
 }
@@ -240,14 +223,12 @@ fn command_retries_and_controller_recovery_preserve_the_original_pending_payload
 #[test]
 fn observations_require_command_acceptance_and_terminal_proof_and_reject_conflicting_retries()
 -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
         .create_on(RequestId::new(), spec()?, Some(node))?
         .instance;
-    let command = store
-        .worker_command(node, None, false)?
-        .ok_or("no command")?;
+    let command = store.worker_command(node, None)?.ok_or("no command")?;
     let running = observation(
         &command,
         1,
@@ -258,7 +239,7 @@ fn observations_require_command_acceptance_and_terminal_proof_and_reject_conflic
         CleanupState::Pending,
     )?;
     assert!(store.worker_observation(node, &running).is_err());
-    store.worker_command(node, Some(&command_receipt(&command)?), false)?;
+    store.worker_command(node, Some(&command_receipt(&command)?))?;
     store.worker_observation(node, &running)?;
     assert!(matches!(
         store.get("remote")?.observed,
@@ -301,11 +282,11 @@ fn observations_require_command_acceptance_and_terminal_proof_and_reject_conflic
     ));
     let accepted = command_receipt(&command)?;
     let stop = store
-        .worker_command(node, Some(&accepted), false)?
+        .worker_command(node, Some(&accepted))?
         .ok_or("no terminal intent")?;
     store.request(instance.id, RequestId::new(), OperationKind::Start)?;
     let start = store
-        .worker_command(node, Some(&command_receipt(&stop)?), false)?
+        .worker_command(node, Some(&command_receipt(&stop)?))?
         .ok_or("no restart")?;
     let delayed = observation(
         &command,
@@ -325,18 +306,16 @@ fn observations_require_command_acceptance_and_terminal_proof_and_reject_conflic
 
 #[test]
 fn completion_logs_cause_authoritative_removal_only_after_termination_proof() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let mut spec = spec()?;
     spec.auto_remove = true;
     let instance = store
         .create_on(RequestId::new(), spec, Some(node))?
         .instance;
-    let command = store
-        .worker_command(node, None, false)?
-        .ok_or("no command")?;
+    let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command_receipt(&command)?;
-    store.worker_command(node, Some(&receipt), false)?;
+    store.worker_command(node, Some(&receipt))?;
     let mut completed = observation(
         &command,
         1,
@@ -345,7 +324,7 @@ fn completion_logs_cause_authoritative_removal_only_after_termination_proof() ->
         },
         CleanupState::TerminationConfirmed,
     )?;
-    completed.completion = Some(crate::execution::Completion {
+    completed.completion = Some(Completion {
         application: RetainedLog {
             start: 0,
             end: 4,
@@ -357,7 +336,7 @@ fn completion_logs_cause_authoritative_removal_only_after_termination_proof() ->
     assert_eq!(store.get("remote")?.desired, DesiredState::Absent);
     store.worker_observation(node, &completed)?;
     let remove = store
-        .worker_command(node, Some(&receipt), false)?
+        .worker_command(node, Some(&receipt))?
         .ok_or("no removal")?;
     assert_eq!(remove.instance.id, instance.id);
     assert_eq!(remove.instance.desired, DesiredState::Absent);
@@ -374,10 +353,10 @@ fn completion_logs_cause_authoritative_removal_only_after_termination_proof() ->
 #[test]
 fn controller_capacity_admission_prevents_an_unacceptable_command_from_blocking_node_control()
 -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let mut first = None;
-    for index in 0..crate::execution::ACTIVE_CAPACITY {
+    for index in 0..ACTIVE_CAPACITY {
         let mut value = spec()?;
         value.name = format!("assigned-{index}");
         let request = RequestId::new();

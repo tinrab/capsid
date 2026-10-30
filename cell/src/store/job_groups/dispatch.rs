@@ -1,12 +1,18 @@
 //! Compare execution observations before releasing or reserving durable slots.
 
-use super::*;
-
-use crate::domain::{DesiredState, Instance, ObservedState};
-use crate::job::{Run, State as JobState};
-use crate::restart::BootTime;
-use crate::store::jobs;
-use crate::workload::{Lifecycle, State as ReplicaState};
+use super::{
+    ControllerStore, Membership, StoreError, job_group, members, membership, next_order, ordinal,
+    save, workloads,
+};
+use crate::{
+    domain::{DesiredState, Instance, ObservedState},
+    job::{Run, State as JobState},
+    job_group::{Group, State},
+    restart::BootTime,
+    store::jobs,
+    workload::{Lifecycle, State as ReplicaState},
+};
+use rusqlite::{TransactionBehavior, params};
 
 /// External termination evidence is useful only while its database preconditions hold.
 pub(crate) struct Observation {
@@ -125,7 +131,12 @@ impl ControllerStore {
                 if group.state != State::Active {
                     continue;
                 }
-                let occupied:i64=tx.query_row("SELECT COUNT(*) FROM job_group_members WHERE group_id=?1 AND slot_run IS NOT NULL",[group.id.to_string()],|row|row.get(0))?;
+                let occupied: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM job_group_members WHERE group_id=?1 AND slot_run IS
+                    NOT NULL",
+                    [group.id.to_string()],
+                    |row| row.get(0),
+                )?;
                 if occupied >= i64::from(group.spec.concurrency.get()) {
                     continue;
                 }
@@ -147,7 +158,11 @@ impl ControllerStore {
                 .ok_or_else(|| StoreError::Conflict("group dispatch order exhausted".into()))?;
             let order =
                 i64::try_from(last).map_err(|error| StoreError::Conflict(error.to_string()))?;
-            tx.execute("UPDATE job_group_members SET slot_run=?1,slot_order=?2 WHERE workload=?3 AND slot_run IS NULL",params![run.to_string(),order,member.workload.to_string()])?;
+            tx.execute(
+                "UPDATE job_group_members SET slot_run=?1,slot_order=?2 WHERE workload=?3
+                AND slot_run IS NULL",
+                params![run.to_string(), order, member.workload.to_string()],
+            )?;
             groups[group].last_dispatch = last;
             save(&tx, &groups[group])?;
         }

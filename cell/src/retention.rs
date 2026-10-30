@@ -1,5 +1,10 @@
 //! Limits for historical application execution, independent of retained disks.
 
+use std::{
+    io::{Error, ErrorKind, Result},
+    path::Path,
+};
+
 /// Maximum completed historical attempts, excluding the current attempt.
 /// Collection leaves one free slot so the next start can commit without growth.
 pub const HISTORY_CAPACITY: usize = 16;
@@ -11,12 +16,12 @@ pub const METADATA_HEADROOM: u64 = 16 * 1024 * 1024;
 /// Preserve metadata headroom for observations, stop, and removal operations.
 /// Replays and explicit stop/removal do not require this admission check.
 #[cfg(target_os = "linux")]
-pub(crate) fn admit_metadata(root: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn admit_metadata(root: &Path) -> Result<()> {
     for name in ["controller.db", "worker.db"] {
         let space = rustix::fs::statvfs(root.join(name).as_path())?;
         if space.f_bavail.saturating_mul(space.f_frsize) < METADATA_HEADROOM {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
+            return Err(Error::new(
+                ErrorKind::WouldBlock,
                 "insufficient metadata disk headroom; free storage before starting another attempt",
             ));
         }

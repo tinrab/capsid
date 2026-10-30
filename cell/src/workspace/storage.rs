@@ -9,7 +9,7 @@ use std::{
 use cell_protocol::workspace::{CONTROL_PORT, StorageRequest, StorageResponse, VERSION};
 
 use crate::{
-    domain::{DesiredState, Instance, ObservedState},
+    domain::{DesiredState, Instance, ObservedState, ProcessIdentity},
     host,
     supervisor::{Snapshot, SupervisorConfig, VmmState},
 };
@@ -39,7 +39,7 @@ pub(crate) fn endpoint(root: &Path, instance: &Instance) -> io::Result<PathBuf> 
 pub(crate) fn execution_endpoint(
     root: &Path,
     instance: &Instance,
-) -> io::Result<(PathBuf, crate::domain::ProcessIdentity)> {
+) -> io::Result<(PathBuf, ProcessIdentity)> {
     let directory = root.join("attempts").join(instance.attempt.to_string());
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;

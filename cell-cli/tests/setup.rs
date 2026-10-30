@@ -41,7 +41,7 @@ struct Installed {
 }
 
 impl Installed {
-    fn new() -> Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self, Box<dyn Error>> {
         let _guard = EXECUTABLE_PUBLICATION
             .lock()
             .map_err(|_| std::io::Error::other("fixture publication lock poisoned"))?;
@@ -146,7 +146,7 @@ impl Installed {
 
 #[test]
 fn installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let output = installed.run(&["context", "inspect", "local"])?;
     assert!(
         output.status.success(),
@@ -163,7 +163,7 @@ fn installed_local_context_discovers_its_socket() -> Result<(), Box<dyn Error>> 
 
 #[test]
 fn up_uses_installed_service_and_ignores_active_remote_context() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     assert!(
         installed
             .run(&[
@@ -206,7 +206,7 @@ fn up_uses_installed_service_and_ignores_active_remote_context() -> Result<(), B
 
 #[test]
 fn changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let output = installed.run(&["up", "--unit", "another.service"])?;
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("pass --socket"));
@@ -216,7 +216,7 @@ fn changing_service_requires_an_explicit_socket() -> Result<(), Box<dyn Error>> 
 
 #[test]
 fn linked_receipt_is_rejected_instead_of_switching_targets() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let receipt = installed.root.path().join("installation.json");
     fs::rename(&receipt, installed.root.path().join("other.json"))?;
     symlink("other.json", &receipt)?;
@@ -236,7 +236,7 @@ fn uninstalled_up_explains_how_to_install() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":1,"mode":"diagnostic_unjailed"}"#, 1)?;
     let output = execute(installed.command().arg("up").env("CELL_TEST_MAIN_PID", "1"))?;
     server.join().map_err(|_| "health server panicked")??;
@@ -249,7 +249,7 @@ fn up_rejects_a_socket_owned_by_a_different_process() -> Result<(), Box<dyn Erro
 
 #[test]
 fn up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":99,"mode":"diagnostic_unjailed"}"#, 1)?;
     let output = installed.run(&["up"])?;
     server.join().map_err(|_| "health server panicked")??;
@@ -260,7 +260,7 @@ fn up_rejects_an_unsupported_health_api_version() -> Result<(), Box<dyn Error>> 
 
 #[test]
 fn up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let server = installed.health(br#"{"api_version":1,"mode":"jailed"}"#, 1)?;
     let output = installed.run(&["up"])?;
     server.join().map_err(|_| "health server panicked")??;
@@ -271,7 +271,7 @@ fn up_rejects_a_mode_that_differs_from_its_installation() -> Result<(), Box<dyn 
 
 #[test]
 fn fifo_receipt_is_rejected_without_waiting_for_a_writer() -> Result<(), Box<dyn Error>> {
-    let installed = Installed::new()?;
+    let installed = Installed::create()?;
     let receipt = installed.root.path().join("installation.json");
     fs::remove_file(&receipt)?;
     rustix::fs::mkfifoat(

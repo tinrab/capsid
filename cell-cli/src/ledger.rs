@@ -5,6 +5,7 @@ use std::{
     process::ExitCode,
 };
 
+use crate::output;
 use cell::{
     client::Client,
     domain::{LedgerId, RequestId},
@@ -128,7 +129,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 crate::print_json(&ledger)?;
             } else {
-                writeln!(crate::output::stdout(), "{}", ledger.name)?;
+                writeln!(output::stdout(), "{}", ledger.name)?;
             }
         }
         Commands::Ls { json } => {
@@ -136,10 +137,10 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 crate::print_json(&ledgers)?;
             } else {
-                writeln!(crate::output::stdout(), "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
+                writeln!(output::stdout(), "NAME\tFIRST\tNEXT\tBYTES\tLEDGER")?;
                 for ledger in ledgers {
                     writeln!(
-                        crate::output::stdout(),
+                        output::stdout(),
                         "{}\t{}\t{}\t{}\t{}",
                         ledger.name,
                         ledger.first,
@@ -163,7 +164,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     &RemoveRequest { request_id },
                 )
                 .await?;
-            writeln!(crate::output::stdout(), "{}", ledger.name)?;
+            writeln!(output::stdout(), "{}", ledger.name)?;
         }
         Commands::Append {
             target,
@@ -182,7 +183,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let appended: Appended = client
                 .post(&format!("{}/entries", path(&target)?), &request)
                 .await?;
-            writeln!(crate::output::stdout(), "{}", appended.index)?;
+            writeln!(output::stdout(), "{}", appended.index)?;
         }
         Commands::Snapshot {
             target,
@@ -201,7 +202,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             let snapshot: Snapshot = client
                 .post(&format!("{}/snapshot", path(&target)?), &request)
                 .await?;
-            writeln!(crate::output::stdout(), "{}", snapshot.index)?;
+            writeln!(output::stdout(), "{}", snapshot.index)?;
         }
         Commands::Read {
             target,
@@ -214,12 +215,12 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                 let page: Page = client
                     .get(&format!("{base}?from={from}&wait_millis={wait}"))
                     .await?;
-                let mut stdout = crate::output::stdout().lock();
+                let mut stdout = output::stdout().lock();
                 if let Some(snapshot) = &page.snapshot {
-                    crate::output::json(&mut stdout, snapshot, false)?;
+                    output::json(&mut stdout, snapshot, false)?;
                 }
                 for entry in &page.entries {
-                    crate::output::json(&mut stdout, entry, false)?;
+                    output::json(&mut stdout, entry, false)?;
                 }
                 stdout.flush()?;
                 from = page.next;

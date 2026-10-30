@@ -1,25 +1,31 @@
 //! One independent supervisor per boot, with durable exit acknowledgement.
 
-use crate::versions;
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
-
-use cell_protocol::{GuestAction, GuestResult, GuestState};
-use serde::{Deserialize, Serialize};
-
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, StartupStage},
-    host,
-    image::PreparedImage,
-    logs::RetainedLog,
+    checkpoint::restore::Intent,
+    disk::{Disk, DiskClaims},
+    domain::{
+        AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, StartupStage,
+        WorkloadId,
+    },
+    egress::{EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan, gateway::PROXY_ADDRESS},
+    fault, host,
+    network::Publications,
+    preparation::assets::Asset,
+    secrets::{self, LaunchEnvironment},
+    versions, volume_jobs,
 };
+use std::{
+    fs::{self, File},
+    io,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use serde::{Deserialize, Serialize};
 
 mod monitor;
 mod prepare;
@@ -67,8 +73,8 @@ pub(crate) enum Purpose {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ManagementRuntime {
-    pub kernel: crate::preparation::assets::Asset,
-    pub runtime: crate::preparation::assets::Asset,
+    pub kernel: Asset,
+    pub runtime: Asset,
 }
 
 /// Trusted host configuration, written before launching the independent service.
@@ -82,7 +88,7 @@ pub struct SupervisorConfig {
     pub(crate) template: Option<uuid::Uuid>,
     /// Accepted restore input, absent for ordinary cold boots.
     #[serde(default)]
-    pub(crate) restore: Option<crate::checkpoint::restore::Intent>,
+    pub(crate) restore: Option<Intent>,
     /// Frozen logical mounts required before this application's launch.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_workspaces: Vec<cell_protocol::workspace::RequiredMount>,
@@ -91,7 +97,7 @@ pub struct SupervisorConfig {
     pub private_context: Option<crate::private_network::Context>,
     /// Independent service publisher; only its process binds host listeners.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publisher: Option<crate::domain::WorkloadId>,
+    pub publisher: Option<WorkloadId>,
     /// Application execution or a temporary management boot.
     #[serde(default)]
     pub(crate) purpose: Purpose,
@@ -100,7 +106,7 @@ pub struct SupervisorConfig {
     pub(crate) require_existing_disk: bool,
     /// Host-selected resolver and protected destinations, fixed before launch.
     #[serde(default)]
-    pub network: crate::egress::NetworkOptions,
+    pub network: NetworkOptions,
     /// Logical owner of retained writable storage.
     pub instance: InstanceId,
     /// Unique boot identity.
@@ -219,7 +225,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     }
     if matches!(config.purpose, Purpose::Files { .. })
         && (!config.spec.published_ports.is_empty()
-            || config.spec.egress != crate::egress::EgressPolicy::None
+            || config.spec.egress != EgressPolicy::None
             || config.spec.private_network.is_some()
             || config.private_context.is_some())
     {
@@ -258,7 +264,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     let mut launch_environment = if matches!(config.purpose, Purpose::Application)
         && !config.spec.secret_environment.is_empty()
     {
-        let read = || -> io::Result<crate::secrets::LaunchEnvironment> {
+        let read = || -> io::Result<LaunchEnvironment> {
             use std::os::fd::AsFd;
             if config.mode != RuntimeMode::DiagnosticUnjailed {
                 return Err(io::Error::new(
@@ -267,8 +273,8 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 ));
             }
             let input = io::stdin().as_fd().try_clone_to_owned()?;
-            let mut reader = std::os::unix::net::UnixStream::from(input);
-            crate::secrets::receive_launch_environment(
+            let mut reader = UnixStream::from(input);
+            secrets::receive_launch_environment(
                 &mut reader,
                 config.instance,
                 config.attempt,
@@ -291,15 +297,12 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         None
     };
     if config.restricted_context.is_some() {
-        let environment = launch_environment
-            .get_or_insert_with(|| crate::secrets::LaunchEnvironment::new(&config.spec.env));
+        let environment =
+            launch_environment.get_or_insert_with(|| LaunchEnvironment::new(&config.spec.env));
         if config.spec.egress.public() {
-            environment.configure_broker(crate::egress::gateway::PROXY_ADDRESS);
+            environment.configure_broker(PROXY_ADDRESS);
         } else {
-            environment.configure_proxy(
-                crate::egress::gateway::PROXY_ADDRESS,
-                config.spec.private_network.as_ref(),
-            );
+            environment.configure_proxy(PROXY_ADDRESS, config.spec.private_network.as_ref());
         }
         environment.validate_launch(
             &config.spec.argv,
@@ -307,16 +310,16 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             &config.startup_workspaces,
         )?;
     }
-    let owned_disks = std::iter::once(crate::disk::Disk::Instance(config.instance))
+    let owned_disks = std::iter::once(Disk::Instance(config.instance))
         .chain(
             config
                 .spec
                 .mounts
                 .iter()
-                .map(|mount| crate::disk::Disk::Volume(mount.volume)),
+                .map(|mount| Disk::Volume(mount.volume)),
         )
         .collect();
-    let mut disk = match crate::disk::DiskClaims::acquire(state, owned_disks, attempt) {
+    let mut disk = match DiskClaims::acquire(state, owned_disks, attempt) {
         Ok(disk) => disk,
         Err(error) => {
             snapshot.observed = ObservedState::Failed {
@@ -335,7 +338,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     };
     snapshot.disk_claims = DiskClaimState::Claimed;
     host::atomic_json(&status_path, &snapshot)?;
-    let mut publications = match crate::network::Publications::bind(host_ports) {
+    let mut publications = match Publications::bind(host_ports) {
         Ok(publications) => publications,
         Err(error) => {
             snapshot.observed = ObservedState::Failed {
@@ -347,7 +350,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             return host::atomic_json(&status_path, &snapshot);
         }
     };
-    crate::fault::checkpoint(state, "supervisor_preparation", attempt)?;
+    fault::checkpoint(state, "supervisor_preparation", attempt)?;
     startup::record(&directory, attempt, startup::Boundary::Preparation)?;
     if let Err(error) = prepare(state, &config, &mut disk) {
         drop(publications);
@@ -383,53 +386,41 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     host::atomic_json(&status_path, &snapshot)?;
     let root = vm_root(state, &config);
     let public_egress = config.spec.egress.public();
-    let mut network = if public_egress
-        || config.private_context.is_some()
-        || config.restricted_context.is_some()
-    {
-        let tap_uid = if config.mode == RuntimeMode::Jailed {
-            65534
-        } else {
-            rustix::process::geteuid().as_raw()
-        };
-        let setup = if let Some(context) = &config.restricted_context {
-            crate::egress::NetworkLease::start_restricted(
+    let mut network =
+        if public_egress || config.private_context.is_some() || config.restricted_context.is_some()
+        {
+            let tap_uid = if config.mode == RuntimeMode::Jailed {
+                65534
+            } else {
+                rustix::process::geteuid().as_raw()
+            };
+            let setup = NetworkLease::start(
                 &directory,
                 attempt,
-                config.network.clone(),
                 tap_uid,
-                config.private_context.clone(),
-                context.clone(),
-                public_egress,
-            )
-        } else if let Some(context) = &config.private_context {
-            crate::egress::NetworkLease::start_private(
-                &directory,
-                attempt,
-                config.network.clone(),
-                tap_uid,
-                context.clone(),
-                public_egress,
-            )
-        } else {
-            crate::egress::NetworkLease::start(&directory, attempt, config.network.clone(), tap_uid)
-        };
-        match setup {
-            Ok(network) => Some(network),
-            Err(error) => {
-                drop(publications);
-                snapshot.observed = ObservedState::Failed {
-                    code: None,
-                    stage: StartupStage::Preparation,
-                    reason: error.to_string(),
-                };
-                snapshot.vmm = VmmState::Exited { code: None };
-                return host::atomic_json(&status_path, &snapshot);
+                NetworkPlan {
+                    options: config.network.clone(),
+                    public: public_egress,
+                    private: config.private_context.clone(),
+                    restricted: config.restricted_context.clone(),
+                },
+            );
+            match setup {
+                Ok(network) => Some(network),
+                Err(error) => {
+                    drop(publications);
+                    snapshot.observed = ObservedState::Failed {
+                        code: None,
+                        stage: StartupStage::Preparation,
+                        reason: error.to_string(),
+                    };
+                    snapshot.vmm = VmmState::Exited { code: None };
+                    return host::atomic_json(&status_path, &snapshot);
+                }
             }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     if directory.join("stop.json").exists() {
         drop(publications);
         if let Some(network) = &mut network {
@@ -479,7 +470,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     // readers may collect NotStarted resources after their supervisor dies.
     snapshot.vmm = VmmState::Starting;
     host::atomic_json(&status_path, &snapshot)?;
-    crate::fault::checkpoint(state, "supervisor_vmm_starting", attempt)?;
+    fault::checkpoint(state, "supervisor_vmm_starting", attempt)?;
     let mut child = match disk.spawn(
         command
             .stdin(Stdio::null())
@@ -574,7 +565,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         backing.sync_all()?;
         for mount in &config.spec.mounts {
             let file = File::from(rustix::fs::open(
-                crate::volume_jobs::directory(state, mount.volume).join("data.ext4"),
+                volume_jobs::directory(state, mount.volume).join("data.ext4"),
                 rustix::fs::OFlags::RDONLY
                     | rustix::fs::OFlags::CLOEXEC
                     | rustix::fs::OFlags::NOFOLLOW,
@@ -618,7 +609,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
 fn publish_observation(
     path: &Path,
     snapshot: &Snapshot,
-    publications: &mut crate::network::Publications,
+    publications: &mut Publications,
 ) -> io::Result<()> {
     if matches!(
         snapshot.observed,

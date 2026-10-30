@@ -10,8 +10,14 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS autoscale_policies(workload TEXT PRIMARY KEY REFERENCES workloads(id),record TEXT NOT NULL);")?;
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS autoscale_queues(workload TEXT PRIMARY KEY REFERENCES workloads(id),record TEXT NOT NULL);")?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS autoscale_policies(workload TEXT PRIMARY KEY
+        REFERENCES workloads(id),record TEXT NOT NULL);",
+    )?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS autoscale_queues(workload TEXT PRIMARY KEY
+        REFERENCES workloads(id),record TEXT NOT NULL);",
+    )?;
     Ok(())
 }
 
@@ -27,7 +33,11 @@ pub(super) fn read(connection: &Connection, id: WorkloadId) -> Result<Option<Con
         .transpose()
 }
 pub(super) fn save(connection: &Connection, value: &Control) -> Result<(), StoreError> {
-    connection.execute("INSERT INTO autoscale_policies(workload,record) VALUES(?1,?2) ON CONFLICT(workload) DO UPDATE SET record=excluded.record", params![value.workload.to_string(), serde_json::to_string(value)?])?;
+    connection.execute(
+        "INSERT INTO autoscale_policies(workload,record) VALUES(?1,?2) ON
+        CONFLICT(workload) DO UPDATE SET record=excluded.record",
+        params![value.workload.to_string(), serde_json::to_string(value)?],
+    )?;
     Ok(())
 }
 fn increment(value: u64) -> Result<u64, StoreError> {
@@ -135,9 +145,15 @@ impl ControllerStore {
         read(&self.connection, workload)
     }
     pub(crate) fn autoscale_controls(&self) -> Result<Vec<Control>, StoreError> {
-        self.connection.prepare("SELECT p.record FROM autoscale_policies p JOIN workloads w ON w.id=p.workload WHERE json_extract(w.record,'$.state.kind')='active' ORDER BY p.workload")?
-            .query_map([], |row| row.get::<_,String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+        self.connection
+            .prepare(
+                "SELECT p.record FROM autoscale_policies p JOIN workloads w ON
+            w.id=p.workload WHERE json_extract(w.record,'$.state.kind')='active'
+            ORDER BY p.workload",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .collect()
     }
     /// Explicitly transfer desired-count ownership, preserving receipt identity across name reuse.
     pub fn mutate_autoscale(
@@ -306,196 +322,4 @@ impl ControllerStore {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        autoscale::{ConnectionDemand, Demand},
-        domain::ProcessIdentity,
-        workload::{Spec, State},
-    };
-
-    fn spec() -> Result<Spec, serde_json::Error> {
-        serde_json::from_value(
-            serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","publish":["8080:80"],"autoscale":{}}),
-        )
-    }
-    fn demand() -> Demand {
-        Demand::Connections(ConnectionDemand {
-            publisher: ProcessIdentity {
-                pid: 1,
-                start_ticks: 1,
-            },
-            route_generation: 1,
-            collected_at: BootTime {
-                boot_id: "boot".into(),
-                millis: 1,
-            },
-            serving_connections: 9,
-            draining_connections: 0,
-            ready_replicas: 1,
-            targets: Vec::new(),
-        })
-    }
-
-    #[test]
-    fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fenced()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
-        let mut store = ControllerStore::open(&path)?;
-        let original = store.deploy_workload(RequestId::new(), spec()?)?;
-        let stale = store.autoscale(original.id)?.ok_or("missing policy")?;
-        let manual = RequestId::new();
-        store.scale_workload("web", manual, 1)?;
-        assert!(matches!(
-            store.autoscale(original.id)?.ok_or("missing policy")?.mode,
-            Mode::Paused { .. }
-        ));
-        let resume = Mutation {
-            request_id: RequestId::new(),
-            action: Action::Resume,
-        };
-        store.mutate_autoscale("web", &resume)?;
-        store.scale_workload("web", manual, 1)?;
-        assert_eq!(
-            store.autoscale(original.id)?.ok_or("missing policy")?.mode,
-            Mode::Active
-        );
-        assert!(!store.observe_autoscale(
-            original.generation,
-            stale,
-            Some(2),
-            demand().collected_at()
-        )?);
-        assert_eq!(store.workload("web")?.desired_replicas, 1);
-        drop(store);
-        let mut store = ControllerStore::open(&path)?;
-        assert_eq!(
-            store.autoscale(original.id)?.ok_or("missing policy")?.mode,
-            Mode::Active
-        );
-        store.mutate_autoscale("web", &resume)?;
-        assert_eq!(store.workload("web")?.revision, original.revision);
-        Ok(())
-    }
-
-    #[test]
-    fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let original = store.deploy_workload(RequestId::new(), spec()?)?;
-        let mut observed = store.autoscale(original.id)?.ok_or("missing policy")?;
-        observed.demand = Some(demand());
-        store.observe_autoscale(
-            original.generation,
-            observed,
-            Some(2),
-            demand().collected_at(),
-        )?;
-        let selected = store.workload("web")?;
-        assert_eq!(selected.desired_replicas, 2);
-        let decision = store
-            .autoscale(original.id)?
-            .ok_or("missing policy")?
-            .last_decision
-            .ok_or("missing decision")?;
-        assert_eq!(decision.previous_replicas, 1);
-        assert_eq!(
-            store
-                .workload_selection(decision.request_id)?
-                .ok_or("missing receipt")?
-                .replicas,
-            2
-        );
-        assert_eq!(
-            store
-                .deploy_workload(RequestId::new(), spec()?)?
-                .desired_replicas,
-            2
-        );
-        assert_eq!(store.workload("web")?.revision, original.revision);
-        Ok(())
-    }
-
-    #[test]
-    fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let original = store.deploy_workload(RequestId::new(), spec()?)?;
-        store.scale_workload("web", RequestId::new(), 0)?;
-        assert_eq!(
-            store
-                .deploy_workload(RequestId::new(), spec()?)?
-                .desired_replicas,
-            0
-        );
-        assert!(
-            store
-                .mutate_autoscale(
-                    "web",
-                    &Mutation {
-                        request_id: RequestId::new(),
-                        action: Action::Resume
-                    }
-                )
-                .is_err()
-        );
-        let mut changed = spec()?;
-        changed
-            .autoscale
-            .as_mut()
-            .ok_or("missing policy")?
-            .max_replicas = 3;
-        let replaced = store.deploy_workload(RequestId::new(), changed.clone())?;
-        assert_eq!(replaced.revision, original.revision);
-        assert_eq!(replaced.desired_replicas, 1);
-        assert!(matches!(
-            store.autoscale(original.id)?.ok_or("missing policy")?.mode,
-            Mode::Paused { .. }
-        ));
-        changed.autoscale = None;
-        store.deploy_workload(RequestId::new(), changed)?;
-        assert!(store.autoscale(original.id)?.is_none());
-        assert_eq!(store.workload("web")?.revision, original.revision);
-        Ok(())
-    }
-
-    #[test]
-    fn test_policy_receipts_keep_original_target_after_name_reuse()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let original = store.deploy_workload(RequestId::new(), spec()?)?;
-        let pause = Mutation {
-            request_id: RequestId::new(),
-            action: Action::Pause,
-        };
-        store.mutate_autoscale("web", &pause)?;
-        let deleting = store.remove_workload("web", RequestId::new())?;
-        for replica in &deleting.replicas {
-            store.observe_replica(original.id, replica.id, &replica.state, State::Removed)?;
-        }
-        store.finish_workload_removal(original.id)?;
-        let next = store.deploy_workload(RequestId::new(), spec()?)?;
-        assert_ne!(next.id, original.id);
-        assert_eq!(store.mutate_autoscale("web", &pause)?.id, original.id);
-        assert_eq!(
-            store.autoscale(next.id)?.ok_or("missing policy")?.mode,
-            Mode::Active
-        );
-        assert!(
-            store
-                .mutate_autoscale(
-                    "web",
-                    &Mutation {
-                        action: Action::Resume,
-                        ..pause
-                    }
-                )
-                .is_err()
-        );
-        Ok(())
-    }
-}
+mod tests;

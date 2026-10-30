@@ -1,10 +1,18 @@
 //! Replay-safe private network catalogue. Tombstones reserve service addresses.
-use super::*;
+use super::{ControllerStore, StoreError};
 use crate::{
-    domain::{NetworkId, ServiceId},
-    private_network::{Network, NetworkSpec, Service},
+    domain::{
+        AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
+        ServiceId,
+    },
+    private_network::{
+        Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
+        NetworkSpec, Service, ServicePort,
+    },
+    workload::{Lifecycle, State, Workload},
 };
-use std::collections::BTreeMap;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::{collections::BTreeMap, net::Ipv4Addr};
 
 #[derive(Clone, Copy, Default)]
 struct PrivateRole {
@@ -53,7 +61,7 @@ pub(super) fn network(connection: &Connection, target: &str) -> Result<Network, 
 }
 pub(super) fn validate_attachment(
     connection: &Connection,
-    attachment: Option<&crate::private_network::Attachment>,
+    attachment: Option<&Attachment>,
 ) -> Result<(), StoreError> {
     if let Some(attachment) = attachment {
         network(connection, &attachment.network.to_string())?
@@ -64,26 +72,31 @@ pub(super) fn validate_attachment(
 }
 impl ControllerStore {
     fn private_role(&self, instance: &Instance) -> Result<PrivateRole, StoreError> {
-        let owner: Option<(String, String)> = self.connection.query_row(
-            "SELECT w.record,i.creation_request FROM instances i JOIN workload_launches l ON l.request=i.creation_request JOIN workloads w ON w.id=l.workload WHERE i.id=?1",
-            [instance.id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
+        let owner: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT w.record,i.creation_request FROM instances i JOIN
+                workload_launches l ON l.request=i.creation_request JOIN workloads w ON
+                w.id=l.workload WHERE i.id=?1",
+                [instance.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
         let Some((record, request)) = owner else {
             return Ok(PrivateRole {
                 may_call: instance.publisher.is_none(),
                 may_serve: instance.publisher.is_none(),
             });
         };
-        let workload: crate::workload::Workload = serde_json::from_str(&record)?;
-        if workload.state != crate::workload::Lifecycle::Active {
+        let workload: Workload = serde_json::from_str(&record)?;
+        if workload.state != Lifecycle::Active {
             return Ok(PrivateRole::default());
         }
         let request: RequestId = request.parse().map_err(|error| {
             StoreError::Conflict(format!("invalid private workload launch: {error}"))
         })?;
         for replica in &workload.replicas {
-            if matches!(replica.state, crate::workload::State::Bound { instance: id } if id == instance.id)
-            {
+            if matches!(replica.state, State::Bound { instance: id } if id == instance.id) {
                 return Ok(PrivateRole {
                     may_call: true,
                     may_serve: true,
@@ -91,9 +104,8 @@ impl ControllerStore {
             }
             // A candidate may need a database to start or become ready. Only
             // the promoted bound instance may receive private connections.
-            let initial =
-                replica.run_request == request && replica.state == crate::workload::State::Pending;
-            let candidate = matches!(replica.state, crate::workload::State::Bound { .. })
+            let initial = replica.run_request == request && replica.state == State::Pending;
+            let candidate = matches!(replica.state, State::Bound { .. })
                 && replica.rollout.as_ref().is_some_and(|rollout| {
                     rollout.selection.run_request == request
                         && matches!(
@@ -112,10 +124,7 @@ impl ControllerStore {
         Ok(PrivateRole::default())
     }
     /// Inspect retained membership and current backend eligibility.
-    pub fn inspect_private_network(
-        &self,
-        target: &str,
-    ) -> Result<crate::private_network::Inspection, StoreError> {
+    pub fn inspect_private_network(&self, target: &str) -> Result<Inspection, StoreError> {
         let network = self.private_network(target)?;
         let instances = self.list()?;
         let roles = instances
@@ -129,7 +138,7 @@ impl ControllerStore {
                 if attachment.network != network.id || instance.observed == ObservedState::Removed {
                     return None;
                 }
-                Some(crate::private_network::Member {
+                Some(Member {
                     instance: instance.id,
                     name: instance.spec.name.clone(),
                     attempt: instance.attempt,
@@ -141,9 +150,9 @@ impl ControllerStore {
                     denial: if !crate::private_network::active(instance)
                         || !roles[&instance.id].may_call
                     {
-                        Some(crate::private_network::Denial::CallerInactive)
+                        Some(Denial::CallerInactive)
                     } else if attachment.allow.is_empty() {
-                        Some(crate::private_network::Denial::NoServicePermission)
+                        Some(Denial::NoServicePermission)
                     } else {
                         None
                     },
@@ -167,13 +176,13 @@ impl ControllerStore {
                             let denial = if !crate::private_network::active(instance)
                                 || !roles[&instance.id].may_call
                             {
-                                Some(crate::private_network::Denial::CallerInactive)
+                                Some(Denial::CallerInactive)
                             } else if ready_backends.is_empty() {
-                                Some(crate::private_network::Denial::NoReadyBackend)
+                                Some(Denial::NoReadyBackend)
                             } else {
                                 None
                             };
-                            crate::private_network::ConnectionStatus {
+                            ConnectionStatus {
                                 destination: destination.clone(),
                                 ready_backends,
                                 denial,
@@ -183,13 +192,13 @@ impl ControllerStore {
                 })
             })
             .collect();
-        Ok(crate::private_network::Inspection { network, members })
+        Ok(Inspection { network, members })
     }
     fn private_source(
         &self,
-        request: &crate::private_network::ConnectRequest,
-        worker: Option<crate::domain::NodeId>,
-    ) -> Result<(NetworkId, ServiceId, crate::private_network::ServicePort), StoreError> {
+        request: &ConnectRequest,
+        worker: Option<NodeId>,
+    ) -> Result<(NetworkId, ServiceId, ServicePort), StoreError> {
         let source = self.get(&request.instance.to_string())?;
         // The owning worker checks its live local attempt before
         // asking. A job can connect before its first application observation
@@ -217,7 +226,7 @@ impl ControllerStore {
             .ok_or_else(|| {
                 StoreError::Conflict("private destination is not a declared service port".into())
             })?;
-        let binding = crate::private_network::ServicePort {
+        let binding = ServicePort {
             service: service.name.clone(),
             port: request.port,
         };
@@ -232,8 +241,8 @@ impl ControllerStore {
     /// Authorize a worker-owned caller and select a current ready backend.
     pub(crate) fn private_destination(
         &self,
-        request: &crate::private_network::ConnectRequest,
-        worker: Option<crate::domain::NodeId>,
+        request: &ConnectRequest,
+        worker: Option<NodeId>,
     ) -> Result<(ServiceId, Instance), StoreError> {
         let (service, targets) = self.private_destinations(request, worker)?;
         let target = targets.into_iter().next().ok_or_else(|| {
@@ -247,8 +256,8 @@ impl ControllerStore {
     /// Ready candidates remain subject to current worker-session reachability.
     pub(crate) fn private_destinations(
         &self,
-        request: &crate::private_network::ConnectRequest,
-        worker: Option<crate::domain::NodeId>,
+        request: &ConnectRequest,
+        worker: Option<NodeId>,
     ) -> Result<(ServiceId, Vec<Instance>), StoreError> {
         let (network, service, binding) = self.private_source(request, worker)?;
         let caller = self.get(&request.instance.to_string())?.spec.egress;
@@ -282,8 +291,8 @@ impl ControllerStore {
     /// Revalidate a previously selected route without changing its backend.
     pub(crate) fn check_private_destination(
         &self,
-        request: &crate::private_network::ConnectRequest,
-        worker: crate::domain::NodeId,
+        request: &ConnectRequest,
+        worker: NodeId,
         service: ServiceId,
         target: InstanceId,
         attempt: AttemptId,
@@ -334,7 +343,7 @@ impl ControllerStore {
     /// Validate fixed attachment identities before acquisition or creation.
     pub(crate) fn validate_private_attachment(
         &self,
-        attachment: Option<&crate::private_network::Attachment>,
+        attachment: Option<&Attachment>,
     ) -> Result<(), StoreError> {
         validate_attachment(&self.connection, attachment)
     }
@@ -400,7 +409,7 @@ impl ControllerStore {
                 id,
                 name,
                 ports,
-                address: std::net::Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8),
+                address: Ipv4Addr::new(198, 19, (number >> 8) as u8, number as u8),
             });
         }
         let network = Network {
@@ -450,9 +459,27 @@ impl ControllerStore {
             };
         }
         let network = network(&tx, target)?;
-        let attached:i64=tx.query_row("SELECT COUNT(*) FROM instances WHERE json_extract(record,'$.spec.private_network.network')=?1 AND json_extract(record,'$.observed.kind')<>'removed'",[network.id.to_string()],|r|r.get(0))?;
-        let pending:i64=tx.query_row("SELECT COUNT(*) FROM run_intents WHERE json_extract(record,'$.run.private_network.network')=?1 AND json_extract(record,'$.state.kind')='pending'",[network.id.to_string()],|r|r.get(0))?;
-        let declarations:i64=tx.query_row("SELECT COUNT(*) FROM workload_revisions r JOIN workloads w ON w.id=r.workload WHERE w.name IS NOT NULL AND json_extract(r.record,'$.spec.private_network.network')=?1",[network.id.to_string()],|r|r.get(0))?;
+        let attached: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM instances WHERE
+            json_extract(record,'$.spec.private_network.network')=?1 AND
+            json_extract(record,'$.observed.kind')<>'removed'",
+            [network.id.to_string()],
+            |r| r.get(0),
+        )?;
+        let pending: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM run_intents WHERE
+            json_extract(record,'$.run.private_network.network')=?1 AND
+            json_extract(record,'$.state.kind')='pending'",
+            [network.id.to_string()],
+            |r| r.get(0),
+        )?;
+        let declarations: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM workload_revisions r JOIN workloads w ON
+            w.id=r.workload WHERE w.name IS NOT NULL AND
+            json_extract(r.record,'$.spec.private_network.network')=?1",
+            [network.id.to_string()],
+            |r| r.get(0),
+        )?;
         if attached + pending + declarations != 0 {
             return Err(StoreError::Conflict(
                 "private network is still referenced by a retained instance, pending run, or workload".into(),
@@ -482,465 +509,4 @@ fn broader_backend() -> StoreError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::workload::{AcquisitionState, Spec, State, UpdatePhase};
-        let mut store = ControllerStore::open(Path::new(":memory:"))?;
-        let network = store.create_private_network(RequestId::new(), spec()?)?;
-        let definition: Spec = serde_json::from_value(serde_json::json!({
-            "name":"database","kind":"service","image":"hello","egress":"none",
-            "private_network":{"network":network.id,"provide":["db:5432"],"allow":["db:5432"]}
-        }))?;
-        let bind = |store: &mut ControllerStore,
-                    revision: crate::domain::RevisionId,
-                    request: RequestId|
-         -> Result<Instance, Box<dyn std::error::Error>> {
-            let revision = store.workload_revision(revision)?;
-            let mut run = revision.spec.run(revision.id);
-            run.name = format!("wl-{request}");
-            let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-                "name":run.name,"image":"a".repeat(64),"argv":["application"],"env":{},
-                "resources":crate::domain::ResourceLimits::default(),"private_network":revision.spec.private_network
-            }))?;
-            let source = store.request_revision_source(revision.id)?;
-            let manifest = cell_image::ContentDigest::read(b"private rollout".as_slice())?;
-            store.observe_revision_source(
-                &source,
-                AcquisitionState::Ready {
-                    template: None,
-                    manifest: manifest.clone(),
-                    resolved: Box::new(resolved.clone()),
-                },
-            )?;
-            let instance = store
-                .create_run(request, NamedCreation { run, manifest }, resolved)?
-                .instance;
-            store.observe(
-                instance.id,
-                instance.attempt,
-                ObservedState::Running {
-                    application_ready: true,
-                    readiness: None,
-                },
-            )?;
-            Ok(store.get(&instance.id.to_string())?)
-        };
-        let workload = store.deploy_workload(RequestId::new(), definition.clone())?;
-        let replica = &workload.replicas[0];
-        let old = bind(&mut store, workload.revision, replica.run_request)?;
-        store.observe_replica(
-            workload.id,
-            replica.id,
-            &State::Pending,
-            State::Bound { instance: old.id },
-        )?;
-        let port: std::num::NonZeroU16 = 5432.try_into()?;
-        let request = |instance: &Instance| crate::private_network::ConnectRequest {
-            instance: instance.id,
-            attempt: instance.attempt,
-            address: network.services[0].address,
-            port,
-        };
-        assert_eq!(
-            store.private_destination(&request(&old), None)?.1.id,
-            old.id
-        );
-        let mut next = definition;
-        next.command = vec!["replacement".into()];
-        let updated = store.deploy_workload(RequestId::new(), next)?;
-        let rollout = updated.replicas[0]
-            .rollout
-            .as_ref()
-            .ok_or("missing rollout")?;
-        let candidate = bind(
-            &mut store,
-            rollout.selection.revision,
-            rollout.selection.run_request,
-        )?;
-        assert_eq!(
-            store.private_destination(&request(&candidate), None)?.1.id,
-            old.id
-        );
-        store.advance_rollout(
-            workload.id,
-            replica.id,
-            rollout,
-            UpdatePhase::Switching,
-            Some(candidate.id),
-        )?;
-        assert_eq!(
-            store.get(&old.id.to_string())?.desired,
-            DesiredState::Running
-        );
-        assert!(store.private_destination(&request(&old), None).is_err());
-        assert_eq!(
-            store.private_destination(&request(&candidate), None)?.1.id,
-            candidate.id
-        );
-        store.remove_workload("database", RequestId::new())?;
-        assert!(
-            store
-                .private_destination(&request(&candidate), None)
-                .is_err()
-        );
-        Ok(())
-    }
-    #[test]
-    fn remote_routes_bind_source_worker_service_and_current_destination_attempt()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut store = ControllerStore::open(Path::new(":memory:"))?;
-        let network = store.create_private_network(RequestId::new(), spec()?)?;
-        let source_node = crate::domain::NodeId::new();
-        let destination_node = crate::domain::NodeId::new();
-        let make = |name: &str,
-                    provide: Vec<&str>,
-                    allow: Vec<&str>|
-         -> Result<InstanceSpec, serde_json::Error> {
-            serde_json::from_value(
-                serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["app"],"env":{},
-                "resources":crate::domain::ResourceLimits::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
-            )
-        };
-        let source = store
-            .create_on(
-                RequestId::new(),
-                make("source", vec![], vec!["db:5432"])?,
-                Some(source_node),
-            )?
-            .instance;
-        let target = store
-            .create_on(
-                RequestId::new(),
-                make("target", vec!["db:5432"], vec![])?,
-                Some(destination_node),
-            )?
-            .instance;
-        store.observe(
-            target.id,
-            target.attempt,
-            ObservedState::Running {
-                readiness: None,
-                application_ready: true,
-            },
-        )?;
-        let request = crate::private_network::ConnectRequest {
-            instance: source.id,
-            attempt: source.attempt,
-            address: network.services[0].address,
-            port: 5432.try_into()?,
-        };
-        assert!(store.private_destination(&request, None).is_err());
-        assert!(
-            store
-                .private_destination(&request, Some(destination_node))
-                .is_err()
-        );
-        let (service, selected) = store.private_destination(&request, Some(source_node))?;
-        assert_eq!(selected.id, target.id);
-        assert!(matches!(
-            store.get(&source.id.to_string())?.observed,
-            ObservedState::Pending { .. }
-        ));
-        store.check_private_destination(
-            &request,
-            source_node,
-            service,
-            target.id,
-            target.attempt,
-        )?;
-        assert!(
-            store
-                .check_private_destination(
-                    &request,
-                    source_node,
-                    ServiceId::new(),
-                    target.id,
-                    target.attempt
-                )
-                .is_err()
-        );
-        assert!(
-            store
-                .check_private_destination(
-                    &request,
-                    source_node,
-                    service,
-                    target.id,
-                    AttemptId::new()
-                )
-                .is_err()
-        );
-        store.request(source.id, RequestId::new(), OperationKind::Stop)?;
-        assert!(
-            store
-                .check_private_destination(
-                    &request,
-                    source_node,
-                    service,
-                    target.id,
-                    target.attempt
-                )
-                .is_err()
-        );
-        Ok(())
-    }
-    fn spec() -> Result<NetworkSpec, std::io::Error> {
-        Ok(NetworkSpec {
-            name: "app".parse()?,
-            services: vec!["db:5432".parse()?],
-        })
-    }
-    #[test]
-    fn authorization_checks_the_current_caller_network_port_and_ready_target()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut store = ControllerStore::open(Path::new(":memory:"))?;
-        let mut definition = spec()?;
-        definition.services.push("db:5433".parse()?);
-        let network = store.create_private_network(RequestId::new(), definition)?;
-        let binding: crate::private_network::ServicePort = "db:5432".parse()?;
-        let make = |name: &str,
-                    provide: Vec<_>,
-                    allow: Vec<_>|
-         -> Result<InstanceSpec, serde_json::Error> {
-            serde_json::from_value(serde_json::json!({
-                "name": name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["app"], "env":{},
-                "resources":crate::domain::ResourceLimits::default(),
-                "private_network":{"network":network.id,"provide":provide,"allow":allow}
-            }))
-        };
-        let caller = store
-            .create(
-                RequestId::new(),
-                make("caller", vec![], vec![binding.clone()])?,
-            )?
-            .instance;
-        let mut backend_spec = make("backend", vec![binding.clone()], vec![])?;
-        backend_spec.process.readiness = Some(cell_protocol::ReadinessProbe::File {
-            path: "/tmp/ready".into(),
-        });
-        let backend = store.create(RequestId::new(), backend_spec)?.instance;
-        store.observe(
-            caller.id,
-            caller.attempt,
-            ObservedState::Pending {
-                stage: StartupStage::Application,
-                reason: None,
-            },
-        )?;
-        let mut connect = crate::private_network::ConnectRequest {
-            instance: caller.id,
-            attempt: caller.attempt,
-            address: network.services[0].address,
-            port: binding.port,
-        };
-        assert!(store.private_destination(&connect, None).is_err());
-        store.observe(
-            backend.id,
-            backend.attempt,
-            ObservedState::Running {
-                readiness: None,
-                application_ready: false,
-            },
-        )?;
-        assert!(store.private_destination(&connect, None).is_err());
-        store.observe(
-            backend.id,
-            backend.attempt,
-            ObservedState::Running {
-                readiness: None,
-                application_ready: true,
-            },
-        )?;
-        assert_eq!(store.private_destination(&connect, None)?.1.id, backend.id);
-        connect.port = 5433.try_into()?;
-        assert!(
-            store
-                .private_destination(&connect, None)
-                .err()
-                .is_some_and(|error| error.to_string().contains("access denied"))
-        );
-        connect.port = binding.port;
-        connect.attempt = AttemptId::new();
-        assert!(store.private_destination(&connect, None).is_err());
-        connect.attempt = caller.attempt;
-        let outsider = store
-            .create(RequestId::new(), make("outsider", vec![], vec![])?)?
-            .instance;
-        store.observe(
-            outsider.id,
-            outsider.attempt,
-            ObservedState::Running {
-                readiness: None,
-                application_ready: true,
-            },
-        )?;
-        connect.instance = outsider.id;
-        connect.attempt = outsider.attempt;
-        assert!(store.private_destination(&connect, None).is_err());
-        connect.instance = caller.id;
-        connect.attempt = caller.attempt;
-        store.request(backend.id, RequestId::new(), OperationKind::Stop)?;
-        assert!(store.private_destination(&connect, None).is_err());
-        let without_probe = store
-            .create(RequestId::new(), make("no-probe", vec![binding], vec![])?)?
-            .instance;
-        store.observe(
-            without_probe.id,
-            without_probe.attempt,
-            ObservedState::Running {
-                application_ready: false,
-                readiness: None,
-            },
-        )?;
-        assert_eq!(
-            store.private_destination(&connect, None)?.1.id,
-            without_probe.id
-        );
-        let inspection = store.inspect_private_network("app")?;
-        assert_eq!(inspection.members.len(), 4);
-        let stopped = inspection
-            .members
-            .iter()
-            .find(|m| m.instance == backend.id)
-            .ok_or("missing retained backend")?;
-        assert!(!stopped.active && !stopped.ready);
-        let ready = inspection
-            .members
-            .iter()
-            .find(|m| m.instance == without_probe.id)
-            .ok_or("missing ready backend")?;
-        assert!(ready.active && ready.ready);
-        assert!(
-            ready
-                .attachment
-                .provide
-                .iter()
-                .any(|p| p.to_string() == "db:5432")
-        );
-
-        store.validate_private_attachment(caller.spec.private_network.as_ref())?;
-        Ok(())
-    }
-
-    #[test]
-    fn workload_declarations_pin_networks_before_launch_and_reject_unknown_references()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut store = ControllerStore::open(Path::new(":memory:"))?;
-        let network = store.create_private_network(RequestId::new(), spec()?)?;
-        let mut workload: crate::workload::Spec = serde_json::from_value(serde_json::json!({
-            "name":"api", "kind":"service", "image":"hello", "egress":"none",
-            "private_network":{"network":NetworkId::new(),"allow":["db:5432"]}
-        }))?;
-        assert!(
-            store
-                .deploy_workload(RequestId::new(), workload.clone())
-                .is_err()
-        );
-        assert!(store.workloads()?.is_empty());
-        workload
-            .private_network
-            .as_mut()
-            .ok_or("missing attachment")?
-            .network = network.id;
-        let selected = store.deploy_workload(RequestId::new(), workload)?;
-        assert_eq!(
-            store
-                .workload_revision(selected.revision)?
-                .spec
-                .private_network
-                .as_ref()
-                .ok_or("missing attachment")?
-                .network,
-            network.id
-        );
-        assert!(
-            store
-                .remove_private_network("app", RequestId::new())
-                .is_err()
-        );
-        Ok(())
-    }
-    #[test]
-    fn catalogue_reopens_and_replays_without_reusing_names_or_addresses()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("controller.db");
-        let create = RequestId::new();
-        let remove = RequestId::new();
-        let mut store = ControllerStore::open(&path)?;
-        let first = store.create_private_network(create, spec()?)?;
-        drop(store);
-        let mut store = ControllerStore::open(&path)?;
-        assert_eq!(store.create_private_network(create, spec()?)?, first);
-        assert!(
-            store
-                .create_private_network(
-                    create,
-                    NetworkSpec {
-                        name: "other".parse()?,
-                        ..spec()?
-                    }
-                )
-                .is_err()
-        );
-        assert!(
-            store
-                .create_private_network(RequestId::new(), spec()?)
-                .is_err()
-        );
-        store.remove_private_network("app", remove)?;
-        let second = store.create_private_network(RequestId::new(), spec()?)?;
-        assert_ne!(first.id, second.id);
-        assert_ne!(first.services[0].id, second.services[0].id);
-        assert_ne!(first.services[0].address, second.services[0].address);
-        assert_eq!(store.remove_private_network("app", remove)?, first);
-        assert_eq!(store.private_network("app")?, second);
-        assert_eq!(store.create_private_network(create, spec()?)?, first);
-        assert!(store.private_network(&first.id.to_string()).is_err());
-        Ok(())
-    }
-    #[test]
-    fn invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
-        let network = store.create_private_network(RequestId::new(), spec()?)?;
-        let mut instance = InstanceSpec {
-            workspaces: Vec::new(),
-            private_network: Some(crate::private_network::Attachment {
-                network: network.id,
-                provide: vec!["db:5433".parse()?],
-                allow: vec![],
-            }),
-            secret_environment: Default::default(),
-            ledgers: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: vec![],
-            egress: Default::default(),
-            published_ports: vec![],
-            name: "db".into(),
-            image: format!("sha256:{}", "a".repeat(64)),
-            argv: vec!["postgres".into()],
-            env: Default::default(),
-            process: Default::default(),
-            resources: Default::default(),
-        };
-        assert!(store.create(RequestId::new(), instance.clone()).is_err());
-        assert!(store.list()?.is_empty());
-        if let Some(attachment) = &mut instance.private_network {
-            attachment.provide = vec!["db:5432".parse()?];
-        }
-        store.create(RequestId::new(), instance)?;
-        assert!(
-            store
-                .remove_private_network("app", RequestId::new())
-                .is_err()
-        );
-        Ok(())
-    }
-}
+mod tests;

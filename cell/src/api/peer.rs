@@ -1,16 +1,24 @@
 //! Peer bytes use the selected daemon's identity while TLS remains end to end.
 
-use super::*;
+use super::{ApiError, ApiState};
+use crate::{client::PEER_DATA_UPGRADE, domain::NodeId};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+};
+use std::{io, sync::Arc};
 
 pub(super) async fn data(
     State(state): State<ApiState>,
-    Path((node, peer)): Path<(crate::domain::NodeId, cell_p2p::PeerId)>,
+    Path((node, peer)): Path<(NodeId, cell_p2p::PeerId)>,
     mut request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
     if request
         .headers()
         .get("upgrade")
-        .is_none_or(|value| value != crate::client::PEER_DATA_UPGRADE)
+        .is_none_or(|value| value != PEER_DATA_UPGRADE)
         || !request
             .headers()
             .get("connection")
@@ -42,7 +50,7 @@ pub(super) async fn data(
     Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)
         .header("connection", "upgrade")
-        .header("upgrade", crate::client::PEER_DATA_UPGRADE)
+        .header("upgrade", PEER_DATA_UPGRADE)
         .body(Body::empty())
         .map_err(|error| io::Error::other(error).into())
 }

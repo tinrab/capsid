@@ -12,11 +12,11 @@ Use `restart = "unless-stopped"` or `restart = "on-failure"` in a service TOML
 definition for the same behavior through `cell deploy`. The default is `never`
 for both ordinary runs and declared services.
 
-| Policy | Behavior |
-| --- | --- |
-| `never` | Keep the terminal attempt without automatically starting another |
-| `on-failure` | Retry confirmed nonzero exits, signals, and startup failures; finish after exit zero; block on an unknown result |
-| `unless-stopped` | Retry terminal outcomes, including uncertainty after fencing, until an explicit stop or removal |
+| Policy           | Behavior                                                                                                         |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `never`          | Keep the terminal attempt without automatically starting another                                                 |
+| `on-failure`     | Retry confirmed nonzero exits, signals, and startup failures; finish after exit zero; block on an unknown result |
+| `unless-stopped` | Retry terminal outcomes, including uncertainty after fencing, until an explicit stop or removal                  |
 
 The policy applies after instance creation. It does not repeatedly acquire an
 image after an acquisition failure. The existing bounded pull and conversion
@@ -73,15 +73,15 @@ budget before another retry can be admitted.
 `cell inspect` exposes immutable policy in `spec.restart` and mutable progress in
 `restart`. Legacy and default `never` instances omit those default fields.
 
-| Control field | Meaning |
-| --- | --- |
-| `restarts` | Committed automatic starts, excluding manual starts |
-| `consecutive` | Restart decisions since stable running or explicit start |
-| `phase.kind` | `watching`, `backoff`, `suspended`, `finished`, or `blocked` |
-| `phase.plan` | Prior attempt, original result, stable child request IDs, delay, and deadline during backoff |
-| `phase.waiting` | Current `termination`, `management`, or `capacity` condition, when present |
-| `phase.waiting.kind = "history"` | Old history must be collected before another attempt can be allocated |
-| `phase.reason` | Diagnostic when policy requires operator action |
+| Control field                    | Meaning                                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| `restarts`                       | Committed automatic starts, excluding manual starts                                          |
+| `consecutive`                    | Restart decisions since stable running or explicit start                                     |
+| `phase.kind`                     | `watching`, `backoff`, `suspended`, `finished`, or `blocked`                                 |
+| `phase.plan`                     | Prior attempt, original result, stable child request IDs, delay, and deadline during backoff |
+| `phase.waiting`                  | Current `termination`, `management`, or `capacity` condition, when present                   |
+| `phase.waiting.kind = "history"` | Old history must be collected before another attempt can be allocated                        |
+| `phase.reason`                   | Diagnostic when policy requires operator action                                              |
 
 ## Unknown outcomes and retained data
 

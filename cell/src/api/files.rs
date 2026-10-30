@@ -1,6 +1,6 @@
 //! Standalone control adapter for the shared staged management transfer.
 use super::{ApiState, CopyRequest};
-use crate::{domain::AttemptId, management};
+use crate::{domain::AttemptId, error::Category, management};
 use hyper_util::rt::TokioIo;
 use std::{io, path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -65,10 +65,7 @@ async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<PathBuf> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
     loop {
         match state.management_state(id).await.map_err(|error| {
-            io::Error::new(
-                crate::error::Category::from_status(error.0.as_u16()).io_kind(),
-                error.1,
-            )
+            io::Error::new(Category::from_status(error.0.as_u16()).io_kind(), error.1)
         })? {
             management::State::Ready { socket, .. } => return Ok(socket),
             management::State::Terminated { error } => {
@@ -90,18 +87,12 @@ async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<PathBuf> {
 
 async fn close_and_wait(state: &ApiState, id: AttemptId) -> io::Result<()> {
     state.management_close(id, false).await.map_err(|error| {
-        io::Error::new(
-            crate::error::Category::from_status(error.0.as_u16()).io_kind(),
-            error.1,
-        )
+        io::Error::new(Category::from_status(error.0.as_u16()).io_kind(), error.1)
     })?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         match state.management_state(id).await.map_err(|error| {
-            io::Error::new(
-                crate::error::Category::from_status(error.0.as_u16()).io_kind(),
-                error.1,
-            )
+            io::Error::new(Category::from_status(error.0.as_u16()).io_kind(), error.1)
         })? {
             management::State::Terminated { error: None } => return Ok(()),
             management::State::Terminated {

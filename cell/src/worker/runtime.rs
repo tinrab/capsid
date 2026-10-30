@@ -1,24 +1,25 @@
 //! An enrolled agent keeps reconciling accepted work during controller outages.
 
-use crate::node::Capability;
+use crate::{
+    admission::Reservations,
+    domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, WorkerRecord},
+    egress::grants::{Handle, Scope},
+    logs::RetainedLog,
+    node::{Capability, Inspection},
+    secrets::{HostKey, LaunchEnvironment},
+    store::WorkerJournal,
+    volume_jobs::{self, Jobs},
+};
 use std::{
-    io,
+    fs, io,
+    num::NonZeroU64,
+    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
 
-use std::{num::NonZeroU64, path::PathBuf};
-
 use super::{IntentStore, Worker};
-use crate::{
-    domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, WorkerRecord},
-    egress::grants::{Handle, Scope},
-    logs::RetainedLog,
-    node::Inspection,
-    secrets::{HostKey, LaunchEnvironment},
-    store::WorkerJournal,
-};
 
 type Report = Result<Inspection, (io::ErrorKind, String)>;
 
@@ -133,7 +134,7 @@ impl Runtime {
         let known = intents.worker_volumes()?;
         let volume_root = worker.root.join("volumes");
         if volume_root.try_exists()? {
-            for entry in std::fs::read_dir(&volume_root)? {
+            for entry in fs::read_dir(&volume_root)? {
                 let entry = entry?;
                 if !known
                     .iter()
@@ -145,9 +146,8 @@ impl Runtime {
                 }
             }
         }
-        let mut volumes =
-            crate::volume_jobs::Jobs::open(&worker.root, worker.paths.cell.clone(), worker.mode)?;
-        worker.reserved_volumes = crate::volume_jobs::reservations(&worker.root, &intents).ok();
+        let mut volumes = Jobs::open(&worker.root, worker.paths.cell.clone(), worker.mode)?;
+        worker.reserved_volumes = volume_jobs::reservations(&worker.root, &intents).ok();
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;
         let report = Arc::new(Mutex::new(Ok(inspect(&worker)?)));
@@ -169,7 +169,7 @@ impl Runtime {
                     }
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
                     worker.reserved_volumes =
-                        crate::volume_jobs::reservations(&worker.root, &intents).ok();
+                        volume_jobs::reservations(&worker.root, &intents).ok();
                     if let Err(error) = volume_result {
                         eprintln!("worker volume reconciliation: {error}");
                     }
@@ -226,28 +226,27 @@ impl Runtime {
 
 fn inspect(worker: &Worker) -> io::Result<Inspection> {
     let mut report = worker.inspect_node()?;
-    if crate::volume_jobs::check_backend(&worker.root).is_ok() {
+    if volume_jobs::check_backend(&worker.root).is_ok() {
         report.capabilities.insert(Capability::RemoteVolumes);
     }
     Ok(report)
 }
 
 fn poll_volumes(
-    jobs: &mut crate::volume_jobs::Jobs,
+    jobs: &mut Jobs,
     worker: &mut Worker,
     intents: &mut WorkerJournal,
 ) -> io::Result<()> {
     let all = intents.execution_instances()?;
     let root = worker.root.clone();
     jobs.poll_admitted(intents, |volume, volumes| {
-        let total = volumes.iter().try_fold(
-            crate::admission::Reservations::default(),
-            |total, volume| {
-                Ok::<_, io::Error>(total + crate::volume_jobs::reservation(&root, volume)?)
-            },
-        )?;
-        let own = crate::volume_jobs::reservation(&root, volume)?;
-        worker.reserved_volumes = Some(crate::admission::Reservations {
+        let total = volumes
+            .iter()
+            .try_fold(Reservations::default(), |total, volume| {
+                Ok::<_, io::Error>(total + volume_jobs::reservation(&root, volume)?)
+            })?;
+        let own = volume_jobs::reservation(&root, volume)?;
+        worker.reserved_volumes = Some(Reservations {
             memory_mib: total.memory_mib.saturating_sub(own.memory_mib),
             disk_bytes: total.disk_bytes.saturating_sub(own.disk_bytes),
         });

@@ -2,14 +2,17 @@
 
 use super::{Outcome, RetryPlan, Run, Settings, State};
 use crate::{
-    domain::{DesiredState, ObservedState, RequestId, StartupStage},
-    host, management,
+    cluster,
+    domain::{DesiredState, Instance, ObservedState, RequestId, StartupStage},
+    failure::Uncertainty,
+    fault, host, management,
+    restart::BootTime,
     runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
 
 fn write(store: &mut ControllerStore, run: &Run, state: State) -> Result<(), StoreError> {
     let mut next = run.clone();
@@ -20,10 +23,10 @@ fn write(store: &mut ControllerStore, run: &Run, state: State) -> Result<(), Sto
 fn finish(
     store: &mut ControllerStore,
     run: &Run,
-    instance: &crate::domain::Instance,
+    instance: &Instance,
     result: Outcome,
     settings: &Settings,
-    now: &crate::restart::BootTime,
+    now: &BootTime,
 ) -> Result<(), StoreError> {
     if settings.permits_retry(&result, run.attempts)
         && !store.manually_stopped(instance)?
@@ -69,7 +72,7 @@ fn blocked(
 fn terminated(
     worker: &Worker,
     store: &ControllerStore,
-    instance: &crate::domain::Instance,
+    instance: &Instance,
 ) -> Result<bool, RunError> {
     if instance.worker.is_some() {
         Ok(store.remote_completion_ready(instance)?)
@@ -117,7 +120,7 @@ fn poll_at(
     store: &mut ControllerStore,
     management: &management::Jobs,
     workload: &Workload,
-    now: &crate::restart::BootTime,
+    now: &BootTime,
 ) -> Result<(), RunError> {
     let Some(id) = workload.job else {
         return Ok(());
@@ -202,7 +205,7 @@ fn poll_at(
                 .checked_add(1)
                 .ok_or_else(|| StoreError::Conflict("job attempt counter exhausted".into()))?;
             next.state = if let Some(loss) = loss {
-                next.unavailability = Some(crate::failure::Uncertainty {
+                next.unavailability = Some(Uncertainty {
                     attempt: *attempt,
                     loss,
                 });
@@ -262,7 +265,7 @@ fn poll_at(
                 && let Some(loss) = store.worker_unavailable(node)?
             {
                 let mut next = run.clone();
-                next.unavailability = Some(crate::failure::Uncertainty {
+                next.unavailability = Some(Uncertainty {
                     attempt: *attempt,
                     loss,
                 });
@@ -419,7 +422,7 @@ fn poll_at(
             if !plan.not_before.reached_by(now) {
                 return Ok(());
             }
-            if crate::fault::run_blocked(root, "job_retry_scheduled", plan.start)? {
+            if fault::run_blocked(root, "job_retry_scheduled", plan.start)? {
                 return Ok(());
             }
             if !matches!(
@@ -453,7 +456,7 @@ fn poll_at(
                 .map_err(RunError::from);
             }
             let restart = if let Some(node) = instance.worker {
-                crate::cluster::require_job_worker(root, node).map(|()| true)
+                cluster::require_worker(root, node).map(|()| true)
             } else {
                 worker.restart_ready(&instance)
             };
@@ -467,7 +470,7 @@ fn poll_at(
                     return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
                 }
             }
-            if crate::fault::run_blocked(root, "job_capacity", plan.start)? {
+            if fault::run_blocked(root, "job_capacity", plan.start)? {
                 return blocked(store, &run, plan, "replacement capacity is busy (injected)")
                     .map_err(RunError::from);
             }
@@ -476,12 +479,11 @@ fn poll_at(
             {
                 return blocked(store, &run, plan, &error.to_string()).map_err(RunError::from);
             }
-            if crate::fault::run_blocked(root, "job_retry_ready", plan.start)? {
+            if fault::run_blocked(root, "job_retry_ready", plan.start)? {
                 return Ok(());
             }
             let candidates = if instance.worker.is_some() {
-                match crate::cluster::placement_candidates(root, &std::collections::BTreeMap::new())
-                {
+                match cluster::placement_candidates(root, &BTreeMap::new()) {
                     Ok(candidates) => candidates,
                     Err(error) => {
                         return blocked(store, &run, plan, &error.to_string())

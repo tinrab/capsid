@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{AttemptId, InstanceId, RequestId};
+use std::io::{Error, ErrorKind, Result};
 
 /// Helpers, including transfers retaining scratch data, admitted per worker.
 pub const CAPACITY: usize = cell_protocol::copy::MAX_ACTIVE;
@@ -152,14 +153,14 @@ pub struct Observation {
 }
 
 /// Bind a copy operation without putting file contents into the control log.
-pub fn action_digest(action: &cell_protocol::copy::Action) -> std::io::Result<String> {
+pub fn action_digest(action: &cell_protocol::copy::Action) -> Result<String> {
     use sha2::{Digest, Sha256};
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(action)?)))
 }
 
 impl Intent {
     /// Validate the bounded wire descriptor before accepting or publishing it.
-    pub fn validate(&self) -> std::io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         let digest = |value: &str| {
             value.len() == 64
                 && value
@@ -178,8 +179,8 @@ impl Intent {
                     duration == 0 || duration > cell_protocol::copy::DEADLINE_SECS * 1000
                 })
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
                 "invalid management identity, action, assets, or expiry",
             ));
         }
@@ -197,7 +198,7 @@ impl Intent {
 
 impl Observation {
     /// Validate identity, diagnostics, and receipt bounds before changing state.
-    pub fn validate(&self, intent: &Intent) -> std::io::Result<()> {
+    pub fn validate(&self, intent: &Intent) -> Result<()> {
         let result = match &self.state {
             State::Terminated { error, receipt } | State::Released { error, receipt } => {
                 Some((error, receipt))
@@ -219,8 +220,8 @@ impl Observation {
                     })
             })
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
                 "management proof identity, diagnostic, or receipt is invalid",
             ));
         }

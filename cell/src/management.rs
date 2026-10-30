@@ -25,7 +25,10 @@ use crate::{
     admission::Reservations,
     disk::{Disk, DiskLease},
     domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId},
-    host,
+    egress::EgressPolicy,
+    fault, host,
+    remote_management::Desired,
+    remote_management::Intent,
     supervisor::{self, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig, VmmState},
     worker::{DriverPaths, Worker},
 };
@@ -224,7 +227,7 @@ impl Jobs {
     pub fn start_authorized(
         &mut self,
         instance: &Instance,
-        intent: &crate::remote_management::Intent,
+        intent: &Intent,
         runtime: Option<supervisor::ManagementRuntime>,
         worker: &mut Worker,
         all: &[Instance],
@@ -232,7 +235,7 @@ impl Jobs {
         intent.validate()?;
         if intent.instance != instance.id
             || intent.source_attempt != instance.attempt
-            || intent.desired != crate::remote_management::Desired::Open
+            || intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
             || staging_bytes(runtime.as_ref()) > intent.temporary_bytes
         {
@@ -293,7 +296,7 @@ impl Jobs {
         }
         let mut spec = instance.spec.clone();
         spec.private_network = None;
-        spec.egress = crate::egress::EgressPolicy::None;
+        spec.egress = EgressPolicy::None;
         spec.published_ports.clear();
         spec.resources.vcpus = 1;
         spec.resources.memory_mib = MEMORY_MIB;
@@ -433,7 +436,7 @@ impl Jobs {
         self.jobs.keys().copied().collect()
     }
 
-    pub fn matches(&self, intent: &crate::remote_management::Intent) -> bool {
+    pub fn matches(&self, intent: &Intent) -> bool {
         self.jobs.get(&intent.id).is_some_and(|job|job.instance==intent.instance
             && job.source_attempt==intent.source_attempt && job.request==intent.request
             && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_ms))
@@ -545,7 +548,7 @@ impl Jobs {
                     File::open(directory.join("launch.intent"))?.sync_all()?;
                     File::open(&directory)?.sync_all()?;
                 }
-                if crate::fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
+                if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
                     return Ok(false);
                 }
                 self.launches.insert(id, Instant::now());
@@ -586,7 +589,7 @@ impl Jobs {
                     File::open(self.root.join("management"))?.sync_all()?;
                     File::open(self.root.join("management-gc"))?.sync_all()?;
                 }
-                if crate::fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
+                if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
                     return Ok(false);
                 }
                 if garbage.try_exists()? {

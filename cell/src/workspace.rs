@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{
-    AttemptId, InstanceId, RequestId, VolumeId, WorkspaceAttachmentId, WorkspaceGrantId,
-    WorkspaceId,
+    AttemptId, Instance, InstanceId, ObservedState, RequestId, StartupStage, VolumeId, WorkloadId,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
 };
 
 pub use cell_protocol::workspace::{Access, Quota};
@@ -18,12 +18,12 @@ pub(crate) mod storage;
 pub use declarations::{Mount, MountRequest};
 
 /// A ready guest may restore required mounts before its application is running.
-pub(crate) fn client_ready(instance: &crate::domain::Instance) -> bool {
+pub(crate) fn client_ready(instance: &Instance) -> bool {
     matches!(
         instance.observed,
-        crate::domain::ObservedState::Running { .. }
-            | crate::domain::ObservedState::Pending {
-                stage: crate::domain::StartupStage::Workspaces,
+        ObservedState::Running { .. }
+            | ObservedState::Pending {
+                stage: StartupStage::Workspaces,
                 ..
             }
     )
@@ -257,7 +257,7 @@ pub struct Inspection {
     /// Pending acquisition requests that pin this allocation.
     pub runs: Vec<RequestId>,
     /// Retained workload declarations that pin this allocation, including queued jobs.
-    pub workloads: Vec<crate::domain::WorkloadId>,
+    pub workloads: Vec<WorkloadId>,
     /// Persistent allocation.
     pub workspace: Workspace,
     /// Live references and retained cleanup records.

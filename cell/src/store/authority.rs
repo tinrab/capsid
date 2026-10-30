@@ -9,34 +9,21 @@
 //! accepted history; `controller.db` is always exactly the state after its
 //! recorded entry. A single controller is a group of one.
 
-use crate::versions;
+use crate::{ledger::Commits, versions};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
-    future::Future,
-    ops::Deref,
+    io::{Error, ErrorKind},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, MutexGuard, Weak,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, Weak, atomic::AtomicBool},
     time::Duration,
 };
 
-use cell_raft::{
-    APPLIED_TABLE, BasicNode, ChangeMembers, LogStore, NodeId, REJECTED, Raft, Request, Response,
-    ServerState, Timing, Transport, applied_index, caught_up, changeset_command,
-};
-use rusqlite::{
-    Connection as Sqlite, OptionalExtension, TransactionBehavior,
-    hooks::{AuthAction, AuthContext, Authorization},
-    session::Session,
-};
+use cell_raft::{LogStore, NodeId, Request, Response, applied_index, caught_up};
+use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
 
 use super::{AuthorityEpoch, StoreError};
-use crate::controllers::Status;
 
 /// The controller that bootstrapped the group.
 pub(crate) const FIRST_MEMBER: NodeId = 1;
@@ -80,7 +67,7 @@ fn lock_path(log: &Path) -> PathBuf {
 
 fn regular(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
         Ok(metadata) if !metadata.file_type().is_file() => {
             Err(invalid("controller log must be a regular file"))
@@ -163,12 +150,7 @@ pub(crate) async fn serve_raft(controller: &Path, request: Request) -> std::io::
             .and_then(|slot| slot.try_lock().ok().and_then(|group| group.upgrade()))
             .map(|group| group.group.raft.clone())
     }
-    .ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotConnected,
-            "controller group is not running",
-        )
-    })?;
+    .ok_or_else(|| Error::new(ErrorKind::NotConnected, "controller group is not running"))?;
     Ok(cell_raft::serve(&raft, request).await)
 }
 
@@ -195,6 +177,8 @@ struct Shared {
     paths: BTreeMap<&'static str, PathBuf>,
     writers: BTreeMap<&'static str, Mutex<()>>,
     poisoned: Arc<AtomicBool>,
+    /// Signalled once an accepted transaction appended to a ledger.
+    commits: Arc<Commits>,
     _ephemeral: Option<tempfile::TempDir>,
 }
 
@@ -367,6 +351,7 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
         writers: paths.keys().map(|name| (*name, Mutex::new(()))).collect(),
         paths,
         poisoned: Arc::new(AtomicBool::new(false)),
+        commits: Arc::default(),
         _ephemeral: ephemeral,
     })
 }
@@ -378,4 +363,4 @@ mod tests;
 
 use connection::history;
 pub(crate) use connection::{Connection, Transaction};
-use group::{Group, Mode, Proposal};
+use group::{Group, Mode};

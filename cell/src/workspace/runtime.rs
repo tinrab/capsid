@@ -1,6 +1,11 @@
 //! Bounded storage reconciliation outside the controller actor's I/O path.
 
-use crate::node::Capability;
+use crate::{
+    cluster::attachments::{self, Access, Broker, Operation, Target},
+    domain::{AttemptId, Instance, NodeId, WorkspaceId},
+    node::Capability,
+    store::ControllerStore,
+};
 use std::{
     collections::BTreeMap,
     io,
@@ -15,11 +20,6 @@ use cell_protocol::workspace::{
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{State, Workspace};
-use crate::{
-    cluster::attachments::{self, Access, Broker, Operation, Target},
-    domain::{AttemptId, WorkspaceId},
-    store::ControllerStore,
-};
 
 const CAPACITY: usize = 2;
 const RETRY_DELAY: Duration = Duration::from_millis(500);
@@ -202,7 +202,7 @@ impl Drop for Jobs {
     }
 }
 
-fn require_worker(root: &Path, node: crate::domain::NodeId) -> io::Result<()> {
+fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
     attachments::require_capability(root, node)?;
     if crate::cluster::placement_candidates(root, &Default::default())?
         .iter()
@@ -218,11 +218,7 @@ fn require_worker(root: &Path, node: crate::domain::NodeId) -> io::Result<()> {
     ))
 }
 
-fn select_route(
-    root: &Path,
-    store: &ControllerStore,
-    instance: &crate::domain::Instance,
-) -> io::Result<Route> {
+fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> io::Result<Route> {
     super::storage::check_instance(instance)?;
     if let Some(node) = instance.worker {
         let target = Target {

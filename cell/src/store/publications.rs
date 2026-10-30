@@ -11,7 +11,8 @@ mod tests;
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS publication_routes(workload TEXT PRIMARY KEY, record TEXT NOT NULL);",
+        "CREATE TABLE IF NOT EXISTS publication_routes(workload TEXT PRIMARY KEY,
+            record TEXT NOT NULL);",
     )?;
     Ok(())
 }

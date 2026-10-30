@@ -1,14 +1,22 @@
 //! Restricted-network catalogue administration; upstream values stay in secrets.
 
-use std::io::{self, Read};
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::PathBuf,
+    process::ExitCode,
+};
 
-use cell::client::Client;
-use cell::domain::{EgressGrantId, RequestId};
-use cell::egress::EgressPolicy;
-use cell::egress::access::{self, Definition, Entry, PutRequest, Reference, RemoveRequest};
-use cell::egress::grants::{Grant, Inspection, OperationFilter, OperationPage, RevokeRequest};
+use crate::instances;
+use cell::{
+    client::Client,
+    domain::{EgressGrantId, RequestId},
+    egress::{
+        EgressPolicy,
+        access::{self, Definition, Entry, PutRequest, Reference, RemoveRequest},
+        grants::{Grant, Inspection, OperationFilter, OperationPage, RevokeRequest},
+    },
+};
 use clap::Subcommand;
 
 #[derive(Subcommand)]
@@ -95,7 +103,7 @@ pub async fn selection(client: &Client, selector: &str) -> io::Result<EgressPoli
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {
     match command {
         Commands::Status { target } => {
-            let path = crate::instances::instance_path(&target)?;
+            let path = instances::instance_path(&target)?;
             let inspection: Inspection = client.get(&format!("{path}/egress")).await?;
             crate::print_json(&inspection)?;
         }
@@ -138,9 +146,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
         } => {
             access::validate_name(&name)?;
             let mut bytes = Vec::new();
-            std::fs::File::open(file)?
-                .take(65_537)
-                .read_to_end(&mut bytes)?;
+            File::open(file)?.take(65_537).read_to_end(&mut bytes)?;
             if bytes.len() > 65_536 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

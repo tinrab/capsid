@@ -1,15 +1,18 @@
 use super::*;
-use crate::versions;
-
 use crate::{
-    cluster::{Enrollment, Role, registry::Registry},
+    cluster::{Enrollment, Role, attachments::reporting, registry::Registry},
     domain::{AgentId, AgentTag, AttemptId, InstanceId},
+    node::{Capability, Destination},
+    versions,
 };
+
 use std::{
+    error::Error,
+    net::IpAddr,
     num::NonZeroU64,
     sync::atomic::{AtomicBool, Ordering},
 };
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[tokio::test]
 async fn delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result {
@@ -67,7 +70,7 @@ async fn delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> Result
             .connect(
                 rustls::pki_types::ServerName::IpAddress(
                     "127.0.0.1"
-                        .parse::<std::net::IpAddr>()
+                        .parse::<IpAddr>()
                         .map_err(io::Error::other)?
                         .into(),
                 ),
@@ -92,7 +95,7 @@ struct Fixture {
     plan: Plan,
 }
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -123,7 +126,7 @@ impl Fixture {
                 worker,
                 agent: tag(1)?,
                 peer: cert.member.certificate_sha256,
-                destination: crate::node::Destination::Tcp {
+                destination: Destination::Tcp {
                     endpoint: "127.0.0.1:45555".parse()?,
                 },
                 epoch,
@@ -247,7 +250,14 @@ async fn direct_tickets_claim_once_and_retain_scope_until_the_closed_response_dr
     assert!(broker.direct_apply(&request, false).is_err());
     assert!(broker.direct_apply(&request, true)?.ready);
     assert_eq!(
-        broker.poll(request.session, true, true, false, true)?,
+        broker.poll(
+            request.session,
+            &reporting(&[
+                Capability::RemoteCopy,
+                Capability::Management,
+                Capability::WorkspaceData,
+            ]),
+        )?,
         b"[]"
     );
     let usage = serde_json::to_value(broker.usage()?)?;

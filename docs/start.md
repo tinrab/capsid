@@ -101,12 +101,12 @@ Interrupted removal resumes without launching an application.
 
 The local API exposes these routes:
 
-| Route | Result |
-| --- | --- |
-| `POST /v1/instances/TARGET/start` | Operation selected by the request UUID |
-| `GET /v1/instances/TARGET/attempts` | Prior outcomes followed by the current attempt |
-| `GET /v1/instances/TARGET/attempts/ATTEMPT_UUID` | One owned attempt |
-| `GET /v1/instances/TARGET/logs?attempt=ATTEMPT_UUID` | Output for that attempt |
+| Route                                                | Result                                         |
+| ---------------------------------------------------- | ---------------------------------------------- |
+| `POST /v1/instances/TARGET/start`                    | Operation selected by the request UUID         |
+| `GET /v1/instances/TARGET/attempts`                  | Prior outcomes followed by the current attempt |
+| `GET /v1/instances/TARGET/attempts/ATTEMPT_UUID`     | One owned attempt                              |
+| `GET /v1/instances/TARGET/logs?attempt=ATTEMPT_UUID` | Output for that attempt                        |
 
 Lifecycle mutation bodies contain `request_id` and an optional `expected_attempt`
 precondition. This precondition applies before a new mutation is accepted. A

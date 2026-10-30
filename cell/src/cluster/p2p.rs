@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    io,
+    future, io, mem,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,7 +20,10 @@ use super::{
     present, private_read,
 };
 use crate::{
+    admission::{self, Reservations},
     client::Attachment,
+    egress::protection,
+    host,
     node::{Destination, Ingress},
     versions,
 };
@@ -187,12 +190,12 @@ pub(super) fn install_prepared(
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
-    crate::host::atomic_json(&directory.join("config.json"), &profile.config)
+    host::atomic_json(&directory.join("config.json"), &profile.config)
 }
 
 fn require_memory(memory: cell_p2p::MemoryReservation) -> io::Result<()> {
-    let (_, available) = crate::admission::host_memory()?;
-    if !crate::admission::Reservations::default().fits_memory(available, memory.memory_mib) {
+    let (_, available) = admission::host_memory()?;
+    if !Reservations::default().fits_memory(available, memory.memory_mib) {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "insufficient host memory for peer networking",
@@ -270,7 +273,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
     if !present(&directory.join("identity.json"))? {
         identity.persist_new(&directory)?;
     }
-    crate::host::atomic_json(&directory.join("config.json"), &config)
+    host::atomic_json(&directory.join("config.json"), &config)
 }
 
 pub(crate) fn memory_reservation(root: &Path) -> io::Result<Option<cell_p2p::MemoryReservation>> {
@@ -296,7 +299,7 @@ pub(super) struct Network {
 impl Network {
     pub fn reject_incoming(&mut self) {
         let (_, receiver) = mpsc::channel(1);
-        let mut incoming = std::mem::replace(&mut self.incoming, receiver);
+        let mut incoming = mem::replace(&mut self.incoming, receiver);
         let stop = self.stop.clone();
         self.api.spawn(async move {
             loop {tokio::select! {_=stop.cancelled()=>return Ok(()),stream=incoming.recv()=>if stream.is_none(){return Ok(());}}}
@@ -403,14 +406,14 @@ impl Network {
         let data_streams =
             validate_profile(&mut config, cluster, identity.peer_id(), require_data)?;
         let memory = config.memory_reservation().map_err(io::Error::other)?;
-        let (_, available) = crate::admission::host_memory()?;
-        if !crate::admission::Reservations::default().fits_memory(available, memory.memory_mib) {
+        let (_, available) = admission::host_memory()?;
+        if !Reservations::default().fits_memory(available, memory.memory_mib) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "insufficient host memory for peer networking",
             ));
         }
-        crate::egress::protection::publish(root, [], None)?;
+        protection::publish(root, [], None)?;
         let mut runtime = Runtime::start(identity, config, None).map_err(io::Error::other)?;
         let handle = runtime.handle();
         let incoming = runtime.take_incoming().map_err(io::Error::other)?;
@@ -458,7 +461,7 @@ impl Drop for Network {
 pub(super) async fn incoming(network: &mut Option<Network>) -> Option<Incoming> {
     match network {
         Some(network) => network.incoming.recv().await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 

@@ -1,7 +1,18 @@
 //! Checkpoint acceptance shares the instance lifecycle transaction and authority journal.
 
-use super::*;
-use crate::checkpoint::{CreateRequest, Record, State};
+use super::{
+    ControllerStore, Resource, StoreError, find_instance, request_in_transaction, workloads,
+    workspaces,
+};
+use crate::{
+    checkpoint::{CreateRequest, Record, State},
+    domain::{
+        AttemptId, DesiredState, InstanceId, ObservedState, Operation, OperationKind,
+        OperationState, RequestId,
+    },
+    restart::{Origin, Phase},
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -67,7 +78,13 @@ fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
 }
 
 fn catalog_busy(connection: &Connection) -> Result<bool, StoreError> {
-    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM checkpoints WHERE json_extract(record,'$.state.kind') IN ('creating','captured','restoring','deleting'))", [], |row| row.get(0))?)
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE
+        json_extract(record,'$.state.kind') IN
+        ('creating','captured','restoring','deleting'))",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 enum MutationKind {
@@ -119,14 +136,25 @@ pub(super) fn pins_instance(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
-    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND json_extract(record,'$.state.kind') <> 'deleted')", [instance.to_string()], |row| row.get(0))?)
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND
+        json_extract(record,'$.state.kind') <> 'deleted')",
+        [instance.to_string()],
+        |row| row.get(0),
+    )?)
 }
 
 pub(super) fn operation_busy(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
-    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND json_extract(record,'$.state.kind') IN ('creating','captured','restoring','deleting'))", [instance.to_string()], |row| row.get(0))?)
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND
+        json_extract(record,'$.state.kind') IN
+        ('creating','captured','restoring','deleting'))",
+        [instance.to_string()],
+        |row| row.get(0),
+    )?)
 }
 
 impl ControllerStore {
@@ -308,7 +336,7 @@ impl ControllerStore {
             instance.id,
             request.request_id,
             OperationKind::Stop,
-            crate::restart::Origin::Operator,
+            Origin::Operator,
         )?;
         let record = Record {
             last_error: None,
@@ -385,7 +413,7 @@ impl ControllerStore {
             record.instance,
             request,
             OperationKind::Start,
-            crate::restart::Origin::Operator,
+            Origin::Operator,
         )?;
         let instance = find_instance(&tx, record.instance)?;
         if operation.instance != instance.id {
@@ -497,9 +525,9 @@ impl ControllerStore {
             {
                 instance.desired = DesiredState::Running;
                 instance.restart.phase = if instance.spec.restart.is_never() {
-                    crate::restart::Phase::Disabled
+                    Phase::Disabled
                 } else {
-                    crate::restart::Phase::Watching {
+                    Phase::Watching {
                         running_since: None,
                     }
                 };
@@ -519,7 +547,7 @@ impl ControllerStore {
             let mut instance = find_instance(&tx, record.instance)?;
             if instance.attempt == attempt {
                 instance.desired = DesiredState::Stopped;
-                instance.restart.phase = crate::restart::Phase::Suspended;
+                instance.restart.phase = Phase::Suspended;
                 tx.execute(
                     "UPDATE instances SET record=?1 WHERE id=?2",
                     params![serde_json::to_string(&instance)?, instance.id.to_string()],
@@ -548,6 +576,9 @@ impl ControllerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::restart::Policy;
+    use crate::store::Instance;
+    use crate::store::InstanceSpec;
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
         let spec = InstanceSpec {
@@ -562,7 +593,7 @@ mod tests {
             secret_environment: Default::default(),
             ledgers: Default::default(),
             children: None,
-            restart: crate::restart::Policy::UnlessStopped,
+            restart: Policy::UnlessStopped,
             auto_remove: false,
             mounts: Vec::new(),
             egress: Default::default(),
@@ -663,7 +694,7 @@ mod tests {
         assert_eq!(store.get("session")?.desired, DesiredState::Stopped);
         assert!(matches!(
             store.get("session")?.restart.phase,
-            crate::restart::Phase::Suspended
+            Phase::Suspended
         ));
         complete_capture(&mut store, created)?;
         let request = RequestId::new();
@@ -677,10 +708,7 @@ mod tests {
         store.observe_checkpoint(&record)?;
         let current = store.get("session")?;
         assert_eq!(current.desired, DesiredState::Stopped);
-        assert!(matches!(
-            current.restart.phase,
-            crate::restart::Phase::Suspended
-        ));
+        assert!(matches!(current.restart.phase, Phase::Suspended));
         assert!(matches!(
             store
                 .operation_for_request(request, instance.id, OperationKind::Start)?

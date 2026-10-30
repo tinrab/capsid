@@ -1,7 +1,16 @@
 //! Ephemeral application environments with immutable secret selections.
 
-use crate::versions;
-use std::{collections::BTreeMap, fmt, io};
+use crate::{
+    domain::{self, AttemptId, InstanceId, InstanceSpec},
+    private_network::Attachment,
+    versions,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt, io, mem,
+    os::unix::net::UnixStream,
+    time::Duration,
+};
 
 use zeroize::{Zeroize, Zeroizing};
 
@@ -68,11 +77,7 @@ impl LaunchEnvironment {
 
     /// Apply host-selected proxy settings before validating or handing off launch
     /// input. Erase replaced values because they may have come from managed secrets.
-    pub(crate) fn configure_proxy(
-        &mut self,
-        endpoint: &str,
-        private: Option<&crate::private_network::Attachment>,
-    ) {
+    pub(crate) fn configure_proxy(&mut self, endpoint: &str, private: Option<&Attachment>) {
         for key in [
             "HTTP_PROXY",
             "HTTPS_PROXY",
@@ -91,7 +96,7 @@ impl LaunchEnvironment {
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
             self.values.insert(key.into(), format!("http://{endpoint}"));
         }
-        let mut bypass = std::collections::BTreeSet::from(["172.30.0.1"]);
+        let mut bypass = BTreeSet::from(["172.30.0.1"]);
         for permission in private.into_iter().flat_map(|attachment| &attachment.allow) {
             bypass.insert(permission.service.as_str());
         }
@@ -121,7 +126,7 @@ impl LaunchEnvironment {
         settings: &cell_protocol::ProcessSettings,
         workspaces: &[cell_protocol::workspace::RequiredMount],
     ) -> io::Result<()> {
-        crate::domain::validate_application_input(argv, &self.values)?;
+        domain::validate_application_input(argv, &self.values)?;
         if argv.is_empty() || argv[0].is_empty() {
             return Err(invalid("invalid application command"));
         }
@@ -169,8 +174,8 @@ fn invalid(message: &'static str) -> io::Error {
 #[derive(serde::Serialize)]
 struct Outgoing<'a> {
     version: u32,
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
+    instance: InstanceId,
+    attempt: AttemptId,
     env: &'a BTreeMap<String, String>,
 }
 
@@ -178,8 +183,8 @@ struct Outgoing<'a> {
 #[serde(deny_unknown_fields)]
 struct Incoming {
     version: u32,
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
+    instance: InstanceId,
+    attempt: AttemptId,
     env: BTreeMap<String, String>,
 }
 
@@ -192,12 +197,12 @@ impl Drop for Incoming {
 }
 
 pub(crate) fn send_launch_environment(
-    writer: &mut std::os::unix::net::UnixStream,
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
+    writer: &mut UnixStream,
+    instance: InstanceId,
+    attempt: AttemptId,
     environment: &LaunchEnvironment,
 ) -> io::Result<()> {
-    writer.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
+    writer.set_write_timeout(Some(Duration::from_secs(2)))?;
     cell_protocol::write_frame(
         writer,
         &Outgoing {
@@ -211,13 +216,13 @@ pub(crate) fn send_launch_environment(
 }
 
 pub(crate) fn receive_launch_environment(
-    reader: &mut std::os::unix::net::UnixStream,
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
-    spec: &crate::domain::InstanceSpec,
+    reader: &mut UnixStream,
+    instance: InstanceId,
+    attempt: AttemptId,
+    spec: &InstanceSpec,
 ) -> io::Result<LaunchEnvironment> {
     use std::io::Read;
-    reader.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
+    reader.set_read_timeout(Some(Duration::from_secs(2)))?;
     let incoming: Incoming =
         cell_protocol::read_frame(reader).map_err(|_| invalid("invalid private secret handoff"))?;
     let mut extra = [0];
@@ -232,8 +237,8 @@ pub(crate) fn receive_launch_environment(
 }
 
 pub(crate) fn encode_launch_environment(
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
+    instance: InstanceId,
+    attempt: AttemptId,
     environment: &LaunchEnvironment,
 ) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Outgoing {
@@ -251,9 +256,9 @@ pub(crate) fn encode_launch_environment(
 
 pub(crate) fn decode_launch_environment(
     bytes: &[u8],
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
-    spec: &crate::domain::InstanceSpec,
+    instance: InstanceId,
+    attempt: AttemptId,
+    spec: &InstanceSpec,
 ) -> io::Result<LaunchEnvironment> {
     if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
         return Err(invalid("secret delivery exceeds the frame limit"));
@@ -264,9 +269,9 @@ pub(crate) fn decode_launch_environment(
 
 fn validate_incoming(
     mut incoming: Incoming,
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
-    spec: &crate::domain::InstanceSpec,
+    instance: InstanceId,
+    attempt: AttemptId,
+    spec: &InstanceSpec,
 ) -> io::Result<LaunchEnvironment> {
     if incoming.version != versions::CLUSTER
         || incoming.instance != instance
@@ -290,7 +295,7 @@ fn validate_incoming(
         ));
     }
     let environment = LaunchEnvironment {
-        values: std::mem::take(&mut incoming.env),
+        values: mem::take(&mut incoming.env),
     };
     environment.validate_launch(&spec.argv, &spec.process, &[])?;
     Ok(environment)

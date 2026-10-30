@@ -1,17 +1,20 @@
 use super::*;
-use crate::cluster::{Role, initialize};
-use crate::versions;
+use crate::{
+    cluster::{ControlTransport, Role, initialize},
+    node::Ingress,
+    versions,
+    workload::PublicationTarget,
+};
+use std::{error::Error, fs, net::TcpListener, slice, time::Instant};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[tokio::test]
 async fn traffic_in_either_direction_resets_activity_and_abandoned_channels_become_idle() -> Result
 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (local, mut peer) = tokio::io::duplex(64);
-    let last = Arc::new(Mutex::new(
-        std::time::Instant::now() - IDLE - Duration::from_secs(1),
-    ));
+    let last = Arc::new(Mutex::new(Instant::now() - IDLE - Duration::from_secs(1)));
     let mut tracked = Traffic {
         inner: local,
         last: Arc::clone(&last),
@@ -22,14 +25,14 @@ async fn traffic_in_either_direction_resets_activity_and_abandoned_channels_beco
     assert_eq!(&input, b"input");
     assert!(last.lock().map_err(|_| "activity lock failed")?.elapsed() < Duration::from_secs(1));
     *last.lock().map_err(|_| "activity lock failed")? =
-        std::time::Instant::now() - IDLE - Duration::from_secs(1);
+        Instant::now() - IDLE - Duration::from_secs(1);
     tracked.write_all(b"output").await?;
     let mut output = [0; 6];
     peer.read_exact(&mut output).await?;
     assert_eq!(&output, b"output");
     assert!(last.lock().map_err(|_| "activity lock failed")?.elapsed() < Duration::from_secs(1));
     *last.lock().map_err(|_| "activity lock failed")? =
-        std::time::Instant::now() - IDLE - Duration::from_secs(1);
+        Instant::now() - IDLE - Duration::from_secs(1);
     tokio::time::timeout(Duration::from_secs(2), idle(last)).await?;
     Ok(())
 }
@@ -42,7 +45,7 @@ fn withdrawn_targets_release_private_credentials_while_current_routes_remain_usa
         .parent()
         .ok_or("missing credential directory")?
         .join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-    std::fs::write(&abandoned, b"incomplete private credential")?;
+    fs::write(&abandoned, b"incomplete private credential")?;
     next.attempt = AttemptId::new();
     next.instance = InstanceId::new();
     prepare(
@@ -53,7 +56,7 @@ fn withdrawn_targets_release_private_credentials_while_current_routes_remain_usa
         config.ingress,
         &["127.0.0.1:18080:8080".parse()?],
     )?;
-    retain(root.path(), config.workload, std::slice::from_ref(&next))?;
+    retain(root.path(), config.workload, slice::from_ref(&next))?;
     assert!(!abandoned.exists());
     assert!(!path(root.path(), config.workload, config.target.attempt).exists());
     let current: Configuration = private_read(&path(root.path(), config.workload, next.attempt))?;
@@ -63,19 +66,13 @@ fn withdrawn_targets_release_private_credentials_while_current_routes_remain_usa
     Ok(())
 }
 
-fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn std::error::Error>>
-{
+fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint: Endpoint = listener.local_addr()?.try_into()?;
-    let identity = initialize(
-        root.path(),
-        NodeId::new(),
-        endpoint,
-        crate::cluster::ControlTransport::Tcp,
-    )?;
+    let identity = initialize(root.path(), NodeId::new(), endpoint, ControlTransport::Tcp)?;
     let workload = WorkloadId::new();
-    let target = crate::workload::PublicationTarget {
+    let target = PublicationTarget {
         revision: RevisionId::new(),
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
@@ -86,7 +83,7 @@ fn fixture() -> std::result::Result<(tempfile::TempDir, Configuration), Box<dyn 
         workload,
         &target,
         NodeId::new(),
-        crate::node::Ingress::Direct {
+        Ingress::Direct {
             version: versions::CLUSTER,
             endpoint: endpoint.into(),
         },
@@ -104,11 +101,8 @@ fn prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_decla
     let (root, config) = fixture()?;
     config.validate()?;
     let file = path(root.path(), config.workload, config.target.attempt);
-    let bytes = std::fs::read(&file)?;
-    assert_eq!(
-        std::fs::metadata(&file)?.permissions().mode() & 0o777,
-        0o600
-    );
+    let bytes = fs::read(&file)?;
+    assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
     prepare(
         root.path(),
         config.workload,
@@ -117,7 +111,7 @@ fn prepared_route_credentials_are_private_idempotent_and_cover_exactly_the_decla
         config.ingress,
         &["127.0.0.1:18080:8080".parse()?],
     )?;
-    assert_eq!(std::fs::read(file)?, bytes);
+    assert_eq!(fs::read(file)?, bytes);
     assert!(config.ports.contains_key(&8080.try_into()?));
     assert!(!config.ports.contains_key(&8081.try_into()?));
     Ok(())

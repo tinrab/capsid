@@ -1,30 +1,39 @@
 //! Direct publisher-to-worker traffic, authorized by short-lived port certificates.
 
 use super::{Endpoint, Identity, Info, now, pki, private_read, worker::load_membership};
-use crate::versions;
 use crate::{
+    client::Stream,
     domain::{
         AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RevisionId,
         WorkloadId,
     },
     host,
+    node::{Ingress, Inspection},
+    ports::PublishedPort,
     store::WorkerJournal,
     supervisor::{self, SupervisorConfig},
+    versions,
+    workload::PublicationTarget,
 };
 use cell_protocol::{forwarding, read_frame, write_frame};
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
     io,
+    net::SocketAddr,
     num::NonZeroU16,
-    os::unix::net::UnixStream,
+    os::{fd::AsFd, unix::net::UnixStream},
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
-    time::Duration,
+    task::{Context, Poll},
+    time::{Duration, Instant},
 };
 use tokio::{
     net::TcpListener,
@@ -40,7 +49,7 @@ const SESSION_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const IDLE: Duration = Duration::from_secs(300);
 
 /// Admit only an available data path speaking the current protocol.
-pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
+pub(crate) fn capable(report: &Inspection) -> bool {
     report.ingress.is_some_and(|ingress| {
         ingress.available() && ingress.version() == versions::CLUSTER && ingress.validate().is_ok()
     })
@@ -48,10 +57,10 @@ pub(crate) fn capable(report: &crate::node::Inspection) -> bool {
 
 struct Traffic<T> {
     inner: T,
-    last: Arc<Mutex<std::time::Instant>>,
+    last: Arc<Mutex<Instant>>,
 }
 
-async fn idle(last: Arc<Mutex<std::time::Instant>>) {
+async fn idle(last: Arc<Mutex<Instant>>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if last.lock().map_or(true, |last| last.elapsed() >= IDLE) {
@@ -64,55 +73,48 @@ impl<T> Traffic<T> {
         *self
             .last
             .lock()
-            .map_err(|_| io::Error::other("ingress activity accounting failed"))? =
-            std::time::Instant::now();
+            .map_err(|_| io::Error::other("ingress activity accounting failed"))? = Instant::now();
         Ok(())
     }
 }
 impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Traffic<T> {
     fn poll_read(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
         buffer: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
+    ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let before = buffer.filled().len();
-        let result = std::pin::Pin::new(&mut this.inner).poll_read(cx, buffer);
-        if matches!(result, std::task::Poll::Ready(Ok(())))
+        let result = Pin::new(&mut this.inner).poll_read(cx, buffer);
+        if matches!(result, Poll::Ready(Ok(())))
             && buffer.filled().len() > before
             && let Err(error) = this.touch()
         {
-            return std::task::Poll::Ready(Err(error));
+            return Poll::Ready(Err(error));
         }
         result
     }
 }
 impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Traffic<T> {
     fn poll_write(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
         bytes: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
+    ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let result = std::pin::Pin::new(&mut this.inner).poll_write(cx, bytes);
-        if matches!(result,std::task::Poll::Ready(Ok(count)) if count>0)
+        let result = Pin::new(&mut this.inner).poll_write(cx, bytes);
+        if matches!(result,Poll::Ready(Ok(count)) if count>0)
             && let Err(error) = this.touch()
         {
-            return std::task::Poll::Ready(Err(error));
+            return Poll::Ready(Err(error));
         }
         result
     }
-    fn poll_flush(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
     }
-    fn poll_shutdown(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
 
@@ -200,9 +202,9 @@ struct Credential {
 pub(super) struct Configuration {
     pub(super) cluster: Info,
     pub(super) node: NodeId,
-    ingress: crate::node::Ingress,
+    ingress: Ingress,
     pub(super) workload: WorkloadId,
-    pub(super) target: crate::workload::PublicationTarget,
+    pub(super) target: PublicationTarget,
     pub(super) expires: i64,
     ports: BTreeMap<NonZeroU16, Credential>,
 }
@@ -216,7 +218,7 @@ impl Configuration {
                 .ok_or_else(|| io::Error::other("ingress route has no parent"))?,
         )?;
         let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
-        if std::fs::read(&file).ok().as_deref() != Some(bytes.as_slice()) {
+        if fs::read(&file).ok().as_deref() != Some(bytes.as_slice()) {
             host::atomic_json(&file, self)?;
         }
         Ok(())
@@ -259,8 +261,8 @@ impl Configuration {
 pub(super) fn export(
     root: &Path,
     workload: WorkloadId,
-    target: &crate::workload::PublicationTarget,
-    ports: &[crate::ports::PublishedPort],
+    target: &PublicationTarget,
+    ports: &[PublishedPort],
 ) -> io::Result<Configuration> {
     let mut config: Configuration = private_read(&path(root, workload, target.attempt))?;
     config.validate()?;
@@ -293,13 +295,13 @@ fn path(root: &Path, workload: WorkloadId, attempt: AttemptId) -> PathBuf {
 pub(crate) fn retain(
     root: &Path,
     workload: WorkloadId,
-    targets: &[crate::workload::PublicationTarget],
+    targets: &[PublicationTarget],
 ) -> io::Result<()> {
     let directory = root
         .join("publishers")
         .join(workload.to_string())
         .join("ingress");
-    let entries = match std::fs::read_dir(&directory) {
+    let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -315,7 +317,7 @@ pub(crate) fn retain(
             .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok());
         if abandoned && entry.file_type()?.is_file() {
             // This directory has one writer. A completed prepare has no live atomic-json temp.
-            std::fs::remove_file(file)?;
+            fs::remove_file(file)?;
             continue;
         }
         let attempt: AttemptId = file
@@ -330,24 +332,24 @@ pub(crate) fn retain(
             return Err(io::Error::other("unrecognized ingress credential entry"));
         }
         if !targets.iter().any(|target| target.attempt == attempt) {
-            std::fs::remove_file(file)?;
+            fs::remove_file(file)?;
         }
     }
-    std::fs::File::open(directory)?.sync_all()
+    File::open(directory)?.sync_all()
 }
 
 pub(crate) fn prepare(
     root: &Path,
     workload: WorkloadId,
-    target: &crate::workload::PublicationTarget,
+    target: &PublicationTarget,
     node: NodeId,
-    ingress: crate::node::Ingress,
-    ports: &[crate::ports::PublishedPort],
+    ingress: Ingress,
+    ports: &[PublishedPort],
 ) -> io::Result<()> {
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
     let current = now()?;
     let path = path(root, workload, target.attempt);
-    let wanted: std::collections::BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
+    let wanted: BTreeSet<_> = ports.iter().map(|p| p.guest_port).collect();
     match private_read::<Configuration>(&path) {
         Ok(old)
             if old.cluster.id == identity.info.id
@@ -356,12 +358,7 @@ pub(crate) fn prepare(
                 && old.workload == workload
                 && old.target == *target
                 && old.expires > current + 60
-                && old
-                    .ports
-                    .keys()
-                    .copied()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    == wanted =>
+                && old.ports.keys().copied().collect::<BTreeSet<_>>() == wanted =>
         {
             return Ok(());
         }
@@ -455,13 +452,13 @@ impl Task {
                 "worker certificate lacks ingress identity; upgrade the controller and renew credentials",
             ));
         }
-        let listener = TcpListener::bind(std::net::SocketAddr::from(endpoint)).await?;
+        let listener = TcpListener::bind(SocketAddr::from(endpoint)).await?;
         let stop = CancellationToken::new();
         let cancelled = stop.clone();
         let task = tokio::spawn(async move {
             let mut connections = JoinSet::new();
             let permits = Arc::new(tokio::sync::Semaphore::new(LIMIT));
-            let errors = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let errors = Arc::new(AtomicUsize::new(0));
             loop {
                 tokio::select! {
                     _=cancelled.cancelled()=>break,
@@ -517,7 +514,7 @@ pub(super) async fn serve<T>(
     origin: Option<super::p2p::Origin>,
 ) -> io::Result<()>
 where
-    T: crate::client::Stream + std::os::fd::AsFd + 'static,
+    T: Stream + AsFd + 'static,
 {
     let membership = load_membership(&root)?;
     let mut config = pki::node_server(
@@ -603,7 +600,7 @@ where
     A: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     B: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let last = Arc::new(Mutex::new(std::time::Instant::now()));
+    let last = Arc::new(Mutex::new(Instant::now()));
     let mut stream = Traffic {
         inner: stream,
         last: Arc::clone(&last),
@@ -692,7 +689,7 @@ fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
 /// One publisher runtime owns the asynchronous TLS bridges used by its bounded relays.
 pub(crate) struct Client(tokio::runtime::Runtime);
 impl Client {
-    pub fn new() -> io::Result<Arc<Self>> {
+    pub fn create() -> io::Result<Arc<Self>> {
         Ok(Arc::new(Self(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -704,7 +701,7 @@ impl Client {
         self: &Arc<Self>,
         root: &Path,
         workload: WorkloadId,
-        target: &crate::workload::PublicationTarget,
+        target: &PublicationTarget,
         node: NodeId,
     ) -> io::Result<Remote> {
         let path = path(root, workload, target.attempt);
@@ -735,7 +732,7 @@ pub(crate) struct Remote {
     client: Arc<Client>,
     path: PathBuf,
     workload: WorkloadId,
-    target: crate::workload::PublicationTarget,
+    target: PublicationTarget,
     node: NodeId,
     root: PathBuf,
 }
@@ -767,7 +764,7 @@ impl Remote {
         bridge.set_nonblocking(true)?;
         socket.set_read_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         socket.set_write_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
-        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        let (send, receive) = mpsc::sync_channel(1);
         let root = self.root.clone();
         self.client.0.spawn(async move {
             let result=async {

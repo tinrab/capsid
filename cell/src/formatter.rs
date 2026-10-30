@@ -8,6 +8,7 @@ use std::{
 };
 
 use crate::{
+    disk,
     domain::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity},
     host,
 };
@@ -33,7 +34,7 @@ pub fn run(
     if token != *b"G" {
         return Err(io::Error::other("invalid formatter authorization"));
     }
-    crate::disk::authorize_formatter(root, instance, attempt, &owner)?;
+    disk::authorize_formatter(root, instance, attempt, &owner)?;
     let path = root
         .join("instances")
         .join(instance.to_string())

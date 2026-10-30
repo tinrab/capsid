@@ -7,9 +7,11 @@ use cell_protocol::{
 };
 use std::{
     io::{self, Read},
+    net::Shutdown,
     path::PathBuf,
     pin::Pin,
     task::{Context, Poll},
+    thread::{self, Builder},
     time::Duration,
 };
 use tokio::{
@@ -62,20 +64,20 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             (CopyAction::Upload { .. }, Some(snapshot), Response::Ready) => {
                 may_have_written = true;
                 let mut sender = guest.try_clone()?;
-                let (sent, received) = std::thread::scope(|scope| -> io::Result<_> {
-                    let sending = std::thread::Builder::new()
+                let (sent, received) = thread::scope(|scope| -> io::Result<_> {
+                    let sending = Builder::new()
                         .name("managed-copy-send".into())
                         .stack_size(256 * 1024)
                         .spawn_scoped(scope, || {
                             let result = snapshot.send(&mut sender);
                             if result.is_err() {
-                                let _ = sender.shutdown(std::net::Shutdown::Both);
+                                let _ = sender.shutdown(Shutdown::Both);
                             }
                             result
                         })?;
                     let received = read_frame::<Response>(&mut guest);
                     if !matches!(&received, Ok(Response::Complete { .. })) {
-                        let _ = guest.shutdown(std::net::Shutdown::Write);
+                        let _ = guest.shutdown(Shutdown::Write);
                     }
                     Ok((
                         sending

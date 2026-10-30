@@ -1,13 +1,32 @@
 //! Bounded authenticated client requests and attachment handshakes.
 
-use super::*;
-use std::net::SocketAddr;
+use super::{
+    BODY_LIMIT, Endpoint, Info, REQUEST_TIMEOUT, Task, artifacts, bulk_path, connect, connect_bulk,
+    controllers, pki,
+};
+use crate::{
+    cluster::{
+        attachments::{Claim, PROTOCOL},
+        dispatch::EXECUTION_BODY_LIMIT,
+    },
+    error::BoundaryError,
+    store::NOT_LEADER,
+};
+use axum::{
+    body::Bytes,
+    http::{Method, Request, StatusCode},
+};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper_util::rt::TokioIo;
+use serde::{Serialize, de::DeserializeOwned};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use tokio_rustls::TlsConnector;
 
 /// Open a worker attachment through the first controller that accepts it.
 pub(in crate::cluster) async fn attachment_connect(
     info: &Info,
     credentials: (&str, &str),
-    claim: &crate::cluster::attachments::Claim,
+    claim: &Claim,
 ) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
     let mut last = None;
     for target in &info.controllers {
@@ -23,7 +42,7 @@ async fn attachment_once(
     info: &Info,
     target: Endpoint,
     credentials: (&str, &str),
-    claim: &crate::cluster::attachments::Claim,
+    claim: &Claim,
 ) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
     let config = Arc::new(pki::client(info, Some(credentials))?);
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -41,7 +60,7 @@ async fn attachment_once(
             .uri("/worker/v1/attachment")
             .header("host", "cell-cluster")
             .header("connection", "upgrade")
-            .header("upgrade", crate::cluster::attachments::PROTOCOL)
+            .header("upgrade", PROTOCOL)
             .body(Full::new(Bytes::from(
                 serde_json::to_vec(claim).map_err(io::Error::other)?,
             )))
@@ -54,7 +73,7 @@ async fn attachment_once(
             || response
                 .headers()
                 .get("upgrade")
-                .is_none_or(|v| v != crate::cluster::attachments::PROTOCOL)
+                .is_none_or(|v| v != PROTOCOL)
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -128,8 +147,7 @@ pub(in crate::cluster) async fn request_bytes(
 }
 
 fn not_executed(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::ConnectionRefused
-        || error.to_string().contains(crate::store::NOT_LEADER)
+    error.kind() == io::ErrorKind::ConnectionRefused || error.to_string().contains(NOT_LEADER)
 }
 
 fn leader_hint(error: &io::Error) -> Option<Endpoint> {
@@ -164,7 +182,7 @@ async fn request_once(
         || path == "/worker/v1/artifact"
         || path == "/worker/v1/attachments"
     {
-        crate::cluster::dispatch::EXECUTION_BODY_LIMIT
+        EXECUTION_BODY_LIMIT
     } else {
         BODY_LIMIT
     };
@@ -229,10 +247,7 @@ async fn request_once(
                 .map_err(io::Error::other)?
                 .to_bytes();
             if status != StatusCode::OK {
-                return Err(crate::error::BoundaryError::response(
-                    status.as_u16(),
-                    &bytes,
-                ));
+                return Err(BoundaryError::response(status.as_u16(), &bytes));
             }
             Ok(bytes.to_vec())
         };

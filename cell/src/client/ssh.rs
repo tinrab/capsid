@@ -106,7 +106,7 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub(super) fn new(endpoint: Endpoint) -> io::Result<Self> {
+    pub(super) fn create(endpoint: Endpoint) -> io::Result<Self> {
         endpoint.validate()?;
         let directory = tempfile::Builder::new().prefix("cell-ssh-").tempdir()?;
         Ok(Self {

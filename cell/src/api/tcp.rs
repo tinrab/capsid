@@ -1,8 +1,27 @@
 //! Authorized, bounded TCP attachment to a declared port in a specific VM boot.
 
-use super::*;
-use std::num::NonZeroU16;
-use std::sync::atomic::{AtomicBool, Ordering};
+use super::{Action, ApiError, ApiState, GuestEndpoint, attachments};
+use crate::{
+    cluster::attachments::{Operation, Target},
+    host,
+};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::StatusCode,
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io,
+    num::NonZeroU16,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 struct Cancel(Arc<AtomicBool>);
 impl Drop for Cancel {
@@ -14,12 +33,8 @@ impl Drop for Cancel {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Selection {
-    Local {
-        endpoint: GuestEndpoint,
-    },
-    Remote {
-        target: crate::cluster::attachments::Target,
-    },
+    Local { endpoint: GuestEndpoint },
+    Remote { target: Target },
 }
 
 pub(super) async fn attach(
@@ -81,7 +96,7 @@ pub(super) async fn attach(
                     (*state.root).clone(),
                     plan,
                     target,
-                    crate::cluster::attachments::Operation::Tcp { port },
+                    Operation::Tcp { port },
                     Box::new(permit),
                 )
                 .await?;
@@ -112,7 +127,7 @@ pub(super) async fn attach(
                 "guest TCP attachment rejected for the selected attempt and port",
             ));
         }
-        let (raw, relay) = std::os::unix::net::UnixStream::pair()?;
+        let (raw, relay) = UnixStream::pair()?;
         raw.set_nonblocking(true)?;
         let relay = OwnedFd::from(relay).into();
         Ok((raw, relay, wire.into_socket()))

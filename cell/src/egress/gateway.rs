@@ -1,10 +1,13 @@
 //! Host gateway operations. Identity comes from supervisor state, not HTTP headers.
 
-use crate::versions;
-use std::future::Future;
-use std::io;
-use std::path::PathBuf;
-use std::time::Duration;
+use crate::{
+    client::Client,
+    domain::RequestId,
+    error::{BoundaryError, Category},
+    secrets::Value,
+    versions,
+};
+use std::{future::Future, io, path::PathBuf, time::Duration};
 
 use tokio::time::Instant;
 
@@ -28,7 +31,7 @@ pub const PROXY_ADDRESS: &str = "172.30.0.1:3128";
 pub(crate) fn authority_error(error: io::Error) -> io::Error {
     if error
         .get_ref()
-        .is_some_and(|inner| inner.is::<crate::error::BoundaryError>())
+        .is_some_and(|inner| inner.is::<BoundaryError>())
     {
         return error;
     }
@@ -42,11 +45,8 @@ pub(crate) fn authority_error(error: io::Error) -> io::Error {
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::UnexpectedEof
     ) {
-        return crate::error::BoundaryError::new(
-            crate::error::Category::Busy,
-            "gateway accounting authority unavailable",
-        )
-        .into_io();
+        return BoundaryError::new(Category::Busy, "gateway accounting authority unavailable")
+            .into_io();
     }
     error
 }
@@ -108,10 +108,7 @@ pub trait Authority: Send + Sync + 'static {
     fn request(&self, action: Action) -> impl Future<Output = io::Result<Authorized>> + Send;
     /// Retrieve only the admitted operation's credential via a bounded raw channel.
     /// Plaintext must never enter ordinary JSON metadata or retained worker state.
-    fn credential(
-        &self,
-        _operation: crate::domain::RequestId,
-    ) -> impl Future<Output = io::Result<crate::secrets::Value>> + Send {
+    fn credential(&self, _operation: RequestId) -> impl Future<Output = io::Result<Value>> + Send {
         async {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -123,7 +120,7 @@ pub trait Authority: Send + Sync + 'static {
 
 /// Local supervisor adapter for the daemon's protected Unix socket.
 pub struct LocalAuthority {
-    client: crate::client::Client,
+    client: Client,
     handle: Handle,
 }
 
@@ -131,17 +128,14 @@ impl LocalAuthority {
     /// Construct from trusted attempt state. Never expose this socket to the guest.
     pub fn new(socket: PathBuf, handle: Handle) -> Self {
         Self {
-            client: crate::client::Client::new(socket),
+            client: Client::new(socket),
             handle,
         }
     }
 }
 
 impl Authority for LocalAuthority {
-    async fn credential(
-        &self,
-        operation: crate::domain::RequestId,
-    ) -> io::Result<crate::secrets::Value> {
+    async fn credential(&self, operation: RequestId) -> io::Result<Value> {
         self.client
             .egress_credential(&super::grants::CredentialRequest {
                 version: versions::CLUSTER,

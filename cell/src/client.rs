@@ -1,8 +1,9 @@
 //! HTTP client independent of worker state paths and host privilege.
 
 use std::{
+    fs::File,
     io,
-    num::NonZeroU32,
+    num::{NonZeroU16, NonZeroU32},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -17,14 +18,17 @@ use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxB
 use hyper::{body::Frame, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::UnixStream,
+};
 use tokio_util::io::ReaderStream;
 
 use cell_image::builder::MAX_SOURCE_BYTES;
 
 use crate::{
-    domain::TransferId,
+    domain::{InstanceId, RequestId, TransferId},
+    error::BoundaryError,
     image::{self, PreparedImage},
 };
 
@@ -52,8 +56,8 @@ pub type Attachment = Box<dyn Stream>;
 enum Upgrade {
     Exec,
     Tcp {
-        instance: crate::domain::InstanceId,
-        port: std::num::NonZeroU16,
+        instance: InstanceId,
+        port: NonZeroU16,
     },
 }
 
@@ -108,7 +112,7 @@ impl Client {
     /// Select one SSH server without requiring a local daemon or virtualization.
     pub fn ssh(endpoint: ssh::Endpoint) -> io::Result<Self> {
         Ok(Self {
-            endpoint: Endpoint::Ssh(ssh::Transport::new(endpoint)?),
+            endpoint: Endpoint::Ssh(ssh::Transport::create(endpoint)?),
             transfer: TransferId::new(),
             leader: LeaderNotice::default(),
         })
@@ -157,8 +161,8 @@ impl Client {
     /// A failed connection is never replayed.
     pub async fn attach_tcp(
         &self,
-        instance: crate::domain::InstanceId,
-        port: std::num::NonZeroU16,
+        instance: InstanceId,
+        port: NonZeroU16,
     ) -> io::Result<Attachment> {
         self.attach_stream(
             &format!("/v1/instances/{instance}/tcp/{port}"),
@@ -237,10 +241,7 @@ impl Client {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                         continue;
                     }
-                    return Err(crate::error::BoundaryError::response(
-                        status.as_u16(),
-                        &body,
-                    ));
+                    return Err(BoundaryError::response(status.as_u16(), &body));
                 }
                 if response
                     .headers()
@@ -278,7 +279,7 @@ impl Client {
                 file.rewind()?;
                 file
             } else {
-                std::fs::File::from(rustix::fs::open(
+                File::from(rustix::fs::open(
                     &path,
                     rustix::fs::OFlags::RDONLY
                         | rustix::fs::OFlags::CLOEXEC
@@ -410,10 +411,7 @@ impl Client {
                     .map_err(io::Error::other)?
                     .to_bytes();
                 if !status.is_success() {
-                    return Err(crate::error::BoundaryError::response(
-                        status.as_u16(),
-                        &bytes,
-                    ));
+                    return Err(BoundaryError::response(status.as_u16(), &bytes));
                 }
                 if delegated {
                     if status != axum::http::StatusCode::ACCEPTED {
@@ -460,7 +458,7 @@ impl Client {
     pub async fn put_secret(
         &self,
         name: &str,
-        request: crate::domain::RequestId,
+        request: RequestId,
         expected: Option<crate::secrets::Reference>,
         value: &crate::secrets::Value,
     ) -> io::Result<crate::secrets::Metadata> {

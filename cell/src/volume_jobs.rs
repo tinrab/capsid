@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    thread::{self, Builder},
     time::{Duration, Instant},
 };
 
@@ -15,11 +16,11 @@ use serde::{Deserialize, Serialize};
 use crate::{
     admission::Reservations,
     disk::{Disk, DiskClaims, DiskLease},
-    domain::{AttemptId, ProcessIdentity, VolumeId},
-    host,
-    store::ControllerStore,
+    domain::{AttemptId, ObservedState, ProcessIdentity, VolumeId},
+    fault, host,
+    store::{ControllerStore, WorkerJournal},
     supervisor::{self, RuntimeMode},
-    volume::{Volume, VolumeSpec, VolumeState},
+    volume::{Filesystem, Volume, VolumeSpec, VolumeState},
 };
 
 pub(crate) trait Catalogue {
@@ -39,7 +40,7 @@ impl Catalogue for ControllerStore {
     }
 }
 
-impl Catalogue for crate::store::WorkerJournal {
+impl Catalogue for WorkerJournal {
     fn volumes(&self) -> io::Result<Vec<Volume>> {
         self.worker_volumes()
     }
@@ -48,7 +49,7 @@ impl Catalogue for crate::store::WorkerJournal {
     }
     fn removable(&self, id: VolumeId) -> io::Result<bool> {
         Ok(!self.execution_instances()?.iter().any(|instance| {
-            instance.observed != crate::domain::ObservedState::Removed
+            instance.observed != ObservedState::Removed
                 && instance.spec.mounts.iter().any(|mount| mount.volume == id)
         }))
     }
@@ -242,7 +243,7 @@ impl Jobs {
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                         Err(error) => return Err(error),
                     };
-                    crate::fault::checkpoint(&self.root, "volume_removing", volume.attempt)?;
+                    fault::checkpoint(&self.root, "volume_removing", volume.attempt)?;
                     if path.try_exists()? {
                         fs::remove_dir_all(&path)?;
                     }
@@ -400,11 +401,11 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
             let capacity = config.spec.size_mib * 1024 * 1024;
             rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, capacity)?;
             file.sync_all()?;
-            crate::fault::checkpoint(root, "volume_allocated", config.attempt)?;
+            fault::checkpoint(root, "volume_allocated", config.attempt)?;
             let mut command = Command::new("mkfs.ext4");
             let quota = match config.spec.filesystem {
-                crate::volume::Filesystem::Ext4 => "",
-                crate::volume::Filesystem::Ext4Quota => ",quotatype=usrquota",
+                Filesystem::Ext4 => "",
+                Filesystem::Ext4Quota => ",quotatype=usrquota",
             };
             command
                 .args(["-q", "-F", "-U"])
@@ -424,7 +425,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                 .stderr
                 .take()
                 .ok_or_else(|| io::Error::other("formatter diagnostic pipe missing"))?;
-            let reader = std::thread::Builder::new()
+            let reader = Builder::new()
                 .name("volume-diagnostic".into())
                 .stack_size(256 * 1024)
                 .spawn(move || -> io::Result<Vec<u8>> {
@@ -455,7 +456,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                         "volume formatting deadline expired",
                     ));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(20));
             };
             let diagnostic = reader
                 .join()
@@ -486,7 +487,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                     bytes: capacity,
                 },
             )?;
-            crate::fault::checkpoint(root, "volume_prepared", config.attempt)?;
+            fault::checkpoint(root, "volume_prepared", config.attempt)?;
         }
         let publication: Publication = host::read_json(&proof)?;
         if !data.try_exists()? {
@@ -504,7 +505,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
         File::open(&data)?.sync_all()?;
         claims.release()?;
         host::atomic_json(&path.join("ready.json"), &publication)?;
-        crate::fault::checkpoint(root, "volume_published", config.attempt)?;
+        fault::checkpoint(root, "volume_published", config.attempt)?;
         Ok(())
     })();
     if let Err(error) = &result {
@@ -528,7 +529,7 @@ mod tests {
         let volume = store.create_volume_on(
             crate::domain::RequestId::new(),
             VolumeSpec {
-                filesystem: crate::volume::Filesystem::Ext4,
+                filesystem: Filesystem::Ext4,
                 name: "remote".into(),
                 size_mib: 32,
                 uid: 0,
@@ -567,7 +568,7 @@ mod tests {
             attempt: AttemptId::new(),
             request_id: crate::domain::RequestId::new(),
             spec: VolumeSpec {
-                filesystem: crate::volume::Filesystem::Ext4,
+                filesystem: Filesystem::Ext4,
                 name: "reservation".into(),
                 size_mib: 32,
                 uid: 0,

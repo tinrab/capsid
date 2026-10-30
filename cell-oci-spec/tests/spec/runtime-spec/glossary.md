@@ -34,6 +34,7 @@ An implementation of this specification.
 It reads the [configuration files](#configuration) from a [bundle](#bundle), uses that information to create a [container](#container), launches a process inside the container, and performs other [lifecycle actions](runtime.md).
 
 ## <a name="glossaryRuntimeCaller" />Runtime caller
+
 An external program to execute a [runtime](#runtime), directly or indirectly.
 
 Examples of direct callers include containerd, CRI-O, and Podman.
@@ -48,5 +49,4 @@ On Linux, the namespaces from which new [container namespaces](#container-namesp
 [JSON]: https://tools.ietf.org/html/rfc8259
 [UTF-8]: https://www.unicode.org/versions/Unicode8.0.0/ch03.pdf
 [runc]: https://github.com/opencontainers/runc
-
 [namespaces.7]: https://man7.org/linux/man-pages/man7/namespaces.7.html

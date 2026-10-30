@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    cluster::Role,
     domain::{
         CleanupState, ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind,
         RequestId, WorkerRecord,
@@ -9,9 +10,9 @@ use crate::{
     supervisor::RuntimeMode,
     worker::{DriverPaths, Runtime},
 };
-use std::{num::NonZeroU64, path::Path};
+use std::{error::Error, fs, num::NonZeroU64, path::Path, thread};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn paths() -> DriverPaths {
     DriverPaths {
@@ -24,12 +25,12 @@ fn paths() -> DriverPaths {
 fn stopped(
     root: &Path,
     paths: DriverPaths,
-) -> std::result::Result<(Worker, WorkerJournal, Delivery), Box<dyn std::error::Error>> {
+) -> std::result::Result<(Worker, WorkerJournal, Delivery), Box<dyn Error>> {
     let mut worker = Worker::open(root.into(), RuntimeMode::DiagnosticUnjailed, paths)?;
     let mut journal = WorkerJournal::open(&root.join("worker.db"))?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &"c".repeat(64), crate::cluster::Role::Worker)?;
+    journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;
     let (agent, _) = journal.begin_agent()?;
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let mut source = ControllerStore::open(Path::new(":memory:"))?;
@@ -45,9 +46,7 @@ fn stopped(
         parent.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    let command = source
-        .worker_command(node, None, false)?
-        .ok_or("no command")?;
+    let command = source.worker_command(node, None)?.ok_or("no command")?;
     let delivery = Delivery {
         cluster,
         node,
@@ -72,7 +71,7 @@ fn stopped(
 fn grant(
     journal: &mut WorkerJournal,
     delivery: &mut Delivery,
-) -> std::result::Result<Intent, Box<dyn std::error::Error>> {
+) -> std::result::Result<Intent, Box<dyn Error>> {
     let now = host::unix_millis()?;
     let action = cell_protocol::copy::Action::Download {
         path: b"/tmp/result".to_vec(),
@@ -148,7 +147,7 @@ fn execution_artifacts_contradict_a_never_launched_grant_and_keep_the_disk_fence
     let root = tempfile::tempdir()?;
     let (worker, mut journal, mut delivery) = stopped(&root.path().join("node"), paths())?;
     let intent = grant(&mut journal, &mut delivery)?;
-    std::fs::create_dir(
+    fs::create_dir(
         root.path()
             .join("node/attempts")
             .join(intent.id.to_string()),
@@ -181,7 +180,7 @@ fn cancelled_body_cannot_activate_a_pending_grant_and_source_close_releases_it()
     let deadline = Instant::now() + Duration::from_secs(3);
     while !Coordinator::fact(&journal, &intent)?.released() {
         assert!(Instant::now() < deadline, "source close did not converge");
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     }
     drop(runtime);
     Ok(())

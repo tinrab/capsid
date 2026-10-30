@@ -1,14 +1,21 @@
 //! Ledger resource boundary. Operators append as `Writer::Operator`.
 
-use super::*;
-use crate::guest::{GuestCall, attach, decide_waiting};
-use crate::ledger::{
-    AppendRequest, CreateRequest, Page, Query as LedgerQuery, RemoveRequest, SnapshotRequest,
-    commits,
+use super::{Action, ApiError, ApiState};
+use crate::{
+    guest::{GuestCall, attach, decide_waiting},
+    ledger::{
+        AppendRequest, CreateRequest, MAX_READ_WAIT, Page, Query as LedgerQuery, RemoveRequest,
+        SnapshotRequest,
+    },
 };
-
-/// Longest a read waits for new entries.
-const MAX_WAIT: Duration = Duration::from_secs(30);
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{io, time::Duration};
 
 pub(super) async fn create(
     State(state): State<ApiState>,
@@ -68,9 +75,9 @@ pub(super) async fn read(
         limit: params.limit.unwrap_or(defaults.limit),
     };
     let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(params.wait_millis).min(MAX_WAIT);
+        tokio::time::Instant::now() + Duration::from_millis(params.wait_millis).min(MAX_READ_WAIT);
     loop {
-        let mut commits = commits();
+        let mut appended = state.commits.any();
         let reply = state
             .call(Action::LedgerRead(target.clone(), query))
             .await?;
@@ -79,7 +86,7 @@ pub(super) async fn read(
         if !page.entries.is_empty() || tokio::time::Instant::now() >= deadline {
             return Ok(reply);
         }
-        let _ = tokio::time::timeout_at(deadline, commits.changed()).await;
+        let _ = tokio::time::timeout_at(deadline, appended.changed()).await;
     }
 }
 
@@ -97,7 +104,7 @@ pub(super) async fn guest(
     State(state): State<ApiState>,
     Json(call): Json<GuestCall>,
 ) -> Result<Json<Value>, ApiError> {
-    let reply = decide_waiting(call.wait_millis, || async {
+    let reply = decide_waiting(&state.commits, &call, || async {
         let Json(reply) = state.call(Action::Guest(call.clone())).await?;
         Ok::<_, ApiError>(serde_json::from_value(reply).map_err(io::Error::other)?)
     })

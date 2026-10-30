@@ -2,18 +2,18 @@
 resolver = "3"
 
 members = [
-    "cell",
-    "cell-cli",
-    "cell-protocol",
-    "cell-agent",
-    "cell-workspace",
-    "cell-image",
-    "cell-builder",
-    "cell-registry",
-    "cell-files",
-    "cell-oci-spec",
-    "cell-p2p",
-    "cell-raft",
+  "cell",
+  "cell-cli",
+  "cell-protocol",
+  "cell-agent",
+  "cell-workspace",
+  "cell-image",
+  "cell-builder",
+  "cell-registry",
+  "cell-files",
+  "cell-oci-spec",
+  "cell-p2p",
+  "cell-raft",
 ]
 
 [workspace.package]

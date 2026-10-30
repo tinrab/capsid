@@ -3,14 +3,16 @@
 //! Checkpoint files contain private application state. Creation is owned by the
 //! source supervisor; restore must allocate a fresh attempt before rebinding it.
 
-use crate::versions;
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec},
-    supervisor::SupervisorConfig,
+    domain::{AttemptId, InstanceId, InstanceSpec, RequestId},
+    image::PreparedImage,
+    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
+    versions,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
+    env::consts::ARCH,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -115,7 +117,7 @@ pub struct Compatibility {
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     /// Containment mode whose device paths the saved machine uses.
-    pub mode: crate::supervisor::RuntimeMode,
+    pub mode: RuntimeMode,
     /// Durable format version.
     pub version: u32,
     /// Stable checkpoint identity.
@@ -157,8 +159,8 @@ impl Manifest {
             expected.verify(&directory.join(file))?;
         }
         let image = root.join("images").join(&self.spec.image);
-        let prepared = crate::image::PreparedImage::load(&image.join("prepared.json"))
-            .map_err(io::Error::other)?;
+        let prepared =
+            PreparedImage::load(&image.join("prepared.json")).map_err(io::Error::other)?;
         self.kernel.verify(prepared.kernel.path())?;
         self.runtime.verify(prepared.runtime.path())?;
         self.application.verify(prepared.application.path())?;
@@ -178,9 +180,7 @@ pub(crate) fn directory(root: &Path, id: Uuid) -> PathBuf {
 }
 
 pub(crate) fn validate(config: &SupervisorConfig) -> io::Result<()> {
-    if !matches!(config.purpose, crate::supervisor::Purpose::Application)
-        || config.publisher.is_some()
-    {
+    if !matches!(config.purpose, Purpose::Application) || config.publisher.is_some() {
         return Err(unsupported(
             "checkpoints require a standalone application instance",
         ));
@@ -233,7 +233,7 @@ pub(crate) fn compatibility(firecracker: &Path) -> io::Result<Compatibility> {
     Ok(Compatibility {
         uid: rustix::process::geteuid().as_raw(),
         machine: fs::read_to_string("/etc/machine-id")?.trim().into(),
-        architecture: std::env::consts::ARCH.into(),
+        architecture: ARCH.into(),
         kernel: fs::read_to_string("/proc/sys/kernel/osrelease")?
             .trim()
             .into(),
@@ -276,7 +276,7 @@ pub enum State {
     /// A new attempt is allocated exactly once for this accepted restore.
     Restoring {
         /// Idempotent restore request identity.
-        request_id: crate::domain::RequestId,
+        request_id: RequestId,
         /// Fresh attempt authorized to load the checkpoint.
         attempt: AttemptId,
     },
@@ -316,7 +316,7 @@ pub struct Record {
     /// Captured source attempt.
     pub source_attempt: AttemptId,
     /// Original checkpoint creation request.
-    pub create_request: crate::domain::RequestId,
+    pub create_request: RequestId,
     /// Accepted lifecycle and latest verified result.
     pub state: State,
     /// Complete manifest, absent before publication or after deletion.
@@ -330,7 +330,7 @@ pub struct Record {
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
     /// Stable request identity preserved across retries and lost replies.
-    pub request_id: crate::domain::RequestId,
+    pub request_id: RequestId,
     /// Name or immutable identity in the selected standalone daemon.
     pub instance: String,
     /// Optional checkpoint display name.
@@ -342,7 +342,7 @@ pub struct CreateRequest {
 #[serde(deny_unknown_fields)]
 pub struct MutationRequest {
     /// Stable request identity.
-    pub request_id: crate::domain::RequestId,
+    pub request_id: RequestId,
 }
 
 /// Accepted source for a new restore attempt, independent of client transport.

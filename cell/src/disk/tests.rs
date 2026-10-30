@@ -1,5 +1,9 @@
 use super::*;
-use crate::versions;
+use crate::{
+    domain::{ObservedState, StartupStage},
+    versions,
+    volume::Ownership,
+};
 
 fn departed_owner() -> io::Result<Owner> {
     Ok(Owner {
@@ -82,8 +86,8 @@ fn missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparation() 
         supervisor: owner.supervisor,
         vmm: supervisor::VmmState::NotStarted,
         disk_claims: supervisor::DiskClaimState::Claimed,
-        observed: crate::domain::ObservedState::Pending {
-            stage: crate::domain::StartupStage::Preparation,
+        observed: ObservedState::Pending {
+            stage: StartupStage::Preparation,
             reason: None,
         },
     };
@@ -120,7 +124,7 @@ fn historical_receipts_are_retired_without_erasing_a_new_live_owner() -> io::Res
     assert!(next.path.exists());
     assert_ne!(next.record.owner, old_owner);
     assert!(
-        matches!(DiskLease::ownership(root.path(), disk)?, crate::volume::Ownership::Reserved { attempt: id } if id == next_attempt)
+        matches!(DiskLease::ownership(root.path(), disk)?, Ownership::Reserved { attempt: id } if id == next_attempt)
     );
     next.release()?;
     Ok(())
@@ -185,7 +189,7 @@ fn one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> io::R
     for disk in &disks {
         assert_eq!(
             DiskLease::ownership(root.path(), *disk)?,
-            crate::volume::Ownership::Running { attempt }
+            Ownership::Running { attempt }
         );
         assert!(DiskLease::acquire(root.path(), *disk, AttemptId::new()).is_err());
         assert!(DiskLease::begin_removal(root.path(), *disk).is_err());
@@ -197,7 +201,7 @@ fn one_process_receipt_fences_every_disk_after_group_handles_are_lost() -> io::R
         assert!(DiskLease::owner_terminated(root.path(), *disk, attempt)?);
         assert_eq!(
             DiskLease::ownership(root.path(), *disk)?,
-            crate::volume::Ownership::Available
+            Ownership::Available
         );
     }
     let mut next = DiskClaims::acquire(root.path(), disks, AttemptId::new())?;
@@ -288,7 +292,7 @@ fn replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disks() -
     host::atomic_json(&next_path, &next)?;
     assert_eq!(
         DiskLease::ownership(root.path(), disk)?,
-        crate::volume::Ownership::Available
+        Ownership::Available
     );
     let mut recovered = DiskClaims::acquire(root.path(), vec![disk], attempt)?;
     recovered.release()?;
@@ -400,13 +404,13 @@ fn dead_reservation_owner_can_be_reclaimed_without_spawning_a_vm() -> io::Result
     })?;
     assert_eq!(
         DiskLease::ownership(root.path(), disk)?,
-        crate::volume::Ownership::Starting { attempt }
+        Ownership::Starting { attempt }
     );
     owner_process.0.kill()?;
     owner_process.0.wait()?;
     assert_eq!(
         DiskLease::ownership(root.path(), disk)?,
-        crate::volume::Ownership::Uncertain { attempt }
+        Ownership::Uncertain { attempt }
     );
     // The uncertain observation itself cannot release the claim.
     assert!(DiskLease::begin_removal(root.path(), disk).is_err());

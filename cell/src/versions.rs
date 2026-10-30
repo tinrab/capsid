@@ -4,6 +4,6 @@
 //! contract accepts exactly its current version; there are no upgrade paths.
 
 /// Messages between controller, worker, and proxy roles.
-pub const CLUSTER: u32 = 1;
+pub const CLUSTER: u32 = 2;
 /// Durable files and records owned by any role.
-pub const STATE: u32 = 1;
+pub const STATE: u32 = 2;

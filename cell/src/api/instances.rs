@@ -1,6 +1,37 @@
 //! HTTP handlers for instances.
 
-use super::*;
+use super::{
+    Action, ApiError, ApiState, CopyRequest, CopyTarget, CreateRequest, ExecRequest,
+    ExecSessionRequest, GuestEndpoint, MutationRequest, PeerSocket, RunRequest, StartReply,
+    VERSION, attachments, client_disconnected, encode, files, transfer,
+};
+use crate::{
+    api::attachments::{Purpose, Selection},
+    autoscale::queue::Report,
+    cluster::attachments::Operation,
+    domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId},
+    host, image,
+    job::RetryRequest,
+    network::MAX_ROUTED_ATTEMPTS,
+    retention::HISTORY_CAPACITY,
+    storage::WriterKind,
+    workload::{DeployRequest, RollbackRequest, ScaleRequest},
+};
+use axum::{
+    Json,
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    io,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    sync::Arc,
+    time::Duration,
+};
 
 pub(super) async fn health(State(state): State<ApiState>) -> Json<Value> {
     Json(serde_json::json!({
@@ -9,8 +40,8 @@ pub(super) async fn health(State(state): State<ApiState>) -> Json<Value> {
         "managed_secret_key_configured": state.secret_key_configured,
         "remote_attachment_channels": state.cluster.attachments.usage().ok(),
         "max_published_ports": cell_protocol::forwarding::MAX_PORTS,
-        "max_routed_targets": crate::network::MAX_ROUTED_ATTEMPTS,
-        "historical_attempt_capacity": crate::retention::HISTORY_CAPACITY,
+        "max_routed_targets": MAX_ROUTED_ATTEMPTS,
+        "historical_attempt_capacity": HISTORY_CAPACITY,
     }))
 }
 pub(super) async fn volume_create(
@@ -70,7 +101,7 @@ pub(super) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, ApiEr
 
 pub(super) async fn deploy_workload(
     State(s): State<ApiState>,
-    Json(request): Json<crate::workload::DeployRequest>,
+    Json(request): Json<DeployRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::Deploy(request)).await
 }
@@ -106,14 +137,14 @@ pub(super) async fn job_runs(
 }
 pub(super) async fn job_run(
     State(s): State<ApiState>,
-    Path((target, run)): Path<(String, crate::domain::JobRunId)>,
+    Path((target, run)): Path<(String, JobRunId)>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::JobRun(target, run)).await
 }
 pub(super) async fn job_retry(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::job::RetryRequest>,
+    Json(request): Json<RetryRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::JobRetry(target, request)).await
 }
@@ -121,14 +152,14 @@ pub(super) async fn job_retry(
 pub(super) async fn workload_rollback(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::workload::RollbackRequest>,
+    Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::WorkloadRollback(target, request)).await
 }
 pub(super) async fn workload_scale(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::workload::ScaleRequest>,
+    Json(request): Json<ScaleRequest>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::WorkloadScale(target, request)).await
 }
@@ -157,7 +188,7 @@ pub(super) async fn autoscale_queue_mutation(
 pub(super) async fn autoscale_queue_report(
     State(s): State<ApiState>,
     Path(target): Path<String>,
-    Json(report): Json<crate::autoscale::queue::Report>,
+    Json(report): Json<Report>,
 ) -> Result<Json<Value>, ApiError> {
     s.call(Action::AutoscaleQueueReport(target, report)).await
 }
@@ -229,7 +260,9 @@ pub(super) async fn exec(
     Json(r): Json<ExecRequest>,
 ) -> Result<Response, ApiError> {
     reject_internal(r.request_id)?;
-    let selection = s.attachment_target(v, r.expected_attempt, None).await?;
+    let selection = s
+        .attachment_target(v, r.expected_attempt, Purpose::Command)
+        .await?;
     s.guest_control(
         selection,
         r.request_id.to_string(),
@@ -249,7 +282,7 @@ pub(super) async fn exec_session(
 ) -> Result<Response, ApiError> {
     reject_internal(request.request_id)?;
     let selection = state
-        .attachment_target(target, request.expected_attempt, None)
+        .attachment_target(target, request.expected_attempt, Purpose::Command)
         .await?;
     state
         .guest_control(
@@ -326,7 +359,7 @@ pub(super) async fn session_attach(
             )
         })?;
     let selection = state
-        .attachment_target(target.clone(), query.attempt, None)
+        .attachment_target(target.clone(), query.attempt, Purpose::Command)
         .await?;
     let guest: Box<dyn AttachmentStream> = if let Selection::Remote { target } = selection {
         if attachments::accepts_proxy(request.headers())
@@ -341,7 +374,7 @@ pub(super) async fn session_attach(
                     (*state.root).clone(),
                     plan,
                     target,
-                    crate::cluster::attachments::Operation::Attach {
+                    Operation::Attach {
                         exec_id: id.to_string(),
                         offset: query.offset,
                     },
@@ -355,7 +388,7 @@ pub(super) async fn session_attach(
             .attachments
             .open(
                 target,
-                crate::cluster::attachments::Operation::Attach {
+                Operation::Attach {
                     exec_id: id.to_string(),
                     offset: query.offset,
                 },
@@ -418,7 +451,7 @@ pub(super) async fn session_attach(
                 }
                 _ => return Err(io::Error::other("unexpected guest attachment response")),
             }
-            let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+            let socket: UnixStream = wire.into_socket().into();
             socket.set_read_timeout(None)?;
             socket.set_write_timeout(None)?;
             socket.set_nonblocking(true)?;
@@ -530,7 +563,7 @@ pub(super) async fn copy_files(
                             (*state.root).clone(),
                             plan,
                             target,
-                            crate::cluster::attachments::Operation::ManagedCopy {
+                            Operation::ManagedCopy {
                                 request_id: request.request_id.to_string(),
                                 action: request.action,
                             },
@@ -556,7 +589,7 @@ pub(super) async fn copy_files(
                             (*state.root).clone(),
                             plan,
                             target,
-                            crate::cluster::attachments::Operation::Copy {
+                            Operation::Copy {
                                 request_id: request.request_id.to_string(),
                                 action: request.action,
                             },
@@ -629,7 +662,7 @@ pub(super) async fn copy_files(
                 Ok((response, None))
             }
             CopyResponse::Ready => {
-                let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+                let socket: UnixStream = wire.into_socket().into();
                 socket.set_read_timeout(None)?;
                 socket.set_write_timeout(None)?;
                 socket.set_nonblocking(true)?;
@@ -697,7 +730,10 @@ pub(super) async fn exec_status(
     let action = cell_protocol::GuestAction::ExecStatus {
         exec_id: id.to_string(),
     };
-    match s.attachment_target(v, query.attempt, None).await? {
+    match s
+        .attachment_target(v, query.attempt, Purpose::Command)
+        .await?
+    {
         Selection::Local {
             socket: Some(socket),
             attempt,
@@ -747,13 +783,18 @@ pub(super) async fn logs(
     Query(q): Query<LogQuery>,
 ) -> Result<Response, ApiError> {
     match s
-        .attachment_target(v.clone(), q.attempt, Some((q.offset, q.serial)))
+        .attachment_target(
+            v.clone(),
+            q.attempt,
+            Purpose::Logs {
+                offset: q.offset,
+                serial: q.serial,
+            },
+        )
         .await?
     {
         Selection::Complete { result } => {
-            return Ok(
-                Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response(),
-            );
+            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
         }
         Selection::Remote { target } => {
             if attachments::accepts_proxy(&headers)
@@ -768,7 +809,7 @@ pub(super) async fn logs(
                         (*s.root).clone(),
                         plan,
                         target,
-                        crate::cluster::attachments::Operation::Logs {
+                        Operation::Logs {
                             offset: q.offset,
                             serial: q.serial,
                         },
@@ -782,7 +823,7 @@ pub(super) async fn logs(
                 .attachments
                 .open(
                     target,
-                    crate::cluster::attachments::Operation::Logs {
+                    Operation::Logs {
                         offset: q.offset,
                         serial: q.serial,
                     },
@@ -796,15 +837,18 @@ pub(super) async fn logs(
             .map_err(|_| {
                 io::Error::new(io::ErrorKind::TimedOut, "remote log response timed out")
             })??;
-            return Ok(
-                Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response(),
-            );
+            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
         }
-        Selection::Local { .. } => {}
+        Selection::Local { attempt, .. } => {
+            let root = Arc::clone(&s.root);
+            let result = tokio::task::spawn_blocking(move || {
+                crate::logs::local(&root, attempt, q.offset, q.serial)
+            })
+            .await
+            .map_err(io::Error::other)??;
+            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+        }
     }
-    s.call(Action::Logs(v, q.offset, q.serial, q.attempt))
-        .await
-        .map(IntoResponse::into_response)
 }
 pub(super) async fn import(
     State(s): State<ApiState>,

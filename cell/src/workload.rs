@@ -1,17 +1,32 @@
 //! Declarative workload definitions, immutable revisions, and local reconciliation.
 
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::BTreeMap,
+    fmt::{Display, Formatter},
+    io,
+    ops::{Deref, DerefMut},
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{
-        Instance, InstanceId, PullPolicy, ReplicaId, RequestId, ResourceLimits, RevisionId,
-        RunSpec, WorkloadId,
+        AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, ProcessIdentity, PullPolicy,
+        ReplicaId, RequestId, ResourceLimits, RevisionId, RunSource, RunSpec, RunStage,
+        SecretBindings, WorkloadId,
     },
+    drain::Migration,
     egress::EgressPolicy,
+    failure::Retirement,
+    guest::Budget,
+    job::{Run, Settings},
+    ledger::Binding,
+    node,
     ports::PublishedPort,
+    private_network::Attachment,
+    restart::BootTime,
     volume::MountRequest,
+    workspace::{Access, Mount},
 };
 
 mod http;
@@ -113,14 +128,14 @@ pub enum UpdatePhase {
     /// A candidate exists and has a bounded readiness deadline.
     Starting {
         /// Boot-relative startup deadline.
-        deadline: crate::restart::BootTime,
+        deadline: BootTime,
     },
     /// Serving selection changed; wait for publisher acknowledgement.
     Switching,
     /// The publisher acknowledged the replacement; existing old connections may drain.
     Draining {
         /// Boot-relative connection deadline.
-        deadline: crate::restart::BootTime,
+        deadline: BootTime,
     },
     /// Route acknowledgement and drain completed; previous execution is being removed.
     Retiring,
@@ -150,7 +165,7 @@ impl UpdatePhase {
 pub struct Rollout {
     /// Explicit node-drain operation that authorized this otherwise ordinary rollout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub migration: Option<crate::drain::Migration>,
+    pub migration: Option<Migration>,
     /// Template operation that owns this candidate.
     #[serde(default = "initial_generation")]
     pub generation: u64,
@@ -286,13 +301,13 @@ pub struct Spec {
     pub template: Template,
 }
 
-impl std::ops::Deref for Spec {
+impl Deref for Spec {
     type Target = Template;
     fn deref(&self) -> &Template {
         &self.template
     }
 }
-impl std::ops::DerefMut for Spec {
+impl DerefMut for Spec {
     fn deref_mut(&mut self) -> &mut Template {
         &mut self.template
     }
@@ -327,8 +342,8 @@ impl<'de> Deserialize<'de> for Source {
     }
 }
 
-impl std::fmt::Display for Source {
-    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Source {
+    fn fmt(&self, output: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Image(image) => write!(output, "image={image}"),
             Self::Template(template) => write!(output, "template={template}"),
@@ -366,16 +381,16 @@ pub struct Template {
     pub workspaces: Vec<crate::workspace::MountRequest>,
     /// Fixed private network identity and declared service permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network: Option<crate::private_network::Attachment>,
+    pub private_network: Option<Attachment>,
     /// Immutable managed values, selected by environment name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secret_environment: crate::domain::SecretBindings,
+    pub secret_environment: SecretBindings,
     /// Ledgers reachable through the guest's local Cell socket, pinned per revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<crate::ledger::Binding>,
+    pub ledgers: Vec<Binding>,
     /// What the guest may start as children through its local socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<crate::guest::Budget>,
+    pub children: Option<Budget>,
     /// Record rollouts and replica replacements in the ledger `NAME-events`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub events: bool,
@@ -384,7 +399,7 @@ pub struct Template {
     pub placement: Placement,
     /// Finite job policy, valid only for job declarations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<crate::job::Settings>,
+    pub job: Option<Settings>,
     /// Service replacement policy, independent of application restart policy.
     #[serde(default)]
     pub update: UpdateSettings,
@@ -488,7 +503,7 @@ impl Template {
             || self
                 .workspaces
                 .iter()
-                .any(|mount| mount.access == crate::workspace::Access::ReadWrite)
+                .any(|mount| mount.access == Access::ReadWrite)
     }
     /// Validate the declaration at the CLI and API boundaries before persistence.
     pub fn validate(&self) -> io::Result<()> {
@@ -509,7 +524,7 @@ impl Template {
             }
         }
         if let Placement::Cluster { labels } = &self.placement {
-            crate::node::validate_labels(labels)?;
+            node::validate_labels(labels)?;
         }
         match self.kind {
             Kind::Service if self.job.is_some() => {
@@ -691,7 +706,7 @@ pub enum RetirementPhase {
     /// No new connection can select this incarnation or its rollout launches.
     Draining {
         /// Boot-relative deadline retained after acknowledgement.
-        deadline: crate::restart::BootTime,
+        deadline: BootTime,
     },
 }
 
@@ -712,7 +727,7 @@ pub struct Workload {
     pub update: UpdateSettings,
     /// Current finite run, absent for services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<crate::domain::JobRunId>,
+    pub job: Option<JobRunId>,
     /// Uniform replica records, each with independent execution ownership.
     pub replicas: Vec<Replica>,
     /// Desired instance count, independent of the application template revision.
@@ -744,7 +759,7 @@ pub enum Lifecycle {
 pub struct Replica {
     /// Uncertain old execution retained after automatic stateless replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure: Option<crate::failure::Retirement>,
+    pub failure: Option<Retirement>,
     /// Template operation currently served or selected for initial acquisition.
     #[serde(default = "initial_generation")]
     pub generation: u64,
@@ -828,7 +843,7 @@ impl Workload {
 pub struct Revision {
     /// Workspace identities pinned atomically with declaration acceptance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<crate::workspace::Mount>,
+    pub workspaces: Vec<Mount>,
     /// Revision identity, distinct from image identities.
     pub id: RevisionId,
     /// Owning declaration.
@@ -871,9 +886,9 @@ pub enum AcquisitionState {
     /// An immutable child operation supplies the image; the alias is no longer read.
     Acquiring {
         /// Original preparation or independently identified registry request.
-        source: crate::domain::RunSource,
+        source: RunSource,
         /// Last observed child progress.
-        stage: crate::domain::RunStage,
+        stage: RunStage,
     },
     /// Resolved template shared by future replicas, including after scale-to-zero.
     Ready {
@@ -883,7 +898,7 @@ pub enum AcquisitionState {
         /// Immutable image or filesystem-template manifest selection.
         manifest: cell_image::ContentDigest,
         /// Resolved process defaults and pinned storage; each launch changes its name.
-        resolved: Box<crate::domain::InstanceSpec>,
+        resolved: Box<InstanceSpec>,
     },
     /// Acquisition is terminal; replay and controller recovery cannot retry input.
     Failed {
@@ -900,7 +915,7 @@ pub struct PublicationTarget {
     /// Instance selected by the service controller.
     pub instance: InstanceId,
     /// Actual VM attempt, preventing stale routing after retained start.
-    pub attempt: crate::domain::AttemptId,
+    pub attempt: AttemptId,
 }
 
 /// Independent publication ownership, visible even before image acquisition.
@@ -908,7 +923,7 @@ pub struct PublicationTarget {
 #[serde(deny_unknown_fields)]
 pub struct Publication {
     /// Boot-relative collection time from the live publisher, absent while recovering.
-    pub sampled_at: Option<crate::restart::BootTime>,
+    pub sampled_at: Option<BootTime>,
     /// HTTP request accounting when this publisher uses explicit HTTP mode.
     pub http: Option<HttpInspection>,
     /// Last acknowledged generation; an error can invalidate its target set.
@@ -918,9 +933,9 @@ pub struct Publication {
     /// All requested host listeners are held by the publisher.
     pub bound: bool,
     /// Publisher process identity, checked against the current boot.
-    pub process: Option<crate::domain::ProcessIdentity>,
+    pub process: Option<ProcessIdentity>,
     /// Connections using each VM, including in-flight handshakes.
-    pub connections: BTreeMap<crate::domain::AttemptId, u32>,
+    pub connections: BTreeMap<AttemptId, u32>,
     /// Bounded blocked or recovery diagnostic.
     pub error: Option<String>,
 }
@@ -937,10 +952,10 @@ pub struct Inspection {
     pub replicas: Vec<ReplicaInspection>,
     /// Current job run and its durable result or uncertainty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job: Option<crate::job::Run>,
+    pub job: Option<Run>,
     /// Original finite run selected by a mutation receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job_submission: Option<crate::job::Run>,
+    pub job_submission: Option<Run>,
     /// Original selection of a deployment/rollback response, absent for generic inspection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submission: Option<DesiredSelection>,

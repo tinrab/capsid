@@ -99,7 +99,6 @@ separate retention case explicitly syncs the guest before the fault. A stop
 request concurrent with storage exhaustion cannot guarantee a normal guest
 shutdown. Physical-device power-loss durability remains unqualified.
 
-
 Unsupported host-directory mounts, shared modes, and live attachment have no
 fallback. Invalid declarations fail before image acquisition. Named-image runs
 also resolve and pin volume IDs before acquisition; explicit `--prepared`

@@ -1,5 +1,6 @@
 //! Explicit session suspension and restore through the selected Cell daemon.
 
+use crate::output;
 use cell::{
     checkpoint::{CreateRequest, MutationRequest, Record, State},
     client::Client,
@@ -8,8 +9,7 @@ use cell::{
 };
 use clap::Subcommand;
 use std::{
-    io,
-    io::Write as _,
+    io::{self, Write as _},
     time::{Duration, Instant},
 };
 
@@ -166,7 +166,7 @@ pub async fn restore(
         )
     } else {
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "Restored instance {} attempt {}",
             reply.operation.instance,
             reply
@@ -213,7 +213,7 @@ fn show(record: &Record, json: bool) -> io::Result<()> {
         State::Deleted => "deleted",
     };
     writeln!(
-        crate::output::stdout(),
+        output::stdout(),
         "{} {} {} instance={} bytes={}{}",
         record.id,
         record.name.as_deref().unwrap_or("-"),

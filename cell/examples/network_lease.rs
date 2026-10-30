@@ -20,8 +20,13 @@ fn main() -> io::Result<()> {
             let mut lease = cell::egress::NetworkLease::start(
                 &directory,
                 attempt,
-                Default::default(),
                 rustix::process::geteuid().as_raw(),
+                cell::egress::NetworkPlan {
+                    options: Default::default(),
+                    public: true,
+                    private: None,
+                    restricted: None,
+                },
             )?;
             println!("READY");
             io::stdout().flush()?;

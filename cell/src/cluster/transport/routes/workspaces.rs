@@ -1,6 +1,14 @@
 //! Upgrade a worker-authenticated source into one controller-selected data stream.
-
-use super::*;
+use super::require_peer;
+use crate::cluster::transport::Context;
+use axum::{
+    body::Bytes,
+    http::{Method, Request, Response, StatusCode},
+};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use std::{io, sync::Arc, time::Duration};
 
 pub(super) async fn open(
     mut request: Request<Incoming>,

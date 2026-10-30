@@ -1,10 +1,12 @@
 //! Explicit policy ownership on the selected standalone controller.
 
 use std::{
+    fs::File,
     io::{self, Read as _, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
+use crate::output;
 use cell::{
     autoscale::{Action, Mutation},
     client::Client,
@@ -83,7 +85,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
         crate::print_json(&inspection)
     } else {
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "{} autoscaling {}",
             inspection.workload.name,
             match action {
@@ -108,10 +110,10 @@ async fn queue(client: &Client, command: QueueCommands) -> io::Result<()> {
     };
     validate_target(&target)?;
     let mut bytes = Vec::new();
-    let input: Box<dyn io::Read> = if file == std::path::Path::new("-") {
+    let input: Box<dyn io::Read> = if file == Path::new("-") {
         Box::new(io::stdin())
     } else {
-        Box::new(std::fs::File::open(file)?)
+        Box::new(File::open(file)?)
     };
     input.take(262_145).read_to_end(&mut bytes)?;
     if bytes.len() > 262_144 {

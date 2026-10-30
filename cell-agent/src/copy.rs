@@ -3,10 +3,11 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::CStr,
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsFd, AsRawFd},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -49,7 +50,7 @@ struct Disk {
 
 impl Disk {
     fn open() -> io::Result<Self> {
-        let data = Root::open(std::path::Path::new("/run/data"))?;
+        let data = Root::open(Path::new("/run/data"))?;
         let private = private_directory(&data, c".cell-copy")?;
         let journal = private_directory(&private, c"journal")?;
         let scratch = private_directory(&private, c"scratch")?;
@@ -188,7 +189,7 @@ impl Disk {
     }
 }
 
-fn private_directory(parent: &Root, name: &std::ffi::CStr) -> io::Result<Root> {
+fn private_directory(parent: &Root, name: &CStr) -> io::Result<Root> {
     match fs::mkdirat(parent, name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
         Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
@@ -366,7 +367,7 @@ fn transfer(
         deadline: Instant::now() + Duration::from_secs(copy::DEADLINE_SECS),
         stop,
     };
-    let root = Root::open(std::path::Path::new("/run/app"))?;
+    let root = Root::open(Path::new("/run/app"))?;
     let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
     match &request.action {
         Action::Download { path } => {

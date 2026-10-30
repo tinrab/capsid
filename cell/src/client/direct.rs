@@ -10,9 +10,11 @@ use crate::{
         connect_destination,
         peers::DATA_PROTOCOL,
     },
+    domain::{InstanceId, NodeId},
+    error::BoundaryError,
     node::Destination,
 };
-use std::io;
+use std::{io, num::NonZeroU16, time::Duration};
 
 pub(super) async fn control(client: &Client, bytes: &[u8]) -> io::Result<Vec<u8>> {
     let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
@@ -68,8 +70,8 @@ pub(super) async fn attach(client: &Client, bytes: &[u8]) -> io::Result<Attachme
 pub(super) async fn tcp(
     client: &Client,
     bytes: &[u8],
-    instance: crate::domain::InstanceId,
-    port: std::num::NonZeroU16,
+    instance: InstanceId,
+    port: NonZeroU16,
 ) -> io::Result<Attachment> {
     let delegation: Delegation = serde_json::from_slice(bytes).map_err(io::Error::other)?;
     if delegation.ticket.target.instance != instance
@@ -129,12 +131,9 @@ pub(super) async fn copy(
             )
             .await?;
             let mut trailing = [0; 1];
-            if tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                stream.read(&mut trailing),
-            )
-            .await
-            .map_err(io::Error::other)??
+            if tokio::time::timeout(Duration::from_secs(2), stream.read(&mut trailing))
+                .await
+                .map_err(io::Error::other)??
                 != 0
             {
                 return Err(io::Error::other(
@@ -167,13 +166,13 @@ async fn connect(
 
 async fn peer_data(
     client: &Client,
-    proxy: crate::domain::NodeId,
+    proxy: NodeId,
     peer: cell_p2p::PeerId,
 ) -> io::Result<Attachment> {
     use axum::http::{Request, StatusCode};
     use http_body_util::{BodyExt as _, Full, Limited};
     use hyper_util::rt::TokioIo;
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(client.connect().await?))
                 .await
@@ -198,10 +197,7 @@ async fn peer_data(
                     .await
                     .map_err(io::Error::other)?
                     .to_bytes();
-                return Err(crate::error::BoundaryError::response(
-                    status.as_u16(),
-                    &bytes,
-                ));
+                return Err(BoundaryError::response(status.as_u16(), &bytes));
             }
             if response
                 .headers()

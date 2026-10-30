@@ -1,6 +1,6 @@
 //! Queue observations share count policy, but require application idle retirement.
 
-use std::io;
+use std::{cmp::Ordering, io};
 
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
 use crate::{
@@ -126,9 +126,9 @@ pub(super) fn observe(
         }));
     }
     let direction = match desired.cmp(&workload.desired_replicas) {
-        std::cmp::Ordering::Greater => Direction::Up,
-        std::cmp::Ordering::Less => Direction::Down,
-        std::cmp::Ordering::Equal => {
+        Ordering::Greater => Direction::Up,
+        Ordering::Less => Direction::Down,
+        Ordering::Equal => {
             control.window = None;
             let required = sample
                 .report

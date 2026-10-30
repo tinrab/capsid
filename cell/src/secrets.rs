@@ -11,9 +11,11 @@ pub(crate) use launch::{
 };
 
 use std::{
+    ffi::OsString,
     fmt,
     fs::File,
     io::{self, Read},
+    os::fd::OwnedFd,
     os::unix::fs::MetadataExt,
     path::Path,
 };
@@ -72,7 +74,7 @@ pub struct Context {
 
 impl Context {
     /// Bind a nonzero revision to its authority and immutable secret identity.
-    pub fn new(authority: Uuid, secret: Uuid, revision: u64) -> io::Result<Self> {
+    pub fn create(authority: Uuid, secret: Uuid, revision: u64) -> io::Result<Self> {
         if authority.is_nil() || secret.is_nil() || revision == 0 {
             return Err(invalid("invalid secret context"));
         }
@@ -262,7 +264,7 @@ impl HostKey {
     }
 }
 
-fn key_parent(path: &Path) -> io::Result<(std::os::fd::OwnedFd, std::ffi::OsString)> {
+fn key_parent(path: &Path) -> io::Result<(OwnedFd, OsString)> {
     use rustix::fs::{Mode, OFlags, open};
     let parent = path
         .parent()

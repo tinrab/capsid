@@ -131,7 +131,7 @@ pub struct Owner {
 
 impl Owner {
     /// Construct real IDs, rejecting the fchown "leave unchanged" sentinel.
-    pub fn new(uid: u32, gid: u32) -> io::Result<Self> {
+    pub fn create(uid: u32, gid: u32) -> io::Result<Self> {
         if uid == u32::MAX || gid == u32::MAX {
             return Err(invalid("invalid copy ownership"));
         }

@@ -1,7 +1,8 @@
 use super::*;
-use crate::domain::{AgentId, AgentTag, NodeId, PendingReason};
+use crate::domain::{AgentId, AgentTag, CleanupState, NodeId, ObservedState, PendingReason};
+use std::error::Error;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     source: Source,
@@ -56,7 +57,7 @@ impl Fixture {
                     attempt: self.owner.attempt,
                     host_boot_id: "fixture".into(),
                     supervisor: None,
-                    cleanup: crate::domain::CleanupState::TerminationConfirmed,
+                    cleanup: CleanupState::TerminationConfirmed,
                 },
             }
         }
@@ -197,8 +198,8 @@ fn termination_cancels_inflight_launches_without_cancelling_a_newer_attempt() ->
         attempt: fixture.owner.attempt,
         host_boot_id: "fixture".into(),
         supervisor: None,
-        observed: crate::domain::ObservedState::Stopped { outcome: None },
-        cleanup: crate::domain::CleanupState::TerminationConfirmed,
+        observed: ObservedState::Stopped { outcome: None },
+        cleanup: CleanupState::TerminationConfirmed,
     };
     assert!(
         fixture
@@ -242,8 +243,8 @@ fn termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_se
         attempt: fixture.owner.attempt,
         host_boot_id: "fixture".into(),
         supervisor: None,
-        observed: crate::domain::ObservedState::Stopped { outcome: None },
-        cleanup: crate::domain::CleanupState::Pending,
+        observed: ObservedState::Stopped { outcome: None },
+        cleanup: CleanupState::Pending,
     };
     assert!(
         fixture
@@ -261,7 +262,7 @@ fn termination_discards_ready_launch_replies_and_retry_backoff_even_without_a_se
             .len(),
         1
     );
-    proof.cleanup = crate::domain::CleanupState::TerminationConfirmed;
+    proof.cleanup = CleanupState::TerminationConfirmed;
     assert!(fixture.source.finish(fixture.owner.clone(), proof).is_err());
     let state = fixture.source.shared.lock().map_err(|_| "state poisoned")?;
     assert!(state.pending.is_empty() && state.retry.is_empty() && state.cleaned.is_empty());

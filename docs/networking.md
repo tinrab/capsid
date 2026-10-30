@@ -68,13 +68,13 @@ official SDK.
 
 New attempts use the budget compiled from [network/limits.json](../network/limits.json). These limits apply to the egress NIC. Vsock management and published TCP streams keep their separate bounds.
 
-| Resource | Per-instance limit |
-| --- | --- |
-| Active tracked flows | 1,024 |
-| New flows | 128 per second, with an initial burst of 1,024 |
-| Packets | 20,000 per second in each direction, with a 4,096-packet burst |
-| Bytes | 8 MiB per second in each direction |
-| Byte bucket capacity | 9 MiB, including the 1 MiB extra burst |
+| Resource             | Per-instance limit                                             |
+| -------------------- | -------------------------------------------------------------- |
+| Active tracked flows | 1,024                                                          |
+| New flows            | 128 per second, with an initial burst of 1,024                 |
+| Packets              | 20,000 per second in each direction, with a 4,096-packet burst |
+| Bytes                | 8 MiB per second in each direction                             |
+| Byte bucket capacity | 9 MiB, including the 1 MiB extra burst                         |
 
 The packet and byte limits drop excess traffic. They do not queue it for later delivery. Source validation precedes guest traffic admission, and both directions are limited before namespace connection tracking. New-flow limits apply only to an unconfirmed first packet, so repeated one-way UDP packets do not consume new-flow tokens.
 
@@ -182,12 +182,14 @@ peer, replacing `PEER_B` below with the other peer's identity:
   "network": "local-objects",
   "listen": ["/ip4/127.0.0.1/tcp/19001"],
   "advertise": [],
-  "peers": [{
-    "id": "PEER_B",
-    "addresses": ["/ip4/127.0.0.1/tcp/19002/p2p/PEER_B"],
-    "protocols": ["echo-v1", "objects-v1"],
-    "gossip": true
-  }],
+  "peers": [
+    {
+      "id": "PEER_B",
+      "addresses": ["/ip4/127.0.0.1/tcp/19002/p2p/PEER_B"],
+      "protocols": ["echo-v1", "objects-v1"],
+      "gossip": true
+    }
+  ],
   "protocols": ["echo-v1", "objects-v1"],
   "topics": ["objects"],
   "relays": [],

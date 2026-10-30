@@ -1,12 +1,19 @@
 //! Transactional pool ownership, disposable membership, and claim receipts.
 
-use super::*;
-use crate::pool::{
-    self, Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Record, Selection,
-    State,
+use super::{ControllerStore, StoreError, find_instance, templates};
+use crate::{
+    domain::{
+        AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, ObservedState, RequestId,
+        RunSource, RunSpec, RunStage, RunState,
+    },
+    pool::{
+        self, Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Record, Selection,
+        State,
+    },
+    restart::BootTime,
 };
-use crate::restart::BootTime;
-use std::io;
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::io::{self, ErrorKind};
 use uuid::Uuid;
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -20,7 +27,7 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 }
 
 fn missing() -> StoreError {
-    io::Error::new(io::ErrorKind::NotFound, "pool or claim not found").into()
+    io::Error::new(ErrorKind::NotFound, "pool or claim not found").into()
 }
 fn conflict(message: &str) -> StoreError {
     StoreError::Conflict(message.into())
@@ -167,9 +174,14 @@ pub(super) fn template_consumers(
     connection: &Connection,
     template: Uuid,
 ) -> Result<Vec<Uuid>, StoreError> {
-    connection.prepare("SELECT id FROM sandbox_pools WHERE json_extract(record,'$.template')=?1 AND json_extract(record,'$.state')<>'removed' ORDER BY id")?
-        .query_map([template.to_string()], |row| row.get::<_,String>(0))?
-        .map(|row| Uuid::parse_str(&row?).map_err(|_| conflict("invalid retained pool identity"))).collect()
+    connection
+        .prepare(
+            "SELECT id FROM sandbox_pools WHERE json_extract(record,'$.template')=?1
+        AND json_extract(record,'$.state')<>'removed' ORDER BY id",
+        )?
+        .query_map([template.to_string()], |row| row.get::<_, String>(0))?
+        .map(|row| Uuid::parse_str(&row?).map_err(|_| conflict("invalid retained pool identity")))
+        .collect()
 }
 
 /// Internal launch IDs resolve to exactly the environment accepted by their pool.
@@ -209,7 +221,14 @@ pub(super) fn access(
     instance: InstanceId,
     lifecycle: bool,
 ) -> Result<(), StoreError> {
-    let value: Option<String> = connection.query_row("SELECT m.record FROM pool_members m JOIN instances i ON i.creation_request=m.request WHERE i.id=?1", [instance.to_string()], |row| row.get(0)).optional()?;
+    let value: Option<String> = connection
+        .query_row(
+            "SELECT m.record FROM pool_members m JOIN instances i ON
+        i.creation_request=m.request WHERE i.id=?1",
+            [instance.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
     let Some(value) = value else {
         return Ok(());
     };
@@ -654,7 +673,7 @@ impl ControllerStore {
             || lease_ms > record.spec.max_lease_ms
         {
             return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+                ErrorKind::InvalidInput,
                 "claim wait or lease duration exceeds pool limits",
             )
             .into());
@@ -675,7 +694,12 @@ impl ControllerStore {
             if value.request.wait_ms == 0 {
                 return Err(StoreError::Busy("pool has no ready member"));
             }
-            let waiters: u32 = tx.query_row("SELECT COUNT(*) FROM pool_claims WHERE json_extract(record,'$.state.kind')='waiting'", [], |row| row.get(0))?;
+            let waiters: u32 = tx.query_row(
+                "SELECT COUNT(*) FROM pool_claims WHERE
+                json_extract(record,'$.state.kind')='waiting'",
+                [],
+                |row| row.get(0),
+            )?;
             if waiters >= pool::MAX_WAITERS {
                 return Err(StoreError::Busy("pool claim waiting queue is full"));
             }

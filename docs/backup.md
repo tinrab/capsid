@@ -217,7 +217,6 @@ controller endpoints, active publishers, jobs, or external secret consumers is
 not covered by this standalone tree exercise. An unreachable source still
 requires independent termination and ownership proof before restoration.
 
-
 ## Authority required for controller-only recovery
 
 The worker journal currently records instance and attempt identities,

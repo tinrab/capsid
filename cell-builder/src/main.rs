@@ -238,7 +238,6 @@ fn main() -> ExitCode {
     match run(Arguments::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("CELL_BUILDER_ERROR:{error}");
             let failure = if let Some(error) = error.downcast_ref::<cell_image::ImageError>() {
                 let category = match error {
                     cell_image::ImageError::UnsupportedPlatform(_) => {

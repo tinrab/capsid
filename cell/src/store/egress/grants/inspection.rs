@@ -1,9 +1,18 @@
 //! Read-only, bounded administrator inspection of pinned authority and evidence.
 
-use super::*;
-use crate::egress::grants::{
-    Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
+use super::{ControllerStore, StoreError, conflict, execution, load, operation, policy, resolve};
+use crate::{
+    domain::{EgressGrantId, RequestId},
+    egress::{
+        access::{Definition, Limits},
+        grants::{
+            Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
+            Reservation, State, Usage,
+        },
+    },
 };
+use rusqlite::{Connection, params};
+use std::collections::BTreeMap;
 
 fn balances(limits: &Limits, usage: &Usage) -> Allowance {
     Allowance {
@@ -69,7 +78,8 @@ pub(super) fn operation_query(filter: OperationFilter) -> String {
     // Do not let ORDER BY choose a full history scan for the sparse open set.
     // There are at most 64 outstanding operations to sort.
     format!(
-        "SELECT record FROM egress_operations INDEXED BY {index} WHERE grant_id=?1 AND id>?2 AND {predicate} ORDER BY id LIMIT 65"
+        "SELECT record FROM egress_operations INDEXED BY {index} WHERE
+            grant_id=?1 AND id>?2 AND {predicate} ORDER BY id LIMIT 65"
     )
 }
 
@@ -105,7 +115,7 @@ impl ControllerStore {
             }
         };
         let remaining = balances(&policy.limits, &grant.usage);
-        let mut brokers = std::collections::BTreeMap::new();
+        let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&tx, *reference)?.definition else {
                 return Err(conflict("invalid broker revision"));

@@ -1,7 +1,16 @@
 //! Restricted egress catalogue, grants, and operations.
 
-use super::*;
-use crate::api::egress::local_owner;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, egress::local_owner, encode},
+    domain, host,
+};
+use axum::http::StatusCode;
+use serde_json::Value;
+use std::{
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners { worker, store, .. } = owners;
@@ -29,7 +38,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             encode(store.inspect_egress_grant(id, now)?)
         }
         Action::EgressStatus(target) => {
-            crate::domain::validate_instance_selector(&target)?;
+            domain::validate_instance_selector(&target)?;
             let instance = store.get(&target)?;
             let grant = store
                 .egress_grant_for_attempt(instance.attempt)?
@@ -56,8 +65,8 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             encode(store.egress_request(&request.handle, request.action, now)?)
         }
         Action::EgressRevoke(id, request) => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
                 .map_err(io::Error::other)?;
             let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
             encode(store.revoke_egress_grant(request.request_id, id, now)?)

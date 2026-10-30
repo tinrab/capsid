@@ -1,13 +1,21 @@
-use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{self, Context, Poll},
+    time::Duration,
+};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::time::{Instant, Sleep};
-use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt};
-use tokio_util::sync::CancellationToken;
+use crate::{admission::Permits, traffic::Traffic};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    time::{Instant, Sleep},
+};
+use tokio_util::{
+    compat::{Compat, FuturesAsyncReadCompatExt},
+    sync::CancellationToken,
+};
 
 /// A leased, binary byte stream with an absolute deadline and byte budget.
 ///
@@ -19,8 +27,8 @@ pub struct Stream {
     write: Guard,
     remaining: u64,
     frame_bytes: usize,
-    _permit: crate::admission::Permits,
-    traffic: Option<Arc<crate::traffic::Traffic>>,
+    _permit: Permits,
+    traffic: Option<Arc<Traffic>>,
 }
 
 impl Stream {
@@ -28,9 +36,9 @@ impl Stream {
         inner: libp2p::Stream,
         deadline: Instant,
         cancellation: CancellationToken,
-        permit: crate::admission::Permits,
+        permit: Permits,
         limits: &crate::Limits,
-        traffic: Option<Arc<crate::traffic::Traffic>>,
+        traffic: Option<Arc<Traffic>>,
     ) -> Self {
         Self {
             inner: inner.compat(),
@@ -106,7 +114,7 @@ impl Guard {
         Self {
             deadline: Box::pin(tokio::time::sleep_until(deadline)),
             cancelled: Box::pin(cancellation.cancelled_owned()),
-            ready: Box::pin(tokio::time::sleep(std::time::Duration::ZERO)),
+            ready: Box::pin(tokio::time::sleep(Duration::ZERO)),
         }
     }
 
@@ -128,7 +136,7 @@ impl Guard {
 
     fn allowance(
         &mut self,
-        traffic: Option<&crate::traffic::Traffic>,
+        traffic: Option<&Traffic>,
         maximum: usize,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<usize>> {
@@ -163,7 +171,7 @@ impl AsyncRead for Stream {
         let maximum = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
             .min(buffer.remaining());
-        let maximum = std::task::ready!(self.allowance(maximum, cx, true))?;
+        let maximum = task::ready!(self.allowance(maximum, cx, true))?;
         let mut limited = ReadBuf::new(buffer.initialize_unfilled_to(maximum));
         let result = Pin::new(&mut self.inner).poll_read(cx, &mut limited);
         let read = limited.filled().len();
@@ -190,7 +198,7 @@ impl AsyncWrite for Stream {
         let maximum = usize::try_from(self.remaining)
             .unwrap_or(usize::MAX)
             .min(bytes.len());
-        let maximum = std::task::ready!(self.allowance(maximum, cx, false))?;
+        let maximum = task::ready!(self.allowance(maximum, cx, false))?;
         match Pin::new(&mut self.inner).poll_write(cx, &bytes[..maximum]) {
             Poll::Ready(Ok(written)) => {
                 self.refund(maximum - written)?;

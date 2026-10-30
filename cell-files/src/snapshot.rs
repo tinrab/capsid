@@ -41,7 +41,7 @@ struct CaptureDirectory {
 }
 
 impl CaptureDirectory {
-    fn new(root: Root, path: Vec<u8>, remaining: usize) -> io::Result<Self> {
+    fn create(root: Root, path: Vec<u8>, remaining: usize) -> io::Result<Self> {
         let names = names(&root)?;
         if names.len() > remaining {
             return Err(invalid("copy tree exceeds its entry limit"));
@@ -85,7 +85,7 @@ impl Snapshot {
         if let Some(root) = snapshot.capture_entry(&parent, &name, Vec::new(), &mut total, 0)? {
             // Keep traversal state on the heap and one descriptor per ancestor.
             // Recursive capture can exhaust the guest's 256 KiB worker stack.
-            let mut pending = vec![CaptureDirectory::new(
+            let mut pending = vec![CaptureDirectory::create(
                 root,
                 Vec::new(),
                 MAX_ENTRIES - snapshot.tree.entries.len(),
@@ -116,7 +116,7 @@ impl Snapshot {
                     // before the eventual tree-entry check rejects the source.
                     let queued: usize = pending.iter().map(|frame| frame.names.len()).sum();
                     let remaining = MAX_ENTRIES - snapshot.tree.entries.len() - queued;
-                    pending.push(CaptureDirectory::new(root, path, remaining)?);
+                    pending.push(CaptureDirectory::create(root, path, remaining)?);
                 }
             }
         }

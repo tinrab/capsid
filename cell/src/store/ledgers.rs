@@ -1,19 +1,20 @@
 //! Ledger catalogue and entries. Appends are replay-safe by request ID.
 
-use super::*;
+use super::{ControllerStore, Resource, StoreError, find_instance};
 use crate::{
-    domain::{DesiredState, LedgerId},
+    domain::{DesiredState, Instance, LedgerId, RequestId},
     ledger::{
         Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, LeaseToken, Ledger,
         LedgerOperation, LedgerReply, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES,
-        MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer, committed,
+        MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer,
         validate_bindings, validate_name,
     },
 };
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io;
+use std::io::{self, ErrorKind};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -199,7 +200,7 @@ fn save_receipt(
 }
 
 fn denied(message: &str) -> StoreError {
-    StoreError::Io(io::Error::new(io::ErrorKind::PermissionDenied, message))
+    StoreError::Io(io::Error::new(ErrorKind::PermissionDenied, message))
 }
 
 fn reused() -> StoreError {
@@ -454,7 +455,6 @@ impl ControllerStore {
             },
         )?;
         tx.commit()?;
-        committed();
         Ok(Appended {
             ledger,
             index: entry.index,
@@ -490,7 +490,9 @@ impl ControllerStore {
                 self.append_ledger(ledger, writer, append, now_millis)
                     .map(LedgerReply::Appended)
             }
-            LedgerOperation::Read(query) => self.read_ledger(ledger, *query).map(LedgerReply::Page),
+            LedgerOperation::Read { query, .. } => {
+                self.read_ledger(ledger, *query).map(LedgerReply::Page)
+            }
             LedgerOperation::Snapshot(snapshot) => {
                 if binding.access != Access::Append {
                     return Err(denied("ledger binding is read-only"));

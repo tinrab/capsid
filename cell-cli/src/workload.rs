@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::{instances, output};
 use cell::{
     client::Client,
     domain::{JobRunId, ObservedState, RequestId, RevisionId},
@@ -176,10 +177,10 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&runs).map(|()| ExitCode::SUCCESS);
             }
-            writeln!(crate::output::stdout(), "RUN\tATTEMPTS\tSTATE")?;
+            writeln!(output::stdout(), "RUN\tATTEMPTS\tSTATE")?;
             for run in runs {
                 writeln!(
-                    crate::output::stdout(),
+                    output::stdout(),
                     "{}\t{}\t{}",
                     run.id,
                     run.attempts,
@@ -225,7 +226,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&values).map(|()| ExitCode::SUCCESS);
             }
-            writeln!(crate::output::stdout(), "REVISION\tSOURCE\tPINNED_TEMPLATE")?;
+            writeln!(output::stdout(), "REVISION\tSOURCE\tPINNED_TEMPLATE")?;
             for value in values {
                 let pinned = match value.source.state {
                     cell::workload::AcquisitionState::Ready {
@@ -234,7 +235,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     _ => "-".into(),
                 };
                 writeln!(
-                    crate::output::stdout(),
+                    output::stdout(),
                     "{}\t{}\t{}",
                     value.revision.id,
                     value.revision.spec.source,
@@ -275,10 +276,10 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             if json {
                 return super::print_json(&workloads).map(|()| ExitCode::SUCCESS);
             }
-            writeln!(crate::output::stdout(), "NAME\tID\tREVISION\tSTATE")?;
+            writeln!(output::stdout(), "NAME\tID\tREVISION\tSTATE")?;
             for workload in workloads {
                 writeln!(
-                    crate::output::stdout(),
+                    output::stdout(),
                     "{}\t{}\t{}\t{}",
                     workload.name,
                     workload.id,
@@ -353,7 +354,7 @@ async fn wait_job(client: &Client, target: &str, id: JobRunId) -> io::Result<Job
                 && let Some(instance) = &inspection.instance
                 && instance.attempt == *attempt
             {
-                crate::instances::report_pending(instance, &mut previous);
+                instances::report_pending(instance, &mut previous);
             } else if let Some(message) = pending_placement(&run, &inspection.workload)
                 && previous.as_ref() != Some(&message)
             {
@@ -421,7 +422,7 @@ fn show_job(run: &JobRun, json: bool) -> io::Result<()> {
         return super::print_json(run);
     }
     writeln!(
-        crate::output::stdout(),
+        output::stdout(),
         "job-run\t{}\t{}\tattempts={}",
         run.id,
         job_state_name(&run.state),
@@ -602,7 +603,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
         return super::print_json(inspection);
     }
     writeln!(
-        crate::output::stdout(),
+        output::stdout(),
         "{}\t{}\t{}",
         inspection.workload.name,
         inspection.workload.id,
@@ -614,7 +615,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
         .and_then(|publication| publication.http.as_ref())
     {
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "http\twaiting={}\tactive={}\taccepting={}\tpolicy_generation={}",
             http.waiting,
             http.active.values().sum::<u32>(),
@@ -625,27 +626,27 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
     if let Some(autoscale) = &inspection.autoscale {
         if let Some(lifecycle) = &autoscale.http_lifecycle {
             writeln!(
-                crate::output::stdout(),
+                output::stdout(),
                 "http_lifecycle\t{}",
                 serde_json::to_string(lifecycle).map_err(io::Error::other)?
             )?;
         }
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "autoscale\t{}",
             serde_json::to_string(&autoscale.control.progress).map_err(io::Error::other)?
         )?;
     }
     for entry in &inspection.replicas {
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "replica\t{}\t{}",
             entry.replica.id,
             state_name(&entry.replica.state)
         )?;
         if let Some(instance) = &entry.instance {
             writeln!(
-                crate::output::stdout(),
+                output::stdout(),
                 "instance\t{}\treplica={}\trevision={}",
                 instance.id,
                 entry.replica.id,
@@ -654,7 +655,7 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
         }
         if let Some(reason) = &entry.replica.blocked {
             writeln!(
-                crate::output::stdout(),
+                output::stdout(),
                 "blocked\t{}\t{}",
                 entry.replica.id,
                 reason
@@ -670,12 +671,12 @@ fn display(inspection: &Inspection, json: bool) -> io::Result<()> {
     }
     if let Some(selected) = &inspection.submission {
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "requested-revision\t{}",
             selected.revision
         )?;
         writeln!(
-            crate::output::stdout(),
+            output::stdout(),
             "desired-revision\t{}",
             inspection.workload.revision
         )?;

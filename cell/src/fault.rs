@@ -1,8 +1,15 @@
 //! Checkpoints present only in the explicit fault-injection test build.
 
 use std::{fmt::Display, io, path::Path};
+#[cfg(feature = "fault-injection")]
+use std::{process, thread, time::Duration};
 
 use crate::domain::{AttemptId, RequestId, TransferId, WorkloadId};
+#[cfg(feature = "fault-injection")]
+use crate::{
+    error::{BoundaryError, Category},
+    host,
+};
 
 /// Lose a response after its owner has applied the operation.
 /// The caller's operation deadline also bounds an explicitly held response.
@@ -37,16 +44,16 @@ async fn hold_reply(root: &Path, name: &str, binding: &str) -> io::Result<bool> 
         if !tokio::fs::try_exists(&reached).await? {
             let record = serde_json::json!({
                 "binding":binding,
-                "process":crate::host::process_identity(std::process::id())?,
-                "host_boot_id":crate::host::boot_id()?,
+                "process":host::process_identity(process::id())?,
+                "host_boot_id":host::boot_id()?,
             });
-            tokio::task::spawn_blocking(move || crate::host::atomic_json(&reached, &record))
+            tokio::task::spawn_blocking(move || host::atomic_json(&reached, &record))
                 .await
                 .map_err(io::Error::other)??;
         }
         if tokio::fs::try_exists(flag.with_extension("hold")).await? {
             while tokio::fs::try_exists(&flag).await? {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
         return Ok(true);
@@ -76,8 +83,8 @@ pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io:
     let mut selection = Vec::new();
     file.take(32).read_to_end(&mut selection).await?;
     let code = match selection.as_slice() {
-        b"permission_denied\n" => crate::error::Category::PermissionDenied,
-        b"quota_exceeded\n" => crate::error::Category::QuotaExceeded,
+        b"permission_denied\n" => Category::PermissionDenied,
+        b"quota_exceeded\n" => Category::QuotaExceeded,
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -87,11 +94,11 @@ pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io:
     };
     let reached = flag.with_extension("reached");
     tokio::task::spawn_blocking(move || {
-        crate::host::atomic_json(&reached, &serde_json::json!({"attempt":attempt}))
+        host::atomic_json(&reached, &serde_json::json!({"attempt":attempt}))
     })
     .await
     .map_err(io::Error::other)??;
-    Err(crate::error::BoundaryError::new(
+    Err(BoundaryError::new(
         code,
         "REJECTION_CANARY: raw controller diagnostic must not be persisted",
     )
@@ -114,7 +121,7 @@ pub(crate) fn admit(root: &Path, attempt: AttemptId) -> io::Result<()> {
     ] {
         let flag = root.join("faults").join(name);
         if flag.exists() {
-            crate::host::atomic_json(
+            host::atomic_json(
                 &flag.with_extension("reached"),
                 &serde_json::json!({"attempt":attempt}),
             )?;
@@ -131,7 +138,7 @@ pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()
     {
         let flag = root.join("faults/restart_capacity_busy");
         if flag.exists() {
-            crate::host::atomic_json(
+            host::atomic_json(
                 &flag.with_extension("reached"),
                 &serde_json::json!({"attempt":attempt}),
             )?;
@@ -152,7 +159,7 @@ pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()
     {
         let flag = root.join("faults/service_capacity_busy");
         if flag.exists() {
-            crate::host::atomic_json(
+            host::atomic_json(
                 &flag.with_extension("reached"),
                 &serde_json::json!({"request_id":request}),
             )?;
@@ -175,9 +182,9 @@ pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Re
         if flag.exists() {
             let reached = flag.with_extension("reached");
             if !reached.exists() {
-                crate::host::atomic_json(
+                host::atomic_json(
                     &reached,
-                    &serde_json::json!({"request_id":request,"process":crate::host::process_identity(std::process::id())?,"host_boot_id":crate::host::boot_id()?}),
+                    &serde_json::json!({"request_id":request,"process":host::process_identity(process::id())?,"host_boot_id":host::boot_id()?}),
                 )?;
             }
             return Ok(true);
@@ -227,13 +234,12 @@ pub(crate) fn checkpoint<S: Subject>(root: &Path, name: &str, subject: S) -> io:
 fn wait(root: &Path, name: &str, mut record: serde_json::Value) -> io::Result<()> {
     let flag = root.join("faults").join(name);
     if flag.exists() {
-        record["process"] =
-            serde_json::to_value(crate::host::process_identity(std::process::id())?)
-                .map_err(io::Error::other)?;
-        record["host_boot_id"] = crate::host::boot_id()?.into();
-        crate::host::atomic_json(&flag.with_extension("reached"), &record)?;
+        record["process"] = serde_json::to_value(host::process_identity(process::id())?)
+            .map_err(io::Error::other)?;
+        record["host_boot_id"] = host::boot_id()?.into();
+        host::atomic_json(&flag.with_extension("reached"), &record)?;
         while flag.exists() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10));
         }
     }
     Ok(())

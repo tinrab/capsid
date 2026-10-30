@@ -1,9 +1,14 @@
 use super::*;
-use crate::domain::{InstanceSpec, NodeId};
-use crate::egress::EgressPolicy;
-use crate::egress::access::{Destination, Operation, Permission};
+use crate::{
+    domain::{InstanceSpec, NodeId},
+    egress::{
+        EgressPolicy,
+        access::{Destination, Operation, Permission},
+    },
+};
+use std::{error::Error, fs, path::Path};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 mod inspection;
 
@@ -14,11 +19,11 @@ struct Fixture {
     issue: Issue,
 }
 
-fn fixture(path: &std::path::Path) -> Result<Fixture> {
+fn fixture(path: &Path) -> Result<Fixture> {
     fixture_with_requests(path, 3)
 }
 
-fn fixture_with_requests(path: &std::path::Path, requests: u64) -> Result<Fixture> {
+fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
     let mut store = ControllerStore::open(path)?;
     let policy = store.put_egress(
         RequestId::new(),
@@ -78,7 +83,7 @@ fn target() -> Result<Target> {
 fn exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_charges() -> Result {
     let Fixture {
         mut store, handle, ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let first = RequestId::new();
     store.reserve_egress_operation(first, &handle, target()?, 1000)?;
     store.reserve_egress_operation(RequestId::new(), &handle, target()?, 1000)?;
@@ -145,7 +150,7 @@ fn recovering_an_attempt_preserves_allowances_and_checks_its_actual_owner() -> R
         grant,
         handle,
         ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
@@ -164,7 +169,7 @@ fn recovering_an_attempt_preserves_allowances_and_checks_its_actual_owner() -> R
 fn termination_proof_fences_late_work_and_preserves_uncertain_dispatch() -> Result {
     let Fixture {
         mut store, handle, ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let admitted = RequestId::new();
     let dispatched = RequestId::new();
     store.reserve_egress_operation(admitted, &handle, target()?, 1000)?;
@@ -227,7 +232,7 @@ fn issuance_and_renewal_replays_return_present_authority_without_replenishing_us
         grant,
         handle,
         issue,
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
@@ -275,7 +280,7 @@ fn request_and_byte_admission_are_atomic_and_only_cleanup_releases_concurrency()
         grant,
         handle,
         ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let a = RequestId::new();
     let b = RequestId::new();
     let c = RequestId::new();
@@ -324,7 +329,7 @@ fn partial_credit_replays_preserve_the_last_available_bytes_without_resetting_al
         grant,
         handle,
         ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     let partial = store.reserve_available_egress_bytes(id, &handle, 4096, 1100)?;
@@ -353,7 +358,7 @@ fn cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past_allo
         grant,
         handle,
         ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let id = RequestId::new();
     let cancelled = store.cancel_egress_operation(id, &handle, target()?)?;
     assert_eq!(
@@ -390,7 +395,7 @@ fn cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past_allo
 fn cancellation_after_dispatch_retains_uncertainty_instead_of_claiming_no_effect() -> Result {
     let Fixture {
         mut store, handle, ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.dispatch_egress_operation(id, &handle, 1000)?;
@@ -423,7 +428,7 @@ fn reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_ownership
     store.reserve_egress_bytes(id, &handle, 15, 1100)?;
     store.dispatch_egress_operation(id, &handle, 1200)?;
     drop(store);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
     let recovered = store.reserve_egress_operation(id, &handle, target()?, 1300)?;
     assert_eq!(recovered.state, OperationState::Dispatched);
@@ -460,7 +465,7 @@ fn foreign_scope_cannot_spend_or_release_current_capacity() -> Result {
         grant,
         handle,
         ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let id = RequestId::new();
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     let mut foreign = handle.clone();
@@ -485,7 +490,7 @@ fn denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Result 
         grant,
         handle,
         ..
-    } = fixture(std::path::Path::new(":memory:"))?;
+    } = fixture(Path::new(":memory:"))?;
     let denied = Target::Proxy {
         destination: Destination::authority("other.example.com:443", None)?,
         operation: Operation::Connect,
@@ -702,7 +707,6 @@ fn a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Resul
         instance: instance.id,
         attempt: instance.attempt,
         operation: GuestOperation::Brokers,
-        wait_millis: 0,
     };
     // Routes are listed from the attempt's grant, which launch issues.
     assert!(execute(root.path(), &mut store, None, &call, 1000).is_err());

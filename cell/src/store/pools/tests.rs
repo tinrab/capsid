@@ -1,7 +1,18 @@
 use super::*;
-use crate::versions;
+use crate::{
+    checkpoint::Artifact,
+    domain::{
+        AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
+        RunSource,
+    },
+    host,
+    store::ControllerStore,
+    template::{CreateRequest, Manifest, State},
+    versions,
+};
+use std::error::Error;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -9,7 +20,7 @@ struct Fixture {
     pool: Record,
 }
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn create() -> Result<Self> {
         let directory = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -24,7 +35,7 @@ impl Fixture {
             ObservedState::Stopped { outcome: None },
         )?;
         let creating = store.create_template(
-            &crate::template::CreateRequest {
+            &CreateRequest {
                 request_id: RequestId::new(),
                 instance: source.id.to_string(),
                 name: Some("python".into()),
@@ -32,12 +43,12 @@ impl Fixture {
             128 * 1024 * 1024,
         )?;
         let mut template = creating.clone();
-        let artifact = crate::checkpoint::Artifact {
+        let artifact = Artifact {
             size_bytes: 32 * 1024 * 1024,
             sha256: "b".repeat(64),
         };
-        template.state = crate::template::State::Ready;
-        template.manifest = Some(crate::template::Manifest {
+        template.state = State::Ready;
+        template.manifest = Some(Manifest {
             version: versions::STATE,
             id: template.id,
             image: template.image.clone(),
@@ -68,7 +79,7 @@ impl Fixture {
     fn ready_member(&mut self) -> Result<(Member, Instance)> {
         let member = self
             .store
-            .allocate_pool_member(self.pool.id, &crate::host::boot_time()?)?
+            .allocate_pool_member(self.pool.id, &host::boot_time()?)?
             .ok_or("member allocation refused")?;
         self.store.begin_pool_member(&member)?;
         let intent = self
@@ -110,7 +121,7 @@ impl Fixture {
                 lease_ms: None,
                 wait_ms: 0,
             },
-            &crate::host::boot_time()?,
+            &host::boot_time()?,
             0,
         )?)
     }
@@ -118,19 +129,17 @@ impl Fixture {
 
 #[test]
 fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     let (_, instance) = fixture.ready_member()?;
     let first = fixture.claim()?;
     assert!(
         matches!(&first.state,ClaimState::Reserved { selection } if selection.instance == instance.id && selection.attempt == instance.attempt)
     );
     assert!(matches!(fixture.claim(),Err(error) if error.to_string().contains("no ready member")));
-    let replay = fixture.store.claim_pool(
-        "agents",
-        first.request.clone(),
-        &crate::host::boot_time()?,
-        999,
-    )?;
+    let replay =
+        fixture
+            .store
+            .claim_pool("agents", first.request.clone(), &host::boot_time()?, 999)?;
     assert_eq!(replay.id, first.id);
     assert_eq!(replay.state, first.state);
     let mut conflicting = first.request.clone();
@@ -138,7 +147,7 @@ fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() ->
     assert!(
         fixture
             .store
-            .claim_pool("agents", conflicting, &crate::host::boot_time()?, 0)
+            .claim_pool("agents", conflicting, &host::boot_time()?, 0)
             .is_err()
     );
     Ok(())
@@ -146,7 +155,7 @@ fn test_pool_reserves_a_ready_member_exclusively_and_replays_the_same_claim() ->
 
 #[test]
 fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.ready_member()?;
     let reserved = fixture.claim()?;
     let active = fixture
@@ -177,10 +186,9 @@ fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> 
     )?;
     assert_eq!(repeated.state, released.state);
     fixture.ready_member()?;
-    let replay =
-        fixture
-            .store
-            .claim_pool("agents", active.request, &crate::host::boot_time()?, 0)?;
+    let replay = fixture
+        .store
+        .claim_pool("agents", active.request, &host::boot_time()?, 0)?;
     assert_eq!(replay.id, active.id);
     assert!(
         matches!(replay.state,ClaimState::Retiring { selection:ref previous,.. } if previous == &selection)
@@ -190,7 +198,7 @@ fn test_pool_release_is_attempt_fenced_and_old_claim_never_allocates_again() -> 
 
 #[test]
 fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.ready_member()?;
     fixture.claim()?;
     let (second, _) = fixture.ready_member()?;
@@ -200,7 +208,7 @@ fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Resu
     assert!(
         fixture
             .store
-            .allocate_pool_member(fixture.pool.id, &crate::host::boot_time()?)?
+            .allocate_pool_member(fixture.pool.id, &host::boot_time()?)?
             .is_none()
     );
     assert_eq!(fixture.store.inspect_pool("agents")?.members.len(), 2);
@@ -209,13 +217,13 @@ fn test_pool_retiring_and_leased_members_hold_the_total_capacity_limit() -> Resu
 
 #[test]
 fn test_empty_pool_pins_a_deleting_template_and_replenishes_from_its_accepted_source() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.store.remove_template("python", RequestId::new())?;
     let inspection = fixture.store.inspect_template("python")?;
     assert_eq!(inspection.pool_consumers, vec![fixture.pool.id]);
     let member = fixture
         .store
-        .allocate_pool_member(fixture.pool.id, &crate::host::boot_time()?)?
+        .allocate_pool_member(fixture.pool.id, &host::boot_time()?)?
         .ok_or("no member")?;
     fixture.store.begin_pool_member(&member)?;
     let intent = fixture
@@ -238,7 +246,7 @@ fn test_empty_pool_pins_a_deleting_template_and_replenishes_from_its_accepted_so
 
 #[test]
 fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     let waiting = fixture.store.claim_pool(
         "agents",
         ClaimRequest {
@@ -246,7 +254,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
             lease_ms: None,
             wait_ms: 5000,
         },
-        &crate::host::boot_time()?,
+        &host::boot_time()?,
         0,
     )?;
     let cancelled = fixture
@@ -281,7 +289,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
 
 #[test]
 fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     let (_, instance) = fixture.ready_member()?;
     assert!(fixture.store.pool_access(instance.id, false).is_err());
     let reserved = fixture.claim()?;
@@ -307,7 +315,7 @@ fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result 
 
 #[test]
 fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.ready_member()?;
     let reserved = fixture.claim()?;
     let accepted = fixture
@@ -317,12 +325,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
     drop(fixture.store);
     let mut recovered = ControllerStore::open(&path)?;
     recovered.recover_pool_waiters()?;
-    let replay = recovered.claim_pool(
-        "agents",
-        accepted.request,
-        &crate::host::boot_time()?,
-        999999,
-    )?;
+    let replay = recovered.claim_pool("agents", accepted.request, &host::boot_time()?, 999999)?;
     assert_eq!(replay.id, accepted.id);
     assert_eq!(replay.state, accepted.state);
     Ok(())
@@ -330,7 +333,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
 
 #[test]
 fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_ownership() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.ready_member()?;
     let reserved = fixture.claim()?;
     let queued = fixture.store.claim_pool(
@@ -340,7 +343,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
             lease_ms: None,
             wait_ms: 5000,
         },
-        &crate::host::boot_time()?,
+        &host::boot_time()?,
         0,
     )?;
     fixture.store.recover_pool_waiters()?;
@@ -362,7 +365,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
     assert!(
         fixture
             .store
-            .allocate_pool_member(fixture.pool.id, &crate::host::boot_time()?)?
+            .allocate_pool_member(fixture.pool.id, &host::boot_time()?)?
             .is_some()
     );
     assert_eq!(fixture.store.inspect_pool("agents")?.counts.total, 2);
@@ -371,17 +374,17 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
 
 #[test]
 fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Result {
-    let fixture = Fixture::new()?;
+    let fixture = Fixture::create()?;
     let mut store = fixture.store;
     let mut failed = fixture.pool.clone();
     failed.failures = 5;
-    failed.retry_at = Some(crate::host::boot_time()?.after(1000));
+    failed.retry_at = Some(host::boot_time()?.after(1000));
     failed.blocked = Some("replenishment stopped after five failures; resume to retry".into());
     store.observe_pool(&fixture.pool, &failed)?;
     let path = fixture._directory.path().join("controller.db");
     drop(store);
     let mut recovered = ControllerStore::open(&path)?;
-    let later = crate::host::boot_time()?.after(60_000);
+    let later = host::boot_time()?.after(60_000);
     assert!(recovered.allocate_pool_member(failed.id, &later)?.is_none());
     assert!(recovered.pool_members(failed.id)?.is_empty());
     recovered.mutate_pool(

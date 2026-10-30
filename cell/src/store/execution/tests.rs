@@ -1,15 +1,16 @@
 use super::*;
-use crate::versions;
 use crate::{
     domain::{
-        ClusterId, DesiredState, InstanceSpec, OperationId, OperationKind, RequestId,
-        ResourceLimits, StartupStage, WorkerRecord,
+        ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, ResourceLimits,
+        StartupStage, WorkerRecord, WorkspaceAttachmentId,
     },
     execution::Command,
     store::ControllerStore,
+    versions,
 };
+use std::{error::Error, fs};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Result {
@@ -22,7 +23,7 @@ fn test_workspace_startup_requirements_are_immutable_within_an_attempt() -> Resu
         .instance
         .startup_workspaces
         .push(cell_protocol::workspace::RequiredMount {
-            attachment: crate::domain::WorkspaceAttachmentId::new().to_string(),
+            attachment: WorkspaceAttachmentId::new().to_string(),
             target: "/workspaces/required".into(),
             access: cell_protocol::workspace::Access::ReadOnly,
         });
@@ -81,9 +82,9 @@ fn pending_diagnostics_survive_worker_reopen_and_only_changes_advance_observatio
 }
 
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
-        std::fs::create_dir(root.path().join("worker"))?;
+        fs::create_dir(root.path().join("worker"))?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"accepted","image":"a".repeat(64),"argv":["/bin/true"],"env":{},
@@ -119,60 +120,6 @@ impl Fixture {
 }
 
 #[test]
-fn retained_v1_delivery_keeps_its_receipt_and_allows_v2_stop_and_removal() -> Result {
-    let mut f = Fixture::new()?;
-    let node = f.delivery.node;
-    let path = f.root.path().join("controller.db");
-    let mut source = ControllerStore::open(&path)?;
-    let instance = source
-        .create_on(
-            RequestId::new(),
-            f.delivery.command.instance.spec.clone(),
-            Some(node),
-        )?
-        .instance;
-    let mut original = source
-        .worker_command(node, None, false)?
-        .ok_or("missing delivery")?;
-    original.protocol = 1;
-    source.connection.execute_unreplicated("UPDATE execution_channels SET record=json_set(record,'$.pending.protocol',1) WHERE node=?1",[node.to_string()])?;
-    let original_bytes = serde_json::to_vec(&original)?;
-    assert!(!String::from_utf8(original_bytes.clone())?.contains("job_group"));
-    let receipt = execution::command_receipt(&original)?;
-    source.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    drop(source);
-    let mut source = ControllerStore::open(&path)?;
-    let pending = source
-        .worker_command(node, None, false)?
-        .ok_or("lost retained delivery")?;
-    assert_eq!(serde_json::to_vec(&pending)?, original_bytes);
-    f.delivery.command = pending;
-    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
-    f.journal = WorkerJournal::open(&f.root.path().join("worker/worker.db"))?;
-    assert_eq!(f.journal.accept_execution(&f.delivery)?, receipt);
-    let stop = source
-        .worker_command(node, Some(&receipt), false)?
-        .ok_or("missing stop")?;
-    assert_eq!(stop.protocol, versions::CLUSTER);
-    assert_eq!(stop.sequence.get(), original.sequence.get() + 1);
-    assert_eq!(stop.instance.desired, DesiredState::Stopped);
-    f.delivery.command = stop;
-    let stopped = f.journal.accept_execution(&f.delivery)?;
-    source.observe(
-        instance.id,
-        instance.attempt,
-        ObservedState::Stopped { outcome: None },
-    )?;
-    source.request(instance.id, RequestId::new(), OperationKind::Remove)?;
-    f.delivery.command = source
-        .worker_command(node, Some(&stopped), false)?
-        .ok_or("missing removal")?;
-    assert_eq!(f.delivery.command.instance.desired, DesiredState::Absent);
-    f.journal.accept_execution(&f.delivery)?;
-    Ok(())
-}
-
-#[test]
 fn deliveries_with_another_protocol_version_are_refused() -> Result {
     for version in [0, versions::CLUSTER + 1] {
         let mut f = Fixture::new()?;
@@ -196,7 +143,7 @@ fn secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_command() -
         let mut other = instance.clone();
         match mismatch {
             0 => other.attempt = AttemptId::new(),
-            1 => other.worker = Some(crate::domain::NodeId::new()),
+            1 => other.worker = Some(NodeId::new()),
             2 => {
                 other.spec.env.insert("OTHER".into(), "changed".into());
             }
@@ -290,7 +237,7 @@ fn command_identity_fences_wrong_sessions_gaps_and_conflicting_retries() -> Resu
     changed.cluster = ClusterId::new();
     assert!(f.journal.accept_execution(&changed).is_err());
     changed = f.delivery.clone();
-    changed.node = crate::domain::NodeId::new();
+    changed.node = NodeId::new();
     assert!(f.journal.accept_execution(&changed).is_err());
     let (agent, _) = f.journal.begin_agent()?;
     assert!(f.journal.accept_execution(&f.delivery).is_err());
@@ -476,9 +423,9 @@ fn damaged_modern_execution_projection_is_refused_before_initialization() -> Res
         let path = f.root.path().join("worker/worker.db");
         f.journal.connection.execute_batch(mutation)?;
         drop(f.journal);
-        let before = std::fs::read(&path)?;
+        let before = fs::read(&path)?;
         assert!(super::super::check_controller_binding(&f.root.path().join("worker")).is_err());
-        assert_eq!(before, std::fs::read(&path)?);
+        assert_eq!(before, fs::read(&path)?);
         assert!(WorkerJournal::open(&path).is_err());
         assert!(!f.root.path().join("worker/controller.db").exists());
     }

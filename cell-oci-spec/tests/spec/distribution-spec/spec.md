@@ -3,29 +3,28 @@
 ## Table of Contents
 
 - [Overview](#overview)
-	- [Introduction](#introduction)
-	- [Historical Context](#historical-context)
-	- [Definitions](#definitions)
+  - [Introduction](#introduction)
+  - [Historical Context](#historical-context)
+  - [Definitions](#definitions)
 - [Notational Conventions](#notational-conventions)
 - [Use Cases](#use-cases)
 - [Conformance](#conformance)
-	- [Official Certification](#official-certification)
-	- [Requirements](#requirements)
-	- [Workflow Categories](#workflow-categories)
-		1. [Pull](#pull)
-		2. [Push](#push)
-		3. [Content Discovery](#content-discovery)
-		4. [Content Management](#content-management)
+  - [Official Certification](#official-certification)
+  - [Requirements](#requirements)
+  - [Workflow Categories](#workflow-categories)
+    1. [Pull](#pull)
+    2. [Push](#push)
+    3. [Content Discovery](#content-discovery)
+    4. [Content Management](#content-management)
 - [Backwards Compatibility](#backwards-compatibility)
   - [Unavailable Referrers API](#unavailable-referrers-api)
 - [Upgrade Procedures](#upgrade-procedures)
   - [Enabling the Referrers API](#enabling-the-referrers-api)
 - [API](#api)
-	- [Endpoints](#endpoints)
-	- [Error Codes](#error-codes)
-	- [Warnings](#warnings)
+  - [Endpoints](#endpoints)
+  - [Error Codes](#error-codes)
+  - [Warnings](#warnings)
 - [Appendix](#appendix)
-
 
 ## Overview
 
@@ -231,6 +230,7 @@ There are two ways to push blobs: chunked or monolithic.
 ##### Pushing a blob monolithically
 
 There are two ways to push a blob monolithically:
+
 1. A `POST` request followed by a `PUT` request
 2. A single `POST` request
 
@@ -239,6 +239,7 @@ There are two ways to push a blob monolithically:
 ###### POST then PUT
 
 To push a blob monolithically by using a POST request followed by a PUT request, there are two steps:
+
 1. Obtain a session id (upload URL)
 2. Upload the blob to said URL
 
@@ -263,10 +264,12 @@ For more information, see [RFC 7231](https://tools.ietf.org/html/rfc7231#section
 Once the `<location>` has been obtained, perform the upload proper by making a `PUT` request to the following URL path, and with the following headers and body:
 
 `<location>?digest=<digest>` <sup>[end-6](#endpoints)</sup>
+
 ```
 Content-Length: <length>
 Content-Type: application/octet-stream
 ```
+
 ```
 <upload byte stream>
 ```
@@ -294,10 +297,12 @@ Registries MAY support pushing blobs using a single POST request.
 To push a blob monolithically by using a single POST request, perform a `POST` request to a URL in the following form, and with the following headers and body:
 
 `/v2/<name>/blobs/uploads/?digest=<digest>` <sup>[end-4b](#endpoints)</sup>
+
 ```
 Content-Length: <length>
 Content-Type: application/octet-stream
 ```
+
 ```
 <upload byte stream>
 ```
@@ -318,10 +323,10 @@ Location: <blob-location>
 Here, `<blob-location>` is a pullable blob URL.
 This location does not necessarily have to be served by your registry, for example, in the case of a signed URL from some cloud storage provider that your registry generates.
 
-
 ##### Pushing a blob in chunks
 
 A chunked blob upload is accomplished in three phases:
+
 1. Obtain a session ID (upload URL) (`POST`)
 2. Upload the chunks (`PATCH`)
 3. Close the session (`PUT`)
@@ -342,14 +347,17 @@ OCI-Chunk-Min-Length: <size>
 Please reference the above section for restrictions on the `<location>`.
 
 ---
+
 To upload a chunk, issue a `PATCH` request to a URL path in the following format, and with the following headers and body:
 
 URL path: `<location>` <sup>[end-5](#endpoints)</sup>
+
 ```
 Content-Type: application/octet-stream
 Content-Range: <range>
 Content-Length: <length>
 ```
+
 ```
 <upload byte stream of chunk>
 ```
@@ -391,11 +399,13 @@ Regardless of how the final chunk is uploaded, the session MUST be closed with a
 To close the session, issue a `PUT` request to a url in the following format, and with the following headers (and optional body, depending on whether or not the final chunk was uploaded already via a `PATCH` request):
 
 `<location>?digest=<digest>`
+
 ```
 Content-Length: <length of chunk, if present>
 Content-Range: <range of chunk, if present>
 Content-Type: application/octet-stream <if chunk provided>
 ```
+
 ```
 OPTIONAL: <final chunk byte stream>
 ```
@@ -403,6 +413,7 @@ OPTIONAL: <final chunk byte stream>
 The closing `PUT` request MUST include the `<digest>` of the whole blob (not the final chunk) as a query parameter.
 
 The response to a successful closing of the session MUST be `201 Created`, and MUST contain the following header:
+
 ```
 Location: <blob-location>
 ```
@@ -431,13 +442,14 @@ The `<end-of-range>` value is the position of the last uploaded byte.
 If a necessary blob exists already in another repository within the same registry, it can be mounted into a different repository via a `POST`
 request in the following format:
 
-`/v2/<name>/blobs/uploads/?mount=<digest>&from=<other_name>`  <sup>[end-11](#endpoints)</sup>.
+`/v2/<name>/blobs/uploads/?mount=<digest>&from=<other_name>` <sup>[end-11](#endpoints)</sup>.
 
 In this case, `<name>` is the namespace to which the blob will be mounted.
 `<digest>` is the digest of the blob to mount, and `<other_name>` is the namespace from which the blob should be mounted.
 This step is usually taken in place of the previously-described `POST` request to `/v2/<name>/blobs/uploads/` <sup>[end-4a](#endpoints)</sup> (which is used to initiate an upload session).
 
 The response to a successful mount MUST be `201 Created`, and MUST contain the following header:
+
 ```
 Location: <blob-location>
 ```
@@ -464,7 +476,9 @@ If a manifest includes a `mediaType` field, clients MUST set the `Content-Type` 
 ```
 Content-Type: application/vnd.oci.image.manifest.v1+json
 ```
+
 Manifest byte stream:
+
 ```
 {
   "mediaType": "application/vnd.oci.image.manifest.v1+json",
@@ -523,14 +537,11 @@ The list of tags MAY be empty if there are no tags on the repository.
 If the list is not empty, the tags MUST be in lexical order (i.e. case-insensitive alphanumeric order).
 
 Upon success, the response MUST be a json body in the following format:
+
 ```json
 {
   "name": "<name>",
-  "tags": [
-    "<tag1>",
-    "<tag2>",
-    "<tag3>"
-  ]
+  "tags": ["<tag1>", "<tag2>", "<tag3>"]
 }
 ```
 
@@ -551,10 +562,10 @@ As above, the tags MUST be in lexical order.
 The `last` query parameter provides further means for limiting the number of tags.
 It is usually used in combination with the `n` parameter: `/v2/<name>/tags/list?n=<int>&last=<tagname>` <sup>[end-8b](#endpoints)</sup>
 
-`<name>` is the namespace of the repository, `<int>` is the number of tags requested, and `<tagname>` is the *value* of the last tag.
+`<name>` is the namespace of the repository, `<int>` is the number of tags requested, and `<tagname>` is the _value_ of the last tag.
 `<tagname>` MUST NOT be a numerical index, but rather it MUST be a proper tag.
 A request of this sort will return up to `<int>` tags, beginning non-inclusively with `<tagname>`.
-That is to say, `<tagname>` will not be included in the results, but up to `<int>` tags *after* `<tagname>` will be returned.
+That is to say, `<tagname>` will not be included in the results, but up to `<int>` tags _after_ `<tagname>` will be returned.
 The tags MUST be in lexical order.
 
 When using the `last` query parameter, the `n` parameter is OPTIONAL.
@@ -566,8 +577,8 @@ When available, clients should prefer the `Link` header over using the `last` pa
 
 ##### Listing Referrers
 
-*Note: this feature was added in distibution-spec 1.1.
-Registries should see [Enabling the Referrers API](#enabling-the-referrers-api) before enabling this.*
+_Note: this feature was added in distibution-spec 1.1.
+Registries should see [Enabling the Referrers API](#enabling-the-referrers-api) before enabling this._
 
 To fetch the list of referrers, perform a `GET` request to a path in the following format: `/v2/<name>/referrers/<digest>` <sup>[end-12a](#endpoints)</sup>.
 
@@ -616,7 +627,7 @@ If a query results in no matching referrers, an empty manifest list MUST be retu
       "size": 1234,
       "digest": "sha256:a3a3a3...",
       "annotations": {
-        "org.opencontainers.image.created": "2023-01-01T07:21:33Z",
+        "org.opencontainers.image.created": "2023-01-01T07:21:33Z"
       }
     }
   ]
@@ -733,7 +744,7 @@ For example, a manifest with the `subject` field digest set to `sha256:aaaaaaaaa
 This tag should return an image index matching the expected response of the [referrers API](#listing-referrers).
 Maintaining the content of this tag is the responsibility of clients pushing and deleting image manifests that contain a `subject` field.
 
-*Note*: multiple clients could attempt to update the tag simultaneously resulting in race conditions and data loss.
+_Note_: multiple clients could attempt to update the tag simultaneously resulting in race conditions and data loss.
 Protection against race conditions is the responsibility of clients and end users, and can be resolved by using a registry that provides the [referrers API](#listing-referrers).
 Clients MAY use a conditional HTTP push for registries that support ETag conditions to avoid conflicts with other clients.
 
@@ -764,24 +775,24 @@ This endpoint MAY be used for authentication/authorization purposes, but this is
 
 #### Endpoints
 
-| ID      | Method         | API Endpoint                                                   | Success     | Failure           |
-| ------- | -------------- | -------------------------------------------------------------- | ----------- | ----------------- |
-| end-1   | `GET`          | `/v2/`                                                         | `200`       | `404`/`401`       |
-| end-2   | `GET` / `HEAD` | `/v2/<name>/blobs/<digest>`                                    | `200`       | `404`             |
-| end-3   | `GET` / `HEAD` | `/v2/<name>/manifests/<reference>`                             | `200`       | `404`             |
-| end-4a  | `POST`         | `/v2/<name>/blobs/uploads/`                                    | `202`       | `404`             |
-| end-4b  | `POST`         | `/v2/<name>/blobs/uploads/?digest=<digest>`                    | `201`/`202` | `404`/`400`       |
-| end-5   | `PATCH`        | `/v2/<name>/blobs/uploads/<reference>`                         | `202`       | `404`/`416`       |
-| end-6   | `PUT`          | `/v2/<name>/blobs/uploads/<reference>?digest=<digest>`         | `201`       | `404`/`400`       |
-| end-7   | `PUT`          | `/v2/<name>/manifests/<reference>`                             | `201`       | `404`/`413`       |
-| end-8a  | `GET`          | `/v2/<name>/tags/list`                                         | `200`       | `404`             |
-| end-8b  | `GET`          | `/v2/<name>/tags/list?n=<integer>&last=<tagname>`              | `200`       | `404`             |
-| end-9   | `DELETE`       | `/v2/<name>/manifests/<reference>`                             | `202`       | `404`/`400`/`405` |
-| end-10  | `DELETE`       | `/v2/<name>/blobs/<digest>`                                    | `202`       | `404`/`400`/`405` |
-| end-11  | `POST`         | `/v2/<name>/blobs/uploads/?mount=<digest>&from=<other_name>`   | `201`/`202` | `404`             |
-| end-12a | `GET`          | `/v2/<name>/referrers/<digest>`                                | `200`       | `404`/`400`       |
-| end-12b | `GET`          | `/v2/<name>/referrers/<digest>?artifactType=<artifactType>`    | `200`       | `404`/`400`       |
-| end-13  | `GET`          | `/v2/<name>/blobs/uploads/<reference>`                         | `204`       | `404`             |
+| ID      | Method         | API Endpoint                                                 | Success     | Failure           |
+| ------- | -------------- | ------------------------------------------------------------ | ----------- | ----------------- |
+| end-1   | `GET`          | `/v2/`                                                       | `200`       | `404`/`401`       |
+| end-2   | `GET` / `HEAD` | `/v2/<name>/blobs/<digest>`                                  | `200`       | `404`             |
+| end-3   | `GET` / `HEAD` | `/v2/<name>/manifests/<reference>`                           | `200`       | `404`             |
+| end-4a  | `POST`         | `/v2/<name>/blobs/uploads/`                                  | `202`       | `404`             |
+| end-4b  | `POST`         | `/v2/<name>/blobs/uploads/?digest=<digest>`                  | `201`/`202` | `404`/`400`       |
+| end-5   | `PATCH`        | `/v2/<name>/blobs/uploads/<reference>`                       | `202`       | `404`/`416`       |
+| end-6   | `PUT`          | `/v2/<name>/blobs/uploads/<reference>?digest=<digest>`       | `201`       | `404`/`400`       |
+| end-7   | `PUT`          | `/v2/<name>/manifests/<reference>`                           | `201`       | `404`/`413`       |
+| end-8a  | `GET`          | `/v2/<name>/tags/list`                                       | `200`       | `404`             |
+| end-8b  | `GET`          | `/v2/<name>/tags/list?n=<integer>&last=<tagname>`            | `200`       | `404`             |
+| end-9   | `DELETE`       | `/v2/<name>/manifests/<reference>`                           | `202`       | `404`/`400`/`405` |
+| end-10  | `DELETE`       | `/v2/<name>/blobs/<digest>`                                  | `202`       | `404`/`400`/`405` |
+| end-11  | `POST`         | `/v2/<name>/blobs/uploads/?mount=<digest>&from=<other_name>` | `201`/`202` | `404`             |
+| end-12a | `GET`          | `/v2/<name>/referrers/<digest>`                              | `200`       | `404`/`400`       |
+| end-12b | `GET`          | `/v2/<name>/referrers/<digest>?artifactType=<artifactType>`  | `200`       | `404`/`400`       |
+| end-13  | `GET`          | `/v2/<name>/blobs/uploads/<reference>`                       | `204`       | `404`             |
 
 #### Error Codes
 
@@ -808,7 +819,7 @@ The `detail` field is OPTIONAL and MAY contain arbitrary JSON data providing inf
 The `code` field MUST be one of the following:
 
 | ID      | Code                    | Description                                                |
-|-------- | ------------------------|------------------------------------------------------------|
+| ------- | ----------------------- | ---------------------------------------------------------- |
 | code-1  | `BLOB_UNKNOWN`          | blob unknown to registry                                   |
 | code-2  | `BLOB_UPLOAD_INVALID`   | blob upload invalid                                        |
 | code-3  | `BLOB_UPLOAD_UNKNOWN`   | blob upload unknown to registry                            |
@@ -848,12 +859,12 @@ In accordance with RFC 7234, clients MUST NOT take any automated action based on
 
 The following is a list of documents referenced in this spec:
 
-| ID     | Title | Description |
-| ------ | ----- | ----------- |
-| apdx-1 | [Docker Registry HTTP API V2](https://github.com/docker/distribution/blob/5cb406d511b7b9163bff9b6439072e4892e5ae3b/docs/spec/api.md) | The original document upon which this spec was based |
-| apdx-1 | [Details](https://github.com/opencontainers/distribution-spec/blob/ef28f81727c3b5e98ab941ae050098ea664c0960/detail.md) | Historical document describing original API endpoints and requests in detail |
-| apdx-2 | [OCI Image Spec - image](https://github.com/opencontainers/image-spec/blob/v1.0.1/manifest.md) | Description of an image manifest, defined by the OCI Image Spec |
-| apdx-3 | [OCI Image Spec - digests](https://github.com/opencontainers/image-spec/blob/v1.0.1/descriptor.md#digests) | Description of digests, defined by the OCI Image Spec |
-| apdx-4 | [OCI Image Spec - config](https://github.com/opencontainers/image-spec/blob/v1.0.1/config.md) | Description of configs, defined by the OCI Image Spec |
-| apdx-5 | [OCI Image Spec - descriptor](https://github.com/opencontainers/image-spec/blob/v1.0.1/descriptor.md) | Description of descriptors, defined by the OCI Image Spec |
-| apdx-6 | [OCI Image Spec - index](https://github.com/opencontainers/image-spec/blob/v1.0.1/image-index.md) | Description of image index, defined by the OCI Image Spec |
+| ID     | Title                                                                                                                                | Description                                                                  |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| apdx-1 | [Docker Registry HTTP API V2](https://github.com/docker/distribution/blob/5cb406d511b7b9163bff9b6439072e4892e5ae3b/docs/spec/api.md) | The original document upon which this spec was based                         |
+| apdx-1 | [Details](https://github.com/opencontainers/distribution-spec/blob/ef28f81727c3b5e98ab941ae050098ea664c0960/detail.md)               | Historical document describing original API endpoints and requests in detail |
+| apdx-2 | [OCI Image Spec - image](https://github.com/opencontainers/image-spec/blob/v1.0.1/manifest.md)                                       | Description of an image manifest, defined by the OCI Image Spec              |
+| apdx-3 | [OCI Image Spec - digests](https://github.com/opencontainers/image-spec/blob/v1.0.1/descriptor.md#digests)                           | Description of digests, defined by the OCI Image Spec                        |
+| apdx-4 | [OCI Image Spec - config](https://github.com/opencontainers/image-spec/blob/v1.0.1/config.md)                                        | Description of configs, defined by the OCI Image Spec                        |
+| apdx-5 | [OCI Image Spec - descriptor](https://github.com/opencontainers/image-spec/blob/v1.0.1/descriptor.md)                                | Description of descriptors, defined by the OCI Image Spec                    |
+| apdx-6 | [OCI Image Spec - index](https://github.com/opencontainers/image-spec/blob/v1.0.1/image-index.md)                                    | Description of image index, defined by the OCI Image Spec                    |

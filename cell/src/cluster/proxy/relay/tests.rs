@@ -1,15 +1,16 @@
 use super::*;
-use crate::node::Capability;
-use crate::versions;
 use crate::{
     cluster::{
         self, Enrollment, pki,
         sessions::{Connect, Heartbeat},
     },
     domain::{AgentId, RequestId},
+    node::{Capability, Capacity, Destination, Ingress, Inspection},
+    versions,
 };
 use rcgen::KeyPair;
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+use std::{error::Error, net::TcpListener};
+type Result = std::result::Result<(), Box<dyn Error>>;
 struct Fixture {
     root: tempfile::TempDir,
     identity: cluster::Identity,
@@ -22,7 +23,7 @@ struct Fixture {
     report: Heartbeat,
 }
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -67,9 +68,9 @@ impl Fixture {
             protocol: versions::CLUSTER,
             session,
             sequence: NonZeroU64::MIN,
-            report: crate::node::Inspection {
+            report: Inspection {
                 peer_network: None,
-                ingress: Some(crate::node::Ingress::Direct {
+                ingress: Some(Ingress::Direct {
                     version: versions::CLUSTER,
                     endpoint: "127.0.0.1:45556".parse()?,
                 }),
@@ -89,7 +90,7 @@ impl Fixture {
                 operating_system: "linux".into(),
                 runtime: "firecracker".into(),
                 diagnostic_unjailed: true,
-                capacity: crate::node::Capacity {
+                capacity: Capacity {
                     logical_cpus: 2,
                     memory_total_mib: 1024,
                     memory_available_mib: 512,
@@ -130,7 +131,7 @@ impl Fixture {
                     .ingress
                     .ok_or_else(|| io::Error::other("endpoint"))?,
             )]),
-            destination: crate::node::Destination::Tcp {
+            destination: Destination::Tcp {
                 endpoint: "127.0.0.1:45555".parse().map_err(io::Error::other)?,
             },
         })
@@ -158,7 +159,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     let fixture = Fixture::new()?;
     let mut poll = fixture.poll()?;
     let peer = cell_p2p::Identity::create(&fixture.root.path().join("peer"))?;
-    poll.destination = crate::node::Destination::Libp2p {
+    poll.destination = Destination::Libp2p {
         peer: peer.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
@@ -169,7 +170,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     fixture.send(&poll)?;
     let next = cell_p2p::Identity::create(&fixture.root.path().join("next-peer"))?;
     let proof = cluster::peers::BindRequest::sign(&next, &member, RequestId::new())?;
-    poll.destination = crate::node::Destination::Libp2p {
+    poll.destination = Destination::Libp2p {
         peer: next.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
@@ -195,7 +196,7 @@ fn relay_assignment_fences_incarnations_sequences_addresses_and_controller_resta
     assert_eq!(plan.proxy, f.proxy);
     assert_eq!(plan.agent, poll.agent);
     let destination = poll.destination;
-    poll.destination = crate::node::Destination::Tcp {
+    poll.destination = Destination::Tcp {
         endpoint: "127.0.0.1:45557".parse()?,
     };
     assert!(f.send(&poll).is_err());
@@ -332,7 +333,7 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
     assert!(select(&registry, f.worker)?.is_some());
     let changed = "127.0.0.1:45558".parse()?;
     f.report.sequence = NonZeroU64::new(2).ok_or("sequence")?;
-    f.report.report.ingress = Some(crate::node::Ingress::Direct {
+    f.report.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER,
         endpoint: changed,
     });
@@ -356,7 +357,7 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
 async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_preparation() -> Result
 {
     let root = tempfile::tempdir()?;
-    let reservation = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let reservation = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = reservation.local_addr()?.try_into()?;
     drop(reservation);
     let service = cluster::Service::default();
@@ -389,7 +390,7 @@ async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_pr
         agent: tag(1)?,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
-        destination: crate::node::Destination::Tcp {
+        destination: Destination::Tcp {
             endpoint: "127.0.0.1:45555".parse()?,
         },
         workers: BTreeMap::new(),

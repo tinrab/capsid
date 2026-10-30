@@ -4,7 +4,7 @@ use super::{ControllerStore, StoreError};
 use crate::{
     domain::{AttemptId, InstanceId},
     execution::Completion,
-    logs::RetainedLog,
+    logs::{COMPLETION_RETENTION, RetainedLog},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -31,8 +31,21 @@ impl ControllerStore {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO remote_attempt_logs VALUES(?1,?2,?3,?4) ON CONFLICT(attempt) DO UPDATE SET application=excluded.application,serial=excluded.serial", params![attempt.to_string(), instance.to_string(), serde_json::to_string(&completion.application)?, serde_json::to_string(&completion.serial)?])?;
-        tx.execute("DELETE FROM remote_attempt_logs WHERE rowid NOT IN (SELECT rowid FROM remote_attempt_logs ORDER BY rowid DESC LIMIT ?1)", [crate::logs::COMPLETION_RETENTION as i64])?;
+        tx.execute(
+            "INSERT INTO remote_attempt_logs VALUES(?1,?2,?3,?4) ON CONFLICT(attempt)
+            DO UPDATE SET application=excluded.application,serial=excluded.serial",
+            params![
+                attempt.to_string(),
+                instance.to_string(),
+                serde_json::to_string(&completion.application)?,
+                serde_json::to_string(&completion.serial)?
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM remote_attempt_logs WHERE rowid NOT IN (SELECT rowid FROM
+            remote_attempt_logs ORDER BY rowid DESC LIMIT ?1)",
+            [COMPLETION_RETENTION as i64],
+        )?;
         tx.commit()?;
         Ok(())
     }

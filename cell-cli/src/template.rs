@@ -1,11 +1,11 @@
 //! Reusable filesystem templates on the selected local daemon.
 
 use std::{
-    io,
-    io::Write as _,
+    io::{self, Write as _},
     time::{Duration, Instant},
 };
 
+use crate::output;
 use cell::{
     client::Client,
     domain::RequestId,
@@ -140,7 +140,7 @@ fn show(value: &Inspection, json: bool) -> io::Result<()> {
         return crate::print_json(value);
     }
     writeln!(
-        crate::output::stdout(),
+        output::stdout(),
         "{}\t{}\t{}\t{} bytes\t{} consumers{}",
         value.record.id,
         value.record.name.as_deref().unwrap_or("-"),

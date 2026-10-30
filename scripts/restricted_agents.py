@@ -10,80 +10,17 @@ Runs inside test_restricted_network's namespace, whose fixture upstream serves
 import json
 import os
 import signal
-import socket
 import subprocess
 import time
 from pathlib import Path
 
 from acceptance_process import process as process_alive
 from cli_session import CliSession
+from cluster_fixture import enroll
 
 REPO = Path(__file__).resolve().parent.parent
 QUESTIONS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
 ANSWERERS = 3
-
-
-def free_endpoint():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{listener.getsockname()[1]}"
-
-
-def enroll(session, root, execution, report):
-    """Run one enrolled worker beside the controller, using the fixture DNS."""
-    execution.mkdir(mode=0o700)
-    session.command("cluster", "init", "--endpoint", free_endpoint())
-    enrollment = root / "enrollment.json"
-    session.command("cluster", "token", "--output", enrollment)
-    joined = subprocess.run(
-        [
-            session.cell,
-            "node",
-            "join",
-            "--state-dir",
-            execution,
-            "--enrollment-file",
-            enrollment,
-        ],
-        capture_output=True,
-        check=True,
-        timeout=15,
-        env=session.environment,
-    )
-    node = json.loads(joined.stdout)["node"]
-    with (report / "worker.log").open("wb") as output:
-        worker = subprocess.Popen(
-            [
-                session.cell,
-                "worker",
-                "--state-dir",
-                execution,
-                "--diagnostic-unjailed",
-                "--ingress-endpoint",
-                free_endpoint(),
-                "--dns-upstream",
-                "1.2.3.53",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=output,
-            env=session.environment,
-        )
-
-    def capable():
-        if worker.poll() is not None:
-            raise RuntimeError("enrolled worker exited; inspect worker.log")
-        nodes = json.loads(session.command("cluster", "nodes", "--json"))
-        return any(
-            entry["id"] == node
-            and entry["availability"] == "online"
-            and "restricted_egress"
-            in (entry.get("report") or {}).get("capabilities", [])
-            for entry in nodes
-        )
-
-    session.wait(capable, 60)
-    return worker
 
 
 def replica_configs(execution, ordinal):
@@ -165,7 +102,14 @@ def run(root, report, image, assets, enrolled):
     try:
         session.start()
         if enrolled:
-            worker = enroll(session, root, execution, report)
+            worker = enroll(
+                session,
+                root,
+                execution,
+                report,
+                dns_upstream="1.2.3.53",
+                capability="restricted_egress",
+            )
         secret = subprocess.run(
             [
                 session.cell,

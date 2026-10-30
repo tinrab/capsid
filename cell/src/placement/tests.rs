@@ -1,14 +1,21 @@
 use super::*;
-use crate::egress::EgressPolicy;
-use crate::node::Capability;
-use crate::versions;
 use crate::{
-    domain::{DesiredState, NamedCreation, OperationKind, RunSpec},
-    node::{Capacity, Scheduling},
+    domain::{
+        DesiredState, NamedCreation, NetworkId, OperationKind, PreparationId, RunSource, RunSpec,
+        SecretReference, VolumeId,
+    },
+    drain::DrainRequest,
+    egress::EgressPolicy,
+    job::Outcome,
+    node::{Capability, Capacity, Ingress, Scheduling},
+    private_network::Attachment,
     store::{ControllerStore, Resource},
+    versions,
+    workload::Placement,
 };
+use std::{error::Error, fs, num::NonZeroU64, path::Path, slice};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {
@@ -20,8 +27,8 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
     let alternative = candidates[1].node;
     let request = RequestId::new();
     let (named, spec) = input("selected")?;
-    let source = crate::domain::RunSource::Preparation {
-        preparation: crate::domain::PreparationId::new(),
+    let source = RunSource::Preparation {
+        preparation: PreparationId::new(),
     };
     store.begin_run_on(request, named.run.clone(), source.clone(), Some(target))?;
     for _ in 0..2 {
@@ -67,7 +74,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
     let target = candidate(0);
     let (named, mut spec) = input("invalid-storage")?;
     spec.mounts.push(crate::volume::Mount {
-        volume: crate::domain::VolumeId::new(),
+        volume: VolumeId::new(),
         target: "/data".into(),
         read_only: false,
     });
@@ -77,7 +84,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
             named,
             spec,
             target.node,
-            std::slice::from_ref(&target)
+            slice::from_ref(&target)
         ),
         Err(StoreError::NotFound {
             resource: Resource::Volume,
@@ -102,14 +109,13 @@ fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> R
     let request = RequestId::new();
     let (named, spec) = input("peer-budget")?;
     assert!(matches!(
-        store.create_scheduled_run(request, named, spec, std::slice::from_ref(&worker)),
+        store.create_scheduled_run(request, named, spec, slice::from_ref(&worker)),
         Err(StoreError::Busy(_))
     ));
     assert!(store.list()?.is_empty());
     worker.report.peer_network = None;
     let (named, spec) = input("peer-budget")?;
-    let created =
-        store.create_scheduled_run(request, named, spec, std::slice::from_ref(&worker))?;
+    let created = store.create_scheduled_run(request, named, spec, slice::from_ref(&worker))?;
     assert_eq!(created.instance.worker, Some(worker.node));
     Ok(())
 }
@@ -149,12 +155,8 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let mut worker = candidate(1);
     worker.report.capacity.memory_total_mib = 800;
     worker.report.capacity.memory_available_mib = 800;
-    let creation = store.create_scheduled_run(
-        replica.run_request,
-        named,
-        spec,
-        std::slice::from_ref(&worker),
-    )?;
+    let creation =
+        store.create_scheduled_run(replica.run_request, named, spec, slice::from_ref(&worker))?;
     assert_eq!(creation.instance.job_group, Some(group.id));
     store.observe_replica(
         workload.id,
@@ -171,7 +173,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &connection,
             RequestId::new(),
             &next,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         ),
         Err(StoreError::Busy(_))
     ));
@@ -185,7 +187,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     let mut finished = run.clone();
     finished.attempts = 1;
     finished.state = crate::job::State::Finished {
-        result: crate::job::Outcome::Exited {
+        result: Outcome::Exited {
             attempt: creation.instance.attempt,
             outcome: cell_protocol::ExitOutcome::Code(0),
         },
@@ -207,7 +209,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &connection,
             RequestId::new(),
             &next,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         ),
         Err(StoreError::Busy(_))
     ));
@@ -226,7 +228,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &connection,
             RequestId::new(),
             &next,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         )?,
         worker.node
     );
@@ -243,7 +245,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
             &connection,
             RequestId::new(),
             &next,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         ),
         Err(StoreError::Busy(_))
     ));
@@ -256,8 +258,8 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
     let _store = ControllerStore::open(&root.path().join("controller.db"))?;
     let connection = Connection::open(root.path().join("controller.db"))?;
     let (_, mut spec) = input("private-capability")?;
-    spec.private_network = Some(crate::private_network::Attachment {
-        network: crate::domain::NetworkId::new(),
+    spec.private_network = Some(Attachment {
+        network: NetworkId::new(),
         provide: vec![],
         allow: vec![],
     });
@@ -272,7 +274,7 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
                 &connection,
                 RequestId::new(),
                 &spec,
-                std::slice::from_ref(&worker)
+                slice::from_ref(&worker)
             ),
             Err(StoreError::Busy(_))
         ));
@@ -287,11 +289,11 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
             &connection,
             RequestId::new(),
             &spec,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         ),
         Err(StoreError::Busy(_))
     ));
-    worker.report.ingress = Some(crate::node::Ingress::Direct {
+    worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER,
         endpoint: "127.0.0.2:9000".parse()?,
     });
@@ -300,7 +302,7 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
             &connection,
             RequestId::new(),
             &spec,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         )?,
         worker.node
     );
@@ -318,7 +320,7 @@ fn private_placement_requires_direct_gateway_and_reserves_private_helpers() -> R
             &connection,
             RequestId::new(),
             &spec,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         ),
         Err(StoreError::Busy(_))
     ));
@@ -333,9 +335,9 @@ fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result
     let (_, mut spec) = input("secret-capability")?;
     spec.secret_environment.insert(
         "TOKEN".into(),
-        crate::domain::SecretReference {
+        SecretReference {
             id: uuid::Uuid::new_v4(),
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         },
     );
     let mut worker = candidate(2);
@@ -349,7 +351,7 @@ fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result
                 &connection,
                 RequestId::new(),
                 &spec,
-                std::slice::from_ref(&worker)
+                slice::from_ref(&worker)
             ),
             Err(StoreError::Busy(_))
         ));
@@ -363,7 +365,7 @@ fn secret_workloads_require_the_supported_worker_delivery_capability() -> Result
             &connection,
             RequestId::new(),
             &spec,
-            std::slice::from_ref(&worker)
+            slice::from_ref(&worker)
         )?,
         worker.node
     );
@@ -377,7 +379,7 @@ fn draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_
     let workers = [candidate(2), candidate(2)];
     store.drain_node(
         workers[0].node,
-        crate::drain::DrainRequest {
+        DrainRequest {
             request_id: RequestId::new(),
             timeout_seconds: 60,
         },
@@ -389,7 +391,7 @@ fn draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_
     assert_eq!(selected.instance.worker, Some(workers[1].node));
     store.drain_node(
         workers[1].node,
-        crate::drain::DrainRequest {
+        DrainRequest {
             request_id: RequestId::new(),
             timeout_seconds: 60,
         },
@@ -501,43 +503,43 @@ fn published_services_require_an_active_data_route_with_the_supported_protocol()
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);
     let request = RequestId::new();
-    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.ingress = Some(crate::node::Ingress::Direct {
+    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER,
         endpoint: "127.0.0.1:19000".parse()?,
     });
     assert_eq!(
-        select(&connection, request, &spec, std::slice::from_ref(&worker))?,
+        select(&connection, request, &spec, slice::from_ref(&worker))?,
         worker.node
     );
-    worker.report.ingress = Some(crate::node::Ingress::Direct {
+    worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER + 1,
         endpoint: "127.0.0.1:19000".parse()?,
     });
-    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.ingress = Some(crate::node::Ingress::Direct {
+    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    worker.report.ingress = Some(Ingress::Direct {
         version: versions::CLUSTER,
         endpoint: "203.0.113.1:19000".parse()?,
     });
-    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
+    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
     let peer = cell_p2p::PeerId::random();
     worker.report.peer_network = Some(cell_p2p::MemoryReservation {
         version: cell_p2p::MEMORY_RESERVATION_VERSION,
         memory_mib: 64,
     });
-    worker.report.ingress = Some(crate::node::Ingress::Libp2p {
+    worker.report.ingress = Some(Ingress::Libp2p {
         version: versions::CLUSTER,
         peer,
         connected: false,
     });
-    assert!(select(&connection, request, &spec, std::slice::from_ref(&worker)).is_err());
-    worker.report.ingress = Some(crate::node::Ingress::Libp2p {
+    assert!(select(&connection, request, &spec, slice::from_ref(&worker)).is_err());
+    worker.report.ingress = Some(Ingress::Libp2p {
         version: versions::CLUSTER,
         peer,
         connected: true,
     });
     assert_eq!(
-        select(&connection, request, &spec, std::slice::from_ref(&worker))?,
+        select(&connection, request, &spec, slice::from_ref(&worker))?,
         worker.node
     );
     Ok(())
@@ -559,9 +561,6 @@ fn candidate(cpu: usize) -> Candidate {
             runtime: "firecracker".into(),
             diagnostic_unjailed: true,
             scheduling: Some(Scheduling {
-                history_version: Some(versions::CLUSTER),
-                jobs_version: Some(versions::CLUSTER),
-                version: 1,
                 labels: BTreeMap::from([("zone".into(), "a".into())]),
                 public_egress: false,
                 overhead_mib: 128,
@@ -577,9 +576,7 @@ fn candidate(cpu: usize) -> Candidate {
         },
     }
 }
-fn input(
-    name: &str,
-) -> std::result::Result<(NamedCreation, InstanceSpec), Box<dyn std::error::Error>> {
+fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<dyn Error>> {
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
@@ -611,7 +608,7 @@ fn stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node()
     ));
     // Rebuilding a disposable projection retains the allocation and receipt.
     drop(store);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
         store
@@ -629,7 +626,7 @@ fn stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node()
 
 #[test]
 fn stopped_deleting_and_unknown_instances_hold_capacity_until_removed() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(1)];
     let (run, spec) = input("first")?;
     let first = store
@@ -716,16 +713,11 @@ fn labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
             "egress" => requested.egress = EgressPolicy::Public,
             _ => unreachable!(),
         }
-        let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+        let mut store = ControllerStore::open(Path::new(":memory:"))?;
         let (run, _) = input("first")?;
         assert!(
             store
-                .create_scheduled_run(
-                    RequestId::new(),
-                    run,
-                    requested,
-                    std::slice::from_ref(&worker)
-                )
+                .create_scheduled_run(RequestId::new(), run, requested, slice::from_ref(&worker))
                 .is_err(),
             "{axis}"
         );
@@ -737,8 +729,8 @@ fn labels_capabilities_and_each_resource_bound_filter_candidates() -> Result {
 fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
     let blocked = |requested: &InstanceSpec,
                    workers: &[Candidate]|
-     -> std::result::Result<&'static str, Box<dyn std::error::Error>> {
-        let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+     -> std::result::Result<&'static str, Box<dyn Error>> {
+        let mut store = ControllerStore::open(Path::new(":memory:"))?;
         let (mut run, _) = input("blocked")?;
         run.run.egress = requested.egress;
         match store.create_scheduled_run(RequestId::new(), run, requested.clone(), workers) {
@@ -770,7 +762,7 @@ fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Res
 
 #[test]
 fn spreading_accounts_for_already_reserved_manual_instances() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(2), candidate(2)];
     let (run, spec) = input("manual")?;
     store.create_test_run_on(RequestId::new(), run, spec, Some(candidates[0].node))?;
@@ -787,7 +779,7 @@ fn spreading_accounts_for_already_reserved_manual_instances() -> Result {
 
 #[test]
 fn replica_spreading_precedes_lower_total_cpu_usage() -> Result {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let candidates = [candidate(4), candidate(4)];
     let declaration: crate::workload::Spec = serde_json::from_value(serde_json::json!({
         "name":"distributed", "kind":"service", "image":"test", "replicas":2,
@@ -822,7 +814,7 @@ fn omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_and
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
     let spec: crate::workload::Spec = serde_json::from_value(legacy.clone())?;
-    assert_eq!(spec.placement, crate::workload::Placement::Local);
+    assert_eq!(spec.placement, Placement::Local);
     assert!(serde_json::to_value(&spec)?.get("placement").is_none());
     let mut value = legacy;
     value["placement"] = serde_json::json!({"mode":"cluster"});

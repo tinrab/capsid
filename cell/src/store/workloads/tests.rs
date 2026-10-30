@@ -1,8 +1,17 @@
 use super::*;
+use crate::{
+    domain::{
+        DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
+        PreparationId, ReplicaId, RunSource, RunStage, RunState,
+    },
+    ledger::{Limits, Query, Writer},
+    workload::{AcquisitionState, MAX_WORKLOADS, Placement, Source},
+};
+use std::error::Error;
 
 #[test]
 fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let local = store.create_volume(
@@ -17,7 +26,7 @@ fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
     )?;
     store.observe_volume(local.id, crate::volume::VolumeState::Ready)?;
     let mut definition = spec()?;
-    definition.placement = crate::workload::Placement::Cluster {
+    definition.placement = Placement::Cluster {
         labels: Default::default(),
     };
     definition.mounts = vec![crate::volume::MountRequest {
@@ -36,17 +45,17 @@ fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
             name: "remote".into(),
             ..local.spec
         },
-        Some(crate::domain::NodeId::new()),
+        Some(NodeId::new()),
     )?;
     store.observe_volume(remote.id, crate::volume::VolumeState::Ready)?;
     definition.mounts[0].volume = remote.id.to_string();
-    definition.placement = crate::workload::Placement::Local;
+    definition.placement = Placement::Local;
     assert!(matches!(
         store.deploy_workload(RequestId::new(), definition.clone()),
         Err(StoreError::Conflict(_))
     ));
     assert!(store.workloads()?.is_empty());
-    definition.placement = crate::workload::Placement::Cluster {
+    definition.placement = Placement::Cluster {
         labels: Default::default(),
     };
     store.deploy_workload(RequestId::new(), definition)?;
@@ -56,14 +65,14 @@ fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
 
 #[test]
 fn replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
     let mut workload = store.deploy_workload(RequestId::new(), spec()?)?;
     let first = workload.replicas[0].clone();
     let mut second = first.clone();
-    second.id = crate::domain::ReplicaId::new();
+    second.id = ReplicaId::new();
     second.ordinal = 1;
     second.run_request = RequestId::new();
     workload.desired_replicas = 2;
@@ -85,8 +94,8 @@ fn replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
         store.begin_run(
             replica.run_request,
             run,
-            crate::domain::RunSource::Preparation {
-                preparation: crate::domain::PreparationId::new(),
+            RunSource::Preparation {
+                preparation: PreparationId::new(),
             },
         )?;
     }
@@ -114,7 +123,7 @@ fn replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
                 .run_intent(replica.run_request)?
                 .ok_or("missing intent")?
                 .state,
-            crate::domain::RunState::Cancelled
+            RunState::Cancelled
         ));
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
@@ -161,20 +170,17 @@ fn launch(store: &ControllerStore, revision: RevisionId) -> Result<RequestId, St
         .map_err(|error| StoreError::Conflict(format!("invalid launch: {error}")))
 }
 
-fn bind(
-    store: &mut ControllerStore,
-    revision: &Revision,
-) -> Result<crate::domain::Instance, Box<dyn std::error::Error>> {
+fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Box<dyn Error>> {
     let request = launch(store, revision.id)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
-    let resolved: crate::domain::InstanceSpec = serde_json::from_value(
+    let resolved: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,
-        crate::workload::AcquisitionState::Ready {
+        AcquisitionState::Ready {
             template: None,
             manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
             resolved: Box::new(resolved.clone()),
@@ -183,7 +189,7 @@ fn bind(
     let created = store
         .create_run(
             request,
-            crate::domain::NamedCreation {
+            NamedCreation {
                 run,
                 manifest: cell_image::ContentDigest::read(b"fixed manifest".as_slice())?,
             },
@@ -193,7 +199,7 @@ fn bind(
     store.observe(
         created.id,
         created.attempt,
-        crate::domain::ObservedState::Running {
+        ObservedState::Running {
             application_ready: true,
             readiness: None,
         },
@@ -203,7 +209,7 @@ fn bind(
 
 #[test]
 fn operator_removal_without_a_serialized_source_preserves_its_operation_source()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -233,7 +239,7 @@ fn operator_removal_without_a_serialized_source_preserves_its_operation_source()
 
 #[test]
 fn manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -247,11 +253,7 @@ fn manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
             instance: instance.id,
         },
     )?;
-    store.request(
-        instance.id,
-        RequestId::new(),
-        crate::domain::OperationKind::Stop,
-    )?;
+    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(store.manually_stopped(&store.get(&instance.id.to_string())?)?);
     let mut changed = spec()?;
     changed.command = vec!["new".into()];
@@ -260,18 +262,14 @@ fn manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.workload_revisions("web")?.len(), 1);
-    store.service_request(
-        instance.id,
-        RequestId::new(),
-        crate::domain::OperationKind::Stop,
-    )?;
+    store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(!store.manually_stopped(&store.get(&instance.id.to_string())?)?);
     Ok(())
 }
 
 #[test]
 fn abort_after_promotion_restores_previous_selection_before_candidate_stop()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -328,18 +326,18 @@ fn abort_after_promotion_restores_previous_selection_before_candidate_stop()
     );
     assert_eq!(
         store.get(&candidate.id.to_string())?.desired,
-        crate::domain::DesiredState::Stopped
+        DesiredState::Stopped
     );
     assert_eq!(
         store.get(&instance.id.to_string())?.desired,
-        crate::domain::DesiredState::Running
+        DesiredState::Running
     );
     Ok(())
 }
 
 #[test]
 fn concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -390,7 +388,7 @@ fn concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launc
 
 #[test]
 fn rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_again()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -434,11 +432,7 @@ fn rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_
     assert_eq!(store.workload_revisions("web")?.len(), 2);
     assert!(store.workload_images()?.contains(&old.spec.image));
     assert!(matches!(
-        store.request(
-            old.id,
-            RequestId::new(),
-            crate::domain::OperationKind::Start
-        ),
+        store.request(old.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Conflict(_))
     ));
     Ok(())
@@ -446,7 +440,7 @@ fn rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_
 
 #[test]
 fn removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -471,16 +465,16 @@ fn removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
     store.begin_run(
         selection.run_request,
         revision.spec.run(revision.id),
-        crate::domain::RunSource::Preparation {
-            preparation: crate::domain::PreparationId::new(),
+        RunSource::Preparation {
+            preparation: PreparationId::new(),
         },
     )?;
     let source = store.request_revision_source(revision.id)?;
-    let state = crate::workload::AcquisitionState::Acquiring {
-        source: crate::domain::RunSource::Preparation {
-            preparation: crate::domain::PreparationId::new(),
+    let state = AcquisitionState::Acquiring {
+        source: RunSource::Preparation {
+            preparation: PreparationId::new(),
         },
-        stage: crate::domain::RunStage::Preparing,
+        stage: RunStage::Preparing,
     };
     store.observe_revision_source(&source, state.clone())?;
     assert_eq!(
@@ -494,19 +488,18 @@ fn removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
             .run_intent(selection.run_request)?
             .ok_or("intent missing")?
             .state,
-        crate::domain::RunState::Cancelled
+        RunState::Cancelled
     );
     assert!(store.pending_runs()?.is_empty());
     assert_eq!(
         store.get(&old.id.to_string())?.desired,
-        crate::domain::DesiredState::Stopped
+        DesiredState::Stopped
     );
     Ok(())
 }
 
 #[test]
-fn publisher_ownership_and_memory_survive_deleting_until_removed()
--> Result<(), Box<dyn std::error::Error>> {
+fn publisher_ownership_and_memory_survive_deleting_until_removed() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let mut definition = spec()?;
@@ -548,7 +541,7 @@ fn publisher_ownership_and_memory_survive_deleting_until_removed()
 
 #[test]
 fn equivalent_reapply_and_lost_response_survive_reopen_without_new_revision()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
     let id = RequestId::new();
@@ -571,13 +564,13 @@ fn equivalent_reapply_and_lost_response_survive_reopen_without_new_revision()
 
 #[test]
 fn changed_input_and_action_conflicts_preserve_the_original_definition()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
     let id = RequestId::new();
     let first = store.deploy_workload(id, spec()?)?;
     let mut changed = spec()?;
-    changed.source = crate::workload::Source::Image("other".into());
+    changed.source = Source::Image("other".into());
     assert!(matches!(
         store.deploy_workload(id, changed.clone()),
         Err(StoreError::Conflict(_))
@@ -595,8 +588,7 @@ fn changed_input_and_action_conflicts_preserve_the_original_definition()
 }
 
 #[test]
-fn removal_retries_cannot_delete_a_later_workload_reusing_the_name()
--> Result<(), Box<dyn std::error::Error>> {
+fn removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
     let deploy = RequestId::new();
@@ -620,10 +612,10 @@ fn removal_retries_cannot_delete_a_later_workload_reusing_the_name()
 
 #[test]
 fn admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
-    for index in 0..crate::workload::MAX_WORKLOADS {
+    for index in 0..MAX_WORKLOADS {
         let mut input = spec()?;
         input.name = format!("service-{index}");
         store.deploy_workload(RequestId::new(), input)?;
@@ -646,14 +638,14 @@ fn admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests(
     )?;
     store.finish_workload_removal(deleting.id)?;
     let accepted = store.deploy_workload(request, spec()?)?;
-    assert_eq!(store.workloads()?.len(), crate::workload::MAX_WORKLOADS);
+    assert_eq!(store.workloads()?.len(), MAX_WORKLOADS);
     assert_eq!(store.deploy_workload(request, spec()?)?, accepted);
     Ok(())
 }
 
 #[test]
 fn removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
@@ -662,8 +654,8 @@ fn removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation(
     store.begin_run(
         launch(&store, revision.id)?,
         revision.spec.run(revision.id),
-        crate::domain::RunSource::Preparation {
-            preparation: crate::domain::PreparationId::new(),
+        RunSource::Preparation {
+            preparation: PreparationId::new(),
         },
     )?;
     store.remove_workload("web", RequestId::new())?;
@@ -672,14 +664,13 @@ fn removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation(
     let intent = store
         .run_intent(launch(&store, revision.id)?)?
         .ok_or("pending child disappeared")?;
-    assert_eq!(intent.state, crate::domain::RunState::Cancelled);
+    assert_eq!(intent.state, RunState::Cancelled);
     assert!(store.pending_runs()?.is_empty());
     Ok(())
 }
 
 #[test]
-fn events_record_replacements_and_removal_in_the_workload_ledger()
--> Result<(), Box<dyn std::error::Error>> {
+fn events_record_replacements_and_removal_in_the_workload_ledger() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let mut definition = spec()?;
@@ -698,9 +689,7 @@ fn events_record_replacements_and_removal_in_the_workload_ledger()
     let tx = store.connection.transaction()?;
     save(&tx, &workload)?;
     tx.commit()?;
-    let entries = store
-        .read_ledger(ledger.id, crate::ledger::Query::default())?
-        .entries;
+    let entries = store.read_ledger(ledger.id, Query::default())?.entries;
     let kinds: Vec<_> = entries
         .iter()
         .map(|entry| entry.data["kind"].clone())
@@ -714,21 +703,21 @@ fn events_record_replacements_and_removal_in_the_workload_ledger()
     assert!(
         entries
             .iter()
-            .all(|entry| entry.writer == crate::ledger::Writer::Controller)
+            .all(|entry| entry.writer == Writer::Controller)
     );
     Ok(())
 }
 
 #[test]
-fn a_full_events_ledger_drops_its_oldest_entries_instead_of_failing()
--> Result<(), Box<dyn std::error::Error>> {
+fn a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Result<(), Box<dyn Error>>
+{
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let ledger = store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
             name: "small".into(),
-            limits: crate::ledger::Limits {
+            limits: Limits {
                 entries: 10,
                 ..Default::default()
             },
@@ -739,7 +728,7 @@ fn a_full_events_ledger_drops_its_oldest_entries_instead_of_failing()
         record_event(&tx, "small", json!(index), 1)?;
     }
     tx.commit()?;
-    let page = store.read_ledger(ledger.id, crate::ledger::Query::default())?;
+    let page = store.read_ledger(ledger.id, Query::default())?;
     let retained: Vec<_> = page
         .entries
         .iter()

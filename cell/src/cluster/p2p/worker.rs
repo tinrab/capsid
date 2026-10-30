@@ -1,6 +1,10 @@
 //! Worker ownership of peer streams and current Cell authorization leases.
 
-use crate::versions;
+use crate::{
+    cluster::{self, peers, sessions::Session},
+    node::Ingress,
+    versions,
+};
 use std::{io, path::PathBuf};
 
 use cell_p2p::PeerId;
@@ -11,7 +15,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::Network;
-use crate::cluster::{self, peers, sessions::Session};
 
 pub(in crate::cluster) struct Task {
     peer: PeerId,
@@ -78,9 +81,9 @@ impl Task {
         Ok(Self { peer, stop, task })
     }
 
-    pub fn ingress(&self) -> io::Result<crate::node::Ingress> {
+    pub fn ingress(&self) -> io::Result<Ingress> {
         self.check()?;
-        Ok(crate::node::Ingress::Libp2p {
+        Ok(Ingress::Libp2p {
             version: versions::CLUSTER,
             peer: self.peer,
             connected: true,

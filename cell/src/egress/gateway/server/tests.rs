@@ -1,20 +1,22 @@
 use super::*;
+use crate::{domain::EgressGrantId, store::StoreError};
+use std::error::Error;
 use tokio::io::AsyncReadExt as _;
 
 mod lifecycle;
 
 #[test]
 fn quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     use crate::error::{BoundaryError, Category};
     for (error, category, code) in [
         (
-            crate::store::StoreError::QuotaExceeded("restricted budget exhausted"),
+            StoreError::QuotaExceeded("restricted budget exhausted"),
             Category::QuotaExceeded,
             "quota_exceeded",
         ),
         (
-            crate::store::StoreError::Busy("accounting handlers full"),
+            StoreError::Busy("accounting handlers full"),
             Category::Busy,
             "authority_unavailable",
         ),
@@ -52,7 +54,7 @@ fn missing_authority_socket_is_unavailable_while_a_missing_grant_keeps_its_categ
 
 #[tokio::test]
 async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailable()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     use crate::egress::{
         gateway::Authorized,
         grants::{Reservation, Response},
@@ -66,7 +68,7 @@ async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailabl
                     *stored = Some(Reservation {
                         id,
                         target,
-                        grant: crate::domain::EgressGrantId::new(),
+                        grant: EgressGrantId::new(),
                         bytes: 0,
                         state: OperationState::Admitted,
                         deadline_millis: 31_000,
@@ -74,11 +76,10 @@ async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailabl
                     });
                     // Admission committed but its response was lost on the way
                     // through the enrolled worker's local authority adapter.
-                    Err(crate::error::BoundaryError::new(
-                        crate::error::Category::Busy,
-                        "authority unavailable",
+                    Err(
+                        BoundaryError::new(crate::error::Category::Busy, "authority unavailable")
+                            .into_io(),
                     )
-                    .into_io())
                 }
                 Action::Cancel { id, target } => {
                     let operation = stored
@@ -106,7 +107,7 @@ async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailabl
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let upstreams = Arc::new(Upstreams {
-        resolver: Resolver::new(&Default::default(), &[])?,
+        resolver: Resolver::create(&Default::default(), &[])?,
         brokers: Default::default(),
         tls: None,
     });
@@ -154,7 +155,7 @@ async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailabl
 
 #[tokio::test]
 async fn tunnel_half_close_cannot_hold_the_other_direction_open_indefinitely()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (guest, mut client) = tokio::io::duplex(128);
     let (upstream, mut application) = tokio::io::duplex(128);
     let forwarding = relay(guest, upstream);

@@ -1,11 +1,13 @@
 //! Canonical routing and hop-header removal before any upstream side effect.
 
-use std::io;
+use std::{collections::BTreeMap, io};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
 
-use crate::egress::access::{BrokerRoute, Destination, Operation};
-use crate::egress::grants::Target;
+use crate::egress::{
+    access::{self, BrokerRoute, Destination, Operation},
+    grants::Target,
+};
 
 #[cfg(test)]
 mod tests;
@@ -157,7 +159,7 @@ pub(super) fn prepare_broker(
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-    routes: &std::collections::BTreeMap<String, BrokerRoute>,
+    routes: &BTreeMap<String, BrokerRoute>,
 ) -> io::Result<Prepared> {
     let host = validate(uri, headers)?;
     if host != super::PROXY_ADDRESS
@@ -172,7 +174,7 @@ pub(super) fn prepare_broker(
         .strip_prefix("/broker/")
         .and_then(|path| path.split_once('/'))
         .ok_or_else(invalid)?;
-    crate::egress::access::validate_name(alias)?;
+    access::validate_name(alias)?;
     let route = routes
         .get(alias)
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "broker route denied"))?;

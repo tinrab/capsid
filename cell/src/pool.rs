@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, RequestId, ResourceLimits, RunSpec},
+    domain::{
+        AttemptId, Instance, InstanceId, InstanceSpec, PullPolicy, RequestId, ResourceLimits,
+        RunIntent, RunSpec,
+    },
     egress::EgressPolicy,
     restart::BootTime,
 };
@@ -121,7 +124,7 @@ impl Spec {
             published_ports: Vec::new(),
             name: self.name.clone(),
             image: String::new(),
-            pull_policy: crate::domain::PullPolicy::Never,
+            pull_policy: PullPolicy::Never,
             argv: self.argv.clone(),
             entrypoint: None,
             environment: self.environment.clone(),
@@ -371,9 +374,9 @@ pub struct MemberInspection {
     /// Stable member and cleanup intent.
     pub member: Member,
     /// Actual instance, absent while waiting for host capacity.
-    pub instance: Option<crate::domain::Instance>,
+    pub instance: Option<Instance>,
     /// Pre-instance progress or terminal launch error.
-    pub run: Option<crate::domain::RunIntent>,
+    pub run: Option<RunIntent>,
 }
 
 /// Pool state and the concrete owners counted against its limit.

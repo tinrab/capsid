@@ -1,12 +1,18 @@
 //! Validated destinations and immutable restricted-network configuration.
 
-use std::io;
-use std::num::{NonZeroU16, NonZeroU64};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::{Display, Formatter, Result},
+    io,
+    net::IpAddr,
+    num::{NonZeroU16, NonZeroU64},
+    str::FromStr,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::SecretReference;
+use crate::domain::{RequestId, SecretReference};
 
 #[cfg(test)]
 mod tests;
@@ -58,7 +64,7 @@ impl Hostname {
             .rsplit('.')
             .next()
             .is_none_or(|label| !label.as_bytes()[0].is_ascii_alphabetic())
-            || value.parse::<std::net::IpAddr>().is_ok()
+            || value.parse::<IpAddr>().is_ok()
         {
             return Err(invalid("IP destinations are not hostname policies"));
         }
@@ -150,13 +156,13 @@ pub struct Reference {
     pub revision: NonZeroU64,
 }
 
-impl std::fmt::Display for Reference {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Reference {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
         write!(formatter, "{}:{}", self.id, self.revision)
     }
 }
 
-impl std::str::FromStr for Reference {
+impl FromStr for Reference {
     type Err = io::Error;
 
     fn from_str(value: &str) -> io::Result<Self> {
@@ -179,7 +185,7 @@ impl std::str::FromStr for Reference {
 #[serde(deny_unknown_fields)]
 pub struct PutRequest {
     /// Identity reused after lost replies, together with the original input.
-    pub request_id: crate::domain::RequestId,
+    pub request_id: RequestId,
     /// Operator name to create or update.
     pub name: String,
     /// Current revision required for an update; absent for creation.
@@ -193,7 +199,7 @@ pub struct PutRequest {
 #[serde(deny_unknown_fields)]
 pub struct RemoveRequest {
     /// Identity reused after a lost reply.
-    pub request_id: crate::domain::RequestId,
+    pub request_id: RequestId,
     /// Exact current revision to remove.
     pub reference: Reference,
 }
@@ -295,7 +301,7 @@ pub struct Policy {
     pub permissions: Vec<Permission>,
     /// At most eight guest route names mapped to immutable broker revisions.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub brokers: std::collections::BTreeMap<String, Reference>,
+    pub brokers: BTreeMap<String, Reference>,
     /// Attempt-scoped resource allowances.
     pub limits: Limits,
 }
@@ -307,7 +313,7 @@ impl Policy {
         if self.brokers.len() > 8 {
             return Err(invalid("too many broker routes in restricted policy"));
         }
-        let mut references = std::collections::BTreeSet::new();
+        let mut references = BTreeSet::new();
         for (name, reference) in &self.brokers {
             validate_name(name)?;
             if reference.id.is_nil()
@@ -320,7 +326,7 @@ impl Policy {
         if self.permissions.len() > 128 {
             return Err(invalid("too many restricted destinations"));
         }
-        let unique: std::collections::BTreeSet<_> = self.permissions.iter().collect();
+        let unique: BTreeSet<_> = self.permissions.iter().collect();
         if unique.len() != self.permissions.len() {
             return Err(invalid("duplicate restricted destination permission"));
         }
@@ -393,7 +399,7 @@ fn validate_headers(names: &[String], credential: &str) -> io::Result<()> {
     if names.len() > 16 {
         return Err(invalid("too many broker pass-through headers"));
     }
-    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+    let unique: BTreeSet<_> = names.iter().collect();
     if unique.len() != names.len() {
         return Err(invalid("duplicate broker pass-through header"));
     }
@@ -467,7 +473,7 @@ impl BrokerRoute {
             }
         }
         for values in [&self.methods, &self.paths] {
-            let unique: std::collections::BTreeSet<_> = values.iter().collect();
+            let unique: BTreeSet<_> = values.iter().collect();
             if unique.len() != values.len() {
                 return Err(invalid("duplicate broker method or path"));
             }

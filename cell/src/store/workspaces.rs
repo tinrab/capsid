@@ -3,16 +3,17 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{
-    AttemptId, DesiredState, Instance, InstanceId, RequestId, WorkspaceAttachmentId,
-    WorkspaceGrantId, WorkspaceId,
-};
-use crate::volume::{Filesystem, VolumeState};
-use crate::workspace::{
-    self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace,
+use crate::{
+    domain::{
+        AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, VolumeId,
+        WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    },
+    volume::{Filesystem, VolumeState},
+    workspace::{self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
 
 use super::{ControllerStore, Resource, StoreError, find_volume};
+use std::io::Error;
 
 pub(super) mod declarations;
 mod observations;
@@ -119,10 +120,10 @@ fn accepts_attachment(value: &Instance) -> bool {
     value.desired == DesiredState::Running
         && !matches!(
             value.observed,
-            crate::domain::ObservedState::Stopped { .. }
-                | crate::domain::ObservedState::Failed { .. }
-                | crate::domain::ObservedState::Deleting
-                | crate::domain::ObservedState::Removed
+            ObservedState::Stopped { .. }
+                | ObservedState::Failed { .. }
+                | ObservedState::Deleting
+                | ObservedState::Removed
         )
 }
 
@@ -194,7 +195,10 @@ fn attachments(
     workspace: Option<WorkspaceId>,
     owner: Option<InstanceId>,
 ) -> Result<Vec<Attachment>, StoreError> {
-    let mut statement = connection.prepare("SELECT record FROM workspace_attachments WHERE (?1 IS NULL OR workspace=?1) AND (?2 IS NULL OR instance=?2) ORDER BY rowid")?;
+    let mut statement = connection.prepare(
+        "SELECT record FROM workspace_attachments WHERE (?1 IS NULL OR
+        workspace=?1) AND (?2 IS NULL OR instance=?2) ORDER BY rowid",
+    )?;
     let records = statement
         .query_map(
             params![
@@ -263,18 +267,18 @@ fn apply_detach(value: &mut Attachment, input: &workspace::DetachRequest) {
 
 impl ControllerStore {
     /// Retained workspaces protect their backing disk independently of instance listings.
-    pub fn volume_workspaces(
-        &self,
-        volume: crate::domain::VolumeId,
-    ) -> Result<Vec<WorkspaceId>, StoreError> {
-        let mut statement = self.connection.prepare("SELECT id FROM workspaces WHERE json_extract(record,'$.volume')=?1 AND json_extract(record,'$.state.kind')!='removed'")?;
+    pub fn volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>, StoreError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM workspaces WHERE json_extract(record,'$.volume')=?1 AND
+            json_extract(record,'$.state.kind')!='removed'",
+        )?;
         let rows = statement
             .query_map([volume.to_string()], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
             .map(|id| {
                 id.parse()
-                    .map_err(|error| StoreError::Io(std::io::Error::other(error)))
+                    .map_err(|error| StoreError::Io(Error::other(error)))
             })
             .collect()
     }
@@ -376,11 +380,14 @@ impl ControllerStore {
                 "storage requires a ready quota volume on its owning worker".into(),
             ));
         }
-        let (reserved, inodes): (i64,i64) = tx.query_row("SELECT COALESCE(sum(json_extract(record,'$.quota.bytes')+?2),0),COALESCE(sum(json_extract(record,'$.quota.inodes')+16),0) FROM workspaces WHERE json_extract(record,'$.volume')=?1 AND json_extract(record,'$.state.kind')!='removed'", params![volume.id.to_string(), workspace::METADATA_BYTES as i64], |row| Ok((row.get(0)?,row.get(1)?)))?;
+        let (reserved, inodes): (i64,i64) = tx.query_row("SELECT
+            COALESCE(sum(json_extract(record,'$.quota.bytes')+?2),0),COALESCE(sum(json_extract(record,'$.quota.inodes')+16),0)
+            FROM workspaces WHERE json_extract(record,'$.volume')=?1 AND
+            json_extract(record,'$.state.kind')!='removed'", params![volume.id.to_string(), workspace::METADATA_BYTES as i64], |row| Ok((row.get(0)?,row.get(1)?)))?;
         // Leave room for the journal, per-workspace server roots, ext4 metadata,
         // and root-reserved blocks. Reserving quotas never overcommits data.
-        let reserved = u64::try_from(reserved).map_err(std::io::Error::other)?;
-        let inodes = u64::try_from(inodes).map_err(std::io::Error::other)?;
+        let reserved = u64::try_from(reserved).map_err(Error::other)?;
+        let inodes = u64::try_from(inodes).map_err(Error::other)?;
         let capacity = volume.spec.size_mib * 1024 * 1024 * 7 / 10;
         let inode_capacity = volume.spec.size_mib * 1024 * 1024 / 16384 * 7 / 10;
         if reserved.saturating_add(input.quota.bytes + workspace::METADATA_BYTES) > capacity
@@ -391,7 +398,8 @@ impl ControllerStore {
             ));
         }
         tx.execute(
-            "INSERT OR IGNORE INTO workspace_storage_uids(volume,storage,next_uid) VALUES(?1,?2,1000000)",
+            "INSERT OR IGNORE INTO workspace_storage_uids(volume,storage,next_uid)
+                VALUES(?1,?2,1000000)",
             params![volume.id.to_string(), storage.id.to_string()],
         )?;
         let owner: String = tx.query_row(
@@ -400,7 +408,13 @@ impl ControllerStore {
             |row| row.get(0),
         )?;
         if owner != storage.id.to_string() {
-            let retained: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE json_extract(record,'$.volume')=?1 AND json_extract(record,'$.state.kind')!='removed')", [volume.id.to_string()], |row| row.get(0))?;
+            let retained: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workspaces WHERE
+                json_extract(record,'$.volume')=?1 AND
+                json_extract(record,'$.state.kind')!='removed')",
+                [volume.id.to_string()],
+                |row| row.get(0),
+            )?;
             if retained {
                 return Err(StoreError::Conflict(
                     "backing volume belongs to another workspace storage instance".into(),
@@ -707,7 +721,12 @@ pub(super) fn instance_removing(
     connection: &Connection,
     owner: InstanceId,
 ) -> Result<(), StoreError> {
-    let protected: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE storage=?1 AND json_extract(record,'$.state.kind')!='removed')", [owner.to_string()], |row| row.get(0))?;
+    let protected: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workspaces WHERE storage=?1 AND
+        json_extract(record,'$.state.kind')!='removed')",
+        [owner.to_string()],
+        |row| row.get(0),
+    )?;
     if protected {
         return Err(StoreError::Busy(
             "storage instance retains workspaces; delete them before removing storage",

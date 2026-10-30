@@ -1,6 +1,21 @@
 //! Accepted run acquisition and instance creation transactions.
 
-use super::*;
+use super::{
+    ControllerStore, Creation, CreationLookup, Resource, StoreError, drain, egress, failure,
+    find_creation, find_intent, job_groups, ledgers, pools, private_network, resolve_mounts,
+    save_intent, templates, validate_mounts, workloads, workspaces,
+};
+use crate::{
+    domain::{
+        AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
+        ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
+        RequestId, RunIntent, RunSource, RunSpec, RunStage, RunState, StartupStage,
+    },
+    execution::ACTIVE_CAPACITY,
+    placement::{self, Candidate},
+    restart::Control,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 impl ControllerStore {
     /// Inspect a durable pre-instance launch request without resolving its source.
@@ -48,7 +63,7 @@ impl ControllerStore {
         request: RequestId,
         run: RunSpec,
         source: RunSource,
-        worker: Option<crate::domain::NodeId>,
+        worker: Option<NodeId>,
     ) -> Result<RunIntent, StoreError> {
         let tx = self
             .connection
@@ -88,8 +103,20 @@ impl ControllerStore {
                 "request ID was already used for another action".to_owned(),
             ));
         }
-        if tx.query_row("SELECT 1 FROM instances WHERE name=?1 UNION ALL SELECT 1 FROM run_intents WHERE name=?1 LIMIT 1",[&run.name],|row|row.get::<_,u8>(0)).optional()?.is_some() {
-            return Err(StoreError::Conflict(format!("instance name is already in use: {}",run.name)));
+        if tx
+            .query_row(
+                "SELECT 1 FROM instances WHERE name=?1 UNION ALL SELECT 1 FROM
+            run_intents WHERE name=?1 LIMIT 1",
+                [&run.name],
+                |row| row.get::<_, u8>(0),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Err(StoreError::Conflict(format!(
+                "instance name is already in use: {}",
+                run.name
+            )));
         }
         let pending: i64 = tx.query_row(
             "SELECT COUNT(*) FROM run_intents WHERE name IS NOT NULL",
@@ -215,7 +242,7 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         spec: InstanceSpec,
-        worker: Option<crate::domain::NodeId>,
+        worker: Option<NodeId>,
     ) -> Result<Creation, StoreError> {
         self.create_with_input(request, spec, None, worker, None)
     }
@@ -227,7 +254,7 @@ impl ControllerStore {
         request: RequestId,
         input: NamedCreation,
         spec: InstanceSpec,
-        worker: Option<crate::domain::NodeId>,
+        worker: Option<NodeId>,
     ) -> Result<Creation, StoreError> {
         self.create_with_input(request, spec, Some(input), worker, None)
     }
@@ -238,8 +265,8 @@ impl ControllerStore {
         request: RequestId,
         input: NamedCreation,
         spec: InstanceSpec,
-        worker: crate::domain::NodeId,
-        candidates: &[crate::placement::Candidate],
+        worker: NodeId,
+        candidates: &[Candidate],
     ) -> Result<Creation, StoreError> {
         self.create_with_input(request, spec, Some(input), Some(worker), Some(candidates))
     }
@@ -250,7 +277,7 @@ impl ControllerStore {
         request: RequestId,
         input: NamedCreation,
         spec: InstanceSpec,
-        candidates: &[crate::placement::Candidate],
+        candidates: &[Candidate],
     ) -> Result<Creation, StoreError> {
         self.create_with_input(request, spec, Some(input), None, Some(candidates))
     }
@@ -260,8 +287,8 @@ impl ControllerStore {
         request: RequestId,
         mut spec: InstanceSpec,
         input: Option<NamedCreation>,
-        target: Option<crate::domain::NodeId>,
-        candidates: Option<&[crate::placement::Candidate]>,
+        target: Option<NodeId>,
+        candidates: Option<&[Candidate]>,
     ) -> Result<Creation, StoreError> {
         let status = self.connection.status();
         let several = status.voters.len() + status.learners.len() > 1;
@@ -294,7 +321,7 @@ impl ControllerStore {
             validate_mounts(&transaction, &spec.mounts, target)?;
         }
         let worker = match candidates {
-            Some(candidates) => Some(crate::placement::select(
+            Some(candidates) => Some(placement::select(
                 &transaction,
                 request,
                 &spec,
@@ -315,8 +342,13 @@ impl ControllerStore {
         if let Some(node) = worker {
             drain::admit(&transaction, node)?;
             failure::admit(&transaction, node)?;
-            let active:i64=transaction.query_row("SELECT count(*) FROM instances WHERE json_extract(record,'$.worker')=?1 AND json_extract(record,'$.observed.kind')<>'removed'",[node.to_string()],|r|r.get(0))?;
-            if active >= crate::execution::ACTIVE_CAPACITY {
+            let active: i64 = transaction.query_row(
+                "SELECT count(*) FROM instances WHERE json_extract(record,'$.worker')=?1
+                AND json_extract(record,'$.observed.kind')<>'removed'",
+                [node.to_string()],
+                |r| r.get(0),
+            )?;
+            if active >= ACTIVE_CAPACITY {
                 return Err(StoreError::Busy(
                     "worker accepted-instance capacity reached; remove stopped instances before adding work",
                 ));
@@ -398,7 +430,7 @@ impl ControllerStore {
             worker,
             publisher: workloads::publisher(&transaction, request)?,
             pruned_attempts: 0,
-            restart: crate::restart::Control::new(spec.restart),
+            restart: Control::new(spec.restart),
             completion: None,
             id: InstanceId::new(),
             attempt: AttemptId::new(),
@@ -413,7 +445,7 @@ impl ControllerStore {
             operation: OperationId::new(),
         };
         let operation = Operation {
-            source: crate::domain::OperationSource::Operator,
+            source: OperationSource::Operator,
             id: instance.operation,
             request,
             instance: instance.id,

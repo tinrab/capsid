@@ -6,9 +6,11 @@ use super::{
     transport,
     worker::load_membership,
 };
-use crate::versions;
 use crate::{
-    domain::TransferId,
+    domain::{AttemptId, DesiredState, InstanceId, TransferId},
+    host,
+    private_network::Network,
+    remote_management::Desired,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::WorkerJournal,
 };
@@ -141,7 +143,7 @@ async fn poll(
             .execution_instances()?
             .into_iter()
             .find(|instance| {
-                instance.desired == crate::domain::DesiredState::Running
+                instance.desired == DesiredState::Running
                     && !root
                         .join("images")
                         .join(&instance.spec.image)
@@ -155,7 +157,7 @@ async fn poll(
     let mut helper = None;
     if request_image {
         for intent in journal.management_intents()? {
-            if intent.desired == crate::remote_management::Desired::Open
+            if intent.desired == Desired::Open
                 && intent.runtime_image.as_ref().is_some_and(|image| {
                     !root
                         .join("images")
@@ -174,7 +176,6 @@ async fn poll(
     let request = Poll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
-        history_version: Some(versions::CLUSTER),
         session,
         receipt: journal.execution_receipt()?,
         observation: observation.clone(),
@@ -204,12 +205,8 @@ async fn poll(
     }
     if let Some(networks) = reply.private_networks {
         let path = root.join("private-networks.json");
-        if crate::host::read_json::<Vec<crate::private_network::Network>>(&path)
-            .ok()
-            .as_ref()
-            != Some(&networks)
-        {
-            crate::host::atomic_json(&path, &networks)?;
+        if host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(&networks) {
+            host::atomic_json(&path, &networks)?;
         }
     }
     if let Some(ack) = reply.acknowledged {
@@ -341,13 +338,11 @@ async fn install(root: &Path, session: Session, image: &Image) -> io::Result<()>
 
 fn wanted(
     journal: &WorkerJournal,
-    instance: crate::domain::InstanceId,
-    management: Option<crate::domain::AttemptId>,
+    instance: InstanceId,
+    management: Option<AttemptId>,
 ) -> io::Result<bool> {
     let Some(id) = management else {
-        return Ok(
-            journal.execution_instance(instance)?.desired == crate::domain::DesiredState::Running
-        );
+        return Ok(journal.execution_instance(instance)?.desired == DesiredState::Running);
     };
     let Some(intent) = journal
         .management_intents()?
@@ -356,8 +351,8 @@ fn wanted(
     else {
         return Ok(false);
     };
-    Ok(intent.desired == crate::remote_management::Desired::Open
-        && crate::host::unix_millis()? < intent.expires_ms
+    Ok(intent.desired == Desired::Open
+        && host::unix_millis()? < intent.expires_ms
         && journal
             .management_observations(instance)?
             .iter()
@@ -383,14 +378,8 @@ mod tests {
             let digest = crate::image::checksum(temporary.path()).map_err(io::Error::other)?;
             let artifact = root.path().join("artifacts").join(&digest);
             std::fs::rename(temporary.path(), &artifact)?;
-            let object =
-                serde_json::json!({"path":digest,"sha256":digest,"size_bytes":16*1024*1024});
-            let manifest = serde_json::to_vec(&serde_json::json!({
-                "schema_version":2,"architecture":"x86_64",
-                "guest_protocol_version":cell_protocol::VERSION,"firecracker_version":"1.17.0",
-                "kernel":object,"runtime":object,"application":object,
-                "argv":["/bin/true"],"env":{},"process":cell_protocol::ProcessSettings::default()
-            }))?;
+            let manifest =
+                crate::image::test_manifest(&digest, &digest, 16 * 1024 * 1024, "/bin/true");
             let id = crate::image::content_id(&manifest);
             let directory = root.path().join("images").join(&id);
             std::fs::create_dir(&directory)?;
@@ -398,7 +387,7 @@ mod tests {
             std::fs::write(directory.join("prepared.json"), &manifest)?;
             Ok(Image {
                 management: None,
-                instance: crate::domain::InstanceId::new(),
+                instance: InstanceId::new(),
                 id,
                 manifest,
             })

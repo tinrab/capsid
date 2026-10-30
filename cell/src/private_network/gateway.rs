@@ -1,10 +1,12 @@
 //! One source attachment's TCP gateway. Guest packets never select caller identity.
 use super::{ConnectRequest, Context, Route};
+use crate::{client::Client, host};
 use cell_protocol::{forwarding, read_frame, write_frame};
 use std::{
     io,
     net::{Ipv4Addr, TcpListener, TcpStream},
-    os::fd::AsFd,
+    num::NonZeroU16,
+    os::{fd::AsFd, unix::net::UnixStream},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
@@ -33,7 +35,7 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         nix::sys::socket::getsockopt(&stream.as_fd(), nix::sys::socket::sockopt::OriginalDst)
             .map_err(io::Error::from)?;
     let address = Ipv4Addr::from(original.sin_addr.s_addr.to_ne_bytes());
-    let port = std::num::NonZeroU16::new(u16::from_be(original.sin_port))
+    let port = NonZeroU16::new(u16::from_be(original.sin_port))
         .ok_or_else(|| io::Error::other("invalid private TCP destination"))?;
     if address.octets()[..2] != [198, 19] {
         return Err(io::Error::new(
@@ -48,7 +50,7 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         port,
     };
     if context.gateway_kind == super::GatewayKind::WorkerRelay {
-        let mut worker = std::os::unix::net::UnixStream::connect(context.api_socket)?;
+        let mut worker = UnixStream::connect(context.api_socket)?;
         worker.set_read_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         worker.set_write_timeout(Some(forwarding::CONNECT_TIMEOUT))?;
         write_frame(&mut worker, &request)?;
@@ -69,7 +71,7 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
     let route: Route = runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(2),
-            crate::client::Client::new(context.api_socket).post("/v1/private/connect", &request),
+            Client::new(context.api_socket).post("/v1/private/connect", &request),
         )
         .await
         .map_err(|_| {
@@ -85,7 +87,7 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
         ));
     }
     let mut guest =
-        crate::host::connect_vsock(&route.socket, forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+        host::connect_vsock(&route.socket, forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
     write_frame(
         &mut guest,
         &forwarding::Request {

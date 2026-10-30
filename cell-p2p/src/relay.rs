@@ -140,7 +140,7 @@ struct Direction {
 }
 
 impl Direction {
-    fn new(deadline: Instant, traffic: &Arc<traffic::Traffic>) -> io::Result<Self> {
+    fn create(deadline: Instant, traffic: &Arc<traffic::Traffic>) -> io::Result<Self> {
         Ok(Self {
             idle: Box::pin(tokio::time::sleep_until(deadline)),
             allowance: Box::pin(tokio::time::sleep(Duration::ZERO)),
@@ -158,11 +158,11 @@ struct Policy {
 }
 
 impl Policy {
-    fn new(budget: Arc<Budget>) -> io::Result<Self> {
+    fn create(budget: Arc<Budget>) -> io::Result<Self> {
         let deadline = Instant::now() + budget.idle;
         Ok(Self {
-            read: Direction::new(deadline, &budget.traffic)?,
-            write: Direction::new(deadline, &budget.traffic)?,
+            read: Direction::create(deadline, &budget.traffic)?,
+            write: Direction::create(deadline, &budget.traffic)?,
             budget,
             deadline,
             expired: false,
@@ -239,10 +239,10 @@ pub(crate) struct Io<S> {
 }
 
 impl<S> Io<S> {
-    pub fn new(inner: S, budget: Option<Arc<Budget>>) -> io::Result<Self> {
+    pub fn create(inner: S, budget: Option<Arc<Budget>>) -> io::Result<Self> {
         Ok(Self {
             inner,
-            policy: budget.map(Policy::new).transpose()?,
+            policy: budget.map(Policy::create).transpose()?,
         })
     }
 }

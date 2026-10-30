@@ -3,15 +3,19 @@ use crate::{
     domain::{DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits},
     store::{ControllerStore, WorkerJournal, check_controller_binding},
 };
+use cell_raft::APPLIED_TABLE;
 use rusqlite::backup::Backup;
 use std::{
+    error::Error,
     fs::File,
+    mem,
     os::unix::process::ExitStatusExt,
     process::{Command, Stdio},
+    thread,
     time::Instant,
 };
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
@@ -263,7 +267,10 @@ fn unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Re
             .is_err()
     );
     let tx = store.transaction()?;
-    tx.execute_batch("INSERT INTO probe VALUES(1,'retained'); SAVEPOINT discarded; INSERT INTO probe VALUES(2,'discarded'); ROLLBACK TO discarded; RELEASE discarded;")?;
+    tx.execute_batch(
+        "INSERT INTO probe VALUES(1,'retained'); SAVEPOINT discarded; INSERT INTO
+        probe VALUES(2,'discarded'); ROLLBACK TO discarded; RELEASE discarded;",
+    )?;
     tx.commit()?;
     drop(store);
     fs::remove_file(&path)?;
@@ -304,11 +311,11 @@ fn crash_child() -> Result {
     if boundary == "after_acceptance" {
         tx.commit()?;
     } else {
-        std::mem::forget(tx);
+        mem::forget(tx);
     }
     fs::write(path.with_extension("ready"), b"ready")?;
     loop {
-        std::thread::park();
+        thread::park();
     }
 }
 
@@ -339,7 +346,7 @@ fn sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result {
                 child.wait()?;
                 return Err(format!("child did not reach {boundary}").into());
             }
-            std::thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5));
         }
         child.kill()?;
         let status = child.wait()?;

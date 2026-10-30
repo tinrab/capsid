@@ -37,15 +37,18 @@ use cell_protocol::guest::{PORT, REQUEST_HEADER, VERSION};
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
     client::Client,
-    cluster::sessions::Session,
+    cluster::{guest, sessions::Session},
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RequestId},
     error::{BoundaryError, Category},
+    host,
     ledger::{
         AppendRequest, Binding, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply,
-        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Query, SnapshotRequest,
+        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query,
+        SnapshotRequest,
     },
     supervisor::RuntimeMode,
     workload::Spec,
+    workspace::storage,
 };
 
 /// Largest child definition a guest may send.
@@ -53,7 +56,6 @@ const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 /// Header carrying the lease token while a lease is held.
 pub const LEASE_HEADER: &str = "x-cell-lease";
 /// Longest a guest read waits for new entries.
-const MAX_WAIT: Duration = Duration::from_secs(30);
 /// How often a wait for a child's state or output polls for it.
 const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_COMMAND_BYTES: usize = 64 * 1024;
@@ -146,7 +148,7 @@ impl Service {
                     let directory = root.clone();
                     let value = instance.clone();
                     let located = tokio::task::spawn_blocking(move || {
-                        crate::workspace::storage::execution_endpoint(&directory, &value)
+                        storage::execution_endpoint(&directory, &value)
                     })
                     .await;
                     // The VM may not be live yet; the next reconcile retries.
@@ -271,7 +273,7 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> io::Result<()> {
     let peer = stream.peer_cred()?;
     if peer.uid() != context.uid
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
-        || !crate::host::process_is_live(&context.process)?
+        || !host::process_is_live(&context.process)?
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -404,7 +406,7 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
             if command.argv.is_empty() {
                 return Err(invalid("command needs at least an executable"));
             }
-            let deadline = Instant::now() + wait(&query, MAX_WAIT)?;
+            let deadline = Instant::now() + wait(&query, MAX_READ_WAIT)?;
             let started = child(
                 context,
                 ChildOperation::Exec {
@@ -515,11 +517,11 @@ fn attempt(query: &BTreeMap<String, String>) -> io::Result<Option<AttemptId>> {
         .map_err(|_| invalid("attempt must be an attempt id"))
 }
 
-/// The `wait_millis` query, bounded by `MAX_WAIT`.
+/// The `wait_millis` query, bounded by `MAX_READ_WAIT`.
 fn wait(query: &BTreeMap<String, String>, default: Duration) -> io::Result<Duration> {
     Ok(number(query, "wait_millis")?
         .map_or(default, Duration::from_millis)
-        .min(MAX_WAIT))
+        .min(MAX_READ_WAIT))
 }
 
 fn bindings(context: &Context) -> Vec<Value> {
@@ -633,13 +635,11 @@ async fn ledger(
             let deadline = Instant::now() + wait(query, Duration::ZERO)?;
             loop {
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                let reply = ledger_waiting(
-                    context,
-                    binding,
-                    LedgerOperation::Read(query_value),
-                    remaining,
-                )
-                .await?;
+                let read = LedgerOperation::Read {
+                    query: query_value,
+                    wait_millis: remaining.min(MAX_DECISION_WAIT).as_millis() as u64,
+                };
+                let reply = ledger_call(context, binding, read).await?;
                 let LedgerReply::Page(page) = reply else {
                     return Err(io::Error::other("ledger authority returned an append"));
                 };
@@ -727,21 +727,10 @@ async fn ledger_call(
     binding: &Binding,
     operation: LedgerOperation,
 ) -> io::Result<LedgerReply> {
-    ledger_waiting(context, binding, operation, Duration::ZERO).await
-}
-
-/// Perform a ledger operation; a read that finds no entries may wait up to
-/// `wait` where controller state lives, for an append.
-async fn ledger_waiting(
-    context: &Context,
-    binding: &Binding,
-    operation: LedgerOperation,
-    wait: Duration,
-) -> io::Result<LedgerReply> {
     let ledger = binding
         .ledger
         .ok_or_else(|| io::Error::other("ledger binding was not pinned"))?;
-    match authority_waiting(context, GuestOperation::Ledger { ledger, operation }, wait).await? {
+    match authority(context, GuestOperation::Ledger { ledger, operation }).await? {
         GuestReply::Ledger(reply) => Ok(reply),
         _ => Err(io::Error::other(
             "ledger authority returned an unexpected reply",
@@ -751,21 +740,12 @@ async fn ledger_waiting(
 
 /// Decide one call where controller state lives.
 async fn authority(context: &Context, operation: GuestOperation) -> io::Result<GuestReply> {
-    authority_waiting(context, operation, Duration::ZERO).await
-}
-
-/// Decide one call, letting an empty ledger read wait up to `wait` for an append.
-async fn authority_waiting(
-    context: &Context,
-    operation: GuestOperation,
-    wait: Duration,
-) -> io::Result<GuestReply> {
-    let wait = wait.min(MAX_DECISION_WAIT);
+    // A ledger read may wait there for an append before it replies.
+    let timeout = AUTHORITY_TIMEOUT + operation.wait();
     let call = GuestCall {
         instance: context.instance.id,
         attempt: context.instance.attempt,
         operation,
-        wait_millis: wait.as_millis() as u64,
     };
     let decided = async {
         match &context.endpoint {
@@ -774,11 +754,11 @@ async fn authority_waiting(
                 let session = (*context.session.borrow()).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotConnected, "worker is disconnected")
                 })?;
-                crate::cluster::guest::call(&context.root, session, call).await
+                guest::call(&context.root, session, call).await
             }
         }
     };
-    tokio::time::timeout(AUTHORITY_TIMEOUT + wait, decided)
+    tokio::time::timeout(timeout, decided)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "guest authority timed out"))?
 }

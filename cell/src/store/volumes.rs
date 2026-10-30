@@ -1,14 +1,15 @@
 //! Durable enrolled-worker volume catalogue and controller observations.
 
 use super::{ControllerStore, StoreError, WorkerJournal, agent, node};
-use crate::versions;
 use crate::{
-    domain::{ClusterId, NodeId, VolumeId},
+    domain::{ClusterId, DesiredState, Instance, NodeId, ObservedState, VolumeId},
+    node::Inspection,
     remote_volumes::{self as protocol, Report, Snapshot},
+    versions,
     volume::{Volume, VolumeState},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::io;
+use std::{collections::HashSet, io};
 
 #[cfg(test)]
 mod tests;
@@ -61,10 +62,10 @@ fn check_inner(connection: &Connection) -> Result<(), StoreError> {
 
 pub(super) fn validate_mounts(
     connection: &Connection,
-    instance: &crate::domain::Instance,
+    instance: &Instance,
     node: NodeId,
 ) -> io::Result<()> {
-    if instance.desired != crate::domain::DesiredState::Running || instance.spec.mounts.is_empty() {
+    if instance.desired != DesiredState::Running || instance.spec.mounts.is_empty() {
         return Ok(());
     }
     let volumes = records(connection).map_err(io::Error::other)?;
@@ -128,10 +129,15 @@ impl ControllerStore {
     pub(crate) fn admit_remote_volume(
         &self,
         node: NodeId,
-        report: &crate::node::Inspection,
+        report: &Inspection,
         size_mib: u64,
     ) -> Result<(), StoreError> {
-        let pending: i64 = self.connection.query_row("SELECT count(*) FROM volumes WHERE json_extract(record,'$.worker')=?1 AND json_extract(record,'$.state.kind') IN ('creating','deleting')",[node.to_string()],|r|r.get(0))?;
+        let pending: i64 = self.connection.query_row(
+            "SELECT count(*) FROM volumes WHERE json_extract(record,'$.worker')=?1
+            AND json_extract(record,'$.state.kind') IN ('creating','deleting')",
+            [node.to_string()],
+            |r| r.get(0),
+        )?;
         if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
             return Err(StoreError::Busy(
                 "owning worker volume provisioning or deletion capacity is busy",
@@ -142,9 +148,11 @@ impl ControllerStore {
         resources.0 = resources.0.saturating_add(management.0);
         resources.1 = resources.1.saturating_add(management.1);
         let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
-        for instance in self.list()?.into_iter().filter(|i| {
-            i.worker == Some(node) && i.observed != crate::domain::ObservedState::Removed
-        }) {
+        for instance in self
+            .list()?
+            .into_iter()
+            .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
+        {
             resources.0 = resources.0.saturating_add(
                 u64::from(instance.spec.resources.memory_mib)
                     + overhead
@@ -220,7 +228,7 @@ impl ControllerStore {
                 "worker volume report is incomplete".into(),
             ));
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for volume in &report.volumes {
             if !protocol::bounded_state(volume)
                 || !seen.insert(volume.id)
@@ -245,7 +253,10 @@ pub(crate) fn reservations(
     connection: &Connection,
     node: NodeId,
 ) -> Result<(u64, u64), StoreError> {
-    let mut statement = connection.prepare("SELECT record FROM volumes WHERE json_extract(record,'$.worker')=?1 AND json_extract(record,'$.state.kind') IN ('creating','deleting')")?;
+    let mut statement = connection.prepare(
+        "SELECT record FROM volumes WHERE json_extract(record,'$.worker')=?1 AND
+        json_extract(record,'$.state.kind') IN ('creating','deleting')",
+    )?;
     let mut memory = 0_u64;
     let mut disk = 0_u64;
     for row in statement.query_map([node.to_string()], |r| r.get::<_, String>(0))? {
@@ -294,7 +305,7 @@ impl WorkerJournal {
                 }
             }
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for intent in &snapshot.volumes {
             intent.spec.validate()?;
             if intent.worker != Some(snapshot.node) || !seen.insert(intent.id) {
@@ -328,7 +339,12 @@ impl WorkerJournal {
                 }
                 intent.clone()
             };
-            tx.execute("INSERT INTO worker_volumes VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET record=excluded.record", params![value.id.to_string(),serde_json::to_string(&value)?]).map_err(io::Error::other)?;
+            tx.execute(
+                "INSERT INTO worker_volumes VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET
+                record=excluded.record",
+                params![value.id.to_string(), serde_json::to_string(&value)?],
+            )
+            .map_err(io::Error::other)?;
         }
         tx.execute(
             "UPDATE volume_head SET record=?1 WHERE id=1",

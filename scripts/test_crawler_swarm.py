@@ -24,9 +24,9 @@ from pathlib import Path
 import scratch
 from acceptance_process import process
 from cli_session import CliSession
+from cluster_fixture import enroll
 from guest_images import digest
 from smoke import prerequisites
-from test_guest_protocol import enroll
 
 REPO = Path(__file__).resolve().parent.parent
 URLS = [

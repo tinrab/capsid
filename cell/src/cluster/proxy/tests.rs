@@ -1,19 +1,22 @@
 use super::*;
-use crate::cluster::{
-    Certificate, Enrollment, Renewal, Service, digest, now, pki, private_read, registry::Registry,
-    transport,
+use crate::{
+    cluster::{
+        Certificate, ControlTransport, Endpoint, Enrollment, Renewal, Service, digest, now, pki,
+        private_read, registry::Registry, transport,
+    },
+    domain::{NodeId, RequestId},
+    host,
+    store::WorkerJournal,
+    supervisor,
 };
-use crate::domain::{NodeId, RequestId};
-use crate::store::WorkerJournal;
 use axum::http::Method;
 use rcgen::KeyPair;
+use std::{error::Error, fs, net::TcpListener};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
-fn endpoint() -> io::Result<crate::cluster::Endpoint> {
-    std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .try_into()
+fn endpoint() -> io::Result<Endpoint> {
+    TcpListener::bind("127.0.0.1:0")?.local_addr()?.try_into()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -25,12 +28,12 @@ async fn proxy_credentials_enroll_renew_and_revoke_without_worker_privileges() -
             root.path(),
             NodeId::new(),
             endpoint()?,
-            crate::cluster::ControlTransport::Tcp,
+            ControlTransport::Tcp,
         )
         .await?;
     let grant = service.token(root.path().into(), Role::Proxy, 900).await?;
     let file = root.path().join("proxy-grant.json");
-    crate::host::atomic_json(&file, &grant)?;
+    host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
     let wrong = root.path().join("wrong");
     assert!(crate::cluster::join(&wrong, &file, None).await.is_err());
@@ -100,14 +103,14 @@ async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_
             root.path(),
             NodeId::new(),
             endpoint()?,
-            crate::cluster::ControlTransport::Tcp,
+            ControlTransport::Tcp,
         )
         .await?;
     let grant = service.token(root.path().into(), Role::Proxy, 900).await?;
     let file = root.path().join("grant.json");
-    crate::host::atomic_json(&file, &grant)?;
+    host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
-    crate::supervisor::private_directory(&state)?;
+    supervisor::private_directory(&state)?;
     let mut journal = WorkerJournal::open(&state.join("worker.db"))?;
     let node = journal.node_id()?;
     journal.join_cluster(
@@ -118,7 +121,7 @@ async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_
     drop(journal);
     let key = KeyPair::generate()?;
     let csr = pki::csr(&key)?;
-    crate::host::atomic_json(
+    host::atomic_json(
         &state.join("enrollment.pending.json"),
         &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
     )?;
@@ -141,7 +144,7 @@ async fn proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys_and_
         request_id: RequestId::new(),
         csr: pki::csr(&new_key)?,
     };
-    crate::host::atomic_json(
+    host::atomic_json(
         &state.join("renewal.pending.json"),
         &serde_json::json!({"request":renewal,"key":new_key.serialize_pem()}),
     )?;
@@ -175,22 +178,22 @@ async fn proxy_role_survives_missing_and_forged_membership_without_consuming_wor
             root.path(),
             NodeId::new(),
             endpoint()?,
-            crate::cluster::ControlTransport::Tcp,
+            ControlTransport::Tcp,
         )
         .await?;
     let proxy_grant = service.token(root.path().into(), Role::Proxy, 900).await?;
     let worker_grant = service.token(root.path().into(), Role::Worker, 900).await?;
     let proxy_file = root.path().join("proxy.json");
     let worker_file = root.path().join("worker.json");
-    crate::host::atomic_json(&proxy_file, &proxy_grant)?;
-    crate::host::atomic_json(&worker_file, &worker_grant)?;
+    host::atomic_json(&proxy_file, &proxy_grant)?;
+    host::atomic_json(&worker_file, &worker_grant)?;
     let state = root.path().join("proxy");
     let first = join(&state, &proxy_file, None).await?;
     let mut member: serde_json::Value = private_read(&state.join("membership.json"))?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
-    crate::host::atomic_json(&state.join("membership.json"), &member)?;
+    host::atomic_json(&state.join("membership.json"), &member)?;
     assert!(crate::cluster::probe(&state).await.is_err());
-    std::fs::remove_file(state.join("membership.json"))?;
+    fs::remove_file(state.join("membership.json"))?;
     assert!(
         crate::cluster::join(&state, &worker_file, None)
             .await

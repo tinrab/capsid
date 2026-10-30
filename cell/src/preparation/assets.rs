@@ -76,8 +76,8 @@ impl Assets {
             || manifest.schema_version != cell_image::builder::BUNDLE_SCHEMA_VERSION
             || manifest.builder_protocol_version != cell_image::builder::BUILDER_PROTOCOL_VERSION
             || manifest.preparer.as_deref() != Some(cell_image::builder::PREPARER)
-            || manifest.architecture != "x86_64"
-            || manifest.firecracker_version != "1.17.0"
+            || manifest.architecture != cell_image::ARCHITECTURE
+            || manifest.firecracker_version != cell_image::FIRECRACKER_VERSION
         {
             return Err(io::Error::other(cell_image::failure::ImageFailure::new(
                 cell_image::failure::FailureCategory::GuestIncompatible,

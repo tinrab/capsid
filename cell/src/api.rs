@@ -11,13 +11,12 @@ mod server;
 mod templates;
 use cache::*;
 use cluster::*;
-use control::{dispatch, refresh_admission};
 use images::*;
 use instances::*;
 pub use server::serve;
 
 mod attachments;
-pub(crate) use attachments::{Selection, select};
+pub(crate) use attachments::{Purpose, Selection, select};
 mod egress;
 mod files;
 mod job_groups;
@@ -39,48 +38,71 @@ pub const VERSION_HEADER: &str = "x-cell-api";
 pub const FOLLOWER_HEADER: &str = "x-cell-follower";
 
 use std::{
-    fs::{self, File},
+    collections::HashSet,
     io,
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    },
+    num::NonZeroU16,
+    os::fd::{AsFd, OwnedFd},
     path::PathBuf,
-    sync::{Arc, mpsc},
-    thread,
-    time::Duration,
+    sync::Mutex,
+    sync::{Arc, Weak, mpsc},
 };
 
 use axum::{
-    Json, Router,
-    body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    Json,
+    http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post, put},
 };
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use tokio::{
-    io::AsyncWriteExt,
-    sync::{Semaphore, oneshot},
-};
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::{
+    admission::UploadAllocation,
+    autoscale::queue::Report,
+    cluster::ControlRequest,
+    cluster::Service,
+    cluster::attachments::Target,
+    domain::EgressGrantId,
+    domain::JobRunId,
+    domain::NodeId,
+    domain::WorkspaceAttachmentId,
     domain::{
-        AttemptId, InstanceId, InstanceSpec, ObservedState, OperationId, OperationKind,
-        PreparationId, RequestId, RunSpec, TransferId,
+        AttemptId, InstanceId, InstanceSpec, OperationId, OperationKind, PreparationId, RequestId,
+        RunSpec, TransferId,
     },
-    host, image,
-    preparation::{ImageJobs, ImportRequest},
-    pruning::{PruneRequest, Pruner},
-    pull::{PullJobs, PullRequest},
-    storage::{ArtifactCache, ObjectSpec, WriterKind},
-    store::{ControllerStore, StoreError},
-    supervisor::{RuntimeMode, SupervisorConfig},
-    worker::{DriverPaths, Worker},
+    drain::DrainRequest,
+    drain::ResumeRequest,
+    egress::NetworkOptions,
+    egress::access::PutRequest,
+    egress::access::Reference,
+    egress::grants::CredentialRequest,
+    egress::grants::OperationFilter,
+    egress::grants::Request,
+    egress::grants::RevokeRequest,
+    error::BoundaryError,
+    error::Category,
+    guest::GuestCall,
+    job::RetryRequest,
+    job_group::SubmitRequest,
+    ledger::AppendRequest,
+    ledger::Commits,
+    ledger::SnapshotRequest,
+    pool::ClaimRequest,
+    preparation::BuilderConcurrency,
+    preparation::ImportRequest,
+    private_network::ConnectRequest,
+    pruning::PruneRequest,
+    pull::PullRequest,
+    runs::RunError,
+    storage::ArtifactCache,
+    store::StoreError,
+    supervisor::RuntimeMode,
+    workload::DeployRequest,
+    workload::RollbackRequest,
+    workload::ScaleRequest,
+    workspace::AttachRequest,
+    workspace::DetachRequest,
+    workspace::data::Source,
 };
 
 /// Creation request. Client filesystem paths never cross the API boundary.
@@ -89,7 +111,7 @@ use crate::{
 pub struct CreateRequest {
     /// Explicit enrolled target; absent selects the controller-local worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<crate::domain::NodeId>,
+    pub worker: Option<NodeId>,
     /// Stable identity across retries.
     pub request_id: RequestId,
     /// Resolved configuration referring to an imported content identity.
@@ -102,7 +124,7 @@ pub struct CreateRequest {
 pub struct RunRequest {
     /// Explicit enrolled target; absent selects the controller-local worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker: Option<crate::domain::NodeId>,
+    pub worker: Option<NodeId>,
     /// Stable identity for the original input, independent of current image names.
     pub request_id: RequestId,
     /// Launch overrides and requested name, before image defaults are applied.
@@ -188,13 +210,13 @@ struct GuestEndpoint {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CopyTarget {
     ManagedRemote {
-        target: crate::cluster::attachments::Target,
+        target: Target,
     },
     Complete {
         receipt: cell_protocol::copy::Receipt,
     },
     Remote {
-        target: crate::cluster::attachments::Target,
+        target: Target,
     },
     Running {
         endpoint: GuestEndpoint,
@@ -224,16 +246,18 @@ impl
 #[derive(Clone)]
 struct ApiState {
     secret_key_configured: bool,
-    cluster: Arc<crate::cluster::Service>,
+    cluster: Arc<Service>,
     root: Arc<PathBuf>,
     sender: Arc<mpsc::SyncSender<Message>>,
     uploads: Arc<Semaphore>,
     sessions: Arc<Semaphore>,
     copies: Arc<Semaphore>,
     egress_calls: Arc<Semaphore>,
-    management_attachments: Arc<std::sync::Mutex<std::collections::HashSet<AttemptId>>>,
+    management_attachments: Arc<Mutex<HashSet<AttemptId>>>,
     mode: RuntimeMode,
     cache: ArtifactCache,
+    /// Ledger appends the controller accepted, for waiting reads.
+    commits: Arc<Commits>,
 }
 
 enum Action {
@@ -241,7 +265,7 @@ enum Action {
     Pools,
     Pool(String),
     PoolMutate(String, crate::pool::MutationRequest),
-    PoolClaim(String, crate::pool::ClaimRequest),
+    PoolClaim(String, ClaimRequest),
     PoolClaimLookup(String),
     PoolClaimCancel(String),
     PoolRelease(String, AttemptId),
@@ -254,25 +278,22 @@ enum Action {
     Checkpoint(String),
     CheckpointRestore(String, crate::checkpoint::MutationRequest),
     CheckpointRemove(String, crate::checkpoint::MutationRequest),
-    WorkspaceData(crate::workspace::data::Source),
-    WorkspaceDataCheck(crate::workspace::data::Source),
+    WorkspaceData(Source),
+    WorkspaceDataCheck(Source),
     WorkspaceCreate(crate::workspace::CreateRequest),
     Workspaces,
     Workspace(String),
-    WorkspaceAttach(String, crate::workspace::AttachRequest),
-    WorkspaceAttachment(crate::domain::WorkspaceAttachmentId),
-    WorkspaceDetach(
-        crate::domain::WorkspaceAttachmentId,
-        crate::workspace::DetachRequest,
-    ),
+    WorkspaceAttach(String, AttachRequest),
+    WorkspaceAttachment(WorkspaceAttachmentId),
+    WorkspaceDetach(WorkspaceAttachmentId, DetachRequest),
     WorkspaceRemove(String, RequestId),
     GroupCreate(crate::job_group::CreateRequest),
     Groups,
     Group(String),
-    GroupSubmit(String, crate::job_group::SubmitRequest),
+    GroupSubmit(String, SubmitRequest),
     GroupCancel(String, crate::job_group::MutationRequest),
     GroupRemove(String, crate::job_group::MutationRequest),
-    PrivateConnect(crate::private_network::ConnectRequest),
+    PrivateConnect(ConnectRequest),
     NetworkCreate(crate::private_network::CreateRequest),
     Networks,
     Network(String),
@@ -284,51 +305,44 @@ enum Action {
     ControllerRemove(u64),
     Ledger(String),
     LedgerRemove(String, RequestId),
-    LedgerAppend(String, crate::ledger::AppendRequest),
+    LedgerAppend(String, AppendRequest),
     LedgerRead(String, crate::ledger::Query),
-    Guest(crate::guest::GuestCall),
-    LedgerSnapshot(String, crate::ledger::SnapshotRequest),
+    Guest(GuestCall),
+    LedgerSnapshot(String, SnapshotRequest),
     SecretPut(secrets::Put),
     Secrets,
     Secret(String),
-    EgressPut(crate::egress::access::PutRequest),
+    EgressPut(PutRequest),
     EgressRemove(crate::egress::access::RemoveRequest),
     EgressList(Option<String>),
     EgressNamed(String),
-    EgressRevision(crate::egress::access::Reference),
-    EgressGrant(crate::domain::EgressGrantId),
-    EgressInspection(crate::domain::EgressGrantId),
+    EgressRevision(Reference),
+    EgressGrant(EgressGrantId),
+    EgressInspection(EgressGrantId),
     EgressStatus(String),
-    EgressOperations(
-        crate::domain::EgressGrantId,
-        crate::egress::grants::OperationFilter,
-        Option<RequestId>,
-    ),
-    EgressLocal(Box<crate::egress::grants::Request>),
-    EgressRevoke(
-        crate::domain::EgressGrantId,
-        crate::egress::grants::RevokeRequest,
-    ),
+    EgressOperations(EgressGrantId, OperationFilter, Option<RequestId>),
+    EgressLocal(Box<Request>),
+    EgressRevoke(EgressGrantId, RevokeRequest),
     Node,
     NodePolicies,
     NodeLosses,
-    NodeDrain(crate::domain::NodeId, Option<crate::drain::DrainRequest>),
-    NodeResume(crate::domain::NodeId, crate::drain::ResumeRequest),
-    ReserveUpload(u64, oneshot::Sender<crate::admission::UploadAllocation>),
-    TcpAttach(String, std::num::NonZeroU16),
-    Deploy(crate::workload::DeployRequest),
+    NodeDrain(NodeId, Option<DrainRequest>),
+    NodeResume(NodeId, ResumeRequest),
+    ReserveUpload(u64, oneshot::Sender<UploadAllocation>),
+    TcpAttach(String, NonZeroU16),
+    Deploy(DeployRequest),
     Workloads,
     Workload(String),
     WorkloadRevisions(String),
     JobRuns(String),
-    JobRun(String, crate::domain::JobRunId),
-    JobRetry(String, crate::job::RetryRequest),
-    WorkloadRollback(String, crate::workload::RollbackRequest),
-    WorkloadScale(String, crate::workload::ScaleRequest),
+    JobRun(String, JobRunId),
+    JobRetry(String, RetryRequest),
+    WorkloadRollback(String, RollbackRequest),
+    WorkloadScale(String, ScaleRequest),
     Autoscale(String, crate::autoscale::Mutation),
     AutoscaleQueue(String),
     AutoscaleQueueMutation(String, crate::autoscale::queue::Mutation),
-    AutoscaleQueueReport(String, crate::autoscale::queue::Report),
+    AutoscaleQueueReport(String, Report),
     WorkloadRemove(String, crate::workload::RemoveRequest),
     VolumeCreate(crate::volume::CreateRequest),
     Volumes,
@@ -355,18 +369,17 @@ enum Action {
     CopyEndpoint(String, CopyRequest),
     RemoteManagementAccepted(AttemptId),
     RemoteManagementClose(AttemptId),
-    Logs(String, u64, bool, Option<AttemptId>),
 }
 
 enum Message {
     EgressCredential {
-        request: crate::egress::grants::CredentialRequest,
+        request: CredentialRequest,
         reply: oneshot::Sender<Result<crate::secrets::Value, ApiError>>,
     },
     Attachment {
         target: String,
         attempt: Option<AttemptId>,
-        logs: Option<(u64, bool)>,
+        purpose: Purpose,
         reply: oneshot::Sender<Result<Selection, ApiError>>,
     },
     ManagementState {
@@ -383,7 +396,7 @@ enum Message {
         reply: oneshot::Sender<Result<Value, ApiError>>,
     },
     Worker {
-        request: crate::cluster::ControlRequest,
+        request: ControlRequest,
         reply: oneshot::Sender<io::Result<Vec<u8>>>,
     },
     PeerProfile {
@@ -393,9 +406,13 @@ enum Message {
 }
 
 #[derive(Clone)]
-pub(crate) struct ExecutionHandle(std::sync::Weak<mpsc::SyncSender<Message>>);
+pub(crate) struct ExecutionHandle {
+    sender: Weak<mpsc::SyncSender<Message>>,
+    /// Ledger appends the controller accepted, for relayed guest reads.
+    pub(crate) commits: Arc<Commits>,
+}
 impl ExecutionHandle {
-    pub(crate) fn call(&self, request: crate::cluster::ControlRequest) -> io::Result<Vec<u8>> {
+    pub(crate) fn call(&self, request: ControlRequest) -> io::Result<Vec<u8>> {
         self.request(|reply| Message::Worker { request, reply })
     }
 
@@ -411,7 +428,7 @@ impl ExecutionHandle {
         message: impl FnOnce(oneshot::Sender<io::Result<T>>) -> Message,
     ) -> io::Result<T> {
         let sender = self
-            .0
+            .sender
             .upgrade()
             .ok_or_else(|| io::Error::other("controller execution owner is unavailable"))?;
         let (reply, response) = oneshot::channel();
@@ -435,8 +452,8 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (
             self.0,
-            Json(crate::error::BoundaryError::new(
-                crate::error::Category::from_status(self.0.as_u16()),
+            Json(BoundaryError::new(
+                Category::from_status(self.0.as_u16()),
                 self.1,
             )),
         )
@@ -445,7 +462,7 @@ impl IntoResponse for ApiError {
 }
 impl From<io::Error> for ApiError {
     fn from(error: io::Error) -> Self {
-        let category = crate::error::Category::from_io(&error);
+        let category = Category::from_io(&error);
         Self(
             StatusCode::from_u16(category.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             error.to_string(),
@@ -454,7 +471,7 @@ impl From<io::Error> for ApiError {
 }
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
-        let error = crate::error::BoundaryError::from(error);
+        let error = BoundaryError::from(error);
         Self(
             StatusCode::from_u16(error.code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             error.error,
@@ -462,11 +479,11 @@ impl From<StoreError> for ApiError {
     }
 }
 
-impl From<crate::runs::RunError> for ApiError {
-    fn from(error: crate::runs::RunError) -> Self {
+impl From<RunError> for ApiError {
+    fn from(error: RunError) -> Self {
         match error {
-            crate::runs::RunError::Store(error) => error.into(),
-            crate::runs::RunError::Io(error) => error.into(),
+            RunError::Store(error) => error.into(),
+            RunError::Io(error) => error.into(),
         }
     }
 }
@@ -518,264 +535,12 @@ pub struct DaemonOptions {
     /// Persisted node cache limit.
     pub cache_limit_bytes: Option<u64>,
     /// Node-selected bound on admitted image preparations.
-    pub builder_concurrency: crate::preparation::BuilderConcurrency,
+    pub builder_concurrency: BuilderConcurrency,
     /// Node-selected registry transport configuration.
     pub registry: cell_registry::RegistryOptions,
     /// Node-selected public-egress configuration.
-    pub network: crate::egress::NetworkOptions,
+    pub network: NetworkOptions,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        domain::{NamedCreation, ResourceLimits},
-        store::Creation,
-    };
-
-    #[test]
-    fn creation_retry_does_not_require_artifacts_to_still_exist()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let temporary = tempfile::tempdir()?;
-        let root = temporary.path().join("node");
-        let paths = DriverPaths {
-            cell: "/unused/cell".into(),
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
-        };
-        let mut worker =
-            Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths.clone())?;
-        let mut images = ImageJobs::open(
-            root.clone(),
-            None,
-            RuntimeMode::DiagnosticUnjailed,
-            paths.clone(),
-            crate::preparation::BuilderConcurrency::default(),
-        )?;
-        let mut management = crate::management::Jobs::open(
-            &root,
-            RuntimeMode::DiagnosticUnjailed,
-            paths,
-            None,
-            crate::management::Recovery::Release,
-        )?;
-        let mut store = ControllerStore::open(&root.join("controller.db"))?;
-        ArtifactCache::configure(&root, None)?;
-        let mut pruner = Pruner::open(&root)?;
-        let mut pulls = PullJobs::open(&root, Default::default())?;
-        let request_id = RequestId::new();
-        let spec = InstanceSpec {
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: Default::default(),
-            ledgers: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            name: "retry".to_owned(),
-            image: "a".repeat(64),
-            argv: vec!["/echo".to_owned()],
-            env: Default::default(),
-            process: Default::default(),
-            resources: ResourceLimits::default(),
-        };
-        let original = store.create(request_id, spec.clone())?;
-        store.observe(
-            original.instance.id,
-            original.instance.attempt,
-            ObservedState::Stopped { outcome: None },
-        )?;
-        store.request(
-            original.instance.id,
-            RequestId::new(),
-            OperationKind::Remove,
-        )?;
-        store.observe(
-            original.instance.id,
-            original.instance.attempt,
-            ObservedState::Removed,
-        )?;
-        let result = dispatch(
-            Action::Create(
-                CreateRequest {
-                    worker: None,
-                    request_id,
-                    spec: spec.clone(),
-                },
-                None,
-            ),
-            &root,
-            &mut worker,
-            &mut store,
-            &mut images,
-            &mut pruner,
-            &mut pulls,
-            &mut management,
-            None,
-        )
-        .map_err(|error| io::Error::other(error.1))?;
-        let retry: Creation = serde_json::from_value(result)?;
-        assert_eq!(retry.instance.id, original.instance.id);
-        assert_eq!(retry.operation.id, original.operation.id);
-        assert_eq!(retry.instance.observed, ObservedState::Removed);
-        assert!(
-            dispatch(
-                Action::Create(
-                    CreateRequest {
-                        worker: None,
-                        request_id: RequestId::new(),
-                        spec
-                    },
-                    None
-                ),
-                &root,
-                &mut worker,
-                &mut store,
-                &mut images,
-                &mut pruner,
-                &mut pulls,
-                &mut management,
-                None,
-            )
-            .is_err()
-        );
-        assert!(store.list()?.is_empty());
-        assert!(fs::read_dir(root.join("attempts"))?.next().is_none());
-
-        let request_id = RequestId::new();
-        let run = RunSpec {
-            template: None,
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: Default::default(),
-            ledgers: Default::default(),
-            children: None,
-            readiness: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            name: "named-retry".to_owned(),
-            image: "alias-no-longer-present".to_owned(),
-            pull_policy: Default::default(),
-            argv: Vec::new(),
-            entrypoint: None,
-            environment: Default::default(),
-            working_directory: None,
-            user: None,
-            stop_signal: None,
-            resources: ResourceLimits::default(),
-        };
-        let original = store.create_run(
-            request_id,
-            NamedCreation {
-                run: run.clone(),
-                manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
-            },
-            InstanceSpec {
-                workspaces: Vec::new(),
-                private_network: None,
-                secret_environment: Default::default(),
-                ledgers: Default::default(),
-                children: None,
-                restart: Default::default(),
-                auto_remove: false,
-                mounts: Vec::new(),
-                egress: Default::default(),
-                published_ports: Vec::new(),
-                name: run.name.clone(),
-                image: "b".repeat(64),
-                argv: vec!["/app".to_owned()],
-                env: Default::default(),
-                process: Default::default(),
-                resources: run.resources.clone(),
-            },
-        )?;
-        store.observe(
-            original.instance.id,
-            original.instance.attempt,
-            ObservedState::Stopped { outcome: None },
-        )?;
-        store.request(
-            original.instance.id,
-            RequestId::new(),
-            OperationKind::Remove,
-        )?;
-        store.observe(
-            original.instance.id,
-            original.instance.attempt,
-            ObservedState::Removed,
-        )?;
-        // A live prune owns accounting, and neither the alias nor image exists.
-        let _guard = ArtifactCache::open(&root).lock()?;
-        let value = dispatch(
-            Action::Run(RunRequest {
-                worker: None,
-                request_id,
-                run: run.clone(),
-            }),
-            &root,
-            &mut worker,
-            &mut store,
-            &mut images,
-            &mut pruner,
-            &mut pulls,
-            &mut management,
-            None,
-        )
-        .map_err(|error| io::Error::other(error.1))?;
-        let retry: Creation = serde_json::from_value(value)?;
-        assert_eq!(retry.instance.id, original.instance.id);
-        assert_eq!(retry.operation.id, original.operation.id);
-        assert_eq!(retry.instance.observed, ObservedState::Removed);
-        let busy = dispatch(
-            Action::Run(RunRequest {
-                worker: None,
-                request_id: RequestId::new(),
-                run: run.clone(),
-            }),
-            &root,
-            &mut worker,
-            &mut store,
-            &mut images,
-            &mut pruner,
-            &mut pulls,
-            &mut management,
-            None,
-        );
-        assert!(matches!(
-            busy,
-            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _))
-        ));
-        let changed = RunSpec {
-            template: None,
-            restart: Default::default(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            image: "a different alias".to_owned(),
-            ..run
-        };
-        let conflict = dispatch(
-            Action::Run(RunRequest {
-                worker: None,
-                request_id,
-                run: changed,
-            }),
-            &root,
-            &mut worker,
-            &mut store,
-            &mut images,
-            &mut pruner,
-            &mut pulls,
-            &mut management,
-            None,
-        );
-        assert!(matches!(conflict, Err(ApiError(StatusCode::CONFLICT, _))));
-        assert!(store.list()?.is_empty());
-        Ok(())
-    }
-}
+mod tests;

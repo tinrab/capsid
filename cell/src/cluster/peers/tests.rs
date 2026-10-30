@@ -1,10 +1,12 @@
-use std::io;
+use std::{error::Error, fs, io};
 
 use super::{BindRequest, PeerIdentity, Registry};
-use crate::cluster::{Certificate, Enrollment, Renewal, Role, pki};
-use crate::domain::{NodeId, RequestId};
+use crate::{
+    cluster::{Certificate, Enrollment, Renewal, Role, pki},
+    domain::{NodeId, RequestId},
+};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn enroll(registry: &mut Registry<'_>, role: Role, current: i64) -> io::Result<Certificate> {
     let grant = registry.token(role, 900, current)?;
@@ -25,7 +27,7 @@ fn enroll(registry: &mut Registry<'_>, role: Role, current: i64) -> io::Result<C
 fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("registry");
-    std::fs::create_dir(&directory)?;
+    fs::create_dir(&directory)?;
     let authority = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, &authority)?;
@@ -87,7 +89,7 @@ fn test_peer_binding_requires_both_keys_and_rejects_conflicting_ownership() -> R
 fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocation() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("registry");
-    std::fs::create_dir(&directory)?;
+    fs::create_dir(&directory)?;
     let authority = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, &authority)?;
@@ -154,7 +156,7 @@ fn test_peer_binding_survives_certificate_renewal_but_not_expiry_or_node_revocat
 fn test_peer_key_replacement_requires_explicit_expected_identity_and_retires_old_key() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("registry");
-    std::fs::create_dir(&directory)?;
+    fs::create_dir(&directory)?;
     let authority = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
     Registry::initialize(&directory, &authority)?;
     let mut registry = Registry::open(&directory, &authority)?;

@@ -2,16 +2,18 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    fs::{self, File},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Weak, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     domain::AttemptId,
-    host,
+    host, image,
     management::{self, Jobs},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
     store::WorkerJournal,
@@ -159,7 +161,7 @@ impl Session {
                     "worker management startup timed out",
                 ));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -186,7 +188,7 @@ impl Session {
                     "worker management termination and controller acknowledgement remain pending",
                 ));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(50));
         }
     }
 }
@@ -223,7 +225,7 @@ impl Coordinator {
                 eprintln!("worker management shutdown retains pending recovery ownership");
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(50));
         }
     }
     pub(super) fn open(worker: &Worker, journal: &WorkerJournal) -> io::Result<Self> {
@@ -423,7 +425,7 @@ impl Coordinator {
                         .join("jails/firecracker")
                         .join(intent.id.to_string()),
                 ] {
-                    match std::fs::symlink_metadata(path) {
+                    match fs::symlink_metadata(path) {
                         Ok(_) => {
                             return Err(io::Error::other(
                                 "unstarted management intent has execution artifacts",
@@ -477,7 +479,7 @@ impl Coordinator {
     }
 }
 
-fn load_runtime(root: &std::path::Path, intent: &Intent) -> io::Result<Option<ManagementRuntime>> {
+fn load_runtime(root: &Path, intent: &Intent) -> io::Result<Option<ManagementRuntime>> {
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };
@@ -485,15 +487,15 @@ fn load_runtime(root: &std::path::Path, intent: &Intent) -> io::Result<Option<Ma
     let path = directory.join("prepared.json");
     use std::io::Read;
     let mut bytes = Vec::new();
-    std::fs::File::open(&path)?
+    File::open(&path)?
         .take(64 * 1024 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > 64 * 1024 || crate::image::content_id(&bytes) != *id {
+    if bytes.len() > 64 * 1024 || image::content_id(&bytes) != *id {
         return Err(io::Error::other(
             "management runtime manifest identity differs from its grant",
         ));
     }
-    crate::image::management_runtime(&directory, &bytes)
+    image::management_runtime(&directory, &bytes)
         .map(Some)
         .map_err(io::Error::other)
 }

@@ -16,17 +16,17 @@ OCI manifests and Docker schema-2 manifests support tar and gzip layers as descr
 
 ## Commands and API
 
-| Command | Behavior |
-| --- | --- |
-| `cell pull IMAGE` | Resolves, downloads, prepares, and prints the normalized reference. |
-| `cell pull IMAGE --request-id UUID --json` | Starts or observes the same durable pull and prints its operation after success. |
-| `cell image ls --json` | Includes prepared registry references and their immutable digest aliases. |
-| `cell image inspect IMAGE` | Inspects a prepared reference, including its selected manifest and preparation result. |
-| `cell run IMAGE` | Uses a cached image, or acquires and prepares a missing registry reference before creating the instance. |
-| `cell run --pull never IMAGE` | Starts no registry acquisition. Cached images run offline, and already accepted local preparations can finish. |
-| `cell inspect --request UUID` | Reads a waiting or terminal run request, or its original committed creation. |
-| `cell cancel UUID` | Prevents a waiting run request from creating an instance. |
-| `cell image prune --all` | Collects unused registry images and source content while retaining active operations and instances. |
+| Command                                    | Behavior                                                                                                       |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `cell pull IMAGE`                          | Resolves, downloads, prepares, and prints the normalized reference.                                            |
+| `cell pull IMAGE --request-id UUID --json` | Starts or observes the same durable pull and prints its operation after success.                               |
+| `cell image ls --json`                     | Includes prepared registry references and their immutable digest aliases.                                      |
+| `cell image inspect IMAGE`                 | Inspects a prepared reference, including its selected manifest and preparation result.                         |
+| `cell run IMAGE`                           | Uses a cached image, or acquires and prepares a missing registry reference before creating the instance.       |
+| `cell run --pull never IMAGE`              | Starts no registry acquisition. Cached images run offline, and already accepted local preparations can finish. |
+| `cell inspect --request UUID`              | Reads a waiting or terminal run request, or its original committed creation.                                   |
+| `cell cancel UUID`                         | Prevents a waiting run request from creating an instance.                                                      |
+| `cell image prune --all`                   | Collects unused registry images and source content while retaining active operations and instances.            |
 
 The CLI sends progress and retry identities to stderr. JSON and application output use stdout. A disconnected CLI does not cancel an accepted pull. The CLI waits up to 420 seconds. A timeout leaves the durable job available through the same request ID.
 
@@ -72,26 +72,26 @@ Ambient proxy variables, Docker login files, and credential helpers do not confi
 
 Trusted daemon configuration can add PEM trust roots with repeatable `--registry-ca PATH`. Each file is limited to 64 KiB, with at most 16 files. Repeatable `--registry-http-loopback HOST:PORT` permits plaintext only for exact literal loopback authorities. HTTP is never enabled implicitly. HTTPS redirects cannot downgrade to HTTP, including an explicitly permitted loopback endpoint. These options must be supplied again when restarting the daemon.
 
-| Limit | Value |
-| --- | --- |
-| Active node acquisitions | 2 |
-| Pending pull operations | 128 |
-| Session deadline | 180 seconds |
-| One request including its body | 60 seconds |
-| Connect and TLS establishment | 5 seconds |
-| Idle response reads | 10 seconds |
-| Redirects per request | 5 |
-| Retries for transport failures, HTTP 429, or HTTP 5xx | 2 |
-| Accepted `Retry-After` delay | At most 2 seconds |
-| One manifest or configuration | 1 MiB |
-| Combined resolution metadata | 8 MiB and 256 objects |
-| Token response and token value | 64 KiB and 16 KiB |
-| Selected layers | 128 |
-| Unique selected source content | 512 MiB |
-| Internal serialized acquisition plan | 40 MiB |
-| Generated OCI transport archive | 512 MiB including headers |
-| Reserved temporary disk | 2 GiB per acquisition, plus 512 MiB node headroom |
-| Reserved host memory | 256 MiB per acquisition, plus shared node headroom |
+| Limit                                                 | Value                                              |
+| ----------------------------------------------------- | -------------------------------------------------- |
+| Active node acquisitions                              | 2                                                  |
+| Pending pull operations                               | 128                                                |
+| Session deadline                                      | 180 seconds                                        |
+| One request including its body                        | 60 seconds                                         |
+| Connect and TLS establishment                         | 5 seconds                                          |
+| Idle response reads                                   | 10 seconds                                         |
+| Redirects per request                                 | 5                                                  |
+| Retries for transport failures, HTTP 429, or HTTP 5xx | 2                                                  |
+| Accepted `Retry-After` delay                          | At most 2 seconds                                  |
+| One manifest or configuration                         | 1 MiB                                              |
+| Combined resolution metadata                          | 8 MiB and 256 objects                              |
+| Token response and token value                        | 64 KiB and 16 KiB                                  |
+| Selected layers                                       | 128                                                |
+| Unique selected source content                        | 512 MiB                                            |
+| Internal serialized acquisition plan                  | 40 MiB                                             |
+| Generated OCI transport archive                       | 512 MiB including headers                          |
+| Reserved temporary disk                               | 2 GiB per acquisition, plus 512 MiB node headroom  |
+| Reserved host memory                                  | 256 MiB per acquisition, plus shared node headroom |
 
 Response limits apply to streamed bodies, including responses without Content-Length. Partial downloads cannot publish a CAS object. Completed blobs require exact size and SHA-256 matches.
 

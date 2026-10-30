@@ -1,20 +1,20 @@
 //! Exclusive writable-disk ownership across supervisor and controller loss.
 
-use crate::versions;
+use crate::{
+    domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
+    fault, host, recovery, supervisor, versions,
+};
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
-    host, supervisor,
-};
 
 mod formatter;
 pub(crate) use formatter::{authorize_formatter, preparation_terminated, recover_formatter};
@@ -488,9 +488,9 @@ impl DiskClaims {
                 "disk group is not reserved for formatting",
             ));
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(60);
         self.save(GroupPhase::FormattingStarting)?;
-        let mut child = match command.stdin(std::process::Stdio::piped()).spawn() {
+        let mut child = match command.stdin(Stdio::piped()).spawn() {
             Ok(child) => child,
             Err(error) => {
                 self.save(GroupPhase::Reserved)?;
@@ -504,7 +504,7 @@ impl DiskClaims {
                 Err(error) => return Err(error),
             };
             self.save(GroupPhase::Formatting { process })?;
-            if std::time::Instant::now() >= deadline {
+            if Instant::now() >= deadline {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "private disk formatting deadline expired",
@@ -521,7 +521,7 @@ impl DiskClaims {
                 .join(self.record.owner.attempt.to_string())
                 .join("stop.json");
             loop {
-                if std::time::Instant::now() >= deadline {
+                if Instant::now() >= deadline {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
                         "private disk formatting deadline expired",
@@ -536,7 +536,7 @@ impl DiskClaims {
                         "private disk formatting cancelled by stop request",
                     ));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(20));
             }
         })();
         if child.try_wait()?.is_none() {
@@ -604,7 +604,7 @@ impl DiskClaims {
             phase: GroupPhase::Reserved,
         };
         host::atomic_json(&path, &record)?;
-        crate::fault::checkpoint(root, "disk_group_reserved", attempt)?;
+        fault::checkpoint(root, "disk_group_reserved", attempt)?;
         let mut claims = Self {
             leases,
             path,
@@ -775,11 +775,11 @@ pub(crate) struct RecoveryInventory {
 pub(crate) fn recovery_inventory(root: &Path) -> io::Result<RecoveryInventory> {
     let mut disks = Vec::new();
     let mut groups = Vec::new();
-    for path in crate::recovery::entries(&root.join("disk-leases"))? {
+    for path in recovery::entries(&root.join("disk-leases"))? {
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
-        crate::recovery::regular(&path)?;
+        recovery::regular(&path)?;
         let record: Record = host::read_json(&path)?;
         if path
             != root
@@ -791,8 +791,8 @@ pub(crate) fn recovery_inventory(root: &Path) -> io::Result<RecoveryInventory> {
         disks.push((record.disk, DiskLease::ownership(root, record.disk)?));
     }
     let boot = host::boot_id()?;
-    for path in crate::recovery::entries(&root.join("disk-leases/owners"))? {
-        crate::recovery::regular(&path)?;
+    for path in recovery::entries(&root.join("disk-leases/owners"))? {
+        recovery::regular(&path)?;
         let group: GroupRecord = host::read_json(&path)?;
         if group.version != versions::STATE
             || (path != group_path(root, &group.owner)

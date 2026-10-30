@@ -1,8 +1,10 @@
 //! Fair shares of a global byte allowance for currently demanding I/O directions.
 
-use std::collections::BTreeMap;
-use std::io;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use tokio::time::Instant;
 
@@ -162,7 +164,7 @@ impl Drop for Ticket {
             .traffic
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner);
         state.directions.remove(&self.id);
     }
 }

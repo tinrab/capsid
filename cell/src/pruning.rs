@@ -14,11 +14,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, PreparationId, RequestId},
-    host, image,
+    fault, host, image,
     preparation::{ImageJobs, PreparedRecord},
+    runs,
     storage::{ArtifactCache, CacheLock, CacheUsage},
     store::{self, ControllerStore},
     supervisor::SupervisorConfig,
+    template::State,
+    workload::sources,
 };
 
 /// Explicit collection policy, with a stable mutation identity.
@@ -114,7 +117,12 @@ pub(crate) struct Pruner {
 impl Pruner {
     pub fn open(root: &Path) -> io::Result<Self> {
         let connection = store::open(&root.join("cache/prunes.db")).map_err(io::Error::other)?;
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS prunes(request TEXT PRIMARY KEY,record TEXT NOT NULL,plan TEXT);").map_err(io::Error::other)?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS prunes(request TEXT PRIMARY KEY,record TEXT
+            NOT NULL,plan TEXT);",
+            )
+            .map_err(io::Error::other)?;
         Ok(Self {
             root: root.to_owned(),
             connection,
@@ -139,7 +147,20 @@ impl Pruner {
     }
 
     fn save(&self, operation: &PruneOperation, plan: Option<&Plan>) -> io::Result<()> {
-        self.connection.execute("INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON CONFLICT(request) DO UPDATE SET record=excluded.record,plan=COALESCE(excluded.plan,prunes.plan)", params![operation.request.request_id.to_string(), serde_json::to_string(operation).map_err(io::Error::other)?, plan.map(serde_json::to_string).transpose().map_err(io::Error::other)?]).map_err(io::Error::other)?;
+        self.connection
+            .execute(
+                "INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON
+            CONFLICT(request) DO UPDATE SET
+            record=excluded.record,plan=COALESCE(excluded.plan,prunes.plan)",
+                params![
+                    operation.request.request_id.to_string(),
+                    serde_json::to_string(operation).map_err(io::Error::other)?,
+                    plan.map(serde_json::to_string)
+                        .transpose()
+                        .map_err(io::Error::other)?
+                ],
+            )
+            .map_err(io::Error::other)?;
         Ok(())
     }
 
@@ -218,10 +239,10 @@ impl Pruner {
                     let request_id = request.request_id;
                     let (sender, receiver) = mpsc::channel();
                     thread::spawn(move || {
-                        let result = crate::fault::checkpoint(&root, "prune_planned", request_id)
+                        let result = fault::checkpoint(&root, "prune_planned", request_id)
                             .and_then(|()| delete(&root, prepared))
                             .and_then(|state| {
-                                crate::fault::checkpoint(&root, "prune_deleted", request_id)?;
+                                fault::checkpoint(&root, "prune_deleted", request_id)?;
                                 Ok(Outcome::Complete(state))
                             });
                         let _ = sender.send(result);
@@ -256,7 +277,17 @@ impl Pruner {
     /// Resume interrupted unlinks before accepting any new controller mutations.
     /// Independent builders may survive, so recompute protections under the lock.
     pub fn recover(&mut self, store: &ControllerStore, images: &mut ImageJobs) -> io::Result<()> {
-        let pending: Vec<(String, Option<String>)> = self.connection.prepare("SELECT record,plan FROM prunes WHERE json_extract(record,'$.state.kind')='running'").map_err(io::Error::other)?.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(io::Error::other)?.collect::<Result<_, _>>().map_err(io::Error::other)?;
+        let pending: Vec<(String, Option<String>)> = self
+            .connection
+            .prepare(
+                "SELECT record,plan FROM prunes WHERE
+            json_extract(record,'$.state.kind')='running'",
+            )
+            .map_err(io::Error::other)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(io::Error::other)?
+            .collect::<Result<_, _>>()
+            .map_err(io::Error::other)?;
         for (record, previous) in pending {
             let operation: PruneOperation =
                 serde_json::from_str(&record).map_err(io::Error::other)?;
@@ -320,7 +351,7 @@ impl Pruner {
 fn roots(root: &Path, store: &ControllerStore, images: &ImageJobs, all: bool) -> io::Result<Roots> {
     let mut roots = images.cache_roots(all)?;
     for template in store.templates().map_err(io::Error::other)? {
-        if template.state != crate::template::State::Deleted {
+        if template.state != State::Deleted {
             roots.images.insert(template.image);
         }
     }
@@ -333,13 +364,13 @@ fn roots(root: &Path, store: &ControllerStore, images: &ImageJobs, all: bool) ->
     for instance in store.list().map_err(io::Error::other)? {
         roots.images.insert(instance.spec.image);
     }
-    crate::runs::cache_roots(
+    runs::cache_roots(
         root,
         &store.pending_runs().map_err(io::Error::other)?,
         images,
         &mut roots,
     )?;
-    crate::workload::sources::cache_roots(root, store, images, &mut roots)?;
+    sources::cache_roots(root, store, images, &mut roots)?;
     Ok(roots)
 }
 
@@ -353,7 +384,7 @@ fn prepare(
     mut roots: Roots,
     request_id: RequestId,
 ) -> io::Result<Prepared> {
-    crate::fault::checkpoint(root, "prune_collecting", request_id)?;
+    fault::checkpoint(root, "prune_collecting", request_id)?;
     // Configs also protect uncertain/orphan supervisors absent from normal listings.
     for entry in entries(&root.join("attempts"))? {
         if entry
@@ -522,335 +553,4 @@ fn delete(root: &Path, prepared: Prepared) -> io::Result<PruneState> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        domain::{InstanceSpec, ObservedState, TransferId},
-        storage::{ObjectSpec, WriterKind},
-        supervisor::{self, RuntimeMode},
-        worker::DriverPaths,
-    };
-    use cell_image::ContentDigest;
-    use std::{
-        os::unix::fs::MetadataExt,
-        time::{Duration, Instant},
-    };
-
-    fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
-        let root = tempfile::tempdir()?;
-        for directory in ["artifacts", "images", "attempts", "conversions"] {
-            supervisor::private_directory(&root.path().join(directory))?;
-        }
-        let cache = ArtifactCache::configure(root.path(), Some(1024 * 1024))?;
-        Ok((root, cache))
-    }
-
-    fn image(
-        root: &Path,
-        cache: &ArtifactCache,
-    ) -> Result<(String, ObjectSpec), Box<dyn std::error::Error>> {
-        let object = ObjectSpec {
-            digest: ContentDigest::read(b"fake disk bytes".as_slice())?,
-            bytes: 15,
-        };
-        let descriptor = serde_json::json!({"path":object.digest.hex(),"sha256":object.digest.hex(),"size_bytes":object.bytes});
-        let bytes = serde_json::to_vec(
-            &serde_json::json!({"schema_version":2,"guest_protocol_version":cell_protocol::VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","kernel":descriptor,"runtime":descriptor,"application":descriptor,"argv":["/app"],"env":{},"process":cell_protocol::ProcessSettings::default()}),
-        )?;
-        let id = image::content_id(&bytes);
-        let (objects, metadata) = image::manifest_requirements(&id, &bytes)?;
-        let writer = cache.reserve(
-            TransferId::new(),
-            objects,
-            Some(metadata),
-            WriterKind::Transfer,
-        )?;
-        let path = root.join("disk");
-        fs::write(&path, b"fake disk bytes")?;
-        writer.publish(&object, &path)?;
-        image::import_manifest(root, &id, &bytes, &writer)?;
-        let receipt = writer.finish()?;
-        cache.lock()?.consume(receipt.transfer)?;
-        assert_eq!(cache.lock()?.usage()?.used_bytes, 8192);
-        Ok((id, object))
-    }
-
-    fn catalog(root: &Path) -> io::Result<ImageJobs> {
-        ImageJobs::open(
-            root.to_owned(),
-            None,
-            RuntimeMode::DiagnosticUnjailed,
-            DriverPaths {
-                cell: "/unused/cell".into(),
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            },
-            crate::preparation::BuilderConcurrency::default(),
-        )
-    }
-
-    #[test]
-    fn retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, cache) = setup()?;
-        let (id, object) = image(root.path(), &cache)?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let created = store.create(
-            RequestId::new(),
-            InstanceSpec {
-                workspaces: Vec::new(),
-                private_network: None,
-                secret_environment: Default::default(),
-                ledgers: Default::default(),
-                children: None,
-                restart: Default::default(),
-                auto_remove: false,
-                mounts: Vec::new(),
-                egress: Default::default(),
-                published_ports: Vec::new(),
-                name: "stopped".to_owned(),
-                image: id.clone(),
-                argv: vec!["/app".to_owned()],
-                env: Default::default(),
-                process: Default::default(),
-                resources: Default::default(),
-            },
-        )?;
-        store.observe(
-            created.instance.id,
-            created.instance.attempt,
-            ObservedState::Stopped { outcome: None },
-        )?;
-        let mut images = catalog(root.path())?;
-        let mut pruner = Pruner::open(root.path())?;
-        let request = PruneRequest {
-            request_id: RequestId::new(),
-            all: true,
-        };
-        pruner.start(request.clone(), &store, &images)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while matches!(
-            pruner.get(request.request_id)?.state,
-            PruneState::Running { .. }
-        ) {
-            assert!(Instant::now() < deadline);
-            pruner.poll(&mut images)?;
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(matches!(
-            pruner.get(request.request_id)?.state,
-            PruneState::Complete {
-                images: 0,
-                artifacts: 0,
-                reclaimed_bytes: 0
-            }
-        ));
-        assert!(root.path().join("images").join(&id).exists());
-        assert!(
-            root.path()
-                .join("artifacts")
-                .join(object.digest.hex())
-                .exists()
-        );
-        assert!(
-            pruner
-                .start(
-                    PruneRequest {
-                        all: false,
-                        ..request.clone()
-                    },
-                    &store,
-                    &images
-                )
-                .is_err()
-        );
-        assert!(matches!(
-            pruner.start(request, &store, &images)?.state,
-            PruneState::Complete { .. }
-        ));
-
-        // An independently owned attempt is also a root without a controller row.
-        let attempt = AttemptId::new();
-        let directory = root.path().join("attempts").join(attempt.to_string());
-        supervisor::private_directory(&directory)?;
-        host::atomic_json(
-            &directory.join("supervisor.json"),
-            &SupervisorConfig {
-                restricted_context: None,
-                template: None,
-                restore: None,
-                startup_workspaces: Vec::new(),
-                private_context: None,
-                publisher: None,
-                require_existing_disk: false,
-                purpose: supervisor::Purpose::Application,
-                network: Default::default(),
-                instance: created.instance.id,
-                attempt,
-                spec: created.instance.spec,
-                mode: RuntimeMode::DiagnosticUnjailed,
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
-            },
-        )?;
-        let prepared = prepare(
-            root.path(),
-            cache.lock()?,
-            Roots::default(),
-            RequestId::new(),
-        )?;
-        assert!(prepared.plan.images.is_empty());
-        assert!(prepared.plan.artifacts.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn live_transfer_and_conversion_owners_prevent_collection()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, cache) = setup()?;
-        let (id, object) = image(root.path(), &cache)?;
-        let key = crate::preparation::ConversionKey::new(
-            &ContentDigest::read(b"manifest".as_slice())?,
-            "assets",
-        )?;
-        let directory = root.path().join("conversions").join(key.hex());
-        supervisor::private_directory(&directory)?;
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join("owner.lock"))?;
-        lock.lock()?;
-        let inode = lock.metadata()?.ino();
-        host::atomic_json(
-            &directory.join("ready.json"),
-            &PreparedRecord {
-                id: id.clone(),
-                manifest: ContentDigest::read(b"manifest".as_slice())?,
-                defaults: cell_image::ImageDefaults {
-                    entrypoint: vec!["/app".to_owned()],
-                    command: vec![],
-                    environment: Default::default(),
-                    working_directory: "/".to_owned(),
-                    user: "0".to_owned(),
-                    stop_signal: "SIGTERM".to_owned(),
-                },
-                assets: "assets".to_owned(),
-                conversion: Some(key),
-            },
-        )?;
-        let prepared = prepare(
-            root.path(),
-            cache.lock()?,
-            Roots::default(),
-            RequestId::new(),
-        )?;
-        assert!(prepared.plan.images.is_empty());
-        assert!(prepared.plan.artifacts.is_empty());
-        assert_eq!(
-            cache.try_lock().err().map(|error| error.kind()),
-            Some(io::ErrorKind::WouldBlock)
-        );
-        drop(prepared);
-        drop(lock);
-
-        let writer = cache.reserve(
-            TransferId::new(),
-            vec![object.clone()],
-            None,
-            WriterKind::Transfer,
-        )?;
-        let prepared = prepare(
-            root.path(),
-            cache.lock()?,
-            Roots::default(),
-            RequestId::new(),
-        )?;
-        assert_eq!(prepared.plan.images, vec![id.clone()]);
-        assert!(prepared.plan.artifacts.is_empty());
-        delete(root.path(), prepared)?;
-        assert!(!directory.join("ready.json").exists());
-        assert_eq!(fs::metadata(directory.join("owner.lock"))?.ino(), inode);
-        assert!(!root.path().join("images").join(id).exists());
-        assert!(
-            root.path()
-                .join("artifacts")
-                .join(object.digest.hex())
-                .exists()
-        );
-        let receipt = writer.finish()?;
-        cache.lock()?.consume(receipt.transfer)?;
-        let state = delete(
-            root.path(),
-            prepare(
-                root.path(),
-                cache.lock()?,
-                Roots::default(),
-                RequestId::new(),
-            )?,
-        )?;
-        assert!(matches!(
-            state,
-            PruneState::Complete {
-                artifacts: 1,
-                reclaimed_bytes: 4096,
-                ..
-            }
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn restart_resumes_partial_deletion_without_collecting_new_references()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (root, cache) = setup()?;
-        let (id, object) = image(root.path(), &cache)?;
-        let store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let mut images = catalog(root.path())?;
-        let pruner = Pruner::open(root.path())?;
-        let prepared = prepare(
-            root.path(),
-            cache.lock()?,
-            Roots::default(),
-            RequestId::new(),
-        )?;
-        let request = PruneRequest {
-            request_id: RequestId::new(),
-            all: true,
-        };
-        pruner.save(
-            &PruneOperation {
-                request: request.clone(),
-                state: PruneState::Running {
-                    stage: "deleting".to_owned(),
-                },
-            },
-            Some(&prepared.plan),
-        )?;
-        fs::remove_dir_all(root.path().join("images").join(id))?;
-        drop(prepared);
-        drop(pruner);
-        // An independent writer acquired a new reference after the daemon died.
-        let writer = cache.reserve(
-            TransferId::new(),
-            vec![object.clone()],
-            None,
-            WriterKind::Transfer,
-        )?;
-        let mut reopened = Pruner::open(root.path())?;
-        reopened.recover(&store, &mut images)?;
-        assert!(
-            root.path()
-                .join("artifacts")
-                .join(object.digest.hex())
-                .exists()
-        );
-        assert!(matches!(
-            reopened.get(request.request_id)?.state,
-            PruneState::Complete { .. }
-        ));
-        writer.finish()?;
-        Ok(())
-    }
-}
+mod tests;

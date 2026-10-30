@@ -1,6 +1,7 @@
 use super::*;
+use std::error::Error;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn id() -> String {
     Uuid::new_v4().to_string()

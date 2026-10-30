@@ -1,6 +1,16 @@
 //! Filesystem templates.
 
-use super::*;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    domain::{DesiredState, ObservedState},
+    storage::ArtifactCache,
+    store::StoreError,
+    template::{State, files},
+    worker::IntentStore,
+};
+use serde_json::Value;
+use std::io;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -18,7 +28,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let instance = store.get(&request.instance)?;
             store.pool_access(instance.id, true)?;
             if instance.worker.is_some()
-                || instance.desired != crate::domain::DesiredState::Stopped
+                || instance.desired != DesiredState::Stopped
                 || !matches!(instance.observed, ObservedState::Stopped { .. })
             {
                 return Err(StoreError::Conflict(
@@ -34,7 +44,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source application termination is not confirmed; stop it and wait for cleanup").into());
             }
             let _cache = ArtifactCache::open(root).try_lock()?;
-            let reservation = crate::template::files::reservation(root, &instance.spec)?;
+            let reservation = files::reservation(root, &instance.spec)?;
             let reserved = worker.reservations(&store.list()?, None)?
                 + worker.auxiliary().ok_or_else(|| {
                     io::Error::new(
@@ -42,17 +52,14 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         "template capture is waiting for shared storage reservations",
                     )
                 })?;
-            crate::template::files::headroom(
-                root,
-                reservation.saturating_add(reserved.disk_bytes),
-            )?;
+            files::headroom(root, reservation.saturating_add(reserved.disk_bytes))?;
             let record = store.create_template(&request, reservation)?;
             encode(store.inspect_template(&record.id.to_string())?)
         }
         Action::Templates => {
             let mut values = Vec::new();
             for record in store.templates()? {
-                if record.state != crate::template::State::Deleted {
+                if record.state != State::Deleted {
                     values.push(store.inspect_template(&record.id.to_string())?);
                 }
             }

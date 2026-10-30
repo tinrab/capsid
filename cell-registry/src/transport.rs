@@ -59,7 +59,7 @@ pub struct RegistrySession {
 
 impl RegistryClient {
     /// Validate host policy and construct a client without ambient proxy or login state.
-    pub fn new(mut options: RegistryOptions) -> Result<Self> {
+    pub fn create(mut options: RegistryOptions) -> Result<Self> {
         for (duration, maximum) in [
             (options.deadline, 180),
             (options.request_timeout, 60),

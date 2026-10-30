@@ -1,5 +1,16 @@
-use super::*;
-use crate::egress::grants::{Allowance, Authorization, OperationFilter};
+use super::{
+    ControllerStore, Definition, EgressGrantId, Fixture, Handle, Issue, Limits, OperationState,
+    Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
+};
+use crate::{
+    domain::{InstanceSpec, OperationKind},
+    egress::{
+        EgressPolicy,
+        access::Destination,
+        grants::{Allowance, Authorization, OperationFilter},
+    },
+};
+use std::path::Path;
 
 #[test]
 fn inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {
@@ -51,11 +62,7 @@ fn inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -
         Authorization::ClockInvalid
     );
     assert_eq!(store.egress_grant(grant.id)?, before);
-    store.request(
-        grant.scope.instance,
-        RequestId::new(),
-        crate::domain::OperationKind::Stop,
-    )?;
+    store.request(grant.scope.instance, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(
         store.inspect_egress_grant(grant.id, 1100)?.authorization,
         Authorization::ExecutionChanged
@@ -94,7 +101,7 @@ fn operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
         handle,
         grant,
         ..
-    } = fixture_with_requests(std::path::Path::new(":memory:"), 100)?;
+    } = fixture_with_requests(Path::new(":memory:"), 100)?;
     let mut ids = Vec::new();
     for index in 0..70 {
         let id = RequestId::new();

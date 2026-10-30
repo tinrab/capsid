@@ -1,6 +1,12 @@
 //! HTTP handlers for cache.
-
-use super::*;
+use super::{Action, ApiError, ApiState};
+use crate::domain::{PreparationId, TransferId};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use serde_json::Value;
+use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
 
 pub(super) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Value>, ApiError> {
     let cache = state.cache;

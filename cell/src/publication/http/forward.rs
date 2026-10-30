@@ -1,22 +1,30 @@
 //! HTTP framing, bounded body collection, and response-owned upstream drivers.
 
-use std::convert::Infallible;
-use std::future::Future;
-use std::io;
-use std::num::NonZeroU16;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll};
-use std::time::Duration;
+use std::{
+    convert::Infallible,
+    future::{self, Future},
+    io,
+    num::NonZeroU16,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use http_body_util::{BodyExt, Full};
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
-use hyper::{HeaderMap, Method, Request, Response, StatusCode, Version};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::{Instant, Sleep};
+use hyper::{
+    HeaderMap, Method, Request, Response, StatusCode, Version,
+    body::{Body, Bytes, Frame, Incoming, SizeHint},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    time::{Instant, Sleep},
+};
 
-use crate::network::{Destination, Endpoint};
-use crate::ports::PublishedPort;
+use crate::{
+    network::{Destination, Endpoint},
+    ports::PublishedPort,
+};
 
 use super::{Lease, Shared};
 
@@ -50,7 +58,7 @@ impl Upload {
             hyper::header::HeaderValue::from_static("chunked"),
         );
         Ok(body
-            .with_trailers(std::future::ready(Some(Ok(trailers))))
+            .with_trailers(future::ready(Some(Ok(trailers))))
             .boxed())
     }
 }

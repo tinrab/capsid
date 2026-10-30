@@ -1,17 +1,26 @@
 //! Controller-owned per-node delivery order and remote observation receipts.
 
-use crate::versions;
-use std::{collections::BTreeSet, io, num::NonZeroU64};
+use crate::{
+    domain::{
+        Attempt, AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId,
+        ObservedState, WorkerRecord,
+    },
+    execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
+    image::valid_content_id,
+    remote_management::Intent,
+    retention::COLLECTION_BATCH,
+    versions,
+};
+use std::{
+    collections::{BTreeSet, HashSet},
+    io,
+    num::NonZeroU64,
+};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError};
-use crate::{
-    domain::{CleanupState, Instance, InstanceId, NodeId, ObservedState},
-    execution::{Command, Observation, Receipt, command_receipt},
-    image::valid_content_id,
-};
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +43,7 @@ struct Assignment {
 #[serde(deny_unknown_fields)]
 struct Collection {
     command: NonZeroU64,
-    attempts: Vec<crate::domain::AttemptId>,
+    attempts: Vec<AttemptId>,
 }
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -48,9 +57,9 @@ pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 
 fn fingerprint(
     instance: &Instance,
-    attempts: &[crate::domain::Attempt],
-    collect: &[crate::domain::AttemptId],
-    management: &[crate::remote_management::Intent],
+    attempts: &[Attempt],
+    collect: &[AttemptId],
+    management: &[Intent],
 ) -> io::Result<String> {
     let mut ids = attempts.iter().map(|a| a.id).collect::<Vec<_>>();
     ids.sort_unstable();
@@ -112,13 +121,7 @@ pub(crate) fn referenced_images(connection: &Connection) -> Result<BTreeSet<Stri
 pub(crate) fn recovery_ownership(
     connection: &Connection,
     instance: &Instance,
-) -> Result<
-    (
-        Option<crate::domain::WorkerRecord>,
-        Vec<crate::domain::AttemptId>,
-    ),
-    StoreError,
-> {
+) -> Result<(Option<WorkerRecord>, Vec<AttemptId>), StoreError> {
     let Some(assignment) = assignment(connection, instance.id)? else {
         return Ok((None, Vec::new()));
     };
@@ -146,7 +149,7 @@ impl ControllerStore {
         &self,
         node: NodeId,
         id: InstanceId,
-        attempt: crate::domain::AttemptId,
+        attempt: AttemptId,
         command: NonZeroU64,
     ) -> Result<Instance, StoreError> {
         let instance = self.accepted_execution_instance(node, id, attempt, command)?;
@@ -162,13 +165,13 @@ impl ControllerStore {
         &self,
         node: NodeId,
         id: InstanceId,
-        attempt: crate::domain::AttemptId,
+        attempt: AttemptId,
         command: NonZeroU64,
     ) -> Result<Instance, StoreError> {
         let instance = self.get(&id.to_string())?;
         if instance.worker != Some(node)
             || instance.attempt != attempt
-            || instance.desired != crate::domain::DesiredState::Running
+            || instance.desired != DesiredState::Running
         {
             return Err(StoreError::Conflict(
                 "delivery does not belong to the current running worker attempt".into(),
@@ -206,7 +209,6 @@ impl ControllerStore {
         &mut self,
         node: NodeId,
         received: Option<&Receipt>,
-        history: bool,
     ) -> Result<Option<Command>, StoreError> {
         let tx = self
             .connection
@@ -234,7 +236,10 @@ impl ControllerStore {
             return Err(StoreError::Conflict("worker execution receipt differs from accepted controller history; reconcile before dispatch".into()));
         }
         if channel.pending.is_none() {
-            let mut query = tx.prepare("SELECT record FROM instances WHERE json_extract(record,'$.worker')=?1 ORDER BY rowid")?;
+            let mut query = tx.prepare(
+                "SELECT record FROM instances WHERE json_extract(record,'$.worker')=?1
+                ORDER BY rowid",
+            )?;
             let rows = query
                 .query_map([node.to_string()], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -247,16 +252,16 @@ impl ControllerStore {
                 let mut attempts = statement
                     .query_map([instance.id.to_string()], |r| r.get::<_, String>(0))?
                     .map(|r| Ok(serde_json::from_str(&r?)?))
-                    .collect::<Result<Vec<crate::domain::Attempt>, StoreError>>()?;
+                    .collect::<Result<Vec<Attempt>, StoreError>>()?;
                 drop(statement);
-                attempts.push(crate::domain::Attempt {
+                attempts.push(Attempt {
                     id: instance.attempt,
                     instance: instance.id,
                     observed: instance.observed.clone(),
                 });
                 let collect = match old.as_ref().and_then(|a| a.collection.as_ref()) {
                     Some(collection) => collection.attempts.clone(),
-                    None if history && instance.desired != crate::domain::DesiredState::Absent => {
+                    None if instance.desired != DesiredState::Absent => {
                         super::retention::remote_candidates(&tx, &instance)?
                     }
                     None => Vec::new(),
@@ -290,7 +295,11 @@ impl ControllerStore {
                     fingerprint: hash,
                     observation: old.and_then(|a| a.observation),
                 };
-                tx.execute("INSERT INTO execution_assignments VALUES(?1,?2) ON CONFLICT(instance) DO UPDATE SET record=excluded.record",params![instance.id.to_string(),serde_json::to_string(&entry)?])?;
+                tx.execute(
+                    "INSERT INTO execution_assignments VALUES(?1,?2) ON CONFLICT(instance) DO
+                    UPDATE SET record=excluded.record",
+                    params![instance.id.to_string(), serde_json::to_string(&entry)?],
+                )?;
                 super::management::publish(&tx, instance.id, sequence)?;
                 let command = Command {
                     management,
@@ -300,7 +309,7 @@ impl ControllerStore {
                     instance,
                     attempts,
                 };
-                if serde_json::to_vec(&command)?.len() > crate::execution::MAX_COMMAND_BYTES {
+                if serde_json::to_vec(&command)?.len() > MAX_COMMAND_BYTES {
                     return Err(StoreError::Conflict(
                         "worker command exceeds its supported size".into(),
                     ));
@@ -309,7 +318,11 @@ impl ControllerStore {
                 break;
             }
         }
-        tx.execute("INSERT INTO execution_channels VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET record=excluded.record",params![node.to_string(),serde_json::to_string(&channel)?])?;
+        tx.execute(
+            "INSERT INTO execution_channels VALUES(?1,?2) ON CONFLICT(node) DO UPDATE
+            SET record=excluded.record",
+            params![node.to_string(), serde_json::to_string(&channel)?],
+        )?;
         tx.commit()?;
         Ok(channel.pending)
     }
@@ -386,10 +399,10 @@ impl ControllerStore {
                 "worker observation ownership mismatch".into(),
             ));
         }
-        if observation.collected.len() > crate::retention::COLLECTION_BATCH {
+        if observation.collected.len() > COLLECTION_BATCH {
             return Err(StoreError::Conflict("too many collection receipts".into()));
         }
-        let mut collected = std::collections::HashSet::new();
+        let mut collected = HashSet::new();
         let mut collection_updates = Vec::new();
         for proof in &observation.collected {
             if proof.instance != id
@@ -436,7 +449,7 @@ impl ControllerStore {
             collection_updates.push((
                 proof.attempt,
                 record
-                    .map(|record| serde_json::from_str::<crate::domain::Attempt>(&record))
+                    .map(|record| serde_json::from_str::<Attempt>(&record))
                     .transpose()?,
             ));
         }

@@ -1,6 +1,4 @@
-use std::io;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{io, mem, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use libp2p::{
@@ -18,8 +16,7 @@ use super::{
     Command, Connection, Driver, Event, GossipMessage, Incoming, PendingOpen, RetryStatus,
     Validation,
 };
-use crate::behaviour::BehaviourEvent;
-use crate::{Error, FailureKind, Result, Stream};
+use crate::{Error, FailureKind, Result, Stream, behaviour::BehaviourEvent};
 
 impl Driver {
     pub(super) async fn run(mut self) -> Result<()> {
@@ -446,7 +443,7 @@ impl Driver {
                     }
                     self.update_connections();
                 } else {
-                    let pending = std::mem::take(&mut self.pending_opens);
+                    let pending = mem::take(&mut self.pending_opens);
                     for open in pending {
                         if open.peer == peer_id {
                             let _ = open.reply.send(Err(Error::Unsupported));
@@ -585,7 +582,7 @@ impl Driver {
     }
 
     fn maintain(&mut self) {
-        let pending = std::mem::take(&mut self.pending_opens);
+        let pending = mem::take(&mut self.pending_opens);
         for open in pending {
             self.open(open);
         }

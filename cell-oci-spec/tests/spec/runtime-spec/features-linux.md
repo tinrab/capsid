@@ -4,7 +4,7 @@ This document describes the [Linux-specific section](features.md#platform-specif
 
 ## <a name="linuxFeaturesNamespaces" />Namespaces
 
-* **`namespaces`** (array of strings, OPTIONAL) The recognized names of the namespaces, including namespaces that might not be supported by the host operating system.
+- **`namespaces`** (array of strings, OPTIONAL) The recognized names of the namespaces, including namespaces that might not be supported by the host operating system.
   The runtime MUST recognize the elements in this array as the [`type` of `linux.namespaces` objects in `config.json`](config-linux.md#namespaces).
 
 ### Example
@@ -23,7 +23,7 @@ This document describes the [Linux-specific section](features.md#platform-specif
 
 ## <a name="linuxFeaturesCapabilities" />Capabilities
 
-* **`capabilities`** (array of strings, OPTIONAL) The recognized names of the capabilities, including capabilities that might not be supported by the host operating system.
+- **`capabilities`** (array of strings, OPTIONAL) The recognized names of the capabilities, including capabilities that might not be supported by the host operating system.
   The runtime MUST recognize the elements in this array in the [`process.capabilities` object of `config.json`](config.md#linux-process).
 
 ### Example
@@ -79,11 +79,11 @@ This document describes the [Linux-specific section](features.md#platform-specif
 **`cgroup`** (object, OPTIONAL) represents the runtime's implementation status of cgroup managers.
 Irrelevant to the cgroup version of the host operating system.
 
-* **`v1`** (bool, OPTIONAL) represents whether the runtime supports cgroup v1.
-* **`v2`** (bool, OPTIONAL) represents whether the runtime supports cgroup v2.
-* **`systemd`** (bool, OPTIONAL) represents whether the runtime supports system-wide systemd cgroup manager.
-* **`systemdUser`** (bool, OPTIONAL) represents whether the runtime supports user-scoped systemd cgroup manager.
-* **`rdma`** (bool, OPTIONAL) represents whether the runtime supports RDMA cgroup controller.
+- **`v1`** (bool, OPTIONAL) represents whether the runtime supports cgroup v1.
+- **`v2`** (bool, OPTIONAL) represents whether the runtime supports cgroup v2.
+- **`systemd`** (bool, OPTIONAL) represents whether the runtime supports system-wide systemd cgroup manager.
+- **`systemdUser`** (bool, OPTIONAL) represents whether the runtime supports user-scoped systemd cgroup manager.
+- **`rdma`** (bool, OPTIONAL) represents whether the runtime supports RDMA cgroup controller.
 
 ### Example
 
@@ -102,16 +102,16 @@ Irrelevant to the cgroup version of the host operating system.
 **`seccomp`** (object, OPTIONAL) represents the runtime's implementation status of seccomp.
 Irrelevant to the kernel version of the host operating system.
 
-* **`enabled`** (bool, OPTIONAL) represents whether the runtime supports seccomp.
-* **`actions`** (array of strings, OPTIONAL) The recognized names of the seccomp actions.
+- **`enabled`** (bool, OPTIONAL) represents whether the runtime supports seccomp.
+- **`actions`** (array of strings, OPTIONAL) The recognized names of the seccomp actions.
   The runtime MUST recognize the elements in this array in the [`syscalls[].action` property of the `linux.seccomp` object in `config.json`](config-linux.md#seccomp).
-* **`operators`** (array of strings, OPTIONAL) The recognized names of the seccomp operators.
+- **`operators`** (array of strings, OPTIONAL) The recognized names of the seccomp operators.
   The runtime MUST recognize the elements in this array in the [`syscalls[].args[].op` property of the `linux.seccomp` object in `config.json`](config-linux.md#seccomp).
-* **`archs`** (array of strings, OPTIONAL) The recognized names of the seccomp architectures.
+- **`archs`** (array of strings, OPTIONAL) The recognized names of the seccomp architectures.
   The runtime MUST recognize the elements in this array in the [`architectures` property of the `linux.seccomp` object in `config.json`](config-linux.md#seccomp).
-* **`knownFlags`** (array of strings, OPTIONAL) The recognized names of the seccomp flags.
+- **`knownFlags`** (array of strings, OPTIONAL) The recognized names of the seccomp flags.
   The runtime MUST recognize the elements in this array in the [`flags` property of the `linux.seccomp` object in `config.json`](config-linux.md#seccomp).
-* **`supportedFlags`** (array of strings, OPTIONAL) The recognized and supported names of the seccomp flags.
+- **`supportedFlags`** (array of strings, OPTIONAL) The recognized and supported names of the seccomp flags.
   This list may be a subset of `knownFlags` due to some flags not supported by the current kernel and/or libseccomp.
   The runtime MUST recognize and support the elements in this array in the [`flags` property of the `linux.seccomp` object in `config.json`](config-linux.md#seccomp).
 
@@ -170,7 +170,7 @@ Irrelevant to the kernel version of the host operating system.
 **`apparmor`** (object, OPTIONAL) represents the runtime's implementation status of AppArmor.
 Irrelevant to the availability of AppArmor on the host operating system.
 
-* **`enabled`** (bool, OPTIONAL) represents whether the runtime supports AppArmor.
+- **`enabled`** (bool, OPTIONAL) represents whether the runtime supports AppArmor.
 
 ### Example
 
@@ -185,7 +185,7 @@ Irrelevant to the availability of AppArmor on the host operating system.
 **`selinux`** (object, OPTIONAL) represents the runtime's implementation status of SELinux.
 Irrelevant to the availability of SELinux on the host operating system.
 
-* **`enabled`** (bool, OPTIONAL) represents whether the runtime supports SELinux.
+- **`enabled`** (bool, OPTIONAL) represents whether the runtime supports SELinux.
 
 ### Example
 
@@ -199,10 +199,10 @@ Irrelevant to the availability of SELinux on the host operating system.
 
 **`memoryPolicy`** (object, OPTIONAL) represents the runtime's implementation status of memoryPolicy.
 
-* **`modes`** (array of strings, OPTIONAL). Recognized memory policies. Includes policies that may not be supported by the host operating system.
+- **`modes`** (array of strings, OPTIONAL). Recognized memory policies. Includes policies that may not be supported by the host operating system.
   The runtime MUST recognize the elements in this array as the [`mode` of `linux.memoryPolicy` objects in `config.json`](config-linux.md#memory-policy).
 
-* **`flags`** (array of strings, OPTIONAL). Recognized flags for memory policies. Includes flags that may not be supported by the host operating system.
+- **`flags`** (array of strings, OPTIONAL). Recognized flags for memory policies. Includes flags that may not be supported by the host operating system.
   The runtime MUST recognize the elements in this in the [`flags` property of the `linux.memoryPolicy` object in `config.json`](config-linux.md#memory-policy)
 
 ### Example
@@ -231,10 +231,10 @@ Irrelevant to the availability of SELinux on the host operating system.
 **`intelRdt`** (object, OPTIONAL) represents the runtime's implementation status of Intel RDT.
 Irrelevant to the availability of Intel RDT on the host operating system.
 
-* **`enabled`** (bool, OPTIONAL) represents whether the runtime supports Intel RDT.
-* **`schemata`** (bool, OPTIONAL) represents whether the
+- **`enabled`** (bool, OPTIONAL) represents whether the runtime supports Intel RDT.
+- **`schemata`** (bool, OPTIONAL) represents whether the
   (`schemata` field of `linux.intelRdt` in `config.json`)[config-linux.md#intelrdt] is supported.
-* **`monitoring`** (bool, OPTIONAL) represents whether the
+- **`monitoring`** (bool, OPTIONAL) represents whether the
   (`enableMonitoring` field of `linux.intelRdt` in `config.json`)[config-linux.md#intelrdt] is supported.
 
 ### Example
@@ -251,8 +251,8 @@ Irrelevant to the availability of Intel RDT on the host operating system.
 
 **`mountExtensions`** (object, OPTIONAL) represents whether the runtime supports certain mount features, irrespective of the availability of the features on the host operating system.
 
-* **`idmap`** (object, OPTIONAL) represents whether the runtime supports idmap mounts using the `uidMappings` and `gidMappings` properties of the mount.
-  * **`enabled`** (bool, OPTIONAL) represents whether the runtime parses and attempts to use the `uidMappings` and `gidMappings` properties of mounts if provided.
+- **`idmap`** (object, OPTIONAL) represents whether the runtime supports idmap mounts using the `uidMappings` and `gidMappings` properties of the mount.
+  - **`enabled`** (bool, OPTIONAL) represents whether the runtime parses and attempts to use the `uidMappings` and `gidMappings` properties of mounts if provided.
     Note that it is possible for runtimes to have partial implementations of id-mapped mounts support (such as only allowing mounts which have mappings matching the container's user namespace, or only allowing the id-mapped bind-mounts).
     In such cases, runtimes MUST still set this value to `true`, to indicate that the runtime recognises the `uidMappings` and `gidMappings` properties.
 
@@ -270,7 +270,7 @@ Irrelevant to the availability of Intel RDT on the host operating system.
 
 **`netDevices`** (object, OPTIONAL) represents the runtime's implementation status of Linux network devices.
 
-* **`enabled`** (bool, OPTIONAL) represents whether the runtime supports the capability to move Linux network devices into the container's network namespace.
+- **`enabled`** (bool, OPTIONAL) represents whether the runtime supports the capability to move Linux network devices into the container's network namespace.
 
 ### Example
 

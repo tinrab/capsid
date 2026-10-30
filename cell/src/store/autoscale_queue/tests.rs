@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
-    autoscale::{Demand, queue::Activity},
-    domain::{Instance, InstanceSpec, NamedCreation, ObservedState, RequestId},
+    autoscale::{Action, Demand, queue::Activity},
+    domain::{AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, RequestId},
     workload::{Spec, State as ReplicaState},
 };
+use std::error::Error;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -175,7 +176,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
         .retirement
         .ok_or("missing retirement")?;
     let mut wrong = target(&workload, &idle);
-    wrong.attempt = crate::domain::AttemptId::new();
+    wrong.attempt = AttemptId::new();
     let mut ack = Mutation {
         request_id: RequestId::new(),
         operation: Operation::AcknowledgeIdle {
@@ -262,7 +263,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
         "workers",
         &crate::autoscale::Mutation {
             request_id: RequestId::new(),
-            action: crate::autoscale::Action::Pause,
+            action: Action::Pause,
         },
     )?;
     let replace = Mutation {
@@ -323,7 +324,7 @@ fn test_report_rejects_inconsistent_counts_duplicate_workers_and_stale_attempts(
     invalid.active = 2;
     cases.push(invalid);
     let mut invalid = valid.clone();
-    invalid.workers[0].target.attempt = crate::domain::AttemptId::new();
+    invalid.workers[0].target.attempt = AttemptId::new();
     cases.push(invalid);
     for (index, invalid) in cases.iter().enumerate() {
         assert!(

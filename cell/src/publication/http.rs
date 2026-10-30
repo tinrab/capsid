@@ -1,22 +1,31 @@
 //! Bounded HTTP publishers. Request leases are captured under the route read lock.
 
-use std::collections::BTreeMap;
-use std::io;
-use std::net::{SocketAddrV4, TcpListener};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    io,
+    net::{SocketAddrV4, TcpListener},
+    num::NonZeroU16,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::task::JoinSet;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
-use crate::domain::AttemptId;
-use crate::network::{Endpoint, Routing};
-use crate::ports::PublishedPort;
-use crate::workload::{Http, HttpInspection};
+use crate::{
+    domain::AttemptId,
+    network::{Endpoint, MAX_ROUTED_ATTEMPTS, Routing},
+    ports::PublishedPort,
+    workload::{Http, HttpInspection},
+};
 
 type Clock = Arc<Mutex<tokio::time::Instant>>;
 
@@ -46,7 +55,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, HttpInspection>> {
+    fn lock(&self) -> io::Result<MutexGuard<'_, HttpInspection>> {
         self.counts
             .lock()
             .map_err(|_| io::Error::other("HTTP accounting failed"))
@@ -101,7 +110,7 @@ impl Lease {
         &mut self,
         binding: &PublishedPort,
         cursor: &mut usize,
-    ) -> io::Result<Option<(Endpoint, std::num::NonZeroU16)>> {
+    ) -> io::Result<Option<(Endpoint, NonZeroU16)>> {
         let routing = self
             .shared
             .routing
@@ -118,7 +127,7 @@ impl Lease {
             return Ok(None);
         }
         let mut selected = None;
-        for _ in 0..crate::network::MAX_ROUTED_ATTEMPTS {
+        for _ in 0..MAX_ROUTED_ATTEMPTS {
             let Some((endpoint, port)) = routing.select(binding, cursor) else {
                 break;
             };

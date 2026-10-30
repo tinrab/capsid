@@ -5,22 +5,23 @@
 //! Calls that change cluster state are decided where controller state lives:
 //! the local daemon, or the leading controller for an enrolled worker.
 
-use std::{future::Future, io, time::Duration};
+use std::{future::Future, io, path::Path, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[cfg(target_os = "linux")]
 use crate::{
+    domain::DesiredState,
     domain::Instance,
+    domain::NodeId,
     egress::gateway::PROXY_ADDRESS,
     runs::RunError,
     store::{ControllerStore, StoreError},
 };
 use crate::{
     domain::{AttemptId, InstanceId, LedgerId, RequestId},
-    egress::EgressPolicy,
-    ledger::{LedgerOperation, LedgerReply, commits},
+    ledger::{Commits, LedgerOperation, LedgerReply},
     workload::{Spec, mib},
 };
 #[cfg(target_os = "linux")]
@@ -44,10 +45,6 @@ pub struct GuestCall {
     pub attempt: AttemptId,
     /// Requested operation.
     pub operation: GuestOperation,
-    /// For a ledger read that finds no entries, how long the deciding
-    /// controller may wait for an append before replying, up to `MAX_DECISION_WAIT`.
-    #[serde(default)]
-    pub wait_millis: u64,
 }
 
 /// Longest one decision waits for an append, within transport deadlines.
@@ -68,6 +65,20 @@ pub enum GuestOperation {
     Child(ChildOperation),
     /// List the sandbox's broker routes with their remaining allowance.
     Brokers,
+}
+
+impl GuestOperation {
+    /// How long deciding this operation may wait: a ledger read that finds no
+    /// entries waits for an append, up to `MAX_DECISION_WAIT`.
+    pub(crate) fn wait(&self) -> Duration {
+        match self {
+            Self::Ledger {
+                operation: LedgerOperation::Read { wait_millis, .. },
+                ..
+            } => Duration::from_millis(*wait_millis).min(MAX_DECISION_WAIT),
+            _ => Duration::ZERO,
+        }
+    }
 }
 
 /// Reply to a [`GuestCall`].
@@ -182,31 +193,20 @@ pub enum ChildOperation {
     },
 }
 
-/// Whether `child` may reach no further than `parent`. A child only uses its
-/// parent's own policy, so it never gains broker routes its parent lacks.
-pub(crate) fn egress_within(child: &EgressPolicy, parent: &EgressPolicy) -> bool {
-    match child {
-        EgressPolicy::None => true,
-        EgressPolicy::Public => parent.public(),
-        EgressPolicy::Restricted(reference) => parent.policy() == Some(*reference),
-        EgressPolicy::Brokered(_) => child == parent,
-    }
-}
-
 /// Decide `call` for the sandbox's current running attempt. `node` is the
 /// worker the call came through, or `None` for this daemon's own sandboxes.
 #[cfg(target_os = "linux")]
 pub(crate) fn execute(
-    root: &std::path::Path,
+    root: &Path,
     store: &mut ControllerStore,
-    node: Option<crate::domain::NodeId>,
+    node: Option<NodeId>,
     call: &GuestCall,
     now_millis: u64,
 ) -> Result<GuestReply, RunError> {
     let instance = store.get(&call.instance.to_string())?;
     if instance.worker != node
         || instance.attempt != call.attempt
-        || instance.desired != crate::domain::DesiredState::Running
+        || instance.desired != DesiredState::Running
     {
         return Err(StoreError::Conflict(
             "guest call does not belong to the current running attempt".into(),
@@ -222,20 +222,24 @@ pub(crate) fn execute(
     }
 }
 
-/// Decide a call with `decide`. While it reads a ledger and finds no entries,
-/// wait for an append in this process and decide again, up to `wait_millis`.
+/// Decide `call` with `decide`. While a ledger read finds no entries, wait
+/// for an append to that ledger and decide again, up to the read's wait.
 pub(crate) async fn decide_waiting<E, F, D>(
-    wait_millis: u64,
+    commits: &Commits,
+    call: &GuestCall,
     mut decide: D,
 ) -> Result<GuestReply, E>
 where
     D: FnMut() -> F,
     F: Future<Output = Result<GuestReply, E>>,
 {
-    let deadline = Instant::now() + Duration::from_millis(wait_millis).min(MAX_DECISION_WAIT);
+    let GuestOperation::Ledger { ledger, .. } = call.operation else {
+        return decide().await;
+    };
+    let deadline = Instant::now() + call.operation.wait();
     loop {
         // Subscribe first, so an append between the read and the wait still wakes it.
-        let mut commits = commits();
+        let mut appended = commits.ledger(ledger);
         let reply = decide().await?;
         let empty = matches!(
             &reply,
@@ -245,7 +249,7 @@ where
         if !empty || Instant::now() >= deadline {
             return Ok(reply);
         }
-        let _ = tokio::time::timeout_at(deadline, commits.changed()).await;
+        let _ = tokio::time::timeout_at(deadline, appended.changed()).await;
     }
 }
 
@@ -253,7 +257,7 @@ where
 #[cfg(target_os = "linux")]
 pub(crate) async fn attach(
     reply: GuestReply,
-    broker: &std::sync::Arc<crate::cluster::attachments::Broker>,
+    broker: &Arc<crate::cluster::attachments::Broker>,
 ) -> io::Result<GuestReply> {
     match reply {
         GuestReply::Attach(attachment) => children::attach(*attachment, broker)

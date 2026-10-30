@@ -1,14 +1,19 @@
 //! Immutable network catalogue mutations in the controller authority journal.
 
-use std::num::NonZeroU64;
+use std::{mem, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{ControllerStore, StoreError};
-use crate::domain::RequestId;
-use crate::egress::access::{Definition, Entry, Reference};
+use crate::{
+    domain::RequestId,
+    egress::{
+        EgressPolicy,
+        access::{self, Definition, Entry, Policy, Reference},
+    },
+};
 
 mod grants;
 #[cfg(test)]
@@ -78,7 +83,7 @@ fn resolve(connection: &Connection, reference: Reference) -> Result<Entry, Store
 
 pub(super) fn validate_selection(
     connection: &Connection,
-    selection: crate::egress::EgressPolicy,
+    selection: EgressPolicy,
 ) -> Result<(), StoreError> {
     if let Some(reference) = selection.policy() {
         let Definition::Policy(policy) = resolve(connection, reference)?.definition else {
@@ -91,10 +96,7 @@ pub(super) fn validate_selection(
     Ok(())
 }
 
-fn validate_brokers(
-    connection: &Connection,
-    policy: &crate::egress::access::Policy,
-) -> Result<(), StoreError> {
+fn validate_brokers(connection: &Connection, policy: &Policy) -> Result<(), StoreError> {
     for reference in policy.brokers.values() {
         if !matches!(
             resolve(connection, *reference)?.definition,
@@ -187,7 +189,7 @@ impl ControllerStore {
         expected: Option<Reference>,
         definition: Definition,
     ) -> Result<Entry, StoreError> {
-        crate::egress::access::validate_name(name)?;
+        access::validate_name(name)?;
         definition.validate()?;
         let mutation = Mutation::Put {
             name: name.to_owned(),
@@ -207,8 +209,13 @@ impl ControllerStore {
             #[cfg(target_os = "linux")]
             {
                 let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM managed_secret_revisions WHERE secret=?1 AND revision=?2)",
-                    params![route.secret.id.to_string(), i64::try_from(route.secret.revision.get()).map_err(|_| conflict("invalid broker secret revision"))?],
+                    "SELECT EXISTS(SELECT 1 FROM managed_secret_revisions WHERE secret=?1 AND
+                        revision=?2)",
+                    params![
+                        route.secret.id.to_string(),
+                        i64::try_from(route.secret.revision.get())
+                            .map_err(|_| conflict("invalid broker secret revision"))?
+                    ],
                     |row| row.get(0),
                 )?;
                 if !exists {
@@ -227,8 +234,7 @@ impl ControllerStore {
                 revision: NonZeroU64::MIN,
             },
             (Some(entry), Some(expected)) if entry.reference == expected => {
-                if std::mem::discriminant(&entry.definition) != std::mem::discriminant(&definition)
-                {
+                if mem::discriminant(&entry.definition) != mem::discriminant(&definition) {
                     return Err(conflict(
                         "network catalogue kind cannot change across revisions",
                     ));

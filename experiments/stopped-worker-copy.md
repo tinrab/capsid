@@ -6,11 +6,11 @@ and grant-scoped runtime artifact delivery are connected. Workers advertise
 [stopped remote copy verification](../verification/remote-stopped-copy.md) for
 package qualification and its limits.
 
-| Design | Recovery and ordering | Decision |
-| --- | --- | --- |
-| Start a helper directly from an attachment RPC | The controller can restart or remove the application while the helper still owns its disk. A lost RPC leaves no durable cleanup obligation. | Reject. |
-| Keep helper ownership only in the worker | Disk leases prevent two writers, but controller admission and retries can commit conflicting application work without knowing the helper reservation. | Insufficient. |
-| Deliver a management intent through the accepted command log | Both sides retain the helper ID, request binding, resource reservation, deadline, and termination obligation. | Use this. |
+| Design                                                       | Recovery and ordering                                                                                                                                 | Decision      |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| Start a helper directly from an attachment RPC               | The controller can restart or remove the application while the helper still owns its disk. A lost RPC leaves no durable cleanup obligation.           | Reject.       |
+| Keep helper ownership only in the worker                     | Disk leases prevent two writers, but controller admission and retries can commit conflicting application work without knowing the helper reservation. | Insufficient. |
+| Deliver a management intent through the accepted command log | Both sides retain the helper ID, request binding, resource reservation, deadline, and termination obligation.                                         | Use this.     |
 
 Management intent is separate from the application attempt. It names its own
 helper attempt, the original application attempt, external copy request, action

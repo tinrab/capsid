@@ -1,9 +1,15 @@
-use crate::versions;
+use crate::{
+    domain::{AttemptId, ProcessIdentity, RequestId},
+    fault, host,
+    logs::RetainedLog,
+    private_network::Context,
+    versions,
+};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    net::Ipv4Addr,
+    net::{Ipv4Addr, TcpStream},
     os::{
         fd::AsRawFd,
         linux::net::SocketAddrExt,
@@ -15,6 +21,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -24,10 +31,6 @@ use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
 
 use super::Budget;
-use crate::{
-    domain::{AttemptId, ProcessIdentity},
-    host,
-};
 
 pub(super) mod protection;
 
@@ -139,7 +142,7 @@ struct Lease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proxy: Option<ProcessIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    private_context: Option<crate::private_network::Context>,
+    private_context: Option<Context>,
     #[serde(default = "default_public", skip_serializing_if = "is_public")]
     public_egress: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -276,77 +279,46 @@ pub struct NetworkLease {
     closed: bool,
 }
 
+/// What an attempt's network namespace provides to its guest.
+pub struct NetworkPlan {
+    /// Node DNS, protected addresses, and budgets.
+    pub options: NetworkOptions,
+    /// Forward guest traffic to public destinations.
+    pub public: bool,
+    /// Private services the guest may reach.
+    pub private: Option<Context>,
+    /// The host gateway of a restricted or brokered egress policy.
+    pub restricted: Option<super::gateway::Context>,
+}
+
 impl NetworkLease {
-    /// Prepare a private network from a single-threaded independent supervisor.
+    /// Prepare the attempt's network namespace from its single-threaded
+    /// supervisor. Without `public`, the guest reaches only the gateway and
+    /// private services it is granted.
     pub fn start(
         directory: &Path,
         attempt: AttemptId,
-        options: NetworkOptions,
         tap_uid: u32,
+        plan: NetworkPlan,
     ) -> io::Result<Self> {
-        Self::start_mode(directory, attempt, options, tap_uid, None, true, None)
-    }
-    /// Attach private services using the same attempt-owned namespace lifecycle.
-    pub fn start_private(
-        directory: &Path,
-        attempt: AttemptId,
-        options: NetworkOptions,
-        tap_uid: u32,
-        context: crate::private_network::Context,
-        public: bool,
-    ) -> io::Result<Self> {
-        if context.attempt != attempt {
-            return Err(io::Error::other("private namespace attempt mismatch"));
-        }
-        Self::start_mode(
-            directory,
-            attempt,
+        let NetworkPlan {
             options,
-            tap_uid,
-            Some(context),
             public,
-            None,
-        )
-    }
-
-    /// Prepare host-mediated HTTP access. Without `public`, deny all guest
-    /// forwarding; with it, forward as public egress does and add the gateway.
-    pub fn start_restricted(
-        directory: &Path,
-        attempt: AttemptId,
-        options: NetworkOptions,
-        tap_uid: u32,
-        private_context: Option<crate::private_network::Context>,
-        context: super::gateway::Context,
-        public: bool,
-    ) -> io::Result<Self> {
-        if context.handle.scope.attempt != attempt
-            || private_context.as_ref().is_some_and(|private| {
-                private.attempt != attempt || private.instance != context.handle.scope.instance
+            private: private_context,
+            restricted,
+        } = plan;
+        if private_context
+            .as_ref()
+            .is_some_and(|private| private.attempt != attempt)
+            || restricted.as_ref().is_some_and(|context| {
+                context.handle.scope.attempt != attempt
+                    || private_context
+                        .as_ref()
+                        .is_some_and(|private| private.instance != context.handle.scope.instance)
             })
         {
-            return Err(io::Error::other("restricted namespace attempt mismatch"));
+            return Err(io::Error::other("network namespace attempt mismatch"));
         }
-        Self::start_mode(
-            directory,
-            attempt,
-            options,
-            tap_uid,
-            private_context,
-            public,
-            Some(context),
-        )
-    }
-
-    fn start_mode(
-        directory: &Path,
-        attempt: AttemptId,
-        options: NetworkOptions,
-        tap_uid: u32,
-        private_context: Option<crate::private_network::Context>,
-        public: bool,
-        restricted: Option<super::gateway::Context>,
-    ) -> io::Result<Self> {
         let upstream = public || restricted.is_some();
         options.validate()?;
         let root = directory
@@ -483,7 +455,7 @@ impl NetworkLease {
             .parent()
             .and_then(Path::parent)
             .ok_or_else(|| io::Error::other("invalid network attempt directory"))?;
-        crate::fault::checkpoint(root, name, self.lease.attempt)
+        fault::checkpoint(root, name, self.lease.attempt)
     }
 
     fn node(&self, args: &[&str], input: Option<&str>) -> io::Result<Vec<u8>> {
@@ -749,7 +721,7 @@ impl NetworkLease {
         }
         self.dns = Some(dns);
         let deadline = Instant::now() + Duration::from_secs(3);
-        while std::net::TcpStream::connect_timeout(
+        while TcpStream::connect_timeout(
             &"172.30.0.1:53".parse().map_err(io::Error::other)?,
             Duration::from_millis(20),
         )
@@ -793,7 +765,7 @@ impl NetworkLease {
             self.gateway = Some(child);
             host::atomic_json(&self.directory.join("network.json"), &self.lease)?;
             let deadline = Instant::now() + Duration::from_secs(3);
-            while std::net::TcpStream::connect_timeout(
+            while TcpStream::connect_timeout(
                 &"172.30.0.1:1054".parse().map_err(io::Error::other)?,
                 Duration::from_millis(20),
             )
@@ -848,7 +820,7 @@ impl NetworkLease {
         ));
         host::atomic_json(&self.directory.join("network.json"), &self.lease)?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while std::net::TcpStream::connect_timeout(
+        while TcpStream::connect_timeout(
             &super::gateway::PROXY_ADDRESS
                 .parse()
                 .map_err(io::Error::other)?,
@@ -888,14 +860,13 @@ impl NetworkLease {
             && dns.try_wait()?.is_some()
         {
             self.finish_log()?;
-            let detail =
-                host::read_json::<crate::logs::RetainedLog>(&self.directory.join("dns-log.json"))
-                    .map(|log| {
-                        String::from_utf8_lossy(&log.bytes[log.bytes.len().saturating_sub(4096)..])
-                            .escape_debug()
-                            .to_string()
-                    })
-                    .unwrap_or_default();
+            let detail = host::read_json::<RetainedLog>(&self.directory.join("dns-log.json"))
+                .map(|log| {
+                    String::from_utf8_lossy(&log.bytes[log.bytes.len().saturating_sub(4096)..])
+                        .escape_debug()
+                        .to_string()
+                })
+                .unwrap_or_default();
             return Err(io::Error::other(format!(
                 "instance DNS service exited: {detail}"
             )));
@@ -1082,7 +1053,7 @@ fn cleanup_lease(lease: &Lease, checkpoint_directory: Option<&Path>) -> io::Resu
                 .parent()
                 .and_then(Path::parent)
                 .ok_or_else(|| io::Error::other("invalid network attempt directory"))?;
-            crate::fault::checkpoint(root, name, lease.attempt)?;
+            fault::checkpoint(root, name, lease.attempt)?;
         }
         Ok(())
     };
@@ -1213,7 +1184,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let authority = std::sync::Arc::new(super::gateway::LocalAuthority::new(
+            let authority = Arc::new(super::gateway::LocalAuthority::new(
                 context.api_socket,
                 context.handle,
             ));
@@ -1221,12 +1192,13 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
             // preserving cumulative charges, before binding the guest listener.
             authority
                 .request(super::grants::Action::Renew {
-                    request_id: crate::domain::RequestId::new(),
+                    request_id: RequestId::new(),
                 })
                 .await?;
             authority.request(super::grants::Action::Snapshot).await?;
-            let resolver = super::resolver::Resolver::new(&lease.options, &lease.node_addresses)?
-                .with_node_protection(root)?;
+            let resolver =
+                super::resolver::Resolver::create(&lease.options, &lease.node_addresses)?
+                    .with_node_protection(root)?;
             let listener = tokio::net::TcpListener::bind(super::gateway::PROXY_ADDRESS).await?;
             let stop = tokio_util::sync::CancellationToken::new();
             let serving = super::gateway::serve(listener, resolver, authority, stop.clone());

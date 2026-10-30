@@ -46,20 +46,20 @@ Use host Rust inside `nix develop`, or the same environment through direnv. The 
 
 Use [justfile](justfile) recipes as the entry points for development checks:
 
-| Command | Purpose |
-| --- | --- |
-| `just` | List available recipes. |
-| `just format` | Format workspace Rust and project Python sources. |
-| `just format-check` | Check Rust and Python formatting without changing files. |
-| `just lint` | Check formatting, version metadata, documentation links, Python lint, and workspace Clippy across all targets and features, with warnings denied. |
-| `just check` | Type-check all workspace targets and features with the lockfile. |
-| `just build` | Build the workspace with normal features and the lockfile. |
-| `just build --release` | Build the workspace in release mode. |
-| `just test` | Run workspace tests and doctests with all features and the lockfile. |
-| `just test private_network` | Run Rust tests matching a filter. |
-| `just run --help` | Run the `cell-cli` package's `cell` executable. |
-| `just verify` | Run the full source tier, including the OCI feature matrix, Python tests, Clippy, workspace tests, and a normal CLI build. |
-| `just test-network ARCHIVE REPORT_DIR` | Qualify networking with an existing regression archive and a fresh report directory. |
+| Command                                | Purpose                                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `just`                                 | List available recipes.                                                                                                                           |
+| `just format`                          | Format workspace Rust and project Python sources.                                                                                                 |
+| `just format-check`                    | Check Rust and Python formatting without changing files.                                                                                          |
+| `just lint`                            | Check formatting, version metadata, documentation links, Python lint, and workspace Clippy across all targets and features, with warnings denied. |
+| `just check`                           | Type-check all workspace targets and features with the lockfile.                                                                                  |
+| `just build`                           | Build the workspace with normal features and the lockfile.                                                                                        |
+| `just build --release`                 | Build the workspace in release mode.                                                                                                              |
+| `just test`                            | Run workspace tests and doctests with all features and the lockfile.                                                                              |
+| `just test private_network`            | Run Rust tests matching a filter.                                                                                                                 |
+| `just run --help`                      | Run the `cell-cli` package's `cell` executable.                                                                                                   |
+| `just verify`                          | Run the full source tier, including the OCI feature matrix, Python tests, Clippy, workspace tests, and a normal CLI build.                        |
+| `just test-network ARCHIVE REPORT_DIR` | Qualify networking with an existing regression archive and a fresh report directory.                                                              |
 
 `build`, `test`, and `run` accept additional arguments. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 
@@ -82,17 +82,17 @@ Keep lint exceptions narrow and explain the reason. Prefer `#[expect(..., reason
 
 Keep responsibilities in the existing workspace packages:
 
-| Package | Responsibility |
-| --- | --- |
-| `cell-cli` | CLI parsing, output, executable entry points, and startup wiring. |
-| `cell` | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
-| `cell-protocol` | Bounded, versioned messages shared by the host and guests. |
-| `cell-agent` | Guest PID 1, application lifecycle, readiness, and guest operations. |
-| `cell-builder` | Guest-side OCI materialization. |
-| `cell-image` | OCI content identities and image validation shared by the host and builder. |
-| `cell-registry` | Bounded registry acquisition, without layer extraction. |
-| `cell-files` | Bounded file snapshots and descriptor-rooted file publication. |
-| `cell-oci-spec` | Cell-owned OCI image, distribution, and runtime data models. |
+| Package         | Responsibility                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `cell-cli`      | CLI parsing, output, executable entry points, and startup wiring.                                                   |
+| `cell`          | Host control API, persistence, reconciliation, workers, supervision, storage, networking, and cluster coordination. |
+| `cell-protocol` | Bounded, versioned messages shared by the host and guests.                                                          |
+| `cell-agent`    | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
+| `cell-builder`  | Guest-side OCI materialization.                                                                                     |
+| `cell-image`    | OCI content identities and image validation shared by the host and builder.                                         |
+| `cell-registry` | Bounded registry acquisition, without layer extraction.                                                             |
+| `cell-files`    | Bounded file snapshots and descriptor-rooted file publication.                                                      |
+| `cell-oci-spec` | Cell-owned OCI image, distribution, and runtime data models.                                                        |
 
 Keep substantive behavior out of CLI argument handling. Put shared host and guest contracts in `cell-protocol` instead of duplicating their definitions. Preserve existing Linux conditional-compilation boundaries.
 
@@ -120,14 +120,14 @@ Use escapes for invisible or ambiguous characters. Use a raw string when it make
 
 ### Use conventional Rust names
 
-| Item | Convention | Example |
-| --- | --- | --- |
-| Modules and source files | `snake_case` | `record_id.rs` |
-| Functions, methods, fields, variables | `snake_case` | `read_header`, `byte_len` |
-| Types, traits, enum variants | `UpperCamelCase` | `RecordId`, `DecodeError`, `Ready` |
-| Constants and statics | `SCREAMING_SNAKE_CASE` | `MAX_NAME_BYTES` |
-| Declarative macros | `snake_case` | `define_flags!` |
-| Boolean queries | A predicate | `is_empty`, `has_children`, `can_retry` |
+| Item                                  | Convention             | Example                                 |
+| ------------------------------------- | ---------------------- | --------------------------------------- |
+| Modules and source files              | `snake_case`           | `record_id.rs`                          |
+| Functions, methods, fields, variables | `snake_case`           | `read_header`, `byte_len`               |
+| Types, traits, enum variants          | `UpperCamelCase`       | `RecordId`, `DecodeError`, `Ready`      |
+| Constants and statics                 | `SCREAMING_SNAKE_CASE` | `MAX_NAME_BYTES`                        |
+| Declarative macros                    | `snake_case`           | `define_flags!`                         |
+| Boolean queries                       | A predicate            | `is_empty`, `has_children`, `can_retry` |
 
 Treat acronyms as words in type names: `HttpClient`, `Utf8Error`, and `Uuid`, not `HTTPClient` or `UUID`. Preserve established spellings in external interfaces when necessary. See the [API naming conventions][naming].
 
@@ -147,16 +147,16 @@ Use `name()` for a property accessor, not `get_name()`. Keep `get` for operation
 
 Use related method names consistently:
 
-| Behavior | Typical name |
-| --- | --- |
-| Borrow a property | `name()`, `items()` |
-| Mutably borrow a property | `name_mut()`, `items_mut()` |
-| Replace a property | `set_name(value)` |
-| Replace and return the previous value | `replace_name(value)` |
-| Remove and return an owned optional value | `take_name()` |
-| Borrowing conversion or view | `as_bytes()`, `as_str()` |
-| Produce a converted value while retaining the original | `to_owned()`, `to_string()` |
-| Consume the value in a conversion | `into_bytes()`, `into_inner()` |
+| Behavior                                               | Typical name                   |
+| ------------------------------------------------------ | ------------------------------ |
+| Borrow a property                                      | `name()`, `items()`            |
+| Mutably borrow a property                              | `name_mut()`, `items_mut()`    |
+| Replace a property                                     | `set_name(value)`              |
+| Replace and return the previous value                  | `replace_name(value)`          |
+| Remove and return an owned optional value              | `take_name()`                  |
+| Borrowing conversion or view                           | `as_bytes()`, `as_str()`       |
+| Produce a converted value while retaining the original | `to_owned()`, `to_string()`    |
+| Consume the value in a conversion                      | `into_bytes()`, `into_inner()` |
 
 Follow the standard `as_`, `to_`, and `into_` conventions; do not use the prefixes interchangeably. Use `try_` to distinguish a fallible alternative when there is a meaningful pair. A naturally fallible operation such as `parse` or `open` does not need a redundant `try_` prefix. [Conversion naming][naming]
 
@@ -236,14 +236,14 @@ Keep tightly related types together. Do not require one file per type. Conversel
 
 Use the existing module layout. These paths show how responsibilities are divided in this workspace:
 
-| Path | Responsibility |
-| --- | --- |
-| `cell/src/lib.rs` | Host crate documentation and module declarations |
-| `cell/src/domain.rs` | Execution identities and lifecycle types |
-| `cell/src/worker.rs` | Worker implementation and child-module declarations |
-| `cell/src/worker/retention.rs` | Retention behavior owned by the worker module |
-| `cell-cli/src/main.rs` | CLI entry point and startup coordination |
-| `cell-protocol/src/lib.rs` | Shared host and guest messages and framing |
+| Path                           | Responsibility                                      |
+| ------------------------------ | --------------------------------------------------- |
+| `cell/src/lib.rs`              | Host crate documentation and module declarations    |
+| `cell/src/domain.rs`           | Execution identities and lifecycle types            |
+| `cell/src/worker.rs`           | Worker implementation and child-module declarations |
+| `cell/src/worker/retention.rs` | Retention behavior owned by the worker module       |
+| `cell-cli/src/main.rs`         | CLI entry point and startup coordination            |
+| `cell-protocol/src/lib.rs`     | Shared host and guest messages and framing          |
 
 Keep small private helpers near their callers. A small crate may keep its implementation in `lib.rs`. Introduce a crate or shared module when it establishes a useful boundary or removes real duplication.
 
@@ -291,14 +291,14 @@ Choose an inherent method when the operation belongs to a type and its invariant
 
 Use the narrowest parameter type that expresses the contract and serves the actual callers.
 
-| Need | Prefer | Avoid unless the wrapper matters |
-| --- | --- | --- |
-| Read text | `&str` | `&String` |
-| Read a sequence | `&[T]` | `&Vec<T>` |
-| Modify existing elements | `&mut [T]` | `&mut Vec<T>` |
-| Read a filesystem path | `&Path` | `&PathBuf` |
-| Borrow an inner value | `&T` | `&Box<T>`, `&Arc<T>` |
-| Read an optional value | `Option<&T>` | `&Option<T>` |
+| Need                     | Prefer       | Avoid unless the wrapper matters |
+| ------------------------ | ------------ | -------------------------------- |
+| Read text                | `&str`       | `&String`                        |
+| Read a sequence          | `&[T]`       | `&Vec<T>`                        |
+| Modify existing elements | `&mut [T]`   | `&mut Vec<T>`                    |
+| Read a filesystem path   | `&Path`      | `&PathBuf`                       |
+| Borrow an inner value    | `&T`         | `&Box<T>`, `&Arc<T>`             |
+| Read an optional value   | `Option<&T>` | `&Option<T>`                     |
 
 Use the container itself when the operation needs its capabilities. For example, resizing requires `&mut Vec<T>`, replacing an optional value can require `&mut Option<T>`, and duplicating a shared handle can require access to `Arc<T>`.
 
@@ -436,15 +436,15 @@ Prefer `#[derive(...)]` when its behavior is correct. Write a manual implementat
 
 Review these traits deliberately:
 
-| Trait | Required semantic decision |
-| --- | --- |
-| `Debug` | Developer-facing output; redact fields that must not be exposed |
-| `Clone` | What duplicating this value means, including shared handles |
-| `Copy` | Implicit duplication is appropriate for this type |
-| `Default` | There is a valid and meaningful default |
-| `PartialEq` / `Eq` | Equality has the promised properties |
-| `PartialOrd` / `Ord` | Partial or total ordering matches the type's meaning |
-| `Hash` | Values that compare equal produce equal hashes |
+| Trait                | Required semantic decision                                      |
+| -------------------- | --------------------------------------------------------------- |
+| `Debug`              | Developer-facing output; redact fields that must not be exposed |
+| `Clone`              | What duplicating this value means, including shared handles     |
+| `Copy`               | Implicit duplication is appropriate for this type               |
+| `Default`            | There is a valid and meaningful default                         |
+| `PartialEq` / `Eq`   | Equality has the promised properties                            |
+| `PartialOrd` / `Ord` | Partial or total ordering matches the type's meaning            |
+| `Hash`               | Values that compare equal produce equal hashes                  |
 
 Keep equality, ordering, and hashing consistent. Do not use an arbitrary field ordering when it misrepresents the domain. The [interoperability guidelines][interoperability] and each trait's documentation define the contracts.
 
@@ -625,11 +625,11 @@ Use indexing when positions are essential to the algorithm. Use checked access s
 
 Choose ownership explicitly:
 
-| Form for a `Vec<T>` | What the loop receives |
-| --- | --- |
-| `for item in &items` | Shared references |
-| `for item in &mut items` | Mutable references |
-| `for item in items` | Owned elements; the vector is consumed |
+| Form for a `Vec<T>`      | What the loop receives                 |
+| ------------------------ | -------------------------------------- |
+| `for item in &items`     | Shared references                      |
+| `for item in &mut items` | Mutable references                     |
+| `for item in items`      | Owned elements; the vector is consumed |
 
 Do not write `0..items.len()` just to index every element. Do not use `zip` as a length check: it stops when either input ends. Validate equal lengths separately when the operation requires them. [Iterator methods][iterator]
 
@@ -697,12 +697,12 @@ For editable OCI wire models, use `cell_oci_spec::json::from_slice` for decoding
 
 Use the module's established error contract. Return a concrete error when callers need to distinguish failures, and `io::Result` where it already describes the interface. Cell uses typed errors, including `thiserror` enums, and I/O errors. Do not introduce `anyhow` solely for context or because the code lives in a binary.
 
-| Contract | Return type |
-| --- | --- |
-| A value may be absent | `Option<T>` |
-| Failure cases are part of the interface | `Result<T, SpecificError>` |
-| A standard error fully describes the operation | For example, `io::Result<T>` |
-| An operation may fail or find no value | `Result<Option<T>, SpecificError>` |
+| Contract                                          | Return type                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------ |
+| A value may be absent                             | `Option<T>`                                                        |
+| Failure cases are part of the interface           | `Result<T, SpecificError>`                                         |
+| A standard error fully describes the operation    | For example, `io::Result<T>`                                       |
+| An operation may fail or find no value            | `Result<Option<T>, SpecificError>`                                 |
 | An existing I/O interface needs operation context | `io::Result<T>` with an error carrying that context and its source |
 
 Apply this distinction within a binary as well as across crates. Parsing, validation, and other reusable operations still need meaningful contracts when they happen to live inside an application.

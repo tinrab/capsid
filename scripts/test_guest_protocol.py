@@ -8,8 +8,6 @@ workers as children, which measure each item, so the scenario needs no egress.
 import argparse
 import json
 import shutil
-import socket
-import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -17,6 +15,7 @@ from pathlib import Path
 import scratch
 from acceptance_process import process
 from cli_session import CliSession
+from cluster_fixture import enroll
 from guest_images import digest
 from smoke import prerequisites
 
@@ -270,64 +269,6 @@ def main():
         else:
             print(f"RETAINED: {root}", file=sys.stderr)
     return 0 if clean else 1
-
-
-def enroll(session, root, execution, report_dir):
-    """Initialize a controller and run one enrolled worker beside it."""
-    execution.mkdir(mode=0o700)
-    endpoint, ingress = free_endpoint(), free_endpoint()
-    session.command("cluster", "init", "--endpoint", endpoint)
-    enrollment = root / "enrollment.json"
-    session.command("cluster", "token", "--output", enrollment)
-    joined = subprocess.run(
-        [
-            session.cell,
-            "node",
-            "join",
-            "--state-dir",
-            execution,
-            "--enrollment-file",
-            enrollment,
-        ],
-        capture_output=True,
-        check=True,
-        timeout=15,
-        env=session.environment,
-    )
-    node = json.loads(joined.stdout)["node"]
-    with (report_dir / "worker.log").open("wb") as output:
-        worker = subprocess.Popen(
-            [
-                session.cell,
-                "worker",
-                "--state-dir",
-                execution,
-                "--diagnostic-unjailed",
-                "--ingress-endpoint",
-                ingress,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=output,
-            stderr=output,
-            env=session.environment,
-        )
-
-    def online():
-        if worker.poll() is not None:
-            raise RuntimeError("enrolled worker exited; inspect worker.log")
-        nodes = json.loads(session.command("cluster", "nodes", "--json"))
-        return any(
-            entry["id"] == node and entry["availability"] == "online" for entry in nodes
-        )
-
-    session.wait(online, 60)
-    return worker
-
-
-def free_endpoint():
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{listener.getsockname()[1]}"
 
 
 if __name__ == "__main__":

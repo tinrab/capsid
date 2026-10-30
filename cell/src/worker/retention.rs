@@ -1,7 +1,18 @@
 //! Old attempts remain discoverable until filesystem cleanup is durable.
 
-use super::*;
-use crate::versions;
+use super::Worker;
+use crate::{
+    disk,
+    domain::{Attempt, CleanupState, WorkerRecord},
+    fault, host,
+    store::{ControllerStore, WorkerJournal},
+    supervisor::{Snapshot, VmmState},
+    versions,
+};
+use std::{
+    fs::{self, File},
+    io,
+};
 
 impl Worker {
     /// Collect bounded old histories without touching current disks or VM attempts.
@@ -49,7 +60,7 @@ impl Worker {
     fn collect_attempt(
         &mut self,
         store: &mut ControllerStore,
-        attempt: &crate::domain::Attempt,
+        attempt: &Attempt,
     ) -> io::Result<()> {
         self.collect_attempt_files(attempt)?;
         store.prune_attempt(attempt).map_err(io::Error::other)?;
@@ -73,10 +84,7 @@ impl Worker {
         Ok(())
     }
 
-    fn collect_attempt_files(
-        &mut self,
-        attempt: &crate::domain::Attempt,
-    ) -> io::Result<WorkerRecord> {
+    fn collect_attempt_files(&mut self, attempt: &Attempt) -> io::Result<WorkerRecord> {
         let mut record = self
             .journal
             .get(attempt.id)
@@ -113,7 +121,7 @@ impl Worker {
             Err(error) => return Err(error),
         }
         fault::checkpoint(&self.root, "history_collecting", attempt.id)?;
-        crate::disk::collect_attempt(&self.root, attempt.id)?;
+        disk::collect_attempt(&self.root, attempt.id)?;
         for parent in [
             self.root.join("attempts"),
             self.root.join("jails/firecracker"),
@@ -140,7 +148,13 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ObservedState;
     use crate::domain::{InstanceSpec, OperationKind, ProcessIdentity, RequestId};
+    use crate::supervisor;
+
+    use crate::worker::DriverPaths;
+    use crate::worker::RuntimeMode;
+    use std::process::Command;
 
     #[test]
     fn collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()

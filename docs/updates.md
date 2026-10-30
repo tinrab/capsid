@@ -162,16 +162,16 @@ code and configuration; it does not undo database migrations or restore data.
 `workload inspect` shows the serving `instance`, optional `candidate`, and
 `workload.replicas[].rollout`. Each rollout has separate progress and immutable selections:
 
-| Phase | Meaning |
-| --- | --- |
+| Phase       | Meaning                                                                      |
+| ----------- | ---------------------------------------------------------------------------- |
 | `preparing` | Acquiring an image or waiting for capacity, storage, or publisher capability |
-| `starting` | Waiting for observed candidate startup and readiness |
-| `switching` | Serving selection committed; publisher acknowledgement pending |
-| `draining` | New traffic switched; old connections may continue |
-| `retiring` | Previous instance stop and removal in progress |
-| `aborting` | Candidate cancellation and cleanup in progress |
-| `succeeded` | Replacement selected and previous instance removed |
-| `failed` | Candidate removed; original failure diagnostic retained |
+| `starting`  | Waiting for observed candidate startup and readiness                         |
+| `switching` | Serving selection committed; publisher acknowledgement pending               |
+| `draining`  | New traffic switched; old connections may continue                           |
+| `retiring`  | Previous instance stop and removal in progress                               |
+| `aborting`  | Candidate cancellation and cleanup in progress                               |
+| `succeeded` | Replacement selected and previous instance removed                           |
+| `failed`    | Candidate removed; original failure diagnostic retained                      |
 
 Application and serial tails are captured before service instance removal.
 Use `cell logs INSTANCE_UUID` or `cell logs --serial INSTANCE_UUID` after cleanup.

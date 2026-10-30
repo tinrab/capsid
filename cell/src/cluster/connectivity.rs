@@ -1,6 +1,6 @@
 //! Worker data connectivity and the shared stream bridge for incoming data streams.
 
-use std::{io, time::Duration};
+use std::{io, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tokio::net::UnixStream;
@@ -42,7 +42,7 @@ pub enum Connectivity {
 
 impl Connectivity {
     /// Restore the last operator-selected data path. Absence means control only.
-    pub fn load(root: &std::path::Path) -> io::Result<Self> {
+    pub fn load(root: &Path) -> io::Result<Self> {
         match super::private_read(&root.join("worker-connectivity.json")) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::ControlOnly),
             result => result,

@@ -1,21 +1,31 @@
 //! Worker execution requests run through the existing single controller owner.
 
-use crate::node::Capability;
-use crate::versions;
+use crate::{
+    domain::{AttemptId, DesiredState, InstanceId, NodeId},
+    error::BoundaryError,
+    execution::{Delivery, Observation, Receipt},
+    guest, host,
+    node::Capability,
+    placement::{self, Candidate},
+    private_network::Network,
+    remote_management::Desired,
+    remote_volumes::{self, Report, Snapshot},
+    runs::RunError,
+    secrets::{self, HostKey},
+    store::{ControllerStore, ManagementLease, StoreError},
+    workspace::data::{self, Source},
+};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     num::NonZeroU64,
     path::Path,
+    sync::Arc,
 };
 
 use super::{Identity, registry::Registry, sessions::Session};
-use crate::{
-    domain::{AttemptId, InstanceId, NodeId},
-    execution::{Delivery, Observation, Receipt},
-    store::ControllerStore,
-};
 
 pub(super) const CHUNK_BYTES: usize = 1024 * 1024;
 pub(super) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
@@ -24,11 +34,9 @@ pub(super) const EXECUTION_BODY_LIMIT: usize = 1024 * 1024;
 #[serde(deny_unknown_fields)]
 pub(super) struct Poll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<crate::remote_volumes::Report>,
+    pub volumes: Option<Report>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management_image: Option<AttemptId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_version: Option<u32>,
     pub session: Session,
     pub receipt: Option<Receipt>,
     pub observation: Option<Observation>,
@@ -45,9 +53,9 @@ pub(super) struct ObservationAck {
 #[serde(deny_unknown_fields)]
 pub(super) struct Polled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_networks: Option<Vec<crate::private_network::Network>>,
+    pub private_networks: Option<Vec<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub volumes: Option<crate::remote_volumes::Snapshot>,
+    pub volumes: Option<Snapshot>,
     pub session: Session,
     pub acknowledged: Option<ObservationAck>,
     pub delivery: Option<Delivery>,
@@ -87,7 +95,7 @@ pub(crate) enum Request {
     },
     WorkspaceDataCheck {
         peer: String,
-        source: crate::workspace::data::Source,
+        source: Source,
         node: NodeId,
     },
     PrivateServices {
@@ -109,7 +117,7 @@ pub(crate) enum Request {
         peer: String,
         epoch: NonZeroU64,
         body: Vec<u8>,
-        broker: std::sync::Arc<super::attachments::Broker>,
+        broker: Arc<super::attachments::Broker>,
     },
     ProxyRoutes {
         peer: String,
@@ -134,16 +142,16 @@ pub(crate) enum Request {
 }
 
 pub(crate) fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
-    require_capability(root, node, false)
+    require_capability(root, node)
 }
 
 fn management_grant(
     store: &ControllerStore,
     node: NodeId,
     id: AttemptId,
-) -> io::Result<crate::store::ManagementLease> {
+) -> io::Result<ManagementLease> {
     let lease = store.management_lease(id).map_err(|error| {
-        if matches!(error, crate::store::StoreError::NotFound { .. }) {
+        if matches!(error, StoreError::NotFound { .. }) {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "management artifact has no accepted grant",
@@ -153,8 +161,8 @@ fn management_grant(
         }
     })?;
     if lease.node != node
-        || lease.intent.desired != crate::remote_management::Desired::Open
-        || crate::host::unix_millis()? >= lease.intent.expires_ms
+        || lease.intent.desired != Desired::Open
+        || host::unix_millis()? >= lease.intent.expires_ms
         || lease.state.terminated()
         || !store.management_accepted(id).map_err(controller_error)?
     {
@@ -166,18 +174,21 @@ fn management_grant(
     Ok(lease)
 }
 
-pub(crate) fn require_job_worker(root: &Path, node: NodeId) -> io::Result<()> {
-    require_capability(root, node, true)
-}
-
 pub(crate) fn require_secret_worker(root: &Path, node: NodeId) -> io::Result<()> {
     require_worker(root, node)?;
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
-    let capable: bool = registry.connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND EXISTS(SELECT 1 FROM json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE value='secret_environment'))",
-        [node.to_string()], |row|row.get(0)
-    ).map_err(io::Error::other)?;
+    let capable: bool = registry
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
+            EXISTS(SELECT 1 FROM
+            json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE
+            value='secret_environment'))",
+            [node.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
     if !capable {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -187,7 +198,7 @@ pub(crate) fn require_secret_worker(root: &Path, node: NodeId) -> io::Result<()>
     Ok(())
 }
 
-fn require_capability(root: &Path, node: NodeId, job: bool) -> io::Result<()> {
+fn require_capability(root: &Path, node: NodeId) -> io::Result<()> {
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let registry = Registry::open(&root.join("cluster"), &identity)?;
     let allowed: bool = registry
@@ -198,15 +209,21 @@ fn require_capability(root: &Path, node: NodeId, job: bool) -> io::Result<()> {
             |r| r.get(0),
         )
         .map_err(io::Error::other)?;
-    let capable:bool=registry.connection.query_row("SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND EXISTS(SELECT 1 FROM json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE value='execution') AND (?2=0 OR json_extract(record,'$.phase.last.report.scheduling.jobs_version')=?3))",rusqlite::params![node.to_string(),job,versions::CLUSTER],|r|r.get(0)).map_err(io::Error::other)?;
+    let capable: bool = registry
+        .connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM worker_sessions WHERE node=?1 AND
+        EXISTS(SELECT 1 FROM
+        json_each(json_extract(record,'$.phase.last.report.capabilities')) WHERE
+        value='execution'))",
+            [node.to_string()],
+            |r| r.get(0),
+        )
+        .map_err(io::Error::other)?;
     if !allowed || !capable {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            if job {
-                "job retry requires an enrolled active worker with finite-job support"
-            } else {
-                "target requires an enrolled active worker running the execution-capable agent"
-            },
+            "target requires an enrolled active worker running the execution-capable agent",
         ));
     }
     Ok(())
@@ -230,14 +247,14 @@ pub(crate) fn worker_inventory(root: &Path) -> io::Result<Option<(u64, Vec<super
     let generation = u64::try_from(generation).map_err(io::Error::other)?;
     let epoch = NonZeroU64::new(generation)
         .ok_or_else(|| io::Error::other("cluster listener has no accepted incarnation"))?;
-    let nodes = registry.nodes(epoch, crate::host::boot_time()?.millis)?;
+    let nodes = registry.nodes(epoch, host::boot_time()?.millis)?;
     Ok(Some((generation, nodes)))
 }
 
 pub(crate) fn placement_candidates(
     root: &Path,
-    labels: &std::collections::BTreeMap<String, String>,
-) -> io::Result<Vec<crate::placement::Candidate>> {
+    labels: &BTreeMap<String, String>,
+) -> io::Result<Vec<Candidate>> {
     let (_, nodes) = worker_inventory(root)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -252,7 +269,7 @@ pub(crate) fn placement_candidates(
                 return None;
             }
             let report = node.report?;
-            crate::placement::labels_match(labels, &report).then_some(crate::placement::Candidate {
+            placement::labels_match(labels, &report).then_some(Candidate {
                 node: node.id,
                 report,
             })
@@ -264,7 +281,7 @@ pub(crate) fn execute(
     root: &Path,
     store: &mut ControllerStore,
     request: Request,
-    secret_key: Option<&crate::secrets::HostKey>,
+    secret_key: Option<&HostKey>,
 ) -> io::Result<Vec<u8>> {
     let identity: Identity = super::private_read(&root.join("cluster/identity.json"))?;
     let mut registry = Registry::open(&root.join("cluster"), &identity)?;
@@ -295,7 +312,7 @@ pub(crate) fn execute(
                     "workspace source credential changed its node",
                 ));
             }
-            crate::workspace::data::authorize(store, source, Some(node), false)?;
+            data::authorize(store, source, Some(node), false)?;
             Ok(Vec::new())
         }
         Request::PrivateServices { peer, epoch, body } => {
@@ -306,16 +323,16 @@ pub(crate) fn execute(
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid guest request")
             })?;
             registry.with_execution(&peer, request.session, epoch, |_| {
-                let reply = crate::guest::execute(
+                let reply = guest::execute(
                     root,
                     store,
                     Some(request.session.node),
                     &request.call,
-                    crate::host::unix_millis()?,
+                    host::unix_millis()?,
                 )
                 .map_err(|error| match error {
-                    crate::runs::RunError::Store(error) => controller_error(error),
-                    crate::runs::RunError::Io(error) => error,
+                    RunError::Store(error) => controller_error(error),
+                    RunError::Io(error) => error,
                 })?;
                 serde_json::to_vec(&reply).map_err(io::Error::other)
             })
@@ -352,11 +369,7 @@ pub(crate) fn execute(
                         &instance.spec.process,
                     )
                     .map_err(controller_error)?;
-                crate::secrets::encode_launch_environment(
-                    instance.id,
-                    instance.attempt,
-                    &environment,
-                )
+                secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
             })
         }
         Request::DirectAttachment {
@@ -431,18 +444,13 @@ pub(crate) fn execute(
                     let snapshot = store
                         .volume_snapshot(identity.info.id, request.session.node)
                         .map_err(controller_error)?;
-                    (facts.digest.as_deref()
-                        != Some(crate::remote_volumes::digest(&snapshot)?.as_str()))
-                    .then_some(snapshot)
+                    (facts.digest.as_deref() != Some(remote_volumes::digest(&snapshot)?.as_str()))
+                        .then_some(snapshot)
                 } else {
                     None
                 };
                 let delivery = store
-                    .worker_command(
-                        request.session.node,
-                        request.receipt.as_ref(),
-                        request.history_version == Some(versions::CLUSTER),
-                    )
+                    .worker_command(request.session.node, request.receipt.as_ref())
                     .map_err(controller_error)?;
                 let acknowledged = if let Some(observation) = request.observation {
                     store
@@ -459,7 +467,7 @@ pub(crate) fn execute(
                 let image_id = request.image.or_else(|| {
                     delivery
                         .as_ref()
-                        .filter(|d| d.instance.desired == crate::domain::DesiredState::Running)
+                        .filter(|d| d.instance.desired == DesiredState::Running)
                         .map(|d| d.instance.id)
                 });
                 if request.management_image.is_some() && request.image.is_some() {
@@ -498,7 +506,7 @@ pub(crate) fn execute(
                             "image request belongs to another worker",
                         ));
                     }
-                    if instance.desired == crate::domain::DesiredState::Running {
+                    if instance.desired == DesiredState::Running {
                         Some(Image {
                             management: None,
                             instance: id,
@@ -617,6 +625,6 @@ pub(crate) fn execute(
     }
 }
 
-fn controller_error(error: crate::store::StoreError) -> io::Error {
-    crate::error::BoundaryError::from(error).into_io()
+fn controller_error(error: StoreError) -> io::Error {
+    BoundaryError::from(error).into_io()
 }

@@ -1,19 +1,26 @@
 use super::*;
-use std::num::NonZeroU64;
+use crate::domain::{AttemptId, InstanceId, InstanceSpec};
 use std::{
+    collections::HashSet,
     fs,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    net::Shutdown,
+    num::NonZeroU64,
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt, symlink},
+        net::UnixStream,
+    },
+    path::PathBuf,
 };
 
 fn context() -> io::Result<Context> {
-    Context::new(Uuid::from_u128(1), Uuid::from_u128(2), 1)
+    Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 1)
 }
 
 fn key() -> io::Result<HostKey> {
     HostKey::from_bytes(&[7; 32])
 }
 
-fn key_file() -> io::Result<(tempfile::TempDir, std::path::PathBuf)> {
+fn key_file() -> io::Result<(tempfile::TempDir, PathBuf)> {
     let directory = tempfile::Builder::new()
         .prefix("cell-secret-test-")
         .tempdir()?;
@@ -60,9 +67,9 @@ fn authority_secret_and_revision_are_authenticated_independently() -> io::Result
     let key = key()?;
     let envelope = key.seal(context()?, b"credential")?;
     for changed in [
-        Context::new(Uuid::from_u128(3), Uuid::from_u128(2), 1)?,
-        Context::new(Uuid::from_u128(1), Uuid::from_u128(3), 1)?,
-        Context::new(Uuid::from_u128(1), Uuid::from_u128(2), 2)?,
+        Context::create(Uuid::from_u128(3), Uuid::from_u128(2), 1)?,
+        Context::create(Uuid::from_u128(1), Uuid::from_u128(3), 1)?,
+        Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 2)?,
     ] {
         assert!(key.open(changed, &envelope).is_err());
     }
@@ -83,7 +90,7 @@ fn different_key_cannot_decrypt_and_error_contains_no_value() -> io::Result<()> 
 #[test]
 fn repeated_sealing_uses_distinct_nonces() -> io::Result<()> {
     let key = key()?;
-    let mut nonces = std::collections::HashSet::new();
+    let mut nonces = HashSet::new();
     for _ in 0..128 {
         let envelope = key.seal(context()?, b"same plaintext")?;
         assert!(nonces.insert(envelope[8..20].to_vec()));
@@ -115,9 +122,9 @@ fn empty_and_maximum_binary_values_round_trip_and_oversize_is_rejected() -> io::
 
 #[test]
 fn zero_context_identities_and_revision_are_rejected() -> io::Result<()> {
-    assert!(Context::new(Uuid::nil(), Uuid::from_u128(2), 1).is_err());
-    assert!(Context::new(Uuid::from_u128(1), Uuid::nil(), 1).is_err());
-    assert!(Context::new(Uuid::from_u128(1), Uuid::from_u128(2), 0).is_err());
+    assert!(Context::create(Uuid::nil(), Uuid::from_u128(2), 1).is_err());
+    assert!(Context::create(Uuid::from_u128(1), Uuid::nil(), 1).is_err());
+    assert!(Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 0).is_err());
     Ok(())
 }
 
@@ -244,8 +251,8 @@ fn input_preserves_binary_bytes_and_rejects_excess_data() -> io::Result<()> {
     Ok(())
 }
 
-fn handoff_fixture() -> io::Result<(crate::domain::InstanceSpec, LaunchEnvironment)> {
-    let mut spec: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
+fn handoff_fixture() -> io::Result<(InstanceSpec, LaunchEnvironment)> {
+    let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"bound", "image":"a".repeat(64), "argv":["/bin/true"], "env":{"LANG":"C"},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
@@ -265,11 +272,11 @@ fn handoff_fixture() -> io::Result<(crate::domain::InstanceSpec, LaunchEnvironme
 #[test]
 fn inherited_socket_handoff_preserves_exact_values_and_scope() -> io::Result<()> {
     let (spec, environment) = handoff_fixture()?;
-    let instance = crate::domain::InstanceId::new();
-    let attempt = crate::domain::AttemptId::new();
-    let (mut sender, mut receiver) = std::os::unix::net::UnixStream::pair()?;
+    let instance = InstanceId::new();
+    let attempt = AttemptId::new();
+    let (mut sender, mut receiver) = UnixStream::pair()?;
     send_launch_environment(&mut sender, instance, attempt, &environment)?;
-    sender.shutdown(std::net::Shutdown::Write)?;
+    sender.shutdown(Shutdown::Write)?;
     let received = receive_launch_environment(&mut receiver, instance, attempt, &spec)?;
     assert_eq!(received.expose(), environment.expose());
     assert_eq!(spec.env.len(), 1);
@@ -284,15 +291,14 @@ fn inherited_socket_handoff_preserves_exact_values_and_scope() -> io::Result<()>
 #[test]
 fn inherited_handoff_rejects_wrong_attempt_or_instance() -> io::Result<()> {
     let (spec, environment) = handoff_fixture()?;
-    let instance = crate::domain::InstanceId::new();
-    let attempt = crate::domain::AttemptId::new();
-    for (sent_instance, sent_attempt) in [
-        (instance, crate::domain::AttemptId::new()),
-        (crate::domain::InstanceId::new(), attempt),
-    ] {
-        let (mut sender, mut receiver) = std::os::unix::net::UnixStream::pair()?;
+    let instance = InstanceId::new();
+    let attempt = AttemptId::new();
+    for (sent_instance, sent_attempt) in
+        [(instance, AttemptId::new()), (InstanceId::new(), attempt)]
+    {
+        let (mut sender, mut receiver) = UnixStream::pair()?;
         send_launch_environment(&mut sender, sent_instance, sent_attempt, &environment)?;
-        sender.shutdown(std::net::Shutdown::Write)?;
+        sender.shutdown(Shutdown::Write)?;
         assert!(receive_launch_environment(&mut receiver, instance, attempt, &spec).is_err());
     }
     Ok(())
@@ -301,16 +307,16 @@ fn inherited_handoff_rejects_wrong_attempt_or_instance() -> io::Result<()> {
 #[test]
 fn inherited_handoff_cannot_change_ordinary_values_or_add_unbound_names() -> io::Result<()> {
     let (spec, mut environment) = handoff_fixture()?;
-    let instance = crate::domain::InstanceId::new();
-    let attempt = crate::domain::AttemptId::new();
+    let instance = InstanceId::new();
+    let attempt = AttemptId::new();
     for (name, value) in [
         ("LANG", b"changed".as_slice()),
         ("UNBOUND", b"extra".as_slice()),
     ] {
         environment.insert_secret(name, value)?;
-        let (mut sender, mut receiver) = std::os::unix::net::UnixStream::pair()?;
+        let (mut sender, mut receiver) = UnixStream::pair()?;
         send_launch_environment(&mut sender, instance, attempt, &environment)?;
-        sender.shutdown(std::net::Shutdown::Write)?;
+        sender.shutdown(Shutdown::Write)?;
         assert!(receive_launch_environment(&mut receiver, instance, attempt, &spec).is_err());
     }
     Ok(())
@@ -320,22 +326,22 @@ fn inherited_handoff_cannot_change_ordinary_values_or_add_unbound_names() -> io:
 fn malformed_or_extra_handoff_data_fails_without_echoing_values() -> io::Result<()> {
     use std::io::Write;
     let (spec, environment) = handoff_fixture()?;
-    let instance = crate::domain::InstanceId::new();
-    let attempt = crate::domain::AttemptId::new();
-    let (mut sender, mut receiver) = std::os::unix::net::UnixStream::pair()?;
+    let instance = InstanceId::new();
+    let attempt = AttemptId::new();
+    let (mut sender, mut receiver) = UnixStream::pair()?;
     cell_protocol::write_frame(
         &mut sender,
         &serde_json::json!({"version":"private-handoff-value"}),
     )?;
-    sender.shutdown(std::net::Shutdown::Write)?;
+    sender.shutdown(Shutdown::Write)?;
     let error = receive_launch_environment(&mut receiver, instance, attempt, &spec)
         .err()
         .ok_or_else(|| io::Error::other("expected malformed handoff rejection"))?;
     assert!(!error.to_string().contains("private-handoff-value"));
-    let (mut sender, mut receiver) = std::os::unix::net::UnixStream::pair()?;
+    let (mut sender, mut receiver) = UnixStream::pair()?;
     send_launch_environment(&mut sender, instance, attempt, &environment)?;
     sender.write_all(b"unexpected")?;
-    sender.shutdown(std::net::Shutdown::Write)?;
+    sender.shutdown(Shutdown::Write)?;
     assert!(receive_launch_environment(&mut receiver, instance, attempt, &spec).is_err());
     Ok(())
 }
@@ -344,21 +350,15 @@ fn malformed_or_extra_handoff_data_fails_without_echoing_values() -> io::Result<
 fn remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_environment()
 -> io::Result<()> {
     let (spec, environment) = handoff_fixture()?;
-    let instance = crate::domain::InstanceId::new();
-    let attempt = crate::domain::AttemptId::new();
+    let instance = InstanceId::new();
+    let attempt = AttemptId::new();
     let bytes = encode_launch_environment(instance, attempt, &environment)?;
     assert_eq!(
         decode_launch_environment(&bytes, instance, attempt, &spec)?.expose(),
         environment.expose()
     );
-    assert!(
-        decode_launch_environment(&bytes, crate::domain::InstanceId::new(), attempt, &spec)
-            .is_err()
-    );
-    assert!(
-        decode_launch_environment(&bytes, instance, crate::domain::AttemptId::new(), &spec)
-            .is_err()
-    );
+    assert!(decode_launch_environment(&bytes, InstanceId::new(), attempt, &spec).is_err());
+    assert!(decode_launch_environment(&bytes, instance, AttemptId::new(), &spec).is_err());
     let mut other = spec.clone();
     other.env.insert("LANG".into(), "changed".into());
     assert!(decode_launch_environment(&bytes, instance, attempt, &other).is_err());

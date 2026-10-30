@@ -1,16 +1,21 @@
 //! Controller-level zero activation, recovery, cancellation, and termination fences.
 
-use super::*;
+use super::Runtime;
 use crate::{
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
-        queue::{Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report},
+        queue::{
+            Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report, Retirement,
+        },
     },
-    domain::{Instance, InstanceSpec, NamedCreation, OperationKind, RequestId},
-    workload::Spec,
+    domain::{Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId},
+    restart::BootTime,
+    store::ControllerStore,
+    workload::{PublicationTarget, Spec, State},
 };
+use std::{error::Error, path::Path, slice};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn time(millis: u64) -> BootTime {
     BootTime {
@@ -198,7 +203,7 @@ fn bind(store: &mut ControllerStore) -> Result<(Instance, Activity)> {
 
 fn acknowledge(
     store: &mut ControllerStore,
-    retirement: &crate::autoscale::queue::Retirement,
+    retirement: &Retirement,
     idle: bool,
     millis: u64,
 ) -> Result {
@@ -233,7 +238,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     for (sequence, millis) in [(1, 10), (2, 2011)] {
         submit(
             &mut store,
-            &report(&authority, sequence, 0, std::slice::from_ref(&worker)),
+            &report(&authority, sequence, 0, slice::from_ref(&worker)),
             millis,
         )?;
         observe(&runtime, root.path(), &mut store, millis)?;
@@ -245,7 +250,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     assert_eq!(lifecycle(&store)?, ExecutionLifecycle::Quiescing);
     submit(
         &mut store,
-        &report(&authority, 3, 1, std::slice::from_ref(&worker)),
+        &report(&authority, 3, 1, slice::from_ref(&worker)),
         2012,
     )?;
     observe(&runtime, root.path(), &mut store, 2012)?;
@@ -254,7 +259,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     for (sequence, millis) in [(4, 3000), (5, 5001)] {
         submit(
             &mut store,
-            &report(&authority, sequence, 0, std::slice::from_ref(&worker)),
+            &report(&authority, sequence, 0, slice::from_ref(&worker)),
             millis,
         )?;
         observe(&runtime, root.path(), &mut store, millis)?;
@@ -266,7 +271,7 @@ fn test_final_retirement_cancels_for_demand_and_activation_waits_for_cleanup() -
     acknowledge(&mut store, &retiring, true, 5002)?;
     submit(
         &mut store,
-        &report(&authority, 6, 0, std::slice::from_ref(&worker)),
+        &report(&authority, 6, 0, slice::from_ref(&worker)),
         5002,
     )?;
     observe(&runtime, root.path(), &mut store, 5002)?;

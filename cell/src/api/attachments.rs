@@ -1,8 +1,29 @@
 //! Select immutable attachment identities in the actor, then perform network I/O outside it.
 
-use super::*;
-use crate::cluster::attachments::{self as transport, Operation, Target};
-use crate::runs::RunError;
+use super::{Action, ApiError, ApiState, CopyRequest, Message, client_disconnected, proxy_session};
+use crate::{
+    cluster::attachments::{self as transport, Operation, Target},
+    domain::{AttemptId, Instance, ObservedState},
+    host,
+    runs::RunError,
+    store::{ControllerStore, StoreError},
+    supervisor::{self, SupervisorConfig},
+};
+use axum::{
+    Json,
+    body::Body,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io,
+    os::fd::OwnedFd,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -21,7 +42,7 @@ pub(crate) enum Selection {
     },
 }
 pub(super) fn check_expected(
-    instance: &crate::domain::Instance,
+    instance: &Instance,
     expected: Option<AttemptId>,
 ) -> Result<(), ApiError> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
@@ -33,53 +54,87 @@ pub(super) fn check_expected(
     Ok(())
 }
 
+/// What a caller needs from an instance's VM.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Purpose {
+    /// Read application or serial output from `offset`.
+    Logs { offset: u64, serial: bool },
+    /// Send a command to the running VM.
+    Command,
+}
+
 /// Select where to read `target`'s logs or send it a command. Called in the
 /// state actor; the caller performs the selected I/O outside it.
 pub(crate) fn select(
     store: &ControllerStore,
-    root: &std::path::Path,
+    root: &Path,
     target: &str,
-    expected: Option<AttemptId>,
-    logs: Option<(u64, bool)>,
+    attempt: Option<AttemptId>,
+    purpose: Purpose,
 ) -> Result<Selection, RunError> {
     let instance = store.get(target)?;
     store.pool_access(instance.id, false)?;
-    if let Some((offset, serial)) = logs {
-        let attempt = expected.unwrap_or(instance.attempt);
-        if instance.worker.is_some()
-            && let Some(log) = store.remote_completion_log(instance.id, attempt, serial)?
-        {
-            return Ok(Selection::Complete {
-                result: log.chunk(offset),
-            });
+    match purpose {
+        Purpose::Logs { offset, serial } => {
+            select_logs(store, root, &instance, attempt, offset, serial)
         }
-        store.attempt(&instance.id.to_string(), attempt)?;
-        if instance
-            .completion
-            .as_ref()
-            .is_some_and(|c| c.attempt.id == attempt)
-            && let Some(log) = store.completion_log(instance.id, serial)?
-        {
-            return Ok(Selection::Complete {
-                result: log.chunk(offset),
-            });
-        }
-        if let Some(node) = instance.worker {
-            transport::require_capability(root, node)?;
-            return Ok(Selection::Remote {
-                target: Target {
-                    node,
-                    instance: instance.id,
-                    attempt,
-                },
-            });
-        }
-        return Ok(Selection::Local {
-            socket: None,
-            attempt,
-            running: false,
+        Purpose::Command => select_command(store, root, &instance, attempt),
+    }
+}
+
+/// Retained logs when the attempt finished, its worker for a remote attempt,
+/// or this host's attempt files.
+fn select_logs(
+    store: &ControllerStore,
+    root: &Path,
+    instance: &Instance,
+    attempt: Option<AttemptId>,
+    offset: u64,
+    serial: bool,
+) -> Result<Selection, RunError> {
+    let attempt = attempt.unwrap_or(instance.attempt);
+    if instance.worker.is_some()
+        && let Some(log) = store.remote_completion_log(instance.id, attempt, serial)?
+    {
+        return Ok(Selection::Complete {
+            result: log.chunk(offset),
         });
     }
+    store.attempt(&instance.id.to_string(), attempt)?;
+    if instance
+        .completion
+        .as_ref()
+        .is_some_and(|c| c.attempt.id == attempt)
+        && let Some(log) = store.completion_log(instance.id, serial)?
+    {
+        return Ok(Selection::Complete {
+            result: log.chunk(offset),
+        });
+    }
+    if let Some(node) = instance.worker {
+        transport::require_capability(root, node)?;
+        return Ok(Selection::Remote {
+            target: Target {
+                node,
+                instance: instance.id,
+                attempt,
+            },
+        });
+    }
+    Ok(Selection::Local {
+        socket: None,
+        attempt,
+        running: false,
+    })
+}
+
+/// The running VM of the instance's current attempt, which must be `expected`.
+fn select_command(
+    store: &ControllerStore,
+    root: &Path,
+    instance: &Instance,
+    expected: Option<AttemptId>,
+) -> Result<Selection, RunError> {
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
         return Err(StoreError::Conflict(
             "selected VM attempt changed; command was not rerun".into(),
@@ -88,7 +143,10 @@ pub(crate) fn select(
     }
     if let Some(node) = instance.worker {
         if expected.is_none() {
-            return Err(StoreError::Conflict("remote exec requires expected_attempt; use a current CLI and preserve that attempt when retrying".into()).into());
+            return Err(StoreError::Conflict(
+                "remote exec requires expected_attempt, so a retry never runs in a new VM".into(),
+            )
+            .into());
         }
         let target = Target {
             node,
@@ -111,7 +169,7 @@ pub(crate) fn select(
             .join(instance.attempt.to_string())
             .join("supervisor.json"),
     ) {
-        Ok(config) => Some(crate::supervisor::vm_root(root, &config).join("vsock.sock")),
+        Ok(config) => Some(supervisor::vm_root(root, &config).join("vsock.sock")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
@@ -126,13 +184,13 @@ impl ApiState {
     pub(super) async fn attachment_target(
         &self,
         target: String,
-        expected: Option<AttemptId>,
-        logs: Option<(u64, bool)>,
+        attempt: Option<AttemptId>,
+        purpose: Purpose,
     ) -> Result<Selection, ApiError> {
         self.control(|reply| Message::Attachment {
             target,
-            attempt: expected,
-            logs,
+            attempt,
+            purpose,
             reply,
         })
         .await

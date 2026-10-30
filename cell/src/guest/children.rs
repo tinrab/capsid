@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 
 use super::{ChildOperation, GuestReply};
 use crate::{
-    api::{Selection, select},
+    api::{Purpose, Selection, select},
     cluster::attachments::{Broker, Operation, Target, result},
-    domain::{AttemptId, Instance},
+    domain::{AttemptId, Instance, RequestId},
     host,
-    logs::retained,
+    logs::local,
     runs::RunError,
     store::{ControllerStore, StoreError},
     workload::{Workload, runtime::inspect},
@@ -69,7 +69,11 @@ pub(super) fn execute(
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
             let target = instance.id.to_string();
-            match select(store, root, &target, *attempt, Some((*offset, *serial)))? {
+            let purpose = Purpose::Logs {
+                offset: *offset,
+                serial: *serial,
+            };
+            match select(store, root, &target, *attempt, purpose)? {
                 Selection::Complete { result } => {
                     logs(result, attempt.unwrap_or(instance.attempt))?
                 }
@@ -80,10 +84,9 @@ pub(super) fn execute(
                         serial: *serial,
                     })));
                 }
-                Selection::Local { attempt, .. } => logs(
-                    retained(root, store, &instance, Some(attempt), *offset, *serial)?,
-                    attempt,
-                )?,
+                Selection::Local { attempt, .. } => {
+                    logs(local(root, attempt, *offset, *serial)?, attempt)?
+                }
             }
         }
         ChildOperation::Exec {
@@ -95,7 +98,8 @@ pub(super) fn execute(
         } => {
             let instance = replica_instance(store, parent, name, *replica)?;
             let expected = attempt.unwrap_or(instance.attempt);
-            let selection = select(store, root, &instance.id.to_string(), Some(expected), None)?;
+            let target = instance.id.to_string();
+            let selection = select(store, root, &target, Some(expected), Purpose::Command)?;
             if !matches!(
                 selection,
                 Selection::Remote { .. }
@@ -272,7 +276,7 @@ fn describe(
 /// Remove the children of parents that ended. Called by the leading controller.
 pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), RunError> {
     for workload in store.orphaned_children()? {
-        store.remove_workload(&workload.to_string(), crate::domain::RequestId::new())?;
+        store.remove_workload(&workload.to_string(), RequestId::new())?;
     }
     Ok(())
 }

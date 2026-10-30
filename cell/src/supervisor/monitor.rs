@@ -1,7 +1,30 @@
 //! Supervision of a running VMM, its files, and captured output.
 
-use super::*;
-use crate::versions;
+use super::{
+    Snapshot, StopIntent, SupervisorConfig, VmmState, configure_volumes, publish_observation,
+    startup,
+};
+use crate::{
+    checkpoint::{self, CaptureIntent},
+    domain::{ObservedState, StartupStage},
+    egress::NetworkLease,
+    fault, host,
+    logs::RetainedLog,
+    network::Publications,
+    pool::{Deadline, runtime::DEADLINE_FILE},
+    secrets::LaunchEnvironment,
+    versions,
+};
+use cell_protocol::{GuestAction, GuestResult, GuestState};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    process::Child,
+    sync::mpsc::{self, RecvTimeoutError, SyncSender},
+    thread,
+    time::{Duration, Instant},
+};
 
 pub(super) fn supervise_files(
     child: &mut Child,
@@ -109,9 +132,9 @@ pub(super) fn supervise(
     root: &Path,
     directory: &Path,
     snapshot: &mut Snapshot,
-    publications: &mut crate::network::Publications,
-    mut network: Option<&mut crate::egress::NetworkLease>,
-    mut launch_environment: Option<crate::secrets::LaunchEnvironment>,
+    publications: &mut Publications,
+    mut network: Option<&mut NetworkLease>,
+    mut launch_environment: Option<LaunchEnvironment>,
 ) -> io::Result<()> {
     let identity = match host::process_identity(child.id()) {
         Ok(identity) => identity,
@@ -143,12 +166,12 @@ pub(super) fn supervise(
     let mut terminal_deadline = None;
     let mut logs = RetainedLog::default();
     let socket = root.join("vsock.sock");
-    let mut pool_deadline: Option<crate::pool::Deadline> = None;
+    let mut pool_deadline: Option<Deadline> = None;
     loop {
         if pool_deadline.is_none() {
-            let path = directory.join(crate::pool::runtime::DEADLINE_FILE);
+            let path = directory.join(DEADLINE_FILE);
             if path.try_exists()? {
-                let accepted: crate::pool::Deadline = host::read_json(&path)?;
+                let accepted: Deadline = host::read_json(&path)?;
                 if accepted.version != versions::STATE
                     || accepted.selection.attempt != config.attempt
                     || accepted.selection.instance != config.instance
@@ -180,28 +203,28 @@ pub(super) fn supervise(
         }
         let checkpoint_intent = directory.join("checkpoint.json");
         if launched && stop_deadline.is_none() && checkpoint_intent.try_exists()? {
-            let intent: crate::checkpoint::CaptureIntent = host::read_json(&checkpoint_intent)?;
+            let intent: CaptureIntent = host::read_json(&checkpoint_intent)?;
             publications.close();
             snapshot.observed = ObservedState::Running {
                 application_ready: false,
                 readiness: None,
             };
             host::atomic_json(&status_path, snapshot)?;
-            crate::fault::checkpoint(
+            fault::checkpoint(
                 state_root(directory)?,
                 "session_before_capture",
                 config.attempt,
             )?;
-            match crate::checkpoint::capture(state_root(directory)?, config, root, &intent) {
+            match checkpoint::capture(state_root(directory)?, config, root, &intent) {
                 Ok(_) => {
-                    crate::fault::checkpoint(
+                    fault::checkpoint(
                         state_root(directory)?,
                         "session_after_publish",
                         config.attempt,
                     )?;
                     child.kill()?;
                     child.wait()?;
-                    crate::fault::checkpoint(
+                    fault::checkpoint(
                         state_root(directory)?,
                         "session_after_vmm_exit",
                         config.attempt,
@@ -210,11 +233,11 @@ pub(super) fn supervise(
                     return Ok(());
                 }
                 Err(error) => {
-                    let published = crate::checkpoint::directory(state_root(directory)?, intent.id)
+                    let published = checkpoint::directory(state_root(directory)?, intent.id)
                         .join("manifest.json")
                         .try_exists()?;
-                    let resumed = !published
-                        && crate::checkpoint::cancel_capture(config, root, &intent).is_ok();
+                    let resumed =
+                        !published && checkpoint::cancel_capture(config, root, &intent).is_ok();
                     host::atomic_json(
                         &directory.join("checkpoint-error.json"),
                         &serde_json::json!({"version":versions::STATE,"checkpoint":intent.id,"source_resumed":resumed,"error":error.to_string()}),
@@ -234,7 +257,7 @@ pub(super) fn supervise(
                     } else {
                         &[]
                     };
-                    *publications = crate::network::Publications::bind(ports)?;
+                    *publications = Publications::bind(ports)?;
                     publications.start(root.join("vsock.sock"), config.attempt)?;
                 }
             }
@@ -550,7 +573,7 @@ pub(crate) fn capture(
     path: PathBuf,
 ) -> thread::JoinHandle<io::Result<()>> {
     thread::spawn(move || {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        let (sender, receiver) = mpsc::sync_channel(8);
         let stdout = pipe(stdout, sender.clone());
         let stderr = pipe(stderr, sender);
         let mut log = RetainedLog::default();
@@ -562,8 +585,8 @@ pub(crate) fn capture(
                     log.append(log.end, &bytes)?;
                     dirty = true;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
             if dirty && last_flush.elapsed() >= Duration::from_millis(200) {
                 host::atomic_json(&path, &log)?;
@@ -583,7 +606,7 @@ pub(crate) fn capture(
 
 pub(super) fn pipe(
     mut reader: impl Read + Send + 'static,
-    sender: std::sync::mpsc::SyncSender<Vec<u8>>,
+    sender: SyncSender<Vec<u8>>,
 ) -> thread::JoinHandle<io::Result<()>> {
     thread::spawn(move || {
         let mut bytes = [0; 4096];

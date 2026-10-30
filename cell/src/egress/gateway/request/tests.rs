@@ -1,6 +1,7 @@
 use super::*;
+use std::{collections::BTreeMap, error::Error};
 
-fn routes() -> Result<std::collections::BTreeMap<String, BrokerRoute>> {
+fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
     let route: BrokerRoute = serde_json::from_value(serde_json::json!({
         "upstream":{"host":"api.example.com","port":443}, "methods":["POST"],"paths":["/v1/messages"],
         "secret":{"id":uuid::Uuid::new_v4(),"revision":1},"credential_header":"authorization", "credential_prefix":"Bearer ",
@@ -8,7 +9,7 @@ fn routes() -> Result<std::collections::BTreeMap<String, BrokerRoute>> {
         "limits":{"concurrent":2,"requests":10,"bytes":32768,"lifetime_seconds":60,"idle_seconds":10}
     }))?;
     route.validate()?;
-    Ok(std::collections::BTreeMap::from([("api".into(), route)]))
+    Ok(BTreeMap::from([("api".into(), route)]))
 }
 
 #[test]
@@ -105,7 +106,7 @@ fn broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() 
     Ok(())
 }
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 #[test]
 fn proxy_target_uses_a_canonical_origin_authority_and_strips_proxy_and_forwarding_headers() -> Result

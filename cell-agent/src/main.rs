@@ -6,6 +6,7 @@ use std::{
     fs,
     io::{self, Read},
     os::unix::process::CommandExt,
+    path::Path,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
@@ -198,7 +199,7 @@ impl Agent {
         }
         match &self.main {
             MainProcess::Started { context, .. } if self.forwarding_active() => {
-                Ok(Some(cell_files::Owner::new(
+                Ok(Some(cell_files::Owner::create(
                     context.identity.uid.as_raw(),
                     context.identity.gid.as_raw(),
                 )?))
@@ -935,7 +936,7 @@ fn run() -> io::Result<()> {
         })
         .ok_or_else(|| io::Error::other("missing cell.attempt boot identity"))?
         .to_owned();
-    let root = ApplicationRoot::open(std::path::Path::new("/run/app"))?;
+    let root = ApplicationRoot::open(Path::new("/run/app"))?;
     if cmdline
         .split_whitespace()
         .any(|argument| argument == "cell.template=fresh")

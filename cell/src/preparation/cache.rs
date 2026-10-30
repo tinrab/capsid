@@ -19,7 +19,7 @@ use crate::{host, image::PreparedImage, supervisor};
 pub struct ConversionKey(ContentDigest);
 
 impl ConversionKey {
-    pub(crate) fn new(manifest: &ContentDigest, assets: &str) -> io::Result<Self> {
+    pub(crate) fn create(manifest: &ContentDigest, assets: &str) -> io::Result<Self> {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
             "preparer":PREPARER,"builder_protocol":BUILDER_PROTOCOL_VERSION,
@@ -76,7 +76,7 @@ impl Conversion {
             Err(error) => return Err(error),
         };
         if record.conversion.as_ref() != Some(key)
-            || &ConversionKey::new(&record.manifest, &record.assets)? != key
+            || &ConversionKey::create(&record.manifest, &record.assets)? != key
             || !crate::image::valid_content_id(&record.id)
         {
             return Err(io::Error::other("cached conversion identity is corrupt"));
@@ -105,16 +105,16 @@ mod tests {
         let a = ContentDigest::read(b"manifest-a".as_slice())?;
         let b = ContentDigest::read(b"manifest-b".as_slice())?;
         assert_eq!(
-            ConversionKey::new(&a, "assets-a")?,
-            ConversionKey::new(&a, "assets-a")?
+            ConversionKey::create(&a, "assets-a")?,
+            ConversionKey::create(&a, "assets-a")?
         );
         assert_ne!(
-            ConversionKey::new(&a, "assets-a")?,
-            ConversionKey::new(&b, "assets-a")?
+            ConversionKey::create(&a, "assets-a")?,
+            ConversionKey::create(&b, "assets-a")?
         );
         assert_ne!(
-            ConversionKey::new(&a, "assets-a")?,
-            ConversionKey::new(&a, "assets-b")?
+            ConversionKey::create(&a, "assets-a")?,
+            ConversionKey::create(&a, "assets-b")?
         );
         Ok(())
     }
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn conversion_ownership_is_exclusive_and_released_with_the_guard() -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        let key = ConversionKey::new(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
+        let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
         let first = Conversion::claim(root.path(), &key)?;
         assert!(Conversion::claim(root.path(), &key).is_err());
         drop(first);
@@ -143,10 +143,7 @@ mod tests {
             root.path().join("artifacts").join(disk.hex()),
             b"test artifact",
         )?;
-        let artifact = serde_json::json!({"path":disk.hex(),"sha256":disk.hex(),"size_bytes":13});
-        let bytes = serde_json::to_vec(
-            &serde_json::json!({"schema_version":2,"guest_protocol_version":cell_protocol::VERSION,"architecture":"x86_64","firecracker_version":"1.17.0","kernel":artifact,"runtime":artifact,"application":artifact,"argv":["/echo"],"env":{},"process":cell_protocol::ProcessSettings::default()}),
-        )?;
+        let bytes = crate::image::test_manifest(disk.hex(), disk.hex(), 13, "/echo");
         let id = crate::image::content_id(&bytes);
         let cache = crate::storage::ArtifactCache::configure(root.path(), None)?;
         let (objects, metadata) = crate::image::manifest_requirements(&id, &bytes)?;
@@ -159,7 +156,7 @@ mod tests {
         crate::image::import_manifest(root.path(), &id, &bytes, &publication)?;
         publication.finish()?;
         let manifest = ContentDigest::read(b"source manifest".as_slice())?;
-        let key = ConversionKey::new(&manifest, "assets")?;
+        let key = ConversionKey::create(&manifest, "assets")?;
         let conversion = Conversion::claim(root.path(), &key)?;
         conversion.publish(&PreparedRecord {
             id: id.clone(),

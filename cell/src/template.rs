@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use crate::{
     checkpoint::Artifact,
-    domain::{AttemptId, InstanceId, InstanceSpec, RequestId, RunSpec},
+    domain::{AttemptId, InstanceId, InstanceSpec, RequestId, RevisionId, RunSpec, WorkloadId},
+    image::PreparedImage,
 };
 
 #[cfg(target_os = "linux")]
@@ -134,7 +135,7 @@ pub struct Inspection {
     /// Pending run or retained-instance creation request identities.
     pub consumers: Vec<RequestId>,
     /// Accepted workloads, including queued jobs and services with retained revisions.
-    pub workload_consumers: Vec<crate::domain::WorkloadId>,
+    pub workload_consumers: Vec<WorkloadId>,
     /// Pools retain their source even when every member is leased or removed.
     pub pool_consumers: Vec<Uuid>,
     /// Retained revisions and their instances that prevent template collection.
@@ -149,9 +150,9 @@ pub struct Inspection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RevisionConsumer {
     /// Workload that owns the revision, including its rollback history.
-    pub workload: crate::domain::WorkloadId,
+    pub workload: WorkloadId,
     /// Immutable revision that selected this filesystem template.
-    pub revision: crate::domain::RevisionId,
+    pub revision: RevisionId,
     /// Instances whose cleanup still retains the revision's source.
     pub instances: Vec<InstanceId>,
 }
@@ -160,7 +161,7 @@ impl Record {
     pub(crate) fn resolve(
         &self,
         input: &RunSpec,
-        image: &crate::image::PreparedImage,
+        image: &PreparedImage,
     ) -> io::Result<InstanceSpec> {
         if input.resources.writable_mib != self.writable_mib {
             return Err(io::Error::new(

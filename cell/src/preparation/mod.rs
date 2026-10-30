@@ -7,10 +7,12 @@ mod guard;
 mod inspection;
 
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    str::FromStr,
     time::{Duration, Instant},
 };
 
@@ -22,7 +24,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     admission::Reservations,
     domain::{AttemptId, CleanupState, PreparationId, RequestId},
-    host, store,
+    host,
+    pruning::Roots,
+    pull, store,
     supervisor::{self, RuntimeMode, VmmState},
     worker::DriverPaths,
 };
@@ -59,7 +63,7 @@ impl Default for BuilderConcurrency {
     }
 }
 
-impl std::str::FromStr for BuilderConcurrency {
+impl FromStr for BuilderConcurrency {
     type Err = io::Error;
 
     fn from_str(value: &str) -> io::Result<Self> {
@@ -127,8 +131,7 @@ pub enum PreparationState {
     Failed {
         /// Operator diagnostic.
         reason: String,
-        /// Typed failure origin; older records retain an unclassified diagnostic.
-        #[serde(default)]
+        /// Typed failure origin.
         category: FailureCategory,
     },
     /// Execution cannot be established safely.
@@ -197,7 +200,7 @@ pub struct ImageJobs {
     mode: RuntimeMode,
     boot: String,
     children: Vec<Child>,
-    launches: std::collections::HashMap<PreparationId, Instant>,
+    launches: HashMap<PreparationId, Instant>,
     concurrency: BuilderConcurrency,
 }
 
@@ -222,7 +225,17 @@ impl ImageJobs {
         supervisor::private_directory(&root.join("conversions"))?;
         let connection =
             store::open_version(&root.join("images.db"), 2).map_err(io::Error::other)?;
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS preparations(id TEXT PRIMARY KEY, cache_key TEXT NOT NULL, record TEXT NOT NULL); CREATE INDEX IF NOT EXISTS preparation_cache ON preparations(cache_key); CREATE TABLE IF NOT EXISTS imports(request TEXT PRIMARY KEY, spec TEXT NOT NULL, preparation TEXT NOT NULL REFERENCES preparations(id)); CREATE TABLE IF NOT EXISTS image_names(name TEXT PRIMARY KEY, preparation TEXT NOT NULL REFERENCES preparations(id)); PRAGMA user_version=2;").map_err(io::Error::other)?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS preparations(id TEXT PRIMARY KEY, cache_key
+            TEXT NOT NULL, record TEXT NOT NULL); CREATE INDEX IF NOT EXISTS
+            preparation_cache ON preparations(cache_key); CREATE TABLE IF NOT EXISTS
+            imports(request TEXT PRIMARY KEY, spec TEXT NOT NULL, preparation TEXT
+            NOT NULL REFERENCES preparations(id)); CREATE TABLE IF NOT EXISTS
+            image_names(name TEXT PRIMARY KEY, preparation TEXT NOT NULL REFERENCES
+            preparations(id)); PRAGMA user_version=2;",
+            )
+            .map_err(io::Error::other)?;
         Ok(Self {
             root,
             connection,
@@ -338,7 +351,18 @@ impl ImageJobs {
             .map_err(io::Error::other)?
             .as_bytes(),
         );
-        let old:Option<String>=self.connection.query_row("SELECT record FROM preparations WHERE cache_key=?1 AND json_extract(record,'$.state.kind')!='failed' AND COALESCE(json_extract(record,'$.availability'),'available')='available' ORDER BY rowid LIMIT 1",[&cache_key],|row|row.get(0)).optional().map_err(io::Error::other)?;
+        let old: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT record FROM preparations WHERE cache_key=?1 AND
+            json_extract(record,'$.state.kind')!='failed' AND
+            COALESCE(json_extract(record,'$.availability'),'available')='available'
+            ORDER BY rowid LIMIT 1",
+                [&cache_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
         let (job, created) = match old {
             Some(record) => (
                 serde_json::from_str::<Preparation>(&record).map_err(io::Error::other)?,
@@ -426,7 +450,13 @@ impl ImageJobs {
             )
             .map_err(io::Error::other)?;
         if local_alias {
-            transaction.execute("INSERT INTO image_names(name,preparation) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET preparation=excluded.preparation",params![request.name,job.id.to_string()]).map_err(io::Error::other)?;
+            transaction
+                .execute(
+                    "INSERT INTO image_names(name,preparation) VALUES(?1,?2) ON
+                CONFLICT(name) DO UPDATE SET preparation=excluded.preparation",
+                    params![request.name, job.id.to_string()],
+                )
+                .map_err(io::Error::other)?;
         }
         transaction.commit().map_err(io::Error::other)?;
         Ok(job)
@@ -434,7 +464,13 @@ impl ImageJobs {
 
     /// Publish a completed registry revision after the pull generation is checked.
     pub(crate) fn publish_registry_name(&self, name: &str, id: PreparationId) -> io::Result<()> {
-        self.connection.execute("INSERT INTO image_names(name,preparation) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET preparation=excluded.preparation", params![name,id.to_string()]).map_err(io::Error::other)?;
+        self.connection
+            .execute(
+                "INSERT INTO image_names(name,preparation) VALUES(?1,?2) ON
+            CONFLICT(name) DO UPDATE SET preparation=excluded.preparation",
+                params![name, id.to_string()],
+            )
+            .map_err(io::Error::other)?;
         Ok(())
     }
 
@@ -457,7 +493,14 @@ impl ImageJobs {
 
     /// List local aliases with their current preparation state.
     pub fn list(&self) -> io::Result<Vec<CatalogEntry>> {
-        let mut statement=self.connection.prepare("SELECT image_names.name,preparations.record FROM image_names JOIN preparations ON preparations.id=image_names.preparation ORDER BY image_names.name").map_err(io::Error::other)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT image_names.name,preparations.record FROM image_names JOIN
+            preparations ON preparations.id=image_names.preparation ORDER BY
+            image_names.name",
+            )
+            .map_err(io::Error::other)?;
         let rows = statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -475,10 +518,16 @@ impl ImageJobs {
 
     /// Resolve a local alias without altering its pinned image identity.
     pub fn inspect(&self, name: &str) -> io::Result<CatalogEntry> {
-        let record: Option<String> = self.connection.query_row(
-            "SELECT preparations.record FROM image_names JOIN preparations ON preparations.id=image_names.preparation WHERE image_names.name=?1",
-            [name], |row| row.get(0),
-        ).optional().map_err(io::Error::other)?;
+        let record: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT preparations.record FROM image_names JOIN preparations ON
+                preparations.id=image_names.preparation WHERE image_names.name=?1",
+                [name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(io::Error::other)?;
         let record = record
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "image is not imported"))?;
         Ok(CatalogEntry {
@@ -540,8 +589,8 @@ impl ImageJobs {
     }
 
     /// Capture catalog roots on its owning thread, before collection runs.
-    pub(crate) fn cache_roots(&self, all: bool) -> io::Result<crate::pruning::Roots> {
-        let mut roots = crate::pruning::Roots::default();
+    pub(crate) fn cache_roots(&self, all: bool) -> io::Result<Roots> {
+        let mut roots = Roots::default();
         if !all {
             for entry in self.list()? {
                 if let PreparationState::Ready { image, .. } = entry.preparation.state {
@@ -559,7 +608,7 @@ impl ImageJobs {
             }
             roots.preparations.push((job.id, job.attempt));
         }
-        crate::pull::cache_roots(&self.root, self, &mut roots)?;
+        pull::cache_roots(&self.root, self, &mut roots)?;
         Ok(roots)
     }
 

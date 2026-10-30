@@ -1,16 +1,23 @@
 use super::{Poll, Snapshot};
-use crate::versions;
 use crate::{
-    cluster::{Role, connectivity, now, pki, private_read, transport, worker},
+    client::Stream,
+    cluster::{
+        Role, connectivity, now,
+        p2p::{self, Network},
+        peers::{self, DATA_PROTOCOL},
+        pki, private_read, transport, worker,
+    },
     domain::{AgentTag, NodeId, ProcessIdentity},
     host,
+    node::{Destination, Ingress},
     store::WorkerJournal,
+    versions,
 };
 use axum::http::Method;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    io,
+    future, io,
     net::SocketAddr,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -56,7 +63,7 @@ pub struct Status {
     /// Actual relay process identity.
     pub process: ProcessIdentity,
     /// Advertised client data address.
-    pub destination: crate::node::Destination,
+    pub destination: Destination,
     /// Most recently accepted controller incarnation.
     pub controller_epoch: u64,
     /// Whether a recent control poll succeeded.
@@ -129,7 +136,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Recording<T> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
-type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, crate::node::Ingress>)>>>;
+type Routes = Arc<RwLock<Option<(Instant, BTreeMap<NodeId, Ingress>)>>>;
 
 #[derive(Clone)]
 struct RelayContext {
@@ -144,10 +151,7 @@ impl Drop for Count {
     }
 }
 
-async fn forward<T: crate::client::Stream + 'static>(
-    socket: T,
-    context: RelayContext,
-) -> io::Result<()> {
+async fn forward<T: Stream + 'static>(socket: T, context: RelayContext) -> io::Result<()> {
     let hello = tokio::time::timeout(
         Duration::from_secs(5),
         tokio_rustls::LazyConfigAcceptor::new(
@@ -201,7 +205,7 @@ async fn forward<T: crate::client::Stream + 'static>(
                 )
             })?
     };
-    let mut upstream = crate::cluster::p2p::connect_data(&context.root, path).await?;
+    let mut upstream = p2p::connect_data(&context.root, path).await?;
     upstream.write_all(&hello.io.bytes).await?;
     // The private peer tunnel buffers frames; the worker needs this hello
     // before the client's next read can make progress.
@@ -232,7 +236,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                 "relay requires a nonzero listener",
             ));
         }
-        crate::node::Destination::Tcp {
+        Destination::Tcp {
             endpoint: advertise,
         }
         .validate()?;
@@ -258,8 +262,8 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         host::atomic_json(&definition, &connectivity)?;
     }
     let mut network = match connectivity {
-        Connectivity::Libp2p => crate::cluster::p2p::Network::start_data(root, &member.cluster)?,
-        Connectivity::Tcp { .. } => crate::cluster::p2p::Network::start(root, &member.cluster)?,
+        Connectivity::Libp2p => Network::start_data(root, &member.cluster)?,
+        Connectivity::Tcp { .. } => Network::start(root, &member.cluster)?,
     };
     let data_limit = match connectivity {
         Connectivity::Libp2p => network
@@ -278,13 +282,13 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         member = worker::load_membership_as(root, Role::Proxy)?;
     }
     if network.is_some() {
-        crate::cluster::peers::bind_locked(root, Role::Proxy).await?;
+        peers::bind_locked(root, Role::Proxy).await?;
     }
     let destination = match connectivity {
-        Connectivity::Tcp { advertise, .. } => crate::node::Destination::Tcp {
+        Connectivity::Tcp { advertise, .. } => Destination::Tcp {
             endpoint: advertise,
         },
-        Connectivity::Libp2p => crate::node::Destination::Libp2p {
+        Connectivity::Libp2p => Destination::Libp2p {
             peer: network
                 .as_ref()
                 .ok_or_else(|| io::Error::other("missing proxy peer runtime"))?
@@ -345,16 +349,16 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                         connections.spawn(async move { let _permit=permit; let _count=Count(count); forward(socket,context).await });
                     }
                 },
-                incoming=crate::cluster::p2p::incoming(&mut network)=>{
+                incoming=p2p::incoming(&mut network)=>{
                     let incoming=incoming.ok_or_else(||io::Error::other("proxy peer runtime stopped"))?;
                     while let Some(result) = connections.try_join_next() { report_connection(result, &mut connection_errors); }
-                    if !incoming.management || incoming.protocol!=crate::cluster::peers::DATA_PROTOCOL || data_limit==0 || connections.len()>=data_limit {continue;}
+                    if !incoming.management || incoming.protocol!=DATA_PROTOCOL || data_limit==0 || connections.len()>=data_limit {continue;}
                     if let Ok(permit)=Arc::clone(&permits).try_acquire_owned() {
                         let context=forwarding.clone();let count=Arc::clone(&active); count.fetch_add(1,Ordering::Relaxed);
                         let root=root.to_owned();
                         connections.spawn(async move {
                             let _permit=permit;let _count=Count(count);
-                            crate::cluster::p2p::with_authority(&root,Role::Proxy,incoming.peer, |origin| async move { origin.controller()?; forward(incoming.stream,context).await }).await
+                            p2p::with_authority(&root,Role::Proxy,incoming.peer, |origin| async move { origin.controller()?; forward(incoming.stream,context).await }).await
                         });
                     }
                 },
@@ -406,7 +410,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
         status.error = Some(error.to_string().chars().take(1024).collect());
     }
     host::atomic_json(&root.join("relay-status.json"), &status)?;
-    crate::cluster::p2p::Network::finish(network, result).await
+    Network::finish(network, result).await
 }
 
 fn report_connection(result: Result<io::Result<()>, tokio::task::JoinError>, errors: &mut usize) {
@@ -424,6 +428,6 @@ fn report_connection(result: Result<io::Result<()>, tokio::task::JoinError>, err
 async fn accept(listener: &Option<TcpListener>) -> io::Result<TcpStream> {
     match listener {
         Some(listener) => listener.accept().await.map(|(socket, _)| socket),
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }

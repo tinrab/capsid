@@ -1,6 +1,10 @@
 //! Dispatch accepted API requests on the single control-state owner.
 
-use super::*;
+use crate::{
+    admission::Reservations, domain::Instance, management::Jobs, secrets::HostKey, template::files,
+    volume_jobs,
+};
+use std::path::Path;
 
 mod checkpoints;
 mod egress;
@@ -16,10 +20,21 @@ mod templates;
 mod volumes;
 mod workloads;
 mod workspaces;
-use crate::node::Capability;
-use crate::worker::IntentStore as _;
+use super::Action;
+use super::ApiError;
+use crate::domain::InstanceSpec;
+use crate::domain::RequestId;
+use crate::domain::RunSpec;
+use crate::preparation::ImageJobs;
+use crate::pruning::Pruner;
+use crate::pull::PullJobs;
+use crate::store::ControllerStore;
+use crate::worker::Worker;
+use axum::http::StatusCode;
+use serde_json::Value;
+use std::io;
 
-fn remote_attachment_guard(instance: &crate::domain::Instance) -> io::Result<()> {
+fn remote_attachment_guard(instance: &Instance) -> io::Result<()> {
     if instance.worker.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -49,28 +64,28 @@ fn remote_run_options(run: &RunSpec) -> io::Result<()> {
 
 /// Control-state owners lent to one action handler.
 struct Owners<'a> {
-    root: &'a std::path::Path,
+    root: &'a Path,
     worker: &'a mut Worker,
     store: &'a mut ControllerStore,
     images: &'a mut ImageJobs,
     pruner: &'a mut Pruner,
     pulls: &'a mut PullJobs,
-    management: &'a mut crate::management::Jobs,
-    secret_key: Option<&'a crate::secrets::HostKey>,
+    management: &'a mut Jobs,
+    secret_key: Option<&'a HostKey>,
 }
 
 pub(super) fn refresh_admission(
-    root: &std::path::Path,
+    root: &Path,
     worker: &mut Worker,
     store: &ControllerStore,
     images: &ImageJobs,
-    management: &crate::management::Jobs,
-) -> io::Result<crate::admission::Reservations> {
+    management: &Jobs,
+) -> io::Result<Reservations> {
     // An unreadable owner must never leave a previously smaller budget usable.
     worker.reserve_auxiliary(None);
     let helpers = management.reservations()?
-        + crate::volume_jobs::reservations(root, store)?
-        + crate::template::files::reservations(root, store)?;
+        + volume_jobs::reservations(root, store)?
+        + files::reservations(root, store)?;
     let resources = images.reservations()? + helpers;
     worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
     worker.reserve_auxiliary(Some(resources));
@@ -83,14 +98,14 @@ pub(super) fn refresh_admission(
 )]
 pub(super) fn dispatch(
     action: Action,
-    root: &std::path::Path,
+    root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
     images: &mut ImageJobs,
     pruner: &mut Pruner,
     pulls: &mut PullJobs,
-    management: &mut crate::management::Jobs,
-    secret_key: Option<&crate::secrets::HostKey>,
+    management: &mut Jobs,
+    secret_key: Option<&HostKey>,
 ) -> Result<Value, ApiError> {
     worker.reserve_acquisitions(pulls.reservations());
     let request = match &action {
@@ -353,8 +368,7 @@ pub(super) fn dispatch(
         | Action::Mutation(..)
         | Action::CopyEndpoint(..)
         | Action::RemoteManagementAccepted(..)
-        | Action::RemoteManagementClose(..)
-        | Action::Logs(..) => instances::dispatch(
+        | Action::RemoteManagementClose(..) => instances::dispatch(
             action,
             Owners {
                 root,

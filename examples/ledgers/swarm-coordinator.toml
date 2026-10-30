@@ -9,8 +9,13 @@ name = "swarm-coordinator"
 kind = "job"
 image = "ledger-examples"
 command = [
-  "python", "/app/swarm.py", "coordinate", "ledger-examples", "3",
-  "https://example.com", "https://example.org",
+  "python",
+  "/app/swarm.py",
+  "coordinate",
+  "ledger-examples",
+  "3",
+  "https://example.com",
+  "https://example.org",
 ]
 egress = "public"
 ledgers = [

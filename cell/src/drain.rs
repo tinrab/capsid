@@ -2,6 +2,7 @@
 
 use crate::domain::{InstanceId, NodeId, RequestId, VolumeId, WorkloadId};
 use serde::{Deserialize, Serialize};
+use std::fmt::{Display, Formatter, Result};
 
 /// One replayable operator request. A deadline never authorizes discarding data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,8 +130,8 @@ pub enum Phase {
     Drained,
 }
 
-impl std::fmt::Display for Phase {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Phase {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         f.write_str(match self {
             Self::Enabled => "enabled",
             Self::Draining => "draining",

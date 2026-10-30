@@ -1,14 +1,67 @@
 //! Listener setup, actor ownership, reconciliation, and shutdown.
 
 use axum::{
-    extract::Request,
-    http::HeaderValue,
+    Json, Router,
+    extract::{DefaultBodyLimit, Request},
+    http::{HeaderValue, StatusCode},
     middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post, put},
 };
 
-use super::*;
-use crate::{api::FOLLOWER_HEADER, store::Leadership};
-use std::time::Instant;
+use super::{
+    Action, ApiError, ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket,
+    UPLOAD_CONCURRENCY, VERSION, VERSION_HEADER, attempt, attempts, autoscale_queue,
+    autoscale_queue_mutation, autoscale_queue_report, cache_usage, cancel_run, checkpoints,
+    cluster_controller_remove, cluster_controllers, cluster_drain, cluster_drain_status,
+    cluster_fence_proxy, cluster_info, cluster_initialize, cluster_networking, cluster_nodes,
+    cluster_peers, cluster_proxy_ownership, cluster_recover, cluster_relays, cluster_replace_peer,
+    cluster_resume_node, cluster_revoke, cluster_token, copy_files, create, deploy_workload,
+    egress, exec, exec_session, exec_status, health, image_inspect, image_list, import,
+    import_image, inspect, job_groups, job_retry, job_run, job_runs, ledgers, list, logs,
+    node_inspect, operation, peer, pools, preparation, private_network, prune, prune_status,
+    pull_image, pull_status, release_transfer, remove, run, run_status, secrets, session_attach,
+    start, stop, tcp, templates, upload, volume_create, volume_inspect, volume_list, volume_remove,
+    workload_autoscale, workload_inspect, workload_list, workload_remove, workload_revisions,
+    workload_rollback, workload_scale, workspaces,
+};
+use crate::{
+    admission::Reservations,
+    api::{
+        FOLLOWER_HEADER,
+        attachments::select,
+        control::{dispatch, refresh_admission},
+    },
+    autoscale::runtime::Runtime,
+    cluster::Service,
+    guest::children,
+    host,
+    management::Recovery,
+    preparation::ImageJobs,
+    pruning::Pruner,
+    pull::PullJobs,
+    recovery, runs,
+    secrets::HostKey,
+    storage::ArtifactCache,
+    store::{ControllerStore, Leadership, StoreError},
+    supervisor::{self, RuntimeMode},
+    worker::{DriverPaths, Worker},
+    workload::sources,
+};
+use rustix::fs::{FileTypeExt, MetadataExt};
+use serde_json::Value;
+use std::{
+    collections::HashSet,
+    env,
+    fs::{self, File},
+    future, io,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::Semaphore;
 
 /// How often the state actor reconciles, between handling messages.
 const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
@@ -21,7 +74,7 @@ pub async fn serve(
     paths: DriverPaths,
     options: DaemonOptions,
 ) -> io::Result<()> {
-    crate::supervisor::private_directory(&root)?;
+    supervisor::private_directory(&root)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -40,12 +93,12 @@ pub async fn serve(
                     "managed secret key must be outside the node state directory",
                 ));
             }
-            crate::secrets::HostKey::load(path)
+            HostKey::load(path)
         })
         .transpose()?;
     let secret_key = secret_key.map(Arc::new);
     let secret_key_configured = secret_key.is_some();
-    crate::recovery::check(&root)?;
+    recovery::check(&root)?;
     crate::cluster::check_standalone(&root)?;
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
@@ -73,11 +126,11 @@ pub async fn serve(
     worker.configure_private_api(if socket.is_absolute() {
         socket.clone()
     } else {
-        std::env::current_dir()?.join(&socket)
+        env::current_dir()?.join(&socket)
     });
     worker.configure_secret_key(secret_key.clone());
-    let cluster = Arc::new(crate::cluster::Service::default());
-    crate::recovery::check_worker_history(&root)?;
+    let cluster = Arc::new(Service::default());
+    recovery::check_worker_history(&root)?;
     worker.configure_network(options.network)?;
     let cache = ArtifactCache::configure(&root, options.cache_limit_bytes)?;
     let mut images = ImageJobs::open(
@@ -92,7 +145,7 @@ pub async fn serve(
         mode,
         paths.clone(),
         images.management_runtime(),
-        crate::management::Recovery::Release,
+        Recovery::Release,
     )?;
     let mut publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
     let mut volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode)?;
@@ -101,7 +154,7 @@ pub async fn serve(
     let mut pruner = Pruner::open(&root)?;
     pruner.recover(&store, &mut images)?;
     if let Some(parent) = socket.parent() {
-        crate::supervisor::private_directory(parent)?;
+        supervisor::private_directory(parent)?;
     }
     if socket.exists() {
         let metadata = fs::symlink_metadata(&socket)?;
@@ -124,14 +177,18 @@ pub async fn serve(
     cluster.resume(&root, worker.inspect_node()?.id).await?;
     let (sender, receiver) = mpsc::sync_channel::<Message>(128);
     let sender = Arc::new(sender);
-    cluster.attach_execution(ExecutionHandle(Arc::downgrade(&sender)));
+    let commits = store.ledger_commits();
+    cluster.attach_execution(ExecutionHandle {
+        sender: Arc::downgrade(&sender),
+        commits: Arc::clone(&commits),
+    });
     let mut workspaces = crate::workspace::runtime::Jobs::new(
         tokio::runtime::Handle::current(),
         Arc::clone(&cluster.attachments),
     );
     let actor_root = root.clone();
     let actor = thread::spawn(move || {
-        let mut autoscale = crate::autoscale::runtime::Runtime::new();
+        let mut autoscale = Runtime::new();
         let mut templates = crate::template::runtime::Jobs::new();
         let mut pool_claims = pools::Pending::default();
         let mut leading = false;
@@ -146,11 +203,12 @@ pub async fn serve(
                 Ok(Message::Attachment {
                     target,
                     attempt,
-                    logs,
+                    purpose,
                     reply,
                 }) => {
                     let _ = reply.send(
-                        select(&store, &actor_root, &target, attempt, logs).map_err(ApiError::from),
+                        select(&store, &actor_root, &target, attempt, purpose)
+                            .map_err(ApiError::from),
                     );
                 }
                 Ok(Message::ManagementState { id, reply }) => {
@@ -267,7 +325,7 @@ pub async fn serve(
             if let Err(error) = publishers.poll(&mut store) {
                 eprintln!("service publications: {error}");
             }
-            if let Err(error) = crate::guest::children::reap(&mut store) {
+            if let Err(error) = children::reap(&mut store) {
                 eprintln!("guest children: {error}");
             }
             if let Err(error) = pruner.poll(&mut images) {
@@ -287,16 +345,14 @@ pub async fn serve(
                 eprintln!("shared resource reservations: {error}");
             }
             if let Err(error) =
-                crate::runs::poll(&actor_root, &mut worker, &mut store, &images, &mut pulls)
+                runs::poll(&actor_root, &mut worker, &mut store, &images, &mut pulls)
             {
                 eprintln!("run acquisition: {error}");
             }
             if let Err(error) = crate::job_group::runtime::poll(&worker, &mut store) {
                 eprintln!("job-group reconciliation: {error}");
             }
-            if let Err(error) =
-                crate::workload::sources::poll(&actor_root, &mut store, &images, &mut pulls)
-            {
+            if let Err(error) = sources::poll(&actor_root, &mut store, &images, &mut pulls) {
                 eprintln!("revision acquisition: {error}");
             }
             if let Err(error) =
@@ -367,7 +423,7 @@ pub async fn serve(
                         images.reconcile(
                             applications
                                 + helpers
-                                + crate::admission::Reservations {
+                                + Reservations {
                                     memory_mib: publication_memory,
                                     disk_bytes: 0,
                                 },
@@ -390,9 +446,10 @@ pub async fn serve(
         sessions: Arc::new(Semaphore::new(cell_protocol::session::MAX_ACTIVE)),
         copies: Arc::new(Semaphore::new(cell_protocol::copy::MAX_ACTIVE)),
         egress_calls: Arc::new(Semaphore::new(16)),
-        management_attachments: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        management_attachments: Arc::new(Mutex::new(HashSet::new())),
         mode,
         cache,
+        commits,
     };
     let app = Router::new()
         .route("/v1/peer-data/{node}/{peer}", get(peer::data))
@@ -579,7 +636,7 @@ pub async fn serve(
         .with_state(state);
     let result = axum::serve(listener, app.into_make_service_with_connect_info::<PeerSocket>()).with_graceful_shutdown(async {
         let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = async { if let Some(signal) = &mut terminate { signal.recv().await; } else { std::future::pending::<()>().await; } } => {} }
+        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = async { if let Some(signal) = &mut terminate { signal.recv().await; } else { future::pending::<()>().await; } } => {} }
     }).await;
     cluster.shutdown().await;
     workspace_gateway.shutdown().await;

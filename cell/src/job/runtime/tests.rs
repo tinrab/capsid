@@ -1,18 +1,29 @@
 use super::*;
 
-use crate::domain::{Instance, InstanceSpec, NamedCreation, OperationKind};
-use crate::egress::EgressPolicy;
-use crate::egress::access::{Definition, Destination, Limits, Operation, Permission, Policy};
-use crate::egress::grants::{Handle, Issue, Scope};
-use crate::restart::BootTime;
-use crate::supervisor::RuntimeMode;
-use crate::worker::DriverPaths;
+#[cfg(feature = "fault-injection")]
+use crate::domain::PendingReason;
+use crate::{
+    cluster::{Availability, Node},
+    domain::{Instance, InstanceSpec, NamedCreation, NodeId, OperationKind},
+    egress::{
+        EgressPolicy,
+        access::{Definition, Destination, Limits, Operation, Permission, Policy},
+        grants::{Handle, Issue, Scope, Target},
+    },
+    error::Category,
+    restart::BootTime,
+    supervisor::RuntimeMode,
+    worker::DriverPaths,
+};
+#[cfg(feature = "fault-injection")]
+use std::fs;
+use std::{error::Error, path::PathBuf, slice};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     _root: tempfile::TempDir,
-    state: std::path::PathBuf,
+    state: PathBuf,
     worker: Worker,
     management: management::Jobs,
     store: ControllerStore,
@@ -28,11 +39,11 @@ fn now(millis: u64) -> BootTime {
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn create() -> Result<Self> {
         Self::on(None)
     }
 
-    fn on(node: Option<crate::domain::NodeId>) -> Result<Self> {
+    fn on(node: Option<NodeId>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let state = root.path().join("node");
         let paths = DriverPaths {
@@ -134,11 +145,11 @@ impl Fixture {
 
 #[test]
 fn terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_retry() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Failed {
         stage: StartupStage::Preparation,
-        code: Some(crate::error::Category::PermissionDenied),
+        code: Some(Category::PermissionDenied),
         reason: "sanitized rejection".into(),
     })?;
     fixture.worker.reconcile(&mut fixture.store)?;
@@ -150,7 +161,7 @@ fn terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_re
         finished.state,
         State::Finished {
             result: Outcome::Failed {
-                code: Some(crate::error::Category::PermissionDenied),
+                code: Some(Category::PermissionDenied),
                 ..
             }
         }
@@ -167,10 +178,10 @@ fn terminal_startup_rejection_finishes_an_on_failure_job_without_allocating_a_re
 #[test]
 #[cfg(feature = "fault-injection")]
 fn blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     let flag = fixture.state.join("faults/worker_admission_busy");
-    std::fs::create_dir_all(flag.parent().ok_or("missing faults directory")?)?;
-    std::fs::write(&flag, b"busy")?;
+    fs::create_dir_all(flag.parent().ok_or("missing faults directory")?)?;
+    fs::write(&flag, b"busy")?;
     for millis in [1000, 61000, 121000] {
         fixture.worker.reconcile(&mut fixture.store)?;
         fixture.poll(millis)?;
@@ -189,7 +200,7 @@ fn blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start(
                 .observed,
             ObservedState::Pending {
                 stage: StartupStage::Admission,
-                reason: Some(crate::domain::PendingReason::ResourceCapacity),
+                reason: Some(PendingReason::ResourceCapacity),
             }
         );
         assert!(
@@ -209,7 +220,7 @@ fn blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start(
     assert_eq!(fixture.run()?.attempts, 0);
     let stopped = fixture.store.get(&fixture.instance.id.to_string())?;
     assert_eq!(stopped.observed, ObservedState::Stopped { outcome: None });
-    std::fs::remove_file(flag)?;
+    fs::remove_file(flag)?;
     fixture.worker.reconcile(&mut fixture.store)?;
     let retained = fixture.store.get(&fixture.instance.id.to_string())?;
     assert_eq!(retained.attempt, stopped.attempt);
@@ -219,7 +230,7 @@ fn blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_start(
 
 #[test]
 fn preparation_survives_controller_reopen_without_spending_attempts_or_timeout() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.poll(2000)?;
     fixture.observe(ObservedState::Pending {
@@ -269,7 +280,7 @@ fn preparation_survives_controller_reopen_without_spending_attempts_or_timeout()
 
 #[test]
 fn manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture
         .store
@@ -289,7 +300,7 @@ fn manual_stop_during_preparation_does_not_spend_an_application_attempt() -> Res
 
 #[test]
 fn unknown_preparation_is_charged_once_and_never_automatically_retried() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Unknown {
         reason: "worker observation lost".into(),
@@ -309,10 +320,10 @@ fn unknown_preparation_is_charged_once_and_never_automatically_retried() -> Resu
 
 #[test]
 fn lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Result {
-    let node = crate::domain::NodeId::new();
+    let node = NodeId::new();
     let mut fixture = Fixture::on(Some(node))?;
     fixture.poll(1000)?;
-    let mut report: crate::cluster::Node = serde_json::from_value(serde_json::json!({
+    let mut report: Node = serde_json::from_value(serde_json::json!({
         "id":node,"role":"worker","availability":"offline","agent":null,
         "controller_epoch":1,"last_sequence":1,"observation_age_ms":0,
         "report":{"id":node,"boot_id":"worker-boot","architecture":"x86_64",
@@ -322,16 +333,16 @@ fn lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Re
     }))?;
     fixture
         .store
-        .observe_worker_availability(1, &now(1000), std::slice::from_ref(&report))?;
+        .observe_worker_availability(1, &now(1000), slice::from_ref(&report))?;
     fixture
         .store
-        .observe_worker_availability(1, &now(31000), std::slice::from_ref(&report))?;
+        .observe_worker_availability(1, &now(31000), slice::from_ref(&report))?;
     fixture.poll(31000)?;
     let unknown = fixture.run()?;
     assert_eq!(unknown.attempts, 1);
     assert!(matches!(unknown.state, State::Unknown { .. }));
     assert!(unknown.unavailability.is_some());
-    report.availability = crate::cluster::Availability::Online;
+    report.availability = Availability::Online;
     fixture
         .store
         .observe_worker_availability(1, &now(32000), &[report])?;
@@ -346,7 +357,7 @@ fn lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Re
 
 #[test]
 fn automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.poll(1000)?;
     fixture.observe(ObservedState::Running {
         application_ready: true,
@@ -355,7 +366,7 @@ fn automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits(
     fixture.poll(1000)?;
     let scope = Scope {
         cluster: None,
-        node: crate::domain::NodeId::new(),
+        node: NodeId::new(),
         instance: fixture.instance.id,
         attempt: fixture.instance.attempt,
     };
@@ -374,7 +385,7 @@ fn automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_waits(
     fixture.store.reserve_egress_operation(
         id,
         &handle,
-        crate::egress::grants::Target::Proxy {
+        Target::Proxy {
             destination: Destination::authority("example.com:443", None)?,
             operation: Operation::Connect,
         },

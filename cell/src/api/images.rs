@@ -1,7 +1,26 @@
 //! HTTP handlers for images.
 
-use super::*;
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::{RequestId, TransferId},
+    fault, image,
+    preparation::ImportRequest,
+    pruning::PruneRequest,
+    pull::PullRequest,
+    storage::{ObjectSpec, WriterKind},
+};
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
 use cell_image::builder::MAX_SOURCE_BYTES;
+use futures_util::StreamExt;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{fs, io, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{io::AsyncWriteExt, sync::oneshot};
 
 pub(super) fn transfer(headers: &HeaderMap) -> Result<Option<TransferId>, ApiError> {
     headers
@@ -110,7 +129,7 @@ pub(super) async fn receive_artifact(
         let (writer, file, permit) = tokio::task::spawn_blocking(move || -> io::Result<_> {
             // The promise follows this task even if its async caller cancels.
             let writer = cache.reserve(transfer, vec![reserved], None, WriterKind::Transfer)?;
-            crate::fault::checkpoint(&root, "upload_reserved", transfer)?;
+            fault::checkpoint(&root, "upload_reserved", transfer)?;
             let temporary = writer.staging()?.join(format!("{artifact_id}.tmp"));
             let file = fs::OpenOptions::new()
                 .write(true)

@@ -5,7 +5,10 @@ use super::{
     registry::Registry,
     worker::{load_membership_as, lock, remove_synced, verify_as},
 };
-use crate::domain::{ClusterId, NodeId, RequestId};
+use crate::{
+    domain::{ClusterId, NodeId, RequestId},
+    host,
+};
 use rcgen::KeyPair;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -83,7 +86,7 @@ pub(super) fn recovery_request_as(
             },
             key: key.serialize_pem(),
         };
-        crate::host::atomic_json(&path, &pending)?;
+        host::atomic_json(&path, &pending)?;
         pending
     };
     if pending.request.cluster != membership.cluster.id
@@ -144,7 +147,7 @@ pub(super) async fn recover_as(
             super::peers::bind_membership(root, role, &membership).await?;
         }
         let result = verify_as(&membership, role).await?;
-        crate::host::atomic_json(&root.join("membership.json"), &membership)?;
+        host::atomic_json(&root.join("membership.json"), &membership)?;
         let renewal = root.join("renewal.pending.json");
         if present(&renewal)? {
             remove_synced(&renewal)?;

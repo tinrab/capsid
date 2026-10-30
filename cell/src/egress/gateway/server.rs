@@ -1,38 +1,56 @@
 //! One request per connection; connection drivers and tunnels have a single owner.
 
-use std::convert::Infallible;
-use std::io;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    convert::Infallible,
+    io, mem,
+    pin::Pin,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
 
-use axum::body::Bytes;
-use axum::http::{HeaderValue, Request, Response, StatusCode};
+use axum::{
+    body::Bytes,
+    http::{HeaderValue, Request, Response, StatusCode},
+};
 use futures_util::stream;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
-use hyper::body::{Body as _, Incoming};
-use hyper::service::service_fn;
+use hyper::{
+    body::{Body as _, Incoming},
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
-use tokio::task::JoinSet;
-use tokio::time::Instant;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf},
+    net::{TcpListener, TcpStream},
+    sync::watch,
+    task::JoinSet,
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{Authority, Metered, broker, request};
-use crate::domain::RequestId;
-use crate::egress::grants::{Action, Grant, OperationState, Outcome, Reply, Target};
-use crate::egress::resolver::Resolver;
+use crate::{
+    client::Attachment,
+    domain::RequestId,
+    egress::{
+        access::BrokerRoute,
+        grants::{Action, Grant, OperationState, Outcome, Reply, State, Target},
+        resolver::Resolver,
+    },
+    error::BoundaryError,
+};
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 const MAX_CONNECTIONS: usize = 64;
 
 struct Upstreams {
     resolver: Resolver,
-    brokers: std::collections::BTreeMap<String, crate::egress::access::BrokerRoute>,
+    brokers: BTreeMap<String, BrokerRoute>,
     tls: Option<tokio_rustls::TlsConnector>,
 }
 
@@ -46,7 +64,7 @@ struct Pending {
     complete: bool,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> io::Result<std::sync::MutexGuard<'_, T>> {
+fn lock<T>(mutex: &Mutex<T>) -> io::Result<MutexGuard<'_, T>> {
     mutex
         .lock()
         .map_err(|_| io::Error::other("gateway owner state unavailable"))
@@ -95,7 +113,7 @@ pub async fn serve<A: Authority>(
         return Err(io::Error::other("gateway snapshot missing"));
     };
     snapshot.policy.validate()?;
-    if snapshot.grant.state != crate::egress::grants::State::Active {
+    if snapshot.grant.state != State::Active {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "gateway grant is revoked",
@@ -186,7 +204,7 @@ async fn monitor<A: Authority>(
             if grant.id != expected.id
                 || grant.scope != expected.scope
                 || grant.policy != expected.policy
-                || grant.state != crate::egress::grants::State::Active
+                || grant.state != State::Active
             {
                 return None;
             }
@@ -432,7 +450,7 @@ impl<A: Authority> Owner<A> {
             *lock(&self.tunnel)? = Some(Tunnel { upgrade, upstream });
             return Ok(response(StatusCode::OK, ""));
         }
-        let upstream: crate::client::Attachment = if let Some(route) = &prepared.broker {
+        let upstream: Attachment = if let Some(route) = &prepared.broker {
             let connector = self
                 .upstreams
                 .tls
@@ -465,8 +483,7 @@ impl<A: Authority> Owner<A> {
         let upstream = sender.send_request(request).await.map_err(|error| {
             match crate::error::Category::retained(&error) {
                 Some(category) => {
-                    crate::error::BoundaryError::new(category, "upstream request outcome uncertain")
-                        .into_io()
+                    BoundaryError::new(category, "upstream request outcome uncertain").into_io()
                 }
                 None => io::Error::other("upstream request outcome uncertain"),
             }
@@ -576,7 +593,7 @@ async fn connection<A: Authority>(
         tokio::pin!(serving);
         tokio::select! { _ = &mut serving => {}, _ = guard(bound_rx, activity_rx, alive) => {}, _ = stop.cancelled() => {} }
     }
-    let mut drivers = std::mem::take(&mut *lock(&owner.drivers)?);
+    let mut drivers = mem::take(&mut *lock(&owner.drivers)?);
     drivers.abort_all();
     while drivers.join_next().await.is_some() {}
     drop(lock(&owner.tunnel)?.take());

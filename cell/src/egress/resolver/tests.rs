@@ -1,10 +1,13 @@
 use super::*;
 
-use hickory_resolver::proto::op::{Message, MessageType, OpCode};
-use hickory_resolver::proto::rr::{RData, Record, rdata::A};
+use hickory_resolver::proto::{
+    op::{Message, MessageType, OpCode},
+    rr::{RData, Record, rdata::A},
+};
+use std::{error::Error, fs, net::SocketAddr, sync::Arc};
 use tokio::net::UdpSocket;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn destination() -> io::Result<Destination> {
     Destination::authority("api.example.com:443", None)
@@ -12,7 +15,7 @@ fn destination() -> io::Result<Destination> {
 
 #[tokio::test]
 async fn protected_answers_reject_the_entire_set_before_any_connection() -> Result {
-    let resolver = Resolver::new(&NetworkOptions::default(), &[Ipv4Addr::new(9, 9, 9, 9)])?;
+    let resolver = Resolver::create(&NetworkOptions::default(), &[Ipv4Addr::new(9, 9, 9, 9)])?;
     let destination = destination()?;
     let public = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
     for denied in [
@@ -47,7 +50,7 @@ async fn fixture(
     answers: Vec<Vec<Ipv4Addr>>,
 ) -> io::Result<(SocketAddrV4, tokio::task::JoinHandle<io::Result<()>>)> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let std::net::SocketAddr::V4(address) = socket.local_addr()? else {
+    let SocketAddr::V4(address) = socket.local_addr()? else {
         return Err(io::Error::other("IPv4 fixture required"));
     };
     let server = tokio::spawn(async move {
@@ -136,13 +139,13 @@ async fn a_mixed_dns_response_does_not_select_only_its_public_answer() -> Result
 async fn stalled_lookups_have_no_unbounded_admission_queue_and_cancellation_releases_slots()
 -> Result {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let std::net::SocketAddr::V4(upstream) = socket.local_addr()? else {
+    let SocketAddr::V4(upstream) = socket.local_addr()? else {
         return Err("IPv4 fixture required".into());
     };
-    let resolver = std::sync::Arc::new(Resolver::build(upstream, BTreeSet::new())?);
+    let resolver = Arc::new(Resolver::build(upstream, BTreeSet::new())?);
     let mut tasks = Vec::new();
     for _ in 0..MAX_LOOKUPS {
-        let resolver = std::sync::Arc::clone(&resolver);
+        let resolver = Arc::clone(&resolver);
         let destination = destination()?;
         tasks.push(tokio::spawn(
             async move { resolver.resolve(&destination).await },
@@ -179,7 +182,7 @@ async fn newly_protected_address_invalidates_mixed_and_already_resolved_targets(
     let root = tempfile::tempdir()?;
     super::super::protection::publish(root.path(), [], None)?;
     let resolver =
-        Resolver::new(&NetworkOptions::default(), &[])?.with_node_protection(root.path())?;
+        Resolver::create(&NetworkOptions::default(), &[])?.with_node_protection(root.path())?;
     let public = IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4));
     let destination = destination()?;
     let resolved = resolver.validate(&destination, [public])?;
@@ -198,7 +201,7 @@ async fn newly_protected_address_invalidates_mixed_and_already_resolved_targets(
         mixed.err().ok_or("mixed set accepted")?.kind(),
         io::ErrorKind::PermissionDenied
     );
-    std::fs::remove_file(root.path().join("network-protected.json"))?;
+    fs::remove_file(root.path().join("network-protected.json"))?;
     assert!(resolved.connect().await.is_err());
     assert!(resolver.validate(&destination, [public]).is_err());
     Ok(())

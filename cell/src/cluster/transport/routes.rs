@@ -1,9 +1,29 @@
 //! Cluster HTTP routing with authorization beside each operation.
 
-use super::*;
-use crate::guest::{GuestReply, attach, decide_waiting};
-use crate::node::Capability;
-use crate::versions;
+use super::{
+    BODY_LIMIT, Connect, Context, Disconnect, Enrollment, Heartbeat, Registry, Renewal, Role,
+    artifacts, bulk_path, client, controllers, now,
+};
+use crate::{
+    cluster::dispatch::EXECUTION_BODY_LIMIT,
+    error::Category,
+    guest::{GuestReply, attach, decide_waiting},
+    host,
+    store::NOT_LEADER,
+    versions,
+};
+#[cfg(feature = "fault-injection")]
+use crate::{domain::AttemptId, egress::grants::Handle, fault};
+use axum::{
+    body::Bytes,
+    http::{Method, Request, Response, StatusCode},
+};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use std::{convert::Infallible, io, sync::Arc, time::Duration};
+#[cfg(feature = "fault-injection")]
+use std::{path::Path, sync::OnceLock};
 
 struct SecretBytes {
     bytes: zeroize::Zeroizing<Vec<u8>>,
@@ -33,14 +53,7 @@ pub(super) async fn handle(
     }
     if path == controllers::RAFT_PATH || path == controllers::JOIN_PATH || path == artifacts::PATH {
         let result = controller(request, &path, &context).await;
-        let (status, bytes) = match result {
-            Ok(bytes) => (StatusCode::OK, bytes),
-            Err(error) => (
-                StatusCode::from_u16(crate::error::Category::from_io(&error).status())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                format!("{error}").into_bytes(),
-            ),
-        };
+        let (status, bytes) = outcome(result);
         let mut response = Response::new(Full::new(Bytes::from(bytes)));
         *response.status_mut() = status;
         return Ok(response);
@@ -48,12 +61,8 @@ pub(super) async fn handle(
     if !context.leading {
         // Only the leading controller serves nodes; followers replicate.
         let body = match &context.leader {
-            Some(leader) => format!(
-                "{}{}{leader}",
-                crate::store::NOT_LEADER,
-                client::LEADER_HINT
-            ),
-            None => crate::store::NOT_LEADER.to_owned(),
+            Some(leader) => format!("{}{}{leader}", NOT_LEADER, client::LEADER_HINT),
+            None => NOT_LEADER.to_owned(),
         };
         let mut response = Response::new(Full::new(Bytes::from(body)));
         *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
@@ -61,14 +70,7 @@ pub(super) async fn handle(
     }
     if path == super::super::guest::PATH {
         let result = guest(request, peer, &context).await;
-        let (status, bytes) = match result {
-            Ok(bytes) => (StatusCode::OK, bytes),
-            Err(error) => (
-                StatusCode::from_u16(crate::error::Category::from_io(&error).status())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                format!("{error}").into_bytes(),
-            ),
-        };
+        let (status, bytes) = outcome(result);
         let mut response = Response::new(Full::new(Bytes::from(bytes)));
         *response.status_mut() = status;
         response.headers_mut().insert(
@@ -184,7 +186,7 @@ pub(super) async fn handle(
     let limit = if egress_request {
         super::super::egress::BODY_LIMIT
     } else if execution_request || proxy_request || secret_environment {
-        crate::cluster::dispatch::EXECUTION_BODY_LIMIT
+        EXECUTION_BODY_LIMIT
     } else {
         BODY_LIMIT
     };
@@ -369,7 +371,7 @@ pub(super) async fn handle(
                                 &request,
                                 epoch,
                                 current,
-                                crate::host::boot_time()?.millis,
+                                host::boot_time()?.millis,
                             )?)
                             .map_err(io::Error::other)
                         }
@@ -402,14 +404,7 @@ pub(super) async fn handle(
         Some(root) => grant_reply(&root, result, termination_reply.get().copied()).await,
         None => result,
     };
-    let (status, bytes) = match result {
-        Ok(bytes) => (StatusCode::OK, bytes),
-        Err(error) => (
-            StatusCode::from_u16(crate::error::Category::from_io(&error).status())
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            format!("{error}").into_bytes(),
-        ),
-    };
+    let (status, bytes) = outcome(result);
     let bytes = if egress_request {
         Bytes::from_owner(SecretBytes {
             bytes: zeroize::Zeroizing::new(bytes),
@@ -447,20 +442,20 @@ pub(super) async fn handle(
 async fn grant_reply(
     root: &Path,
     result: io::Result<Vec<u8>>,
-    termination: Option<crate::domain::AttemptId>,
+    termination: Option<AttemptId>,
 ) -> io::Result<Vec<u8>> {
     let bytes = result?;
     // Only a committed launch returns a Handle. Accounting replies have another
     // shape, and raw credentials never enter this test-only decoder.
-    if let Ok(handle) = serde_json::from_slice::<crate::egress::grants::Handle>(&bytes) {
-        crate::fault::reject_egress_launch(root, handle.scope.attempt).await?;
-        crate::fault::delay_reply(
+    if let Ok(handle) = serde_json::from_slice::<Handle>(&bytes) {
+        fault::reject_egress_launch(root, handle.scope.attempt).await?;
+        fault::delay_reply(
             root,
             "egress_launch_delayed",
             &handle.scope.attempt.to_string(),
         )
         .await?;
-        crate::fault::reply(
+        fault::reply(
             root,
             "egress_launch_reply",
             &handle.scope.attempt.to_string(),
@@ -471,7 +466,7 @@ async fn grant_reply(
     {
         // Termination is the only metadata action returning a null success.
         // Hold its acknowledgement after the durable cleanup transaction.
-        crate::fault::reply(root, "egress_termination_reply", &attempt.to_string()).await?;
+        fault::reply(root, "egress_termination_reply", &attempt.to_string()).await?;
     }
     Ok(bytes)
 }
@@ -557,16 +552,7 @@ async fn attachment(
                     if let Some(claim) = claim {
                         Ok((Vec::new(), Some(selected.claim(claim)?)))
                     } else {
-                        Ok((
-                            selected.poll(
-                                session,
-                                report.has(Capability::RemoteCopy),
-                                report.has(Capability::Management),
-                                report.has(Capability::WorkspaceStorage),
-                                report.has(Capability::WorkspaceData),
-                            )?,
-                            None,
-                        ))
+                        Ok((selected.poll(session, report)?, None))
                     }
                 },
             )
@@ -717,6 +703,19 @@ fn require_peer(peer: Option<String>) -> io::Result<String> {
     })
 }
 
+/// The HTTP status and body for a route's result: its bytes, or the error's
+/// category and message.
+fn outcome(result: io::Result<Vec<u8>>) -> (StatusCode, Vec<u8>) {
+    match result {
+        Ok(bytes) => (StatusCode::OK, bytes),
+        Err(error) => (
+            StatusCode::from_u16(Category::from_io(&error).status())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            error.to_string().into_bytes(),
+        ),
+    }
+}
+
 /// Decide a guest call relayed by a worker. An empty ledger read waits here
 /// for an append between decisions, without holding a blocking operation.
 async fn guest(
@@ -746,7 +745,7 @@ async fn guest(
         )
     })?;
     let epoch = context.epoch;
-    let reply = decide_waiting(call.call.wait_millis, || {
+    let reply = decide_waiting(&owner.commits, &call.call, || {
         let (owner, peer, body) = (owner.clone(), peer.clone(), body.clone());
         async move {
             let reply = context

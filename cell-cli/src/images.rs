@@ -1,6 +1,17 @@
 //! CLI operations for images.
-
-use super::*;
+use super::{Commands, ImageCommands, output, print_json};
+use cell::{
+    client::Client,
+    domain::{RequestId, RunState},
+    preparation::{self, CatalogEntry, ImportRequest, Preparation, PreparationState},
+    pruning::{PruneOperation, PruneRequest, PruneState},
+    store::Creation,
+};
+use std::{
+    io::{self, Write},
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
 pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     match command {

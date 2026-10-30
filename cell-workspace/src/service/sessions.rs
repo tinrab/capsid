@@ -1,12 +1,13 @@
 //! Session ownership and termination barriers, including same-VM service recovery.
 
-use std::env;
-use std::fs;
-use std::io::{self, Write as _};
-use std::os::fd::OwnedFd;
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::{
+    env, fs,
+    io::{self, Write as _},
+    os::fd::OwnedFd,
+    process::{self, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 use cell_protocol::workspace::{
     Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState, VERSION,
@@ -119,7 +120,7 @@ impl Service {
             } else {
                 "writer"
             })
-            .arg(std::process::id().to_string())
+            .arg(process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::from(output))
             .stderr(Stdio::inherit())

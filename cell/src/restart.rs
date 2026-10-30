@@ -1,10 +1,10 @@
 //! Explicit instance restart policy and durable, boot-relative retry state.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, io::Error, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, ObservedState, RequestId};
+use crate::domain::{AttemptId, Instance, ObservedState, OperationSource, RequestId, StartupStage};
 
 /// First delay following an application failure or policy-selected exit.
 pub const INITIAL_DELAY_MS: u64 = 1_000;
@@ -16,7 +16,7 @@ pub const RESET_AFTER_MS: u64 = 60_000;
 /// Reject conflicting lifecycle ownership before admitting any acquisition.
 pub fn validate(policy: Policy, auto_remove: bool) -> std::io::Result<()> {
     if auto_remove && !policy.is_never() {
-        return Err(std::io::Error::other(
+        return Err(Error::other(
             "automatic restart cannot be combined with automatic removal",
         ));
     }
@@ -37,7 +37,7 @@ pub enum Policy {
 }
 
 impl Policy {
-    /// Preserve the serialized shape of older ordinary run requests.
+    /// Whether the policy never restarts automatically.
     pub fn is_never(&self) -> bool {
         *self == Self::Never
     }
@@ -237,24 +237,24 @@ pub(crate) enum Origin<'a> {
 }
 
 impl Origin<'_> {
-    pub(crate) fn source(self) -> crate::domain::OperationSource {
+    pub(crate) fn source(self) -> OperationSource {
         match self {
-            Self::Operator => crate::domain::OperationSource::Operator,
-            Self::Rollout => crate::domain::OperationSource::Rollout,
-            Self::Job { .. } => crate::domain::OperationSource::Job,
-            Self::Policy { .. } => crate::domain::OperationSource::Restart,
+            Self::Operator => OperationSource::Operator,
+            Self::Rollout => OperationSource::Rollout,
+            Self::Job { .. } => OperationSource::Job,
+            Self::Policy { .. } => OperationSource::Restart,
         }
     }
 }
 
 /// Admission precedes allocation. This combination proves no prior attempt
 /// could have created a writable filesystem, so missing data is not substituted.
-pub(crate) fn unallocated_admission(instance: &crate::domain::Instance) -> bool {
+pub(crate) fn unallocated_admission(instance: &Instance) -> bool {
     instance.previous_attempt.is_none()
         && matches!(
             instance.observed,
             ObservedState::Failed {
-                stage: crate::domain::StartupStage::Admission,
+                stage: StartupStage::Admission,
                 ..
             }
         )

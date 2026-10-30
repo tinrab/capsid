@@ -9,15 +9,20 @@ use std::{
     thread,
 };
 
-use cell_image::failure::{FailureCategory, ImageFailure};
-use cell_image::{ContentDigest, builder::MAX_SOURCE_BYTES};
+use cell_image::{
+    ContentDigest,
+    builder::MAX_SOURCE_BYTES,
+    failure::{FailureCategory, ImageFailure},
+};
 use cell_registry::{RegistryClient, RegistryOptions, RegistryReference, ResolvedImage};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     admission::Reservations,
+    client::transport,
     domain::{Instance, PreparationId, RequestId, TransferId},
+    fault,
     preparation::{Availability, ImageJobs, ImportRequest, PreparationState},
     pruning::Roots,
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
@@ -61,8 +66,7 @@ pub enum PullState {
     Failed {
         /// A bounded diagnostic without registry response bodies or tokens.
         reason: String,
-        /// Machine-readable cause, absent on older operation records.
-        #[serde(default)]
+        /// Machine-readable cause.
         category: FailureCategory,
     },
 }
@@ -128,11 +132,18 @@ impl PullJobs {
     pub fn open(root: &Path, options: RegistryOptions) -> io::Result<Self> {
         let connection =
             store::open_version(&root.join("pulls.db"), 2).map_err(io::Error::other)?;
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS pulls(request TEXT PRIMARY KEY, record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS registry_names(name TEXT PRIMARY KEY, request TEXT NOT NULL REFERENCES pulls(request)); PRAGMA user_version=2;").map_err(io::Error::other)?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS pulls(request TEXT PRIMARY KEY, record TEXT
+            NOT NULL); CREATE TABLE IF NOT EXISTS registry_names(name TEXT PRIMARY
+            KEY, request TEXT NOT NULL REFERENCES pulls(request)); PRAGMA
+            user_version=2;",
+            )
+            .map_err(io::Error::other)?;
         Ok(Self {
             root: root.to_owned(),
             connection,
-            client: RegistryClient::new(options).map_err(io::Error::other)?,
+            client: RegistryClient::create(options).map_err(io::Error::other)?,
             work: HashMap::new(),
         })
     }
@@ -222,7 +233,15 @@ impl PullJobs {
         )
         .map_err(io::Error::other)?;
         // Acceptance order fences mutable-name publication, including across crashes.
-        tx.execute("INSERT INTO registry_names(name,request) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET request=excluded.request",params![operation.request.reference.to_string(),operation.request.request_id.to_string()]).map_err(io::Error::other)?;
+        tx.execute(
+            "INSERT INTO registry_names(name,request) VALUES(?1,?2) ON CONFLICT(name)
+            DO UPDATE SET request=excluded.request",
+            params![
+                operation.request.reference.to_string(),
+                operation.request.request_id.to_string()
+            ],
+        )
+        .map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)?;
         Ok(operation)
     }
@@ -442,7 +461,7 @@ impl PullJobs {
                         })
                                 })
                                 .and_then(|()| {
-                                    crate::fault::checkpoint(&root, "pull_worker_finishing", id)
+                                    fault::checkpoint(&root, "pull_worker_finishing", id)
                                 });
                             if let Err(error) = &result {
                                 let _ = sender.send(Event::Failed(acquisition_failure(error)));
@@ -529,7 +548,10 @@ pub(crate) fn get(connection: &Connection, id: RequestId) -> io::Result<PullOper
 
 fn pending_jobs(connection: &Connection) -> io::Result<Vec<PullOperation>> {
     let mut query = connection
-        .prepare("SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT IN ('ready','failed') ORDER BY rowid")
+        .prepare(
+            "SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
+            IN ('ready','failed') ORDER BY rowid",
+        )
         .map_err(io::Error::other)?;
     query
         .query_map([], |row| row.get::<_, String>(0))
@@ -693,7 +715,7 @@ async fn acquire(
         ack.recv().map_err(io::Error::other)?;
         (image, selection, writer)
     };
-    crate::fault::checkpoint(root, "pull_resolved", job.request.request_id)?;
+    fault::checkpoint(root, "pull_resolved", job.request.request_id)?;
     for entry in image.metadata() {
         let object = object(
             entry.descriptor.digest.as_ref(),
@@ -722,7 +744,7 @@ async fn acquire(
             writer.publish(&object, &path)?;
         }
     }
-    crate::fault::checkpoint(root, "pull_transferred", job.request.request_id)?;
+    fault::checkpoint(root, "pull_transferred", job.request.request_id)?;
     // The transport archive is an internal derivative, not a new public format.
     // Only opaque metadata/blobs are packaged; layers are unpacked in the builder.
     let layout = writer.staging()?.join("layout");
@@ -743,7 +765,7 @@ async fn acquire(
             .map_err(io::Error::other)?,
     )?;
     let mut file = tempfile::tempfile_in(writer.staging()?)?;
-    crate::client::transport::pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
+    transport::pack_layout(&layout, &mut file, SOURCE_LIMIT)?;
     file.sync_all()?;
     file.rewind()?;
     let archive = ObjectSpec {
@@ -764,7 +786,7 @@ async fn acquire(
     io::copy(&mut file, &mut output)?;
     output.sync_all()?;
     publication.publish(&archive, &path)?;
-    crate::fault::checkpoint(root, "pull_archived", job.request.request_id)?;
+    fault::checkpoint(root, "pull_archived", job.request.request_id)?;
     events
         .send(Event::Acquired(archive, vec![writer, publication]))
         .map_err(io::Error::other)?;

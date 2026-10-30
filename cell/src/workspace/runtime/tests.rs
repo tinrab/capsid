@@ -3,8 +3,9 @@ use crate::{
     domain::{Instance, InstanceSpec, RequestId},
     volume::{Filesystem, Mount, VolumeSpec, VolumeState},
 };
+use std::error::Error;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;

@@ -1,6 +1,7 @@
 //! Bounded application readiness policy and observations, separate from process exit.
 
 use serde::{Deserialize, Serialize};
+use std::fmt::{Display, Formatter, Result};
 
 /// Capability for monitored HTTP readiness and publication gating.
 pub const VERSION: u32 = crate::VERSION;
@@ -30,8 +31,8 @@ pub enum CheckResult {
     WorkerStopped,
 }
 
-impl std::fmt::Display for CheckResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for CheckResult {
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         match self {
             Self::Success => f.write_str("readiness check succeeded"),
             Self::FileMissing => f.write_str("readiness file is missing or is not a regular file"),

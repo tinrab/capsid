@@ -4,10 +4,11 @@ use super::{
     Artifact, CaptureIntent, Manifest, TIMEOUT, compatibility, directory, firecracker, invalid,
     open_file, validate,
 };
-use crate::versions;
 use crate::{
     host,
+    image::PreparedImage,
     supervisor::{self, RuntimeMode, SupervisorConfig},
+    versions,
 };
 use cell_protocol::{
     GuestAction, GuestResult,
@@ -57,7 +58,7 @@ pub(crate) fn capture(
             "checkpoint capture storage already exists",
         ));
     }
-    let image = crate::image::PreparedImage::load(
+    let image = PreparedImage::load(
         &root
             .join("images")
             .join(&config.spec.image)

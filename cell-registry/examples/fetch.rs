@@ -41,7 +41,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     for path in args.ca {
         roots.push(std::fs::read(path)?);
     }
-    let client = RegistryClient::new(RegistryOptions {
+    let client = RegistryClient::create(RegistryOptions {
         insecure_registries: HashSet::from_iter(args.insecure_registry),
         root_certificates: roots,
         deadline: Duration::from_millis(args.deadline_ms),

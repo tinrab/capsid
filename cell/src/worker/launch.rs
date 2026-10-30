@@ -1,22 +1,40 @@
 //! Launch validation, preparation, and supervisor creation.
 
-use super::*;
+use super::Worker;
+use crate::{
+    domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec},
+    egress::{self, EgressPolicy, gateway::PROXY_ADDRESS},
+    fault, host, image, ports,
+    private_network::{GatewayKind, Network},
+    secrets::{self, LaunchEnvironment},
+    supervisor::{self, RuntimeMode, SupervisorConfig},
+    volume_jobs,
+    worker::IntentStore,
+};
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 impl Worker {
     /// Validate a resolved specification at the API boundary before durable creation.
-    pub(crate) fn validate_egress(&self, policy: crate::egress::EgressPolicy) -> io::Result<()> {
+    pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> io::Result<()> {
         if policy.policy().is_some()
             && !self.egress_authority
             && (self.private_api.is_none()
-                || self.private_gateway_kind != crate::private_network::GatewayKind::ControllerApi)
+                || self.private_gateway_kind != GatewayKind::ControllerApi)
         {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "restricted egress requires an authenticated network authority adapter",
             ));
         }
-        if policy != crate::egress::EgressPolicy::None {
-            crate::egress::preflight()?;
+        if policy != EgressPolicy::None {
+            egress::preflight()?;
         }
         Ok(())
     }
@@ -25,8 +43,8 @@ impl Worker {
     pub fn validate(&self, spec: &InstanceSpec) -> io::Result<()> {
         self.validate_image(spec)?;
         for mount in &spec.mounts {
-            let backing = crate::volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
-            crate::volume_jobs::check_backend(&backing)?;
+            let backing = volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
+            volume_jobs::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
                 return Err(io::Error::other(
                     "volume backing is missing or not a regular file",
@@ -34,14 +52,14 @@ impl Worker {
             }
         }
         if spec.private_network.is_some() {
-            crate::egress::preflight_private()?;
+            egress::preflight_private()?;
         }
         self.validate_egress(spec.egress)
     }
 
     /// Validate image and process input without assuming execution is on this host.
     pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> io::Result<()> {
-        crate::secrets::validate_bindings(&spec.secret_environment, &spec.env)?;
+        secrets::validate_bindings(&spec.secret_environment, &spec.env)?;
         if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -50,8 +68,8 @@ impl Worker {
         }
         crate::restart::validate(spec.restart, spec.auto_remove)?;
         spec.validate_storage()?;
-        crate::domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
-        crate::ports::validate(&spec.published_ports)?;
+        domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
+        ports::validate(&spec.published_ports)?;
         spec.tcp_ports()?;
         if let Some(attachment) = &spec.private_network {
             attachment.validate()?;
@@ -97,20 +115,19 @@ impl Worker {
         // Resolve before the durable external-spawn authorization. A missing
         // key or value cannot make a never-launched attempt look uncertain.
         let environment = self.launch_environment(instance, store)?;
-        let mut validation = crate::secrets::LaunchEnvironment::new(
+        let mut validation = LaunchEnvironment::new(
             environment
                 .as_ref()
                 .map_or(&instance.spec.env, |environment| environment.expose()),
         );
         match instance.spec.egress {
-            crate::egress::EgressPolicy::Restricted(_) => validation.configure_proxy(
-                crate::egress::gateway::PROXY_ADDRESS,
-                instance.spec.private_network.as_ref(),
-            ),
-            crate::egress::EgressPolicy::Brokered(_) => {
-                validation.configure_broker(crate::egress::gateway::PROXY_ADDRESS);
+            EgressPolicy::Restricted(_) => {
+                validation.configure_proxy(PROXY_ADDRESS, instance.spec.private_network.as_ref())
             }
-            crate::egress::EgressPolicy::None | crate::egress::EgressPolicy::Public => {}
+            EgressPolicy::Brokered(_) => {
+                validation.configure_broker(PROXY_ADDRESS);
+            }
+            EgressPolicy::None | EgressPolicy::Public => {}
         }
         validation.validate_launch(
             &instance.spec.argv,
@@ -128,10 +145,8 @@ impl Worker {
             .private_network
             .as_ref()
             .map(|attachment| -> io::Result<_> {
-                let network = if self.private_gateway_kind
-                    == crate::private_network::GatewayKind::WorkerRelay
-                {
-                    let networks: Vec<crate::private_network::Network> =
+                let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
+                    let networks: Vec<Network> =
                         host::read_json(&self.root.join("private-networks.json"))?;
                     networks.into_iter().find(|n| n.id == attachment.network)
                 } else {
@@ -153,7 +168,7 @@ impl Worker {
             .transpose()?;
         let config = SupervisorConfig {
             restricted_context: if instance.spec.egress.policy().is_some() {
-                Some(crate::egress::gateway::Context {
+                Some(egress::gateway::Context {
                     api_socket: store
                         .restricted_authority()
                         .or_else(|| self.private_api.clone())
@@ -235,7 +250,7 @@ impl Worker {
     pub(super) fn spawn_supervisor(
         &mut self,
         instance: &Instance,
-        environment: Option<&crate::secrets::LaunchEnvironment>,
+        environment: Option<&LaunchEnvironment>,
     ) -> io::Result<()> {
         self.bootstrap_retries
             .insert(instance.attempt, Instant::now());
@@ -258,10 +273,7 @@ impl Worker {
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
-        environment: Option<(
-            crate::domain::InstanceId,
-            &crate::secrets::LaunchEnvironment,
-        )>,
+        environment: Option<(InstanceId, &LaunchEnvironment)>,
     ) -> io::Result<()> {
         let mut handoff = None;
         let mut command;
@@ -305,9 +317,9 @@ impl Worker {
                     "managed secret handoff requires a direct supervisor",
                 ));
             }
-            let (sender, receiver) = std::os::unix::net::UnixStream::pair()?;
+            let (sender, receiver) = UnixStream::pair()?;
             sender.set_write_timeout(Some(Duration::from_secs(2)))?;
-            command.stdin(Stdio::from(std::os::fd::OwnedFd::from(receiver)));
+            command.stdin(Stdio::from(OwnedFd::from(receiver)));
             handoff = Some(sender);
         }
         if self.mode == RuntimeMode::Jailed {
@@ -318,8 +330,8 @@ impl Worker {
             self.children.push(command.spawn()?);
         }
         if let (Some(mut handoff), Some((instance, environment))) = (handoff, environment) {
-            crate::secrets::send_launch_environment(&mut handoff, instance, attempt, environment)?;
-            handoff.shutdown(std::net::Shutdown::Write)?;
+            secrets::send_launch_environment(&mut handoff, instance, attempt, environment)?;
+            handoff.shutdown(Shutdown::Write)?;
         }
         Ok(())
     }

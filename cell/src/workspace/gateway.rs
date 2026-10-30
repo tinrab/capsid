@@ -1,23 +1,30 @@
 //! Host-owned per-VM vsock listeners derive the source from the live VMM peer.
 
-use std::collections::BTreeMap;
-use std::io;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fs::Permissions,
+    io,
+    os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use cell_protocol::workspace::{self, ClientRequest, DataResponse};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{Semaphore, watch};
-use tokio::task::JoinSet;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::{UnixListener, UnixStream},
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::data::Source;
-use crate::cluster::sessions::Session;
-use crate::domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity};
-use crate::supervisor::RuntimeMode;
+use crate::{
+    cluster::sessions::Session,
+    domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity},
+    supervisor::RuntimeMode,
+};
 
 #[derive(Clone)]
 pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
@@ -171,7 +178,7 @@ impl Drop for Service {
     }
 }
 
-fn bind(path: &std::path::Path, uid: u32) -> io::Result<UnixListener> {
+fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
     if path.try_exists()? {
         let metadata = std::fs::symlink_metadata(path)?;
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
@@ -182,7 +189,7 @@ fn bind(path: &std::path::Path, uid: u32) -> io::Result<UnixListener> {
         std::fs::remove_file(path)?;
     }
     let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
     if uid != rustix::process::geteuid().as_raw() {
         std::os::unix::fs::chown(path, Some(uid), Some(uid))?;
     }

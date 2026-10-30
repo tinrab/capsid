@@ -1,0 +1,263 @@
+use super::*;
+use crate::{
+    autoscale::Policy,
+    domain::{ProcessIdentity, WorkloadId},
+};
+
+fn time(millis: u64) -> BootTime {
+    BootTime {
+        boot_id: "boot".into(),
+        millis,
+    }
+}
+fn sample(millis: u64, connections: u64, replicas: u16) -> ConnectionDemand {
+    ConnectionDemand {
+        publisher: ProcessIdentity {
+            pid: 1,
+            start_ticks: 1,
+        },
+        route_generation: 1,
+        collected_at: time(millis),
+        serving_connections: connections,
+        draining_connections: 0,
+        ready_replicas: replicas,
+        targets: Vec::new(),
+    }
+}
+fn control() -> Control {
+    Control {
+        workload: WorkloadId::new(),
+        generation: 1,
+        policy: Policy::default(),
+        mode: Mode::Active,
+        demand: None,
+        window: None,
+        cooldown_until: None,
+        last_decision: None,
+        progress: Progress::Balanced,
+        observer: None,
+        observer_started: None,
+    }
+}
+
+#[test]
+fn test_upscale_requires_fresh_sustained_samples_and_respects_bound() {
+    let mut control = control();
+    assert_eq!(evaluate(&mut control, 1, sample(0, 9, 1), &time(0)), None);
+    assert_eq!(
+        evaluate(&mut control, 1, sample(0, 9, 1), &time(10_000)),
+        None
+    );
+    assert_eq!(
+        evaluate(&mut control, 1, sample(2_500, 9, 1), &time(2_500)),
+        None
+    );
+    assert_eq!(
+        evaluate(&mut control, 1, sample(5_000, 9, 1), &time(5_000)),
+        Some(2)
+    );
+    assert_eq!(
+        evaluate(&mut control, 2, sample(6_000, 100, 2), &time(6_000)),
+        None
+    );
+    assert_eq!(
+        control.progress,
+        Progress::AtLimit {
+            direction: Direction::Up
+        }
+    );
+}
+
+#[test]
+fn test_downscale_requires_longer_window_and_cooldown() {
+    let mut control = control();
+    control.cooldown_until = Some(time(10_000));
+    assert_eq!(
+        evaluate(&mut control, 2, sample(9_000, 0, 2), &time(9_000)),
+        None
+    );
+    assert_eq!(control.progress, Progress::Cooldown);
+    for millis in (10_000..70_000).step_by(1_000) {
+        assert_eq!(
+            evaluate(&mut control, 2, sample(millis, 0, 2), &time(millis)),
+            None
+        );
+    }
+    assert_eq!(
+        evaluate(&mut control, 2, sample(70_000, 0, 2), &time(70_000)),
+        Some(1)
+    );
+}
+
+#[test]
+fn test_route_owner_change_and_sample_gap_reset_observation_window() {
+    let mut control = control();
+    let _ = evaluate(&mut control, 1, sample(0, 9, 1), &time(0));
+    let mut changed = sample(4_000, 9, 1);
+    changed.publisher.start_ticks = 2;
+    assert_eq!(
+        evaluate(&mut control, 1, changed.clone(), &time(4_000)),
+        None
+    );
+    assert_eq!(
+        control.window.as_ref().map(|window| window.since.millis),
+        Some(4_000)
+    );
+    changed.collected_at = time(10_000);
+    assert_eq!(evaluate(&mut control, 1, changed, &time(10_000)), None);
+    assert_eq!(
+        control.window.as_ref().map(|window| window.since.millis),
+        Some(10_000)
+    );
+}
+
+#[test]
+fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_worker_window()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        autoscale::queue::{Activity, Mutation, Operation, Phase, Report},
+        domain::{InstanceSpec, NamedCreation, RequestId},
+        workload::Spec,
+    };
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let specification: Spec = serde_json::from_value(serde_json::json!({
+        "name":"workers","kind":"service","image":"fixture","egress":"none","replicas":2,
+        "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,
+            "source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":2000,"idle_timeout_ms":10000}}
+    }))?;
+    let workload = store.deploy_workload(RequestId::new(), specification)?;
+    let mut workers = Vec::new();
+    for replica in &workload.replicas {
+        let revision = store.workload_revision(replica.revision)?;
+        let mut run = revision.spec.run(revision.id);
+        run.name = format!("wl-{}", replica.run_request);
+        let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
+            "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},
+            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        }))?;
+        let instance = store
+            .create_run(
+                replica.run_request,
+                NamedCreation {
+                    run,
+                    manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
+                },
+                resolved,
+            )?
+            .instance;
+        store.observe(
+            instance.id,
+            instance.attempt,
+            ObservedState::Running {
+                application_ready: true,
+                readiness: None,
+            },
+        )?;
+        store.observe_replica(
+            workload.id,
+            replica.id,
+            &State::Pending,
+            State::Bound {
+                instance: instance.id,
+            },
+        )?;
+        workers.push(Activity {
+            target: PublicationTarget {
+                revision: replica.revision,
+                instance: instance.id,
+                attempt: instance.attempt,
+            },
+            active: 0,
+        });
+    }
+    let observe = |runtime: &Runtime,
+                   store: &mut ControllerStore,
+                   millis|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let control = store.autoscale(workload.id)?.ok_or("missing policy")?;
+        runtime.one(root.path(), store, control, &time(millis))?;
+        Ok(())
+    };
+    let runtime = Runtime::new();
+    observe(&runtime, &mut store, 0)?;
+    let authority = store
+        .mutate_autoscale_queue(
+            "workers",
+            &Mutation {
+                request_id: RequestId::new(),
+                operation: Operation::Register {
+                    reporter: uuid::Uuid::new_v4(),
+                },
+            },
+            &time(0),
+        )?
+        .authority
+        .ok_or("missing reporter")?;
+    let mut report = Report {
+        authority,
+        sequence: 1,
+        queued: 0,
+        active: 0,
+        oldest_waiting_ms: None,
+        workers: workers[..1].to_vec(),
+    };
+    store.report_autoscale_queue("workers", &report, &time(1))?;
+    observe(&runtime, &mut store, 1)?;
+    assert!(matches!(
+        store
+            .autoscale(workload.id)?
+            .ok_or("missing policy")?
+            .progress,
+        Progress::Blocked { .. }
+    ));
+    report.sequence += 1;
+    report.workers = workers;
+    store.report_autoscale_queue("workers", &report, &time(10))?;
+    observe(&runtime, &mut store, 10)?;
+    observe(&runtime, &mut store, 3000)?;
+    assert!(matches!(
+        store
+            .autoscale(workload.id)?
+            .ok_or("missing policy")?
+            .progress,
+        Progress::Blocked { .. }
+    ));
+    report.sequence += 1;
+    store.report_autoscale_queue("workers", &report, &time(3000))?;
+    observe(&runtime, &mut store, 3000)?;
+    let restarted = Runtime::new();
+    observe(&restarted, &mut store, 4000)?;
+    assert!(matches!(
+        store
+            .autoscale(workload.id)?
+            .ok_or("missing policy")?
+            .progress,
+        Progress::Blocked { .. }
+    ));
+    store.report_autoscale_queue("workers", &report, &time(4001))?;
+    observe(&restarted, &mut store, 4001)?;
+    assert!(matches!(
+        store
+            .autoscale(workload.id)?
+            .ok_or("missing policy")?
+            .progress,
+        Progress::Blocked { .. }
+    ));
+    for millis in (5000..=9000).step_by(1000) {
+        report.sequence += 1;
+        report.workers.reverse();
+        store.report_autoscale_queue("workers", &report, &time(millis))?;
+        observe(&restarted, &mut store, millis)?;
+        assert_eq!(store.workload("workers")?.desired_replicas, 2);
+    }
+    assert!(matches!(
+        store
+            .autoscale_queue(workload.id)?
+            .retirement
+            .ok_or("missing retirement")?
+            .phase,
+        Phase::Quiescing { .. }
+    ));
+    Ok(())
+}

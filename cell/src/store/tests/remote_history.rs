@@ -1,14 +1,15 @@
 use super::*;
-use crate::versions;
 use crate::{
-    domain::{AgentTag, ClusterId, NodeId, ResourceLimits},
+    domain::{AgentTag, CleanupState, ClusterId, NodeId, ResourceLimits, WorkerRecord},
     execution::{Command, Delivery},
+    retention::HISTORY_CAPACITY,
     supervisor::RuntimeMode,
+    versions,
     worker::{DriverPaths, Worker},
 };
-use std::num::NonZeroU64;
+use std::{error::Error, fs, mem, num::NonZeroU64};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -23,7 +24,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let worker = Worker::open(
             root.path().join("worker"),
@@ -77,11 +78,9 @@ impl Fixture {
     }
     fn pump(&mut self) -> Result {
         for _ in 0..32 {
-            let command = self.source.worker_command(
-                self.node,
-                self.journal.execution_receipt()?.as_ref(),
-                true,
-            )?;
+            let command = self
+                .source
+                .worker_command(self.node, self.journal.execution_receipt()?.as_ref())?;
             let observed = self.journal.execution_observations()?.into_iter().next();
             let idle = command.is_none() && observed.is_none();
             if let Some(observation) = observed {
@@ -108,8 +107,8 @@ impl Fixture {
             .path()
             .join("worker/attempts")
             .join(current.attempt.to_string());
-        std::fs::create_dir_all(&directory)?;
-        std::fs::write(directory.join("sentinel"), "owned")?;
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("sentinel"), "owned")?;
         let stopped = ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(0)),
         };
@@ -121,7 +120,7 @@ impl Fixture {
             host_boot_id: crate::host::boot_id()?,
             supervisor: None,
             observed: stopped,
-            cleanup: crate::domain::CleanupState::TerminationConfirmed,
+            cleanup: CleanupState::TerminationConfirmed,
         })?;
         self.journal.complete_execution(
             self.id,
@@ -133,7 +132,7 @@ impl Fixture {
     }
     fn fill(&mut self) -> Result {
         self.finish()?;
-        for _ in 0..crate::retention::HISTORY_CAPACITY {
+        for _ in 0..HISTORY_CAPACITY {
             self.source
                 .request(self.id, RequestId::new(), OperationKind::Start)?;
             self.pump()?;
@@ -148,7 +147,7 @@ impl Fixture {
 
 #[test]
 fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     f.fill()?;
     assert_eq!(f.count()?, 16);
     let requested = f.journal.execution_collections(None)?;
@@ -170,9 +169,9 @@ fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return
     let proof = f.journal.execution_observations()?.remove(0);
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.count()?, 15);
-    let old = std::mem::replace(&mut f.source, ControllerStore::open(Path::new(":memory:"))?);
+    let old = mem::replace(&mut f.source, ControllerStore::open(Path::new(":memory:"))?);
     drop(old);
-    std::fs::remove_file(f.root.path().join("source.db"))?;
+    fs::remove_file(f.root.path().join("source.db"))?;
     f.source = ControllerStore::open(&f.root.path().join("source.db"))?;
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.source.get("retained")?.pruned_attempts, 1);
@@ -203,7 +202,7 @@ fn cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_return
 
 #[test]
 fn collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     f.fill()?;
     let current = f.journal.execution_instance(f.id)?;
     for candidate in [
@@ -240,16 +239,16 @@ fn collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Resul
     ] {
         let mut bad = base.clone();
         let mut proof = f.journal.get(candidate)?.ok_or("no owner")?;
-        proof.cleanup = crate::domain::CleanupState::ResourcesRemoved;
+        proof.cleanup = CleanupState::ResourcesRemoved;
         bad.collected = vec![proof];
         assert!(f.source.worker_observation(f.node, &bad).is_err());
         assert_eq!(f.count()?, 16);
     }
     let mut bad = base;
     let mut first = f.journal.get(f.first.id)?.ok_or("no oldest")?;
-    first.cleanup = crate::domain::CleanupState::ResourcesRemoved;
+    first.cleanup = CleanupState::ResourcesRemoved;
     let mut pinned = f.journal.get(current.attempt)?.ok_or("no current")?;
-    pinned.cleanup = crate::domain::CleanupState::ResourcesRemoved;
+    pinned.cleanup = CleanupState::ResourcesRemoved;
     bad.collected = vec![first, pinned];
     assert!(f.source.worker_observation(f.node, &bad).is_err());
     assert_eq!(
@@ -262,12 +261,12 @@ fn collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Resul
 
 #[test]
 fn filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay_intact() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     f.fill()?;
     let jail = f.root.path().join("worker/jails/firecracker");
-    std::fs::create_dir_all(&jail)?;
+    fs::create_dir_all(&jail)?;
     let obstruction = jail.join(f.first.id.to_string());
-    std::fs::write(&obstruction, "deliberate non-directory")?;
+    fs::write(&obstruction, "deliberate non-directory")?;
     f.worker.collect_remote_history(&mut f.journal)?;
     assert_eq!(f.count()?, 16);
     assert_eq!(f.journal.execution_collections(None)?.len(), 1);
@@ -276,7 +275,7 @@ fn filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay_inta
             .request(f.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
-    std::fs::remove_file(obstruction)?;
+    fs::remove_file(obstruction)?;
     f.worker.collect_remote_history(&mut f.journal)?;
     f.pump()?;
     assert_eq!(f.count()?, 15);
@@ -285,7 +284,7 @@ fn filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay_inta
 
 #[test]
 fn repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     f.finish()?;
     for _ in 0..40 {
         f.source
@@ -294,10 +293,10 @@ fn repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Result {
         f.finish()?;
         f.worker.collect_remote_history(&mut f.journal)?;
         f.pump()?;
-        assert!(f.count()? < crate::retention::HISTORY_CAPACITY);
-        assert!(f.journal.execution_attempts(f.id)?.len() <= crate::retention::HISTORY_CAPACITY);
+        assert!(f.count()? < HISTORY_CAPACITY);
+        assert!(f.journal.execution_attempts(f.id)?.len() <= HISTORY_CAPACITY);
     }
-    let files = std::fs::read_dir(f.root.path().join("worker/attempts"))?.count();
+    let files = fs::read_dir(f.root.path().join("worker/attempts"))?.count();
     assert!(files <= 16);
     let heavy: i64 = f
         .journal

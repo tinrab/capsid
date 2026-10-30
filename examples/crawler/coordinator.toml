@@ -9,8 +9,14 @@ name = "coordinator"
 kind = "job"
 image = "crawler"
 command = [
-  "python", "/app/crawler.py", "coordinate", "crawler", "4",
-  "https://example.com", "https://www.rust-lang.org", "https://www.python.org",
+  "python",
+  "/app/crawler.py",
+  "coordinate",
+  "crawler",
+  "4",
+  "https://example.com",
+  "https://www.rust-lang.org",
+  "https://www.python.org",
 ]
 egress = "public"
 ledgers = [

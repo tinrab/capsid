@@ -9,7 +9,16 @@ cell-protocol = { path = "../cell-protocol" }
 serde.workspace = true
 serde_json.workspace = true
 uuid = { workspace = true, features = ["v4"] }
-nix = { workspace = true, features = ["fs", "process", "signal", "user", "quota", "resource", "mount", "sched"] }
+nix = { workspace = true, features = [
+  "fs",
+  "process",
+  "signal",
+  "user",
+  "quota",
+  "resource",
+  "mount",
+  "sched",
+] }
 rustix = { workspace = true, features = ["fs", "process"] }
 vsock.workspace = true
 

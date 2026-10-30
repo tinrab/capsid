@@ -1,10 +1,10 @@
 //! Named local storage identities, requests, and immutable attachment settings.
 
-use std::{collections::BTreeSet, fmt, io, str::FromStr};
+use std::{collections::BTreeSet, fmt, io, slice, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, NodeId, RequestId, VolumeId};
+use crate::domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, WorkloadId, WorkspaceId};
 
 /// Idempotent named-volume provisioning request.
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,14 +35,14 @@ pub struct Inspection {
     /// Observed process receipt; attachment still requires acquiring disk locks.
     pub ownership: Ownership,
     /// Retained instances, including stopped and deleting instances.
-    pub instances: Vec<crate::domain::InstanceId>,
+    pub instances: Vec<InstanceId>,
     /// Pending image-acquisition requests that have pinned this volume.
     pub runs: Vec<RequestId>,
     /// Declarative revisions that pin this disk, even before acquisition admission.
     #[serde(default)]
-    pub workloads: Vec<crate::domain::WorkloadId>,
+    pub workloads: Vec<WorkloadId>,
     /// Shared workspaces that independently retain this backing disk.
-    pub workspaces: Vec<crate::domain::WorkspaceId>,
+    pub workspaces: Vec<WorkspaceId>,
 }
 
 /// Current disk-owner observation, independent of allocation lifecycle.
@@ -304,7 +304,7 @@ impl FromStr for MountRequest {
             target: target.ok_or_else(|| io::Error::other("mount requires target=/directory"))?,
             read_only: mode.unwrap_or(false),
         };
-        Self::validate_all(std::slice::from_ref(&mount))?;
+        Self::validate_all(slice::from_ref(&mount))?;
         Ok(mount)
     }
 }

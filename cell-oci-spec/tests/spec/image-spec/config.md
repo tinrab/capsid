@@ -145,7 +145,7 @@ Note: Any OPTIONAL field MAY also be set to null, which is equivalent to being a
 
     A set of ports to expose from a container running this image.
     Its keys can be in the format of:
-`port/tcp`, `port/udp`, `port` with the default protocol being `tcp` if not specified.
+    `port/tcp`, `port/udp`, `port` with the default protocol being `tcp` if not specified.
     These values act as defaults and are merged with any specified when creating a container.
     **NOTE:** This JSON structure value is unusual because it is a direct JSON serialization of the Go type `map[string]struct{}` and is represented in JSON as an object mapping its keys to an empty object.
 
@@ -209,8 +209,8 @@ Note: Any OPTIONAL field MAY also be set to null, which is equivalent to being a
 
 - **rootfs** _object_, REQUIRED
 
-   The rootfs key references the layer content addresses used by the image.
-   This makes the image config hash depend on the filesystem hash.
+  The rootfs key references the layer content addresses used by the image.
+  This makes the image config hash depend on the filesystem hash.
 
   - **type** _string_, REQUIRED
 

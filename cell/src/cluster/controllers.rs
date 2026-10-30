@@ -26,7 +26,11 @@ use super::{
 };
 use crate::{
     domain::NodeId,
-    store::{ControllerStore, NOT_LEADER, Replicated, has_local_instances, prepare_join},
+    host,
+    store::{
+        ControllerStore, NOT_LEADER, Replicated, WorkerJournal, has_local_instances, prepare_join,
+    },
+    supervisor,
 };
 
 pub(super) mod artifacts;
@@ -229,7 +233,7 @@ pub async fn join_controller(
 ) -> io::Result<u64> {
     let grant: super::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
-    let node = crate::store::WorkerJournal::open(&root.join("worker.db"))
+    let node = WorkerJournal::open(&root.join("worker.db"))
         .and_then(|journal| journal.node_id())
         .map_err(io::Error::other)?;
     join_cluster(root, &grant, node, address).await
@@ -266,13 +270,13 @@ async fn join_cluster(
     {
         return Err(io::Error::other("join reply belongs to another cluster"));
     }
-    crate::supervisor::private_directory(&directory)?;
+    supervisor::private_directory(&directory)?;
     prepare_join(
         &root.join("controller.db"),
         reply.member,
         &reply.epoch.parse().map_err(io::Error::other)?,
     )
     .map_err(io::Error::other)?;
-    crate::host::atomic_json(&directory.join("identity.json"), &reply.identity)?;
+    host::atomic_json(&directory.join("identity.json"), &reply.identity)?;
     Ok(reply.member)
 }

@@ -1,13 +1,14 @@
 use super::*;
 use crate::{
-    domain::NodeId,
+    domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId},
     guest::{GuestCall, GuestOperation, GuestReply},
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
     runs::RunError,
+    store::{ControllerStore, StoreError},
 };
-use std::{io, path::Path};
+use std::{error::Error, io::ErrorKind, path::Path};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec(name: &str) -> Spec {
     Spec {
@@ -225,7 +226,6 @@ fn guest(instance: &Instance, ledger: LedgerId, operation: LedgerOperation) -> G
         instance: instance.id,
         attempt: instance.attempt,
         operation: GuestOperation::Ledger { ledger, operation },
-        wait_millis: 0,
     }
 }
 
@@ -288,7 +288,7 @@ fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
         }
     );
 
-    let denied = |result: std::result::Result<LedgerReply, StoreError>| matches!(result, Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied);
+    let denied = |result: std::result::Result<LedgerReply, StoreError>| matches!(result, Err(StoreError::Io(error)) if error.kind() == ErrorKind::PermissionDenied);
     // A read binding cannot append, and an unbound ledger is invisible.
     assert!(denied(execute(
         &mut store,
@@ -299,14 +299,28 @@ fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
     assert!(denied(execute(
         &mut store,
         None,
-        &guest(&instance, other, LedgerOperation::Read(Query::default())),
+        &guest(
+            &instance,
+            other,
+            LedgerOperation::Read {
+                query: Query::default(),
+                wait_millis: 0,
+            }
+        ),
         5
     )));
     assert!(matches!(
         execute(
             &mut store,
             None,
-            &guest(&instance, tasks, LedgerOperation::Read(Query::default())),
+            &guest(
+                &instance,
+                tasks,
+                LedgerOperation::Read {
+                    query: Query::default(),
+                    wait_millis: 0,
+                }
+            ),
             5
         )?,
         LedgerReply::Page(_)
@@ -316,7 +330,14 @@ fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
         execute(
             &mut store,
             Some(NodeId::new()),
-            &guest(&instance, results, LedgerOperation::Read(Query::default())),
+            &guest(
+                &instance,
+                results,
+                LedgerOperation::Read {
+                    query: Query::default(),
+                    wait_millis: 0,
+                }
+            ),
             5,
         ),
         Err(StoreError::Conflict(_))
@@ -535,5 +556,27 @@ fn a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result 
     ));
     // After expiry, unleased writes are admitted again.
     store.append_ledger(ledger, Writer::Operator, &append(json!("free")), 2000)?;
+    Ok(())
+}
+
+#[test]
+fn accepted_appends_signal_their_ledger_including_controller_events() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let tasks = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
+    let events = store.create_ledger(RequestId::new(), spec("events"))?.id;
+    let commits = store.ledger_commits();
+    let (mut appended, evented) = (commits.ledger(tasks), commits.ledger(events));
+    store.append_ledger(tasks, Writer::Operator, &append(json!(1)), 1)?;
+    assert!(appended.has_changed()?);
+    assert!(!evented.has_changed()?);
+    appended.mark_unchanged();
+    // An event is written inside another transaction; it signals on commit.
+    let tx = store.connection.transaction()?;
+    record_event(&tx, "events", json!("rollout"), 1)?;
+    assert!(!evented.has_changed()?);
+    tx.commit()?;
+    assert!(evented.has_changed()?);
+    assert!(!appended.has_changed()?);
     Ok(())
 }

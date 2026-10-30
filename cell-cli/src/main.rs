@@ -2,31 +2,23 @@
 
 use std::{
     collections::BTreeMap,
+    fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
-    time::{Duration, Instant},
 };
 
 use cell::{
-    api::{self, CreateRequest, ExecRequest, MutationRequest, RunRequest},
+    api,
     client::Client,
     cluster::connectivity::Connectivity,
     doctor::{self, CheckStatus, DoctorOptions},
-    domain::{
-        Attempt, AttemptId, Instance, InstanceSpec, ObservedState, Operation, OperationKind,
-        OperationState, PreparationId, PullPolicy, RequestId, ResourceLimits, RunSpec, RunState,
-        StartupStage,
-    },
-    preparation::{self, CatalogEntry, ImportRequest, Preparation, PreparationState},
-    pruning::{PruneOperation, PruneRequest, PruneState},
-    store::Creation,
     supervisor::RuntimeMode,
     versions,
     worker::DriverPaths,
 };
-use cell_protocol::{ExecState, ExitOutcome, GuestResult};
-use clap::{Parser, Subcommand};
+use cell_protocol::ExitOutcome;
+use clap::Parser;
 
 mod args;
 use args::*;
@@ -38,9 +30,7 @@ mod local_service;
 mod private_network;
 mod volumes;
 mod workspace;
-use images::wait_run;
 use instances::*;
-use volumes::volume_path;
 mod autoscale;
 mod checkpoint;
 mod cluster;
@@ -311,7 +301,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             return remote_transport(
                 cli.socket
                     .as_deref()
-                    .unwrap_or(std::path::Path::new(context::DEFAULT_SOCKET)),
+                    .unwrap_or(Path::new(context::DEFAULT_SOCKET)),
             )
             .await
             .map(|()| ExitCode::SUCCESS);
@@ -376,7 +366,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
     })
 }
 
-async fn remote_transport(socket: &std::path::Path) -> io::Result<()> {
+async fn remote_transport(socket: &Path) -> io::Result<()> {
     let mut stream = tokio::net::UnixStream::connect(socket)
         .await
         .map_err(|error| {
@@ -595,7 +585,7 @@ fn executable(name: &str) -> io::Result<PathBuf> {
     for directory in std::env::split_paths(&path) {
         let path = directory.join(name);
         if path.is_file() {
-            return std::fs::canonicalize(path);
+            return fs::canonicalize(path);
         }
     }
     Err(io::Error::new(

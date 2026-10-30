@@ -28,16 +28,16 @@ Eight drivers complete 105 native checks using the same executable and guest bun
 Archive-based drivers record the same archive hash. All recorded owned processes
 terminate and acceptance state is removed.
 
-| Driver | Checks | Result and scope |
-| --- | --- | --- |
-| [Installed applications and SSH](../.artifacts/alpha3-storage-1b1ba0ca/native/acceptance-ssh/report.json) | 20 | Pass on persistent Btrfs storage, including named-volume retention |
-| [Finite-job behavior](../.artifacts/alpha3-storage-1b1ba0ca/native/jobs/report.json) | 13 | Pass including retained results read by another job |
-| [Named-volume lifecycle](../.artifacts/alpha3-storage-1b1ba0ca/native/volumes/report.json) | 11 | Pass for exclusivity, removal replay, non-root ownership, and eight-volume remounting |
-| [Portable runtime](../.artifacts/alpha3-storage-1b1ba0ca/native/portable/report.json) | 9 | Pass with Nix and the checkout hidden, including verified registry TLS |
-| [Installed upgrade](../.artifacts/alpha3-storage-1b1ba0ca/native/upgrade/report.json) | 10 | Pass from the genuine quiet-supervisor archive, including interrupted activation |
-| [Image compatibility](../.artifacts/alpha3-storage-1b1ba0ca/native/compatibility/report.json) | 19 | Pass for pinned musl, glibc, shellless, and non-root fixtures |
-| [Worker ingress and proxy](../.artifacts/alpha3-storage-1b1ba0ca/native/node-networking-current/report.json) | 11 | Pass with distinct worker and proxy loopback addresses |
-| [Two-worker placement](../.artifacts/alpha3-storage-1b1ba0ca/native/placement/report.json) | 12 | Pass for capacity, reconnection, and ordinary service and job examples |
+| Driver                                                                                                       | Checks | Result and scope                                                                      |
+| ------------------------------------------------------------------------------------------------------------ | ------ | ------------------------------------------------------------------------------------- |
+| [Installed applications and SSH](../.artifacts/alpha3-storage-1b1ba0ca/native/acceptance-ssh/report.json)    | 20     | Pass on persistent Btrfs storage, including named-volume retention                    |
+| [Finite-job behavior](../.artifacts/alpha3-storage-1b1ba0ca/native/jobs/report.json)                         | 13     | Pass including retained results read by another job                                   |
+| [Named-volume lifecycle](../.artifacts/alpha3-storage-1b1ba0ca/native/volumes/report.json)                   | 11     | Pass for exclusivity, removal replay, non-root ownership, and eight-volume remounting |
+| [Portable runtime](../.artifacts/alpha3-storage-1b1ba0ca/native/portable/report.json)                        | 9      | Pass with Nix and the checkout hidden, including verified registry TLS                |
+| [Installed upgrade](../.artifacts/alpha3-storage-1b1ba0ca/native/upgrade/report.json)                        | 10     | Pass from the genuine quiet-supervisor archive, including interrupted activation      |
+| [Image compatibility](../.artifacts/alpha3-storage-1b1ba0ca/native/compatibility/report.json)                | 19     | Pass for pinned musl, glibc, shellless, and non-root fixtures                         |
+| [Worker ingress and proxy](../.artifacts/alpha3-storage-1b1ba0ca/native/node-networking-current/report.json) | 11     | Pass with distinct worker and proxy loopback addresses                                |
+| [Two-worker placement](../.artifacts/alpha3-storage-1b1ba0ca/native/placement/report.json)                   | 12     | Pass for capacity, reconnection, and ordinary service and job examples                |
 
 ## Installation and local applications
 

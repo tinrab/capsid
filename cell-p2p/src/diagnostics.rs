@@ -1,7 +1,11 @@
 //! Fixed failure categories with saturating, payload-free counters.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    array,
+    collections::BTreeMap,
+    io::ErrorKind,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use serde::Serialize;
 
@@ -53,7 +57,7 @@ impl FailureKind {
             Error::Io(error)
                 if matches!(
                     error.kind(),
-                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput
+                    ErrorKind::InvalidData | ErrorKind::InvalidInput
                 ) =>
             {
                 Self::Protocol
@@ -69,7 +73,7 @@ pub(crate) struct Counters([AtomicU64; KINDS.len()]);
 
 impl Default for Counters {
     fn default() -> Self {
-        Self(std::array::from_fn(|_| AtomicU64::new(0)))
+        Self(array::from_fn(|_| AtomicU64::new(0)))
     }
 }
 

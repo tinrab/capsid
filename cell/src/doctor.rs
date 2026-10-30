@@ -1,6 +1,9 @@
 //! Non-mutating checks for the current process's ability to run a compute worker.
 
-use std::path::PathBuf;
+use std::{
+    env::consts::{ARCH, OS},
+    path::PathBuf,
+};
 
 use serde::Serialize;
 
@@ -84,11 +87,7 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
     let platform = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Ok("Linux x86-64".to_owned())
     } else {
-        Err(format!(
-            "{} {} is not a supported compute host",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        ))
+        Err(format!("{} {} is not a supported compute host", OS, ARCH))
     };
     let mut report = DoctorReport {
         schema_version: 1,
@@ -117,9 +116,9 @@ mod linux {
         time::{Duration, Instant},
     };
 
-    use super::{Check, DoctorOptions, DoctorReport};
+    use cell_image::FIRECRACKER_VERSION;
 
-    const FIRECRACKER_VERSION: &str = "1.17.0";
+    use super::{Check, DoctorOptions, DoctorReport};
 
     pub(super) fn inspect(options: &DoctorOptions, report: &mut DoctorReport) {
         report.checks.push(Check::from_result(

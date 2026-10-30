@@ -29,16 +29,16 @@ a new instance.
 
 ## Ownership states
 
-| State | Meaning | When another owner can proceed |
-| --- | --- | --- |
-| `available` | No writer retains the disk | After acquiring the ownership lock |
-| `reserved` | A supervisor owns preparation with no authorized child | After explicit release or confirmed supervisor death and a final receipt read |
-| `formatting_starting` | Formatter creation is authorized, but its PID is not yet durable | After a different kernel boot proves the old execution ended |
-| `formatting` | Ownership is bound to the actual formatter PID and start time | After the supervisor and formatter have both ended |
-| `starting` | Spawn is authorized, but its result is not yet durable | After a different kernel boot proves the old execution ended |
-| `running` | Ownership is bound to the actual VMM process | After that process identity is confirmed dead |
-| `exited` | The owner has confirmed writer termination | After acquiring the ownership lock |
-| `removed` | Removal is permanently authorized | Cleanup may repeat, but attachment is rejected |
+| State                 | Meaning                                                          | When another owner can proceed                                                |
+| --------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `available`           | No writer retains the disk                                       | After acquiring the ownership lock                                            |
+| `reserved`            | A supervisor owns preparation with no authorized child           | After explicit release or confirmed supervisor death and a final receipt read |
+| `formatting_starting` | Formatter creation is authorized, but its PID is not yet durable | After a different kernel boot proves the old execution ended                  |
+| `formatting`          | Ownership is bound to the actual formatter PID and start time    | After the supervisor and formatter have both ended                            |
+| `starting`            | Spawn is authorized, but its result is not yet durable           | After a different kernel boot proves the old execution ended                  |
+| `running`             | Ownership is bound to the actual VMM process                     | After that process identity is confirmed dead                                 |
+| `exited`              | The owner has confirmed writer termination                       | After acquiring the ownership lock                                            |
+| `removed`             | Removal is permanently authorized                                | Cleanup may repeat, but attachment is rejected                                |
 
 A new kernel boot also ends reservations and known VMM ownership from the old
 boot. Process inspection errors preserve ownership. A zombie or a different

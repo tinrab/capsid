@@ -2,8 +2,10 @@
 
 use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
 use crate::{
-    domain::{DesiredState, ObservedState, OperationKind, RequestId, RunState},
-    host,
+    domain::{DesiredState, Instance, ObservedState, OperationKind, RequestId, RunState},
+    fault, host,
+    logs::RetainedLog,
+    management::Jobs,
     runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
@@ -35,7 +37,7 @@ pub(crate) fn remove_launch(
                     return Ok(false);
                 }
                 let directory = root.join("attempts").join(instance.attempt.to_string());
-                let read = |name: &str| -> io::Result<crate::logs::RetainedLog> {
+                let read = |name: &str| -> io::Result<RetainedLog> {
                     match host::read_json(&directory.join(name)) {
                         Ok(value) => Ok(value),
                         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -66,7 +68,7 @@ pub(crate) fn remove_launch(
     Ok(true)
 }
 
-fn ready(instance: &crate::domain::Instance) -> bool {
+fn ready(instance: &Instance) -> bool {
     instance.desired == DesiredState::Running
         && matches!(
             instance.observed,
@@ -84,7 +86,7 @@ pub(super) fn poll(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    management: &crate::management::Jobs,
+    management: &Jobs,
     workload: &Workload,
     replica: &Replica,
 ) -> Result<(), RunError> {
@@ -148,7 +150,7 @@ fn advance(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    management: &crate::management::Jobs,
+    management: &Jobs,
     workload: &Workload,
     replica: &Replica,
 ) -> Result<(), RunError> {
@@ -171,7 +173,7 @@ fn advance(
     }
     match &rollout.phase {
         UpdatePhase::Preparing { .. } => {
-            if crate::fault::run_blocked(root, "rollout_accepted", rollout.selection.run_request)? {
+            if fault::run_blocked(root, "rollout_accepted", rollout.selection.run_request)? {
                 return Ok(());
             }
             if let Some(_candidate) = &candidate {
@@ -208,7 +210,7 @@ fn advance(
                 }
             }
             let revision = store.workload_revision(rollout.selection.revision)?;
-            if crate::fault::run_blocked(root, "rollout_capacity", rollout.selection.run_request)? {
+            if fault::run_blocked(root, "rollout_capacity", rollout.selection.run_request)? {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "insufficient replacement capacity (injected)",
@@ -224,11 +226,7 @@ fn advance(
                 )?;
             }
             store.request_revision_source(revision.id)?;
-            if crate::fault::run_blocked(
-                root,
-                "rollout_before_create",
-                rollout.selection.run_request,
-            )? {
+            if fault::run_blocked(root, "rollout_before_create", rollout.selection.run_request)? {
                 return Ok(());
             }
             match super::sources::launch(
@@ -263,7 +261,7 @@ fn advance(
             }
         }
         UpdatePhase::Starting { deadline } => {
-            if crate::fault::run_blocked(root, "rollout_created", rollout.selection.run_request)? {
+            if fault::run_blocked(root, "rollout_created", rollout.selection.run_request)? {
                 return Ok(());
             }
             let candidate =
@@ -276,8 +274,7 @@ fn advance(
                 .into());
             }
             if ready(&candidate) {
-                if crate::fault::run_blocked(root, "rollout_ready", rollout.selection.run_request)?
-                {
+                if fault::run_blocked(root, "rollout_ready", rollout.selection.run_request)? {
                     return Ok(());
                 }
                 store.advance_rollout(
@@ -301,7 +298,7 @@ fn advance(
             }
         }
         UpdatePhase::Switching | UpdatePhase::Draining { .. } => {
-            if crate::fault::run_blocked(root, "rollout_promoted", rollout.selection.run_request)? {
+            if fault::run_blocked(root, "rollout_promoted", rollout.selection.run_request)? {
                 return Ok(());
             }
             let candidate =
@@ -370,7 +367,7 @@ fn advance(
             }
         }
         UpdatePhase::Retiring => {
-            if crate::fault::run_blocked(root, "rollout_retiring", rollout.selection.run_request)? {
+            if fault::run_blocked(root, "rollout_retiring", rollout.selection.run_request)? {
                 return Ok(());
             }
             if remove_launch(
@@ -391,7 +388,7 @@ fn advance(
             }
         }
         UpdatePhase::Aborting { reason } => {
-            if crate::fault::run_blocked(root, "rollout_aborting", rollout.selection.run_request)? {
+            if fault::run_blocked(root, "rollout_aborting", rollout.selection.run_request)? {
                 return Ok(());
             }
             if remove_launch(

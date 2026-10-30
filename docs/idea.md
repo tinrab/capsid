@@ -10,10 +10,13 @@ The use cases are similar to Kubernetes, isolation for AI agents (similar to htt
 Maybe even have an option to use libp2p for networking and using this tool to build a cryptocurrency on top of it.
 Another example is AI agents swarm: an agent that spawn many other agents, each of which runs a chromium browser and visits websites, then all gather reports, the main agent then processes it and stores it.
 Another example is a possibility of providing support for Raft (with https://github.com/tikv/raft-rs) and enabling building infrastructure pieces, like distributed stores.
+Or distributed compute on demand (even with GPUs); a dev writes some Python code and pushes it to a cell worker (role tbd), this worker then sends it to several other workers, which they run it in another process, container, or microVM.
+Our tool could offer what Modal is building: https://modal.com/blog?category=Engineering.
 I imagine this tool being sort of a general porpose runnable primitive that you can build stuff on top of it.
 Other similar projects are obviously Kuberentes, Cloudflare's durable objects, or https://github.com/denoland/celld.
 
 Relevant projects to research:
+
 - thirdparty/nvx
 - thirdparty/flintlock
 - thirdparty/celld
@@ -43,13 +46,13 @@ Kubernetes communicates with runtimes through CRI, and Kata Containers already p
 
 These are the closest comparisons I found:
 
-| Project | Relevant existing capabilities | What that means for cell |
-|---|---|---|
-| **[SPACE](https://github.com/perplexityai/SPACE)** | Already implemented in Rust, with Firecracker sandboxes, templates, command execution, and lifecycle management. Its architecture supports both Kubernetes and a direct worker adapter. | “Rust + Firecracker + no required Kubernetes” already has substantial overlap. Operational simplicity or a different workload experience would need to distinguish cell. |
-| **[E2B Runtime / Embed](https://github.com/e2b-dev/runtime)** | A complete Firecracker backend: API, node orchestrator, guest agent, proxy, and template builder. Embed packages it for a single machine. | A serious alternative for the agent sandbox use case, including self-hosting. |
-| **[Kata Containers](https://katacontainers.io/)** | VM isolation integrated with existing container orchestration. | Strong alternative for people who already operate Kubernetes and mainly need stronger workload isolation. |
-| **[Fly Machines](https://fly.io/docs/machines/overview/)** | A relatively direct VM lifecycle API underlying higher-level application orchestration. | A useful reference for the developer experience cell could provide on an operator’s own hardware. |
-| **[Microsandbox](https://github.com/superradcompany/microsandbox)** | A Rust, local-first microVM runtime/library with familiar image, command, snapshot, and SDK workflows; currently described as beta. | A relevant comparison for the single-machine developer experience. |
+| Project                                                             | Relevant existing capabilities                                                                                                                                                          | What that means for cell                                                                                                                                                 |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **[SPACE](https://github.com/perplexityai/SPACE)**                  | Already implemented in Rust, with Firecracker sandboxes, templates, command execution, and lifecycle management. Its architecture supports both Kubernetes and a direct worker adapter. | “Rust + Firecracker + no required Kubernetes” already has substantial overlap. Operational simplicity or a different workload experience would need to distinguish cell. |
+| **[E2B Runtime / Embed](https://github.com/e2b-dev/runtime)**       | A complete Firecracker backend: API, node orchestrator, guest agent, proxy, and template builder. Embed packages it for a single machine.                                               | A serious alternative for the agent sandbox use case, including self-hosting.                                                                                            |
+| **[Kata Containers](https://katacontainers.io/)**                   | VM isolation integrated with existing container orchestration.                                                                                                                          | Strong alternative for people who already operate Kubernetes and mainly need stronger workload isolation.                                                                |
+| **[Fly Machines](https://fly.io/docs/machines/overview/)**          | A relatively direct VM lifecycle API underlying higher-level application orchestration.                                                                                                 | A useful reference for the developer experience cell could provide on an operator’s own hardware.                                                                        |
+| **[Microsandbox](https://github.com/superradcompany/microsandbox)** | A Rust, local-first microVM runtime/library with familiar image, command, snapshot, and SDK workflows; currently described as beta.                                                     | A relevant comparison for the single-machine developer experience.                                                                                                       |
 
 SPACE’s Rust implementation and direct adapter are documented explicitly. Its controller stores desired state in PostgreSQL and coordinates worker services; Kubernetes is one deployment option. [GitHub](https://github.com/perplexityai/SPACE?utm_source=chatgpt.com) E2B’s runtime describes the complete stack above, while its September 30, 2026 Embed release explicitly targets one machine and directs multi-machine deployments toward its BYOC offering. [GitHub](https://github.com/e2b-dev/runtime?utm_source=chatgpt.com) Fly’s API and Microsandbox’s scope are documented in their respective guides. [Fly.io](https://fly.io/docs/machines/overview/?utm_source=chatgpt.com)
 
@@ -75,12 +78,12 @@ The combination could be useful. For example, an application’s API runs as a s
 
 ### Four main user-facing concepts
 
-| Object | Meaning |
-|---|---|
+| Object       | Meaning                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- |
 | **Template** | An immutable starting environment: application filesystem, guest configuration, and runtime compatibility information. |
-| **Sandbox** | A particular isolated environment with its own writable state, resource limits, connectivity, and lifetime. |
-| **Job** | Finite work, with a command, timeout, and explicit retry policy. |
-| **Service** | A desired number of continuously running instances, with readiness checks and routing. |
+| **Sandbox**  | A particular isolated environment with its own writable state, resource limits, connectivity, and lifetime.            |
+| **Job**      | Finite work, with a command, timeout, and explicit retry policy.                                                       |
+| **Service**  | A desired number of continuously running instances, with readiness checks and routing.                                 |
 
 Internally, I would introduce an **allocation**: one execution attempt on one worker, with an ID and generation. Jobs and services would both use that machinery.
 
@@ -104,13 +107,13 @@ The missing role is the component that owns desired state and scheduling authori
 
 I would sketch it like this:
 
-| Command | Responsibility |
-|---|---|
-| `cell up` | Run the complete system on one machine. |
-| `cell control` | API, durable desired state, scheduler, and reconciliation. |
-| `cell node` | Run allocations, supervise Firecracker, manage local networking and disks, enforce limits. |
-| `cell proxy` | Route authorised traffic to ready workloads. |
-| `cell scaler` | Eventually adjust desired capacity through the control API. |
+| Command        | Responsibility                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------ |
+| `cell up`      | Run the complete system on one machine.                                                    |
+| `cell control` | API, durable desired state, scheduler, and reconciliation.                                 |
+| `cell node`    | Run allocations, supervise Firecracker, manage local networking and disks, enforce limits. |
+| `cell proxy`   | Route authorised traffic to ready workloads.                                               |
+| `cell scaler`  | Eventually adjust desired capacity through the control API.                                |
 
 The following syntax is a design sketch:
 
@@ -185,11 +188,11 @@ A worker disconnected from **all** control and proxy endpoints can continue prev
 
 I would expose independent choices along these lines:
 
-| Concern | Initial choices |
-|---|---|
-| Guest egress | None; public internet; eventually a restricted allowlist |
-| Published endpoint | None; authenticated private endpoint; public HTTP endpoint |
-| Private service access | Explicit named services |
+| Concern                | Initial choices                                            |
+| ---------------------- | ---------------------------------------------------------- |
+| Guest egress           | None; public internet; eventually a restricted allowlist   |
+| Published endpoint     | None; authenticated private endpoint; public HTTP endpoint |
+| Private service access | Explicit named services                                    |
 
 For an agent environment, `egress = "none"` should still permit management operations such as exec and file transfer through the host-to-guest channel.
 
@@ -326,14 +329,14 @@ A database constraint saying “one active allocation” cannot stop the origina
 
 I would define behavior explicitly:
 
-| Event | Initial behavior |
-|---|---|
-| Controller unavailable | Existing authorised workloads continue; new placements and scaling pause. |
-| Worker unreachable | Mark its allocations unknown or unreachable. Their execution may still be continuing. |
-| Sandbox host dies | Report the lost session. A fresh VM would be a new environment. |
-| Stateless service loses a worker | Allow replacement, with the possibility of transient duplicate execution. |
-| Job outcome becomes uncertain | Follow its declared retry policy and expose the uncertainty. |
-| Old worker reconnects | Reconcile generations and retire stale allocations. |
+| Event                            | Initial behavior                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------- |
+| Controller unavailable           | Existing authorised workloads continue; new placements and scaling pause.             |
+| Worker unreachable               | Mark its allocations unknown or unreachable. Their execution may still be continuing. |
+| Sandbox host dies                | Report the lost session. A fresh VM would be a new environment.                       |
+| Stateless service loses a worker | Allow replacement, with the possibility of transient duplicate execution.             |
+| Job outcome becomes uncertain    | Follow its declared retry policy and expose the uncertainty.                          |
+| Old worker reconnects            | Reconcile generations and retire stale allocations.                                   |
 
 **API idempotency and execution idempotency are separate.** An idempotency key can prevent duplicate logical job creation. It cannot guarantee exactly-once effects on an external database or API.
 
@@ -411,10 +414,10 @@ One easily missed implementation hazard is extracting files by mounting a tenant
 
 `cell scaler` could mean two different things:
 
-| Scaling layer | Action |
-|---|---|
-| **Workload scaling** | Change service replicas, job concurrency, or prepared sandbox capacity. |
-| **Infrastructure scaling** | Provision or remove physical/cloud worker machines. |
+| Scaling layer              | Action                                                                  |
+| -------------------------- | ----------------------------------------------------------------------- |
+| **Workload scaling**       | Change service replicas, job concurrency, or prepared sandbox capacity. |
+| **Infrastructure scaling** | Provision or remove physical/cloud worker machines.                     |
 
 I would implement workload scaling first. Machine provisioning introduces provider credentials, bootstrapping, capacity delays, and draining policy.
 

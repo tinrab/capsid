@@ -1,6 +1,20 @@
 //! Host capacity admission and reservation ownership for every start path.
 
-use super::*;
+use super::Worker;
+use crate::{
+    admission::{self, Reservations, UploadAllocation},
+    cluster::{self, egress::MEMORY_MIB},
+    domain::{
+        self, CleanupState, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason,
+        ResourceLimits, StartupStage, WorkerRecord,
+    },
+    egress::{EgressPolicy, protection},
+    fault,
+    pull::ACQUISITION_RESERVATION,
+    restart, retention,
+};
+use rustix::fs::MetadataExt;
+use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
 
 impl Worker {
     /// Account for builder and management VMs before application admission.
@@ -16,11 +30,7 @@ impl Worker {
                     memory_mib: self
                         .peer_network
                         .map_or(0, |reservation| reservation.memory_mib)
-                        + if self.egress_authority {
-                            crate::cluster::egress::MEMORY_MIB
-                        } else {
-                            0
-                        },
+                        + if self.egress_authority { MEMORY_MIB } else { 0 },
                     disk_bytes: 0,
                 },
         )
@@ -32,7 +42,7 @@ impl Worker {
         reservation: Option<cell_p2p::MemoryReservation>,
     ) -> io::Result<()> {
         if let Some(reservation) = reservation {
-            let (total, available) = crate::admission::host_memory()?;
+            let (total, available) = admission::host_memory()?;
             if !reservation.validate(total) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -59,12 +69,12 @@ impl Worker {
         config: &cell_p2p::Config,
         all: &[Instance],
     ) -> io::Result<()> {
-        let config = crate::cluster::normalize_peer_profile(config)?;
+        let config = cluster::normalize_peer_profile(config)?;
         let extra_protection = config.ip_addresses().into_iter().filter_map(|ip| match ip {
-            std::net::IpAddr::V4(ip) => Some(ip),
+            IpAddr::V4(ip) => Some(ip),
             _ => None,
         });
-        crate::egress::protection::publish(
+        protection::publish(
             &self.root,
             extra_protection,
             Some(self.network.dns_upstream),
@@ -77,7 +87,7 @@ impl Worker {
         self.admit_capacity(extra, self.reservations(all, None)?, 0)
             .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))?;
         self.reserve_peer_network(Some(reservation))?;
-        if let Err(error) = crate::cluster::install_peer_profile(&self.root, &config) {
+        if let Err(error) = cluster::install_peer_profile(&self.root, &config) {
             self.peer_network = previous;
             return Err(error);
         }
@@ -98,8 +108,8 @@ impl Worker {
                 memory_mib: self.reserved_publication_memory_mib,
                 disk_bytes: 0,
             };
-        let needed = crate::pull::ACQUISITION_RESERVATION;
-        let (total, available) = crate::admission::host_memory()?;
+        let needed = ACQUISITION_RESERVATION;
+        let (total, available) = admission::host_memory()?;
         let disk = rustix::fs::statvfs(&self.root)?;
         Ok(shared.fits_memory(total, needed.memory_mib)
             && Reservations::default().fits_memory(available, needed.memory_mib)
@@ -115,15 +125,15 @@ impl Worker {
 
     pub(crate) fn admit_replacement(
         &self,
-        resources: &crate::domain::ResourceLimits,
-        egress: crate::egress::EgressPolicy,
+        resources: &ResourceLimits,
+        egress: EgressPolicy,
         private_network: bool,
         all: &[Instance],
     ) -> io::Result<()> {
-        crate::retention::admit_metadata(&self.root)?;
+        retention::admit_metadata(&self.root)?;
         self.admit_cpus(resources, all, None)?;
         self.admit_capacity(
-            crate::domain::reserved_memory_mib(resources, egress, private_network)?,
+            domain::reserved_memory_mib(resources, egress, private_network)?,
             self.reservations(all, None)?,
             u64::from(resources.writable_mib),
         )
@@ -214,7 +224,7 @@ impl Worker {
     pub(crate) fn reservations(
         &self,
         instances: &[Instance],
-        exclude: Option<crate::domain::InstanceId>,
+        exclude: Option<InstanceId>,
     ) -> io::Result<Reservations> {
         let mut resources = self.uploads.reservations() + self.reserved_acquisitions;
         let local = self.journal.node_id().map_err(io::Error::other)?;
@@ -262,7 +272,7 @@ impl Worker {
             io::ErrorKind::WouldBlock, "shared resource reservations are unavailable; retry after node state can be inspected"))?;
         let shared = self.reservations(all, None)? + auxiliary;
         let disk = rustix::fs::statvfs(&self.root)?;
-        let block = std::num::NonZeroU64::new(disk.f_frsize)
+        let block = NonZeroU64::new(disk.f_frsize)
             .ok_or_else(|| io::Error::other("filesystem reported a zero allocation block size"))?
             .get();
         let reserved = bytes
@@ -281,7 +291,7 @@ impl Worker {
     pub(super) fn reserved_cpus(
         &self,
         all: &[Instance],
-        exclude: Option<crate::domain::InstanceId>,
+        exclude: Option<InstanceId>,
     ) -> io::Result<u64> {
         let local = self.journal.node_id().map_err(io::Error::other)?;
         let mut cpus = 0u64;
@@ -302,14 +312,14 @@ impl Worker {
 
     pub(super) fn admit_cpus(
         &self,
-        resources: &crate::domain::ResourceLimits,
+        resources: &ResourceLimits,
         all: &[Instance],
-        exclude: Option<crate::domain::InstanceId>,
+        exclude: Option<InstanceId>,
     ) -> io::Result<()> {
         let cpus = self
             .reserved_cpus(all, exclude)?
             .saturating_add(u64::from(resources.vcpus));
-        if cpus > std::thread::available_parallelism()?.get() as u64 {
+        if cpus > thread::available_parallelism()?.get() as u64 {
             return Err(PendingReason::CpuCapacity.into_io());
         }
         Ok(())
@@ -370,7 +380,7 @@ impl Worker {
             }
             Err(error)
                 if error.kind() == io::ErrorKind::NotFound
-                    && crate::restart::unallocated_admission(instance) => {}
+                    && restart::unallocated_admission(instance) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -385,13 +395,13 @@ impl Worker {
 
     /// Keep capacity pressure from creating a stream of failed restart attempts.
     pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
-        crate::retention::admit_metadata(&self.root)?;
+        retention::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_resources(
             &instance.spec,
             self.reservations(all, Some(instance.id))?,
-            if crate::restart::unallocated_admission(instance) {
+            if restart::unallocated_admission(instance) {
                 u64::from(instance.spec.resources.writable_mib)
             } else {
                 0
@@ -425,7 +435,7 @@ impl Worker {
         let auxiliary = self
             .auxiliary()
             .ok_or_else(|| PendingReason::ReservationsUnavailable.into_io())?;
-        let (total_memory, available_memory) = crate::admission::host_memory()?;
+        let (total_memory, available_memory) = admission::host_memory()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
             memory_mib: self.reserved_publication_memory_mib,

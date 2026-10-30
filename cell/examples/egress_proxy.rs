@@ -43,14 +43,16 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
     let attempt = config.context.handle.scope.attempt;
     let directory = config.root.join("attempts").join(attempt.to_string());
     std::fs::create_dir_all(&directory)?;
-    let mut lease = cell::egress::NetworkLease::start_restricted(
+    let mut lease = cell::egress::NetworkLease::start(
         &directory,
         attempt,
-        config.network,
         rustix::process::geteuid().as_raw(),
-        None,
-        config.context,
-        false,
+        cell::egress::NetworkPlan {
+            options: config.network,
+            public: false,
+            private: None,
+            restricted: Some(config.context),
+        },
     )?;
     serde_json::to_writer(
         io::stdout().lock(),
@@ -231,7 +233,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         database: config.root.join("controller.db"),
         loss: Mutex::new(ReplyLoss::Idle),
     });
-    let resolver = cell::egress::resolver::Resolver::new(
+    let resolver = cell::egress::resolver::Resolver::create(
         &NetworkOptions {
             dns_upstream: config.dns_upstream,
             protected_addresses: config.protected.clone(),

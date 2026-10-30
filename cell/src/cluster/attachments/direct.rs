@@ -1,10 +1,12 @@
 //! One-use attachment authorization; encrypted payloads bypass the controller.
 
 use super::{Access, Broker, Entry, Operation, Target, Ticket};
-use crate::versions;
 use crate::{
+    client::Attachment,
     cluster::{self, Info, pki, proxy::relay::Plan, sessions::Session},
-    domain::{ClusterId, NodeId},
+    domain::{AttemptId, ClusterId, InstanceId, NodeId},
+    node::Destination,
+    versions,
 };
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType};
 use serde::{Deserialize, Serialize};
@@ -33,7 +35,7 @@ pub(crate) struct Delegation {
     pub version: u32,
     pub cluster: Info,
     pub proxy: NodeId,
-    pub destination: crate::node::Destination,
+    pub destination: Destination,
     pub ticket: Ticket,
     pub certificate: String,
     pub key: String,
@@ -42,14 +44,14 @@ pub(crate) struct Delegation {
 pub(in crate::cluster) struct Grant {
     cluster: ClusterId,
     node: NodeId,
-    instance: crate::domain::InstanceId,
-    attempt: crate::domain::AttemptId,
+    instance: InstanceId,
+    attempt: AttemptId,
     ticket: Uuid,
     operation: String,
     pub(in crate::cluster) proxy: NodeId,
 }
 impl Grant {
-    fn new(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> io::Result<Self> {
+    fn create(cluster: ClusterId, ticket: &Ticket, proxy: NodeId) -> io::Result<Self> {
         Ok(Self {
             cluster,
             node: ticket.target.node,
@@ -136,7 +138,7 @@ impl Delegation {
             .ok_or_else(|| io::Error::other("attachment certificate is empty"))?;
         let (grant, expires) = Grant::parse(leaf.as_ref())?;
         if self.version != versions::CLUSTER
-            || grant != Grant::new(self.cluster.id, &self.ticket, self.proxy)?
+            || grant != Grant::create(self.cluster.id, &self.ticket, self.proxy)?
             || expires <= cluster::now()?
             || expires > cluster::now()? + CERT_TTL + 30
             || self.destination.validate().is_err()
@@ -236,7 +238,7 @@ impl Broker {
         let key = KeyPair::generate().map_err(io::Error::other)?;
         let mut params = CertificateParams::default();
         params.subject_alt_names = vec![SanType::URI(
-            Grant::new(identity.info.id, &ticket, plan.proxy)?
+            Grant::create(identity.info.id, &ticket, plan.proxy)?
                 .uri()
                 .try_into()
                 .map_err(io::Error::other)?,
@@ -437,8 +439,8 @@ pub(crate) async fn write<T: Serialize>(
 
 pub(crate) async fn connect(
     delegation: &Delegation,
-    socket: crate::client::Attachment,
-) -> io::Result<tokio_rustls::client::TlsStream<crate::client::Attachment>> {
+    socket: Attachment,
+) -> io::Result<tokio_rustls::client::TlsStream<Attachment>> {
     delegation.validate()?;
     let mut config = pki::client(
         &delegation.cluster,

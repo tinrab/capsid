@@ -1,16 +1,16 @@
 //! Durable local key activation. Controller authorization remains a separate step.
 
-use crate::versions;
+use crate::{
+    cluster::{self, Role, private_read, worker},
+    domain::{ClusterId, NodeId},
+    host, versions,
+};
 use std::{io, path::Path};
 
 use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use super::denied;
-use crate::{
-    cluster::{self, Role, private_read, worker},
-    domain::{ClusterId, NodeId},
-};
 
 /// Replace a stopped Cell role's profile after validating its retained identity
 /// and admission cost. Failure preserves the previous profile and reservation.
@@ -43,7 +43,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::
     };
     check_start(root, cluster.id, peer)?;
     let prepared = cluster::p2p::prepare_profile(profile, &cluster, peer, require_data)?;
-    crate::host::atomic_json(&directory.join("config.json"), &prepared.config)?;
+    host::atomic_json(&directory.join("config.json"), &prepared.config)?;
     Ok(prepared.memory)
 }
 
@@ -137,7 +137,7 @@ pub fn activate(
     }
     // Persist intent before replacing the single identity file. Startup rejects
     // the old key while this intent is pending. A retry accepts only this pair.
-    crate::host::atomic_json(&path, &desired)?;
+    host::atomic_json(&path, &desired)?;
     store.replace(expected, &replacement)?;
     Ok(desired)
 }

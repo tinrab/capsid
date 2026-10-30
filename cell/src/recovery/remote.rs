@@ -1,8 +1,15 @@
 //! Read accepted remote ownership without connecting to or reconciling workers.
 
-use super::*;
-use crate::domain::{DesiredState, NodeId};
-use crate::versions;
+use super::{Blocker, RecordKey, records};
+use crate::{
+    domain::{AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId, VolumeId},
+    store::{self, ManagementLease},
+    versions,
+    volume::VolumeState,
+};
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+use std::{io, path::Path};
 
 #[cfg(test)]
 mod tests;
@@ -30,10 +37,10 @@ pub struct RemoteVolume {
     /// Original provisioning attempt.
     pub attempt: AttemptId,
     /// Accepted state; local filesystem absence cannot advance remote cleanup.
-    pub state: crate::volume::VolumeState,
+    pub state: VolumeState,
 }
 
-impl RecordKey for crate::store::ManagementLease {
+impl RecordKey for ManagementLease {
     fn key(&self) -> String {
         self.intent.id.to_string()
     }
@@ -43,11 +50,12 @@ pub(super) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
     let path = root.join("controller.db");
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(io::Error::other)?;
-    crate::store::check_recovery_projection(&connection, &path).map_err(io::Error::other)?;
+    store::check_recovery_projection(&connection, &path).map_err(io::Error::other)?;
     let (_, instances): (_, Vec<Instance>) = records(
         &path,
         versions::STATE,
-        "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS NOT NULL ORDER BY id",
+        "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
+            NOT NULL ORDER BY id",
     )?;
     let mut dependencies = Vec::new();
     for instance in instances {
@@ -55,7 +63,7 @@ pub(super) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
             .worker
             .ok_or_else(|| io::Error::other("remote instance has no worker"))?;
         let (ownership, collection) =
-            crate::store::recovery_ownership(&connection, &instance).map_err(io::Error::other)?;
+            store::recovery_ownership(&connection, &instance).map_err(io::Error::other)?;
         let cleanup = ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {
             DesiredState::Running => false,
@@ -87,7 +95,7 @@ pub(super) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
             });
         }
     }
-    let (_, leases): (_, Vec<crate::store::ManagementLease>) = records(
+    let (_, leases): (_, Vec<ManagementLease>) = records(
         &path,
         versions::STATE,
         "SELECT id,record FROM remote_management ORDER BY id",

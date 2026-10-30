@@ -1,12 +1,14 @@
 //! HTTP observations use publisher ownership and ordinary fenced service draining.
 
-use std::io;
-use std::path::Path;
+use std::{cmp::Ordering, io, path::Path};
 
-use crate::autoscale::{Control, Demand, Direction, HttpDemand, Progress, Source};
-use crate::restart::BootTime;
-use crate::store::ControllerStore;
-use crate::workload::Workload;
+use crate::{
+    autoscale::{Control, Demand, Direction, HttpDemand, Progress, SAMPLE_MAX_AGE_MS, Source},
+    publication,
+    restart::BootTime,
+    store::ControllerStore,
+    workload::Workload,
+};
 
 pub(super) fn observe(
     root: &Path,
@@ -27,7 +29,7 @@ pub(super) fn observe(
             "waiting for owned HTTP worker termination and disk cleanup",
         ));
     }
-    let sample = crate::publication::connection_sample(root, workload.id, &floor, now)?;
+    let sample = publication::connection_sample(root, workload.id, &floor, now)?;
     if sample.targets.len() != targets.len()
         || !sample.targets.iter().all(|target| targets.contains(target))
     {
@@ -66,7 +68,7 @@ pub(super) fn observe(
                     .collected_at
                     .millis
                     .saturating_sub(old.collected_at.millis)
-                    > crate::autoscale::SAMPLE_MAX_AGE_MS
+                    > SAMPLE_MAX_AGE_MS
         }
         _ => true,
     }) {
@@ -87,9 +89,9 @@ pub(super) fn observe(
     let collected_at = demand.collected_at.clone();
     control.demand = Some(Demand::Http(demand));
     let direction = match required.cmp(&u64::from(workload.desired_replicas)) {
-        std::cmp::Ordering::Greater => Direction::Up,
-        std::cmp::Ordering::Less => Direction::Down,
-        std::cmp::Ordering::Equal => {
+        Ordering::Greater => Direction::Up,
+        Ordering::Less => Direction::Down,
+        Ordering::Equal => {
             control.window = None;
             control.progress = if needed > u64::from(control.policy.max_replicas) {
                 Progress::AtLimit {
@@ -144,7 +146,7 @@ mod tests {
         )?;
         let mut snapshot = serde_json::json!({"version":versions::STATE,"workload":workload.id,"host_boot_id":now.boot_id,
             "process":crate::host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
-            "metrics":{"version":1,"collected_at":now},
+            "metrics":{"version":versions::STATE,"collected_at":now},
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         crate::host::atomic_json(&directory.join("status.json"), &snapshot)?;
         runtime.one(root.path(), &mut store, policy.clone(), &now)?;

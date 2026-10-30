@@ -1,21 +1,26 @@
-use super::*;
+use super::{
+    Action, Arc, AtomicBool, Authority, Duration, Grant, Instant, Mutex, Ordering, Pending,
+    RequestId, Target, collect_cleanup, io, lock, monitor, watch,
+};
 use crate::{
     domain::{InstanceSpec, NodeId, ResourceLimits},
     egress::{
         EgressPolicy,
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         gateway::Authorized,
-        grants::{Handle, Issue, Scope},
+        grants::{Handle, Issue, Scope, State, Usage},
     },
+    error::BoundaryError,
     store::ControllerStore,
 };
+use std::{error::Error, path::Path, sync::atomic::AtomicUsize};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct AuthorityStore {
     store: Mutex<ControllerStore>,
     handle: Handle,
-    checks: std::sync::atomic::AtomicUsize,
+    checks: AtomicUsize,
 }
 
 impl Authority for AuthorityStore {
@@ -25,7 +30,7 @@ impl Authority for AuthorityStore {
         }
         let response = lock(&self.store)?
             .egress_request(&self.handle, action, 1000)
-            .map_err(|error| crate::error::BoundaryError::from(error).into_io())?;
+            .map_err(|error| BoundaryError::from(error).into_io())?;
         Ok(Authorized {
             sent_at: Instant::now(),
             response,
@@ -40,7 +45,7 @@ struct Fixture {
 }
 
 fn fixture() -> Result<Fixture> {
-    let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
+    let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let destination = Destination::authority("example.com:443", None)?;
     let policy = store.put_egress(
         RequestId::new(),
@@ -100,7 +105,7 @@ fn fixture() -> Result<Fixture> {
         authority: Arc::new(AuthorityStore {
             store: Mutex::new(store),
             handle,
-            checks: std::sync::atomic::AtomicUsize::new(0),
+            checks: AtomicUsize::new(0),
         }),
         grant,
         pending,
@@ -140,16 +145,13 @@ async fn revoked_authority_still_collects_pending_cleanup_without_restoring_allo
     let retained = lock(&authority.store)?.egress_grant(grant.id)?;
     assert_eq!(
         retained.usage,
-        crate::egress::grants::Usage {
+        Usage {
             requests: 1,
             bytes: 7,
             active: 0
         }
     );
-    assert!(matches!(
-        retained.state,
-        crate::egress::grants::State::Revoked { .. }
-    ));
+    assert!(matches!(retained.state, State::Revoked { .. }));
     assert!(authority.request(Action::Check).await.is_err());
     Ok(())
 }

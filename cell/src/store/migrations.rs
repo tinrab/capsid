@@ -1,7 +1,12 @@
 //! Controller schema migrations applied through accepted authority.
 
-use super::*;
+use super::{
+    StoreError, autoscale, checkpoints, children, dispatch, drain, egress, failure, job_groups,
+    ledgers, management, pools, private_network, publications, remote_logs, secrets, templates,
+    workspaces,
+};
 use crate::versions;
+use rusqlite::Connection;
 
 pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(

@@ -1,8 +1,8 @@
 use super::*;
 use crate::{cluster::sessions::Session, domain::RequestId, volume::VolumeSpec};
-use std::num::NonZeroU64;
+use std::{error::Error, num::NonZeroU64};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -14,7 +14,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
+    fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().join("controller.db"))?;
         let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;

@@ -1,26 +1,28 @@
 //! Local admission, owned resources, and recovery of independent VM supervisors.
 
-use crate::versions;
 use std::{
-    collections::{BTreeSet, HashMap},
-    fs::{self, File},
-    io::{self, Write},
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    env::consts::{ARCH, OS},
+    fs, io,
+    path::PathBuf,
+    process::Child,
+    sync::Arc,
+    thread,
+    time::Instant,
 };
 
 use crate::{
-    admission::{Reservations, UploadAllocation, UploadBudget},
-    domain::{
-        AttemptId, CleanupState, DesiredState, Instance, InstanceSpec, ObservedState,
-        PendingReason, StartupStage, WorkerRecord,
-    },
-    fault, host, image,
-    node::Capability,
+    admission::{Reservations, UploadBudget},
+    cluster,
+    domain::{AttemptId, Instance, InstanceId, NetworkId, PendingReason, SUPERVISOR_MEMORY_MIB},
+    egress::{self, Budget, NetworkOptions, protection},
+    error::Category,
+    host,
+    node::{Capability, Capacity, Inspection, Scheduling},
+    private_network::{GatewayKind, Network},
+    secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
-    supervisor::{self, RuntimeMode, Snapshot, StopIntent, SupervisorConfig, VmmState},
+    supervisor::{self, RuntimeMode},
 };
 
 mod admission;
@@ -48,13 +50,12 @@ pub struct DriverPaths {
 pub struct Worker {
     workspace_gateway: Option<crate::workspace::gateway::Handle>,
     guest_gateway: Option<crate::guest::gateway::Handle>,
-    private_gateway_kind: crate::private_network::GatewayKind,
+    private_gateway_kind: GatewayKind,
     private_api: Option<PathBuf>,
-    private_catalog:
-        std::collections::BTreeMap<crate::domain::NetworkId, crate::private_network::Network>,
+    private_catalog: BTreeMap<NetworkId, Network>,
     // An enrolled worker reaches its controller's network authority through its runtime.
     egress_authority: bool,
-    secret_key: Option<std::sync::Arc<crate::secrets::HostKey>>,
+    secret_key: Option<Arc<HostKey>>,
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
@@ -62,12 +63,12 @@ pub struct Worker {
     boot: String,
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
-    history_cursor: Option<crate::domain::InstanceId>,
+    history_cursor: Option<InstanceId>,
     reserved_auxiliary: Option<Reservations>,
     reserved_volumes: Option<Reservations>,
     reserved_publication_memory_mib: u64,
     peer_network: Option<cell_p2p::MemoryReservation>,
-    network: crate::egress::NetworkOptions,
+    network: NetworkOptions,
     uploads: UploadBudget,
     reserved_acquisitions: Reservations,
 }
@@ -82,10 +83,7 @@ impl Worker {
     pub(crate) fn configure_guest_gateway(&mut self, gateway: crate::guest::gateway::Handle) {
         self.guest_gateway = Some(gateway);
     }
-    pub(crate) fn configure_private_networks(
-        &mut self,
-        networks: Vec<crate::private_network::Network>,
-    ) {
+    pub(crate) fn configure_private_networks(&mut self, networks: Vec<Network>) {
         self.private_catalog = networks.into_iter().map(|n| (n.id, n)).collect();
     }
     pub(crate) fn configure_private_api(&mut self, socket: PathBuf) {
@@ -94,7 +92,7 @@ impl Worker {
 
     pub(crate) fn configure_private_relay(&mut self, socket: PathBuf) {
         self.private_api = Some(socket);
-        self.private_gateway_kind = crate::private_network::GatewayKind::WorkerRelay;
+        self.private_gateway_kind = GatewayKind::WorkerRelay;
     }
 
     fn capabilities(&self) -> BTreeSet<Capability> {
@@ -108,44 +106,41 @@ impl Worker {
         if self.workspace_gateway.is_some() {
             capabilities.insert(Capability::WorkspaceData);
         }
-        if self.private_api.is_some() && crate::egress::preflight_private().is_ok() {
+        if self.private_api.is_some() && egress::preflight_private().is_ok() {
             capabilities.insert(Capability::PrivateNetworks);
         }
         if self.mode == RuntimeMode::DiagnosticUnjailed {
             capabilities.insert(Capability::SecretEnvironment);
         }
-        if self.egress_authority && crate::egress::preflight().is_ok() {
+        if self.egress_authority && egress::preflight().is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
         capabilities
     }
 
     /// Inspect this worker without launching or changing any workload.
-    pub(crate) fn inspect_node(&self) -> io::Result<crate::node::Inspection> {
+    pub(crate) fn inspect_node(&self) -> io::Result<Inspection> {
         let (memory_total_mib, memory_available_mib) = crate::admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
-        Ok(crate::node::Inspection {
+        Ok(Inspection {
             peer_network: self.peer_network,
             capabilities: self.capabilities(),
             ingress: None,
-            scheduling: Some(crate::node::Scheduling {
-                history_version: Some(versions::CLUSTER),
-                jobs_version: Some(versions::CLUSTER),
-                version: 1,
+            scheduling: Some(Scheduling {
                 labels: Default::default(),
-                public_egress: crate::egress::preflight().is_ok(),
-                overhead_mib: crate::domain::SUPERVISOR_MEMORY_MIB,
-                public_egress_mib: crate::egress::Budget::load()?.memory_mib(),
+                public_egress: egress::preflight().is_ok(),
+                overhead_mib: SUPERVISOR_MEMORY_MIB,
+                public_egress_mib: Budget::load()?.memory_mib(),
             }),
             execution_error: None,
             id: self.journal.node_id().map_err(io::Error::other)?,
             boot_id: self.boot.clone(),
-            architecture: std::env::consts::ARCH.to_owned(),
-            operating_system: std::env::consts::OS.to_owned(),
+            architecture: ARCH.to_owned(),
+            operating_system: OS.to_owned(),
             runtime: "firecracker".to_owned(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
-            capacity: crate::node::Capacity {
-                logical_cpus: std::thread::available_parallelism()?.get(),
+            capacity: Capacity {
+                logical_cpus: thread::available_parallelism()?.get(),
                 memory_total_mib,
                 memory_available_mib,
                 storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
@@ -179,7 +174,7 @@ impl Worker {
             supervisor::private_directory(&root.join(name))?;
         }
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
-        let peer_network = crate::cluster::peer_memory_reservation(&root)?;
+        let peer_network = cluster::peer_memory_reservation(&root)?;
         let mut worker = Self {
             private_api: None,
             workspace_gateway: None,
@@ -209,10 +204,7 @@ impl Worker {
     }
 
     /// Configure a host-selected key without placing it in any retained configuration.
-    pub(crate) fn configure_secret_key(
-        &mut self,
-        key: Option<std::sync::Arc<crate::secrets::HostKey>>,
-    ) {
+    pub(crate) fn configure_secret_key(&mut self, key: Option<Arc<HostKey>>) {
         self.secret_key = key;
     }
 
@@ -220,13 +212,13 @@ impl Worker {
         &self,
         instance: &Instance,
         store: &impl IntentStore,
-    ) -> io::Result<Option<crate::secrets::LaunchEnvironment>> {
+    ) -> io::Result<Option<LaunchEnvironment>> {
         store
             .launch_environment(instance, self.secret_key.as_deref())
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::WouldBlock
-                    && !crate::error::Category::retained(&error)
-                        .is_some_and(crate::error::Category::is_terminal_startup_rejection)
+                    && !Category::retained(&error)
+                        .is_some_and(Category::is_terminal_startup_rejection)
                 {
                     PendingReason::SecretDeliveryUnavailable.into_io()
                 } else {
@@ -241,9 +233,9 @@ impl Worker {
     }
 
     /// Set node-selected resolver and protected destinations before serving requests.
-    pub fn configure_network(&mut self, options: crate::egress::NetworkOptions) -> io::Result<()> {
+    pub fn configure_network(&mut self, options: NetworkOptions) -> io::Result<()> {
         options.validate()?;
-        crate::egress::protection::publish(
+        protection::publish(
             &self.root,
             options.protected_addresses.iter().copied(),
             Some(options.dns_upstream),

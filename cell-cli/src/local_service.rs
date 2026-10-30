@@ -1,6 +1,16 @@
 //! CLI operations for local service.
 
-use super::*;
+use super::{Commands, context, executable, installation, output};
+use cell::{api, client::Client, preparation, supervisor::RuntimeMode, worker::DriverPaths};
+use std::{
+    env,
+    fs::File,
+    io::{self, Write},
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    process::{ExitCode, Output, Stdio},
+    time::Duration,
+};
 
 pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Result<ExitCode> {
     match command {
@@ -27,12 +37,12 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                 );
             }
             let paths = DriverPaths {
-                cell: std::env::current_exe()?,
+                cell: env::current_exe()?,
                 firecracker: executable("firecracker")?,
                 jailer: executable("jailer")?,
             };
             let guest_assets = match guest_assets
-                .or_else(|| std::env::var_os("CELL_GUEST_ASSETS").map(PathBuf::from))
+                .or_else(|| env::var_os("CELL_GUEST_ASSETS").map(PathBuf::from))
             {
                 Some(path) => Some(path),
                 None => installation::current()?
@@ -55,7 +65,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
             for path in registry_ca {
                 use std::io::Read;
                 let mut pem = Vec::new();
-                std::fs::File::open(path)?
+                File::open(path)?
                     .take(64 * 1024 + 1)
                     .read_to_end(&mut pem)?;
                 if pem.len() > 64 * 1024 {
@@ -185,7 +195,7 @@ struct Health {
 async fn readiness(
     user: bool,
     unit: &str,
-    socket: &std::path::Path,
+    socket: &Path,
     expected_mode: Option<RuntimeMode>,
 ) -> io::Result<bool> {
     let probe = async {
@@ -239,7 +249,7 @@ async fn readiness(
                 "systemctl did not return MainPID",
             )
         })?;
-        let Some(pid) = std::num::NonZeroU32::new(pid).filter(|_| active) else {
+        let Some(pid) = NonZeroU32::new(pid).filter(|_| active) else {
             return Ok(false);
         };
         let client = Client::for_local_process(socket.to_owned(), pid);
@@ -313,13 +323,13 @@ fn validate_unit(unit: &str) -> io::Result<()> {
     Ok(())
 }
 
-async fn systemctl(user: bool, arguments: &[&str]) -> io::Result<std::process::Output> {
+async fn systemctl(user: bool, arguments: &[&str]) -> io::Result<Output> {
     let mut command = tokio::process::Command::new("systemctl");
     command
         .args(user.then_some("--user"))
         .args(arguments)
         .kill_on_drop(true)
-        .stdin(std::process::Stdio::null());
+        .stdin(Stdio::null());
     let output = tokio::time::timeout(Duration::from_secs(10), command.output()).await
         .map_err(|_| io::Error::other("systemctl timed out; check the selected systemd manager"))?
         .map_err(|error| io::Error::new(error.kind(), format!("cannot run systemctl: {error}; install systemd and start the selected service manager")))?;
@@ -353,7 +363,7 @@ async fn preflight(installed: &installation::Installation) -> io::Result<()> {
         .args(["doctor", "--json", "--storage-path"])
         .arg(&installed.service.state_dir)
         .kill_on_drop(true)
-        .stdin(std::process::Stdio::null());
+        .stdin(Stdio::null());
     let output = tokio::time::timeout(Duration::from_secs(30), command.output())
         .await
         .map_err(|_| {

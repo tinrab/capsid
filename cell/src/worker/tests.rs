@@ -1,16 +1,31 @@
 use super::*;
-use crate::versions;
+use crate::{
+    admission, cluster,
+    domain::{
+        CleanupState, DesiredState, InstanceId, InstanceSpec, JobGroupId, NetworkId, ObservedState,
+        OperationState, SecretReference, StartupStage, WorkerRecord,
+    },
+    egress::EgressPolicy,
+    error::Category,
+    image,
+    job::{self, Outcome},
+    private_network::Attachment,
+    recovery,
+    supervisor::{Snapshot, VmmState},
+    versions,
+};
+use std::{error::Error, num::NonZeroU64, process::Command, slice, thread, time::Duration};
 
 #[test]
 fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellation()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, _) = admission_fixture()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     worker.reserve_auxiliary(None);
     for _ in 0..3 {
         let current = store.get(&instance.id.to_string())?;
-        worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+        worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
         let pending = store.get(&instance.id.to_string())?;
         assert_eq!(pending.attempt, instance.attempt);
         assert_eq!(
@@ -32,21 +47,21 @@ fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellat
     }
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
     let current = store.get(&instance.id.to_string())?;
-    worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+    worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Stopped { outcome: None }
     );
     store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
     let current = store.get(&instance.id.to_string())?;
-    worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+    worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Removed
     );
     worker.reserve_auxiliary(Some(Reservations::default()));
     let current = store.get(&instance.id.to_string())?;
-    worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+    worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Removed
@@ -56,8 +71,7 @@ fn transient_admission_preserves_attempt_without_allocation_and_allows_cancellat
 }
 
 #[test]
-fn permanent_admission_failure_is_not_hidden_by_capacity_pressure()
--> Result<(), Box<dyn std::error::Error>> {
+fn permanent_admission_failure_is_not_hidden_by_capacity_pressure() -> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, path) = admission_fixture()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
@@ -71,7 +85,7 @@ fn permanent_admission_failure_is_not_hidden_by_capacity_pressure()
         );
     fs::write(path, serde_json::to_vec(&manifest)?)?;
     worker.reserve_auxiliary(None);
-    worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
+    worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     assert!(matches!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Failed {
@@ -86,13 +100,13 @@ fn permanent_admission_failure_is_not_hidden_by_capacity_pressure()
 
 #[test]
 fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _) = admission_fixture()?;
     spec.secret_environment.insert(
         "TOKEN".into(),
-        crate::domain::SecretReference {
+        SecretReference {
             id: uuid::Uuid::new_v4(),
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         },
     );
     let path = root.path().join("controller.db");
@@ -108,7 +122,7 @@ fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
     )?;
     worker.reserve_auxiliary(None);
     let current = store.get(&instance.id.to_string())?;
-    worker.reconcile_one(&current, std::slice::from_ref(&current), &mut store)?;
+    worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Pending {
@@ -128,7 +142,7 @@ fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
         }
     );
     worker.reserve_auxiliary(Some(Reservations::default()));
-    worker.reconcile_one(&retained, std::slice::from_ref(&retained), &mut store)?;
+    worker.reconcile_one(&retained, slice::from_ref(&retained), &mut store)?;
     assert_eq!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Pending {
@@ -150,13 +164,13 @@ fn pending_diagnostics_change_without_rewinding_preparation_and_survive_reopen()
 
 #[test]
 fn startup_rejection_category_survives_operation_completion_and_controller_reopen()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (root, _worker, spec, _) = admission_fixture()?;
     let path = root.path().join("classified.db");
     let mut store = ControllerStore::open(&path)?;
     let creation = store.create(RequestId::new(), spec)?;
     let instance = &creation.instance;
-    let code = crate::error::Category::PermissionDenied;
+    let code = Category::PermissionDenied;
     store.observe(
         instance.id,
         instance.attempt,
@@ -169,10 +183,10 @@ fn startup_rejection_category_survives_operation_completion_and_controller_reope
     drop(store);
     let store = ControllerStore::open(&path)?;
     assert!(matches!(store.operation(creation.operation.id)?.state,
-        crate::domain::OperationState::Failed { code: Some(retained), .. } if retained == code));
+        OperationState::Failed { code: Some(retained), .. } if retained == code));
     let retained = store.get(&instance.id.to_string())?;
-    assert!(matches!(crate::job::known(&retained),
-        Some(crate::job::Outcome::Failed { code: Some(retained), .. }) if retained == code));
+    assert!(matches!(job::known(&retained),
+        Some(Outcome::Failed { code: Some(retained), .. }) if retained == code));
     assert!(
         matches!(store.attempts(&instance.id.to_string())?[0].observed,
         ObservedState::Failed { code: Some(retained), .. } if retained == code)
@@ -182,13 +196,13 @@ fn startup_rejection_category_survives_operation_completion_and_controller_reope
 
 #[test]
 fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reopen()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _) = admission_fixture()?;
     spec.secret_environment.insert(
         "TOKEN".into(),
-        crate::domain::SecretReference {
+        SecretReference {
             id: uuid::Uuid::new_v4(),
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         },
     );
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -199,7 +213,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
     worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: crate::admission::host_memory()?.0,
+        memory_mib: admission::host_memory()?.0,
         disk_bytes: 0,
     }));
     for instance in &queued {
@@ -236,7 +250,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
 
 #[test]
 fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stays_reserved()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (_root, mut worker, mut spec, metadata) = admission_fixture()?;
     spec.name = "invalid-readiness".into();
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&metadata)?)?;
@@ -247,7 +261,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     fs::write(metadata, serde_json::to_vec(&manifest)?)?;
     let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
-    worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
+    worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     let failed = store.get(&instance.id.to_string())?;
     assert!(matches!(
         failed.observed,
@@ -258,13 +272,10 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     ));
     assert!(worker.journal.get(failed.attempt)?.is_none());
     assert_eq!(
-        worker.reservations(std::slice::from_ref(&failed), None)?,
+        worker.reservations(slice::from_ref(&failed), None)?,
         Reservations::default()
     );
-    assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&failed), None)?,
-        0
-    );
+    assert_eq!(worker.reserved_cpus(slice::from_ref(&failed), None)?, 0);
     let directory = worker
         .root
         .join("attempts")
@@ -275,12 +286,12 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
         "uncertain process creation",
     )?;
     assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&failed), None)?,
+        worker.reserved_cpus(slice::from_ref(&failed), None)?,
         u64::from(failed.spec.resources.vcpus)
     );
     assert_eq!(
         worker
-            .reservations(std::slice::from_ref(&failed), None)?
+            .reservations(slice::from_ref(&failed), None)?
             .memory_mib,
         failed.spec.reserved_memory_mib()?
     );
@@ -288,17 +299,17 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
 }
 
 #[test]
-fn test_local_cpu_claims_block_new_starts_until_confirmed_termination()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Result<(), Box<dyn Error>>
+{
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
     spec.name = "cpu-candidate".into();
     let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
     let candidate = store.create(RequestId::new(), spec)?.instance;
-    let count = std::thread::available_parallelism()?.get() / 32 + 1;
+    let count = thread::available_parallelism()?.get() / 32 + 1;
     let mut all = vec![candidate.clone()];
     for _ in 0..count {
         let mut owner = candidate.clone();
-        owner.id = crate::domain::InstanceId::new();
+        owner.id = InstanceId::new();
         owner.attempt = AttemptId::new();
         owner.spec.resources.vcpus = 32;
         all.push(owner);
@@ -339,7 +350,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination()
 }
 
 #[test]
-fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn std::error::Error>> {
+fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
     worker.reserve_auxiliary(None);
     let error = worker
@@ -359,7 +370,7 @@ fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn std::error::Er
     );
     worker.reserve_auxiliary(Some(Reservations::default()));
     let full = Reservations {
-        memory_mib: crate::admission::host_memory()?.0 + 1,
+        memory_mib: admission::host_memory()?.0 + 1,
         disk_bytes: 0,
     };
     let error = worker
@@ -394,11 +405,11 @@ fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn std::error::Er
     let mut instance = store.create(RequestId::new(), spec)?.instance;
     instance.worker = Some(worker.journal.node_id()?);
     instance.spec.resources.vcpus = 32;
-    let count = std::thread::available_parallelism()?.get() / 32 + 1;
+    let count = thread::available_parallelism()?.get() / 32 + 1;
     let all: Vec<_> = (0..count)
         .map(|_| {
             let mut allocation = instance.clone();
-            allocation.id = crate::domain::InstanceId::new();
+            allocation.id = InstanceId::new();
             allocation.attempt = AttemptId::new();
             allocation
         })
@@ -423,13 +434,13 @@ fn worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     use std::collections::BTreeSet;
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
     let store = ControllerStore::open(&worker.root.join("controller.db"))?;
     let all = store.list()?;
     let mut full = all.clone();
-    let total = crate::admission::host_memory()?.0;
+    let total = admission::host_memory()?.0;
     full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
     let mut config = cell_p2p::Config {
         network: "controller-memory".into(),
@@ -453,7 +464,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     assert_eq!(worker.peer_network, None);
     assert!(!worker.root.join("peer").exists());
     worker.configure_peer_profile(&config, &all)?;
-    let expected = crate::cluster::normalize_peer_profile(&config)?.memory_reservation()?;
+    let expected = cluster::normalize_peer_profile(&config)?.memory_reservation()?;
     let retained = fs::read(worker.root.join("peer/config.json"))?;
     worker.configure_peer_profile(&config, &all)?;
     config.limits.connections += 1;
@@ -477,9 +488,9 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
 
 #[test]
 fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_reservation()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let total = crate::admission::host_memory()?.0;
+    let total = admission::host_memory()?.0;
     let full = Reservations {
         memory_mib: total.saturating_sub(512),
         disk_bytes: 0,
@@ -510,18 +521,18 @@ fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_res
 
 #[test]
 fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawning()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _path) = admission_fixture()?;
     spec.secret_environment.insert(
         "TOKEN".into(),
-        crate::domain::SecretReference {
+        SecretReference {
             id: uuid::Uuid::new_v4(),
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         },
     );
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
-    worker.reconcile_one(&instance, std::slice::from_ref(&instance), &mut store)?;
+    worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     let pending = store.get(&instance.id.to_string())?;
     assert!(matches!(
         pending.observed,
@@ -542,7 +553,7 @@ fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawnin
     assert!(worker.children.is_empty());
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
     let stopped = store.get(&instance.id.to_string())?;
-    worker.reconcile_one(&stopped, std::slice::from_ref(&stopped), &mut store)?;
+    worker.reconcile_one(&stopped, slice::from_ref(&stopped), &mut store)?;
     assert!(matches!(
         store.get(&instance.id.to_string())?.observed,
         ObservedState::Stopped { .. }
@@ -553,13 +564,13 @@ fn unavailable_key_preserves_preparation_attempt_and_allows_stop_without_spawnin
 
 #[test]
 fn stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (root, mut worker, mut spec, _path) = admission_fixture()?;
     spec.secret_environment.insert(
         "TOKEN".into(),
-        crate::domain::SecretReference {
+        SecretReference {
             id: uuid::Uuid::new_v4(),
-            revision: std::num::NonZeroU64::MIN,
+            revision: NonZeroU64::MIN,
         },
     );
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -579,9 +590,9 @@ fn stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
 }
 use crate::domain::{OperationKind, ProcessIdentity, RequestId, ResourceLimits};
 
-fn admission_fixture()
--> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf), Box<dyn std::error::Error>> {
-    let (root, worker, instance, _) = uncreated_attempt(crate::egress::EgressPolicy::None)?;
+fn admission_fixture() -> Result<(tempfile::TempDir, Worker, InstanceSpec, PathBuf), Box<dyn Error>>
+{
+    let (root, worker, instance, _) = uncreated_attempt(EgressPolicy::None)?;
     let mut spec = instance.spec;
     spec.image = "a".repeat(64);
     spec.process.readiness = Some(serde_json::from_value(serde_json::json!({
@@ -594,21 +605,16 @@ fn admission_fixture()
         .join(&spec.image)
         .join("prepared.json");
     fs::create_dir_all(path.parent().ok_or("missing manifest directory")?)?;
-    let artifact =
-        serde_json::json!({"path":"unopened.ext4", "sha256":"0".repeat(64), "size_bytes":1});
-    let manifest = serde_json::json!({
-        "schema_version":2, "architecture":"x86_64", "firecracker_version":"1.17.0",
-        "guest_protocol_version":cell_protocol::VERSION,
-        "kernel":artifact,"runtime":artifact,"application":artifact,
-        "argv":["/app"],"env":{},"process":cell_protocol::ProcessSettings::default()
-    });
-    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+    fs::write(
+        &path,
+        image::test_manifest("unopened.ext4", &"0".repeat(64), 1, "/app"),
+    )?;
     Ok((root, worker, spec, path))
 }
 
 #[test]
 fn readiness_admission_reads_only_metadata_while_boot_loader_still_rejects_missing_artifacts()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (_root, worker, spec, path) = admission_fixture()?;
     worker.validate(&spec)?;
     assert!(matches!(
@@ -628,8 +634,8 @@ impl Drop for TestProcess {
 }
 
 fn uncreated_attempt(
-    egress: crate::egress::EgressPolicy,
-) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot), Box<dyn std::error::Error>> {
+    egress: EgressPolicy,
+) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let worker = Worker::open(
@@ -688,22 +694,21 @@ fn uncreated_attempt(
 
 #[test]
 fn network_memory_is_reserved_until_termination_proof_and_stays_released()
--> Result<(), Box<dyn std::error::Error>> {
-    let (_files, mut worker, instance, mut snapshot) =
-        uncreated_attempt(crate::egress::EgressPolicy::Public)?;
+-> Result<(), Box<dyn Error>> {
+    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut isolated_spec = instance.spec.clone();
-    isolated_spec.egress = crate::egress::EgressPolicy::None;
+    isolated_spec.egress = EgressPolicy::None;
     let isolated = isolated_spec.reserved_memory_mib()?;
     let public = instance.spec.reserved_memory_mib()?;
     assert_eq!(public - isolated, 768);
     let mut private = isolated_spec.clone();
-    private.private_network = Some(crate::private_network::Attachment {
-        network: crate::domain::NetworkId::new(),
+    private.private_network = Some(Attachment {
+        network: NetworkId::new(),
         provide: vec![],
         allow: vec![],
     });
     assert_eq!(private.reserved_memory_mib()? - isolated, 832);
-    private.egress = crate::egress::EgressPolicy::Public;
+    private.egress = EgressPolicy::Public;
     assert_eq!(private.reserved_memory_mib()? - public, 64);
 
     let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
@@ -725,7 +730,7 @@ fn network_memory_is_reserved_until_termination_proof_and_stays_released()
     // An application exit does not prove its VMM or DNS workers have ended.
     assert_eq!(
         worker
-            .reservations(std::slice::from_ref(&instance), None)?
+            .reservations(slice::from_ref(&instance), None)?
             .memory_mib,
         public
     );
@@ -736,14 +741,14 @@ fn network_memory_is_reserved_until_termination_proof_and_stays_released()
     worker.reconcile(&mut store)?;
     assert_eq!(
         worker
-            .reservations(std::slice::from_ref(&instance), None)?
+            .reservations(slice::from_ref(&instance), None)?
             .memory_mib,
         0
     );
     worker.reconcile(&mut store)?;
     assert_eq!(
         worker
-            .reservations(std::slice::from_ref(&instance), None)?
+            .reservations(slice::from_ref(&instance), None)?
             .memory_mib,
         0
     );
@@ -763,7 +768,7 @@ fn network_memory_is_reserved_until_termination_proof_and_stays_released()
 
 #[test]
 fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     for vmm in [
         None,
         Some(VmmState::Starting),
@@ -772,8 +777,7 @@ fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
         }),
         Some(VmmState::Exited { code: None }),
     ] {
-        let (_files, mut worker, instance, mut snapshot) =
-            uncreated_attempt(crate::egress::EgressPolicy::Public)?;
+        let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
         let terminated = matches!(vmm, Some(VmmState::Exited { .. }));
         snapshot.observed = ObservedState::Unknown {
             reason: "network owner interrupted application execution".into(),
@@ -820,7 +824,7 @@ fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
         );
         assert_eq!(
             worker
-                .reservations(std::slice::from_ref(&retained), None)?
+                .reservations(slice::from_ref(&retained), None)?
                 .memory_mib,
             if terminated {
                 0
@@ -844,9 +848,8 @@ fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
 
 #[test]
 fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
--> Result<(), Box<dyn std::error::Error>> {
-    let (_files, mut worker, instance, mut snapshot) =
-        uncreated_attempt(crate::egress::EgressPolicy::Public)?;
+-> Result<(), Box<dyn Error>> {
+    let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut child = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.vmm = VmmState::Running {
         process: host::process_identity(child.0.id())?,
@@ -871,7 +874,7 @@ fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
         if Instant::now() >= deadline {
             return Err("orphaned VMM termination was not confirmed".into());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(10));
     }
     let retained = store.get(&instance.id.to_string())?;
     assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
@@ -880,7 +883,7 @@ fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
     assert!(directory.join("stop.json").exists());
     assert_eq!(
         worker
-            .reservations(std::slice::from_ref(&retained), None)?
+            .reservations(slice::from_ref(&retained), None)?
             .memory_mib,
         0
     );
@@ -890,16 +893,15 @@ fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
 
 #[test]
 fn test_group_cpu_reservation_requires_current_attempt_termination_proof()
--> Result<(), Box<dyn std::error::Error>> {
-    let (_files, mut worker, mut instance, _snapshot) =
-        uncreated_attempt(crate::egress::EgressPolicy::None)?;
+-> Result<(), Box<dyn Error>> {
+    let (_files, mut worker, mut instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
     instance.worker = Some(worker.journal.node_id()?);
-    instance.job_group = Some(crate::domain::JobGroupId::new());
+    instance.job_group = Some(JobGroupId::new());
     instance.observed = ObservedState::Stopped {
         outcome: Some(cell_protocol::ExitOutcome::Code(0)),
     };
     assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
+        worker.reserved_cpus(slice::from_ref(&instance), None)?,
         u64::from(instance.spec.resources.vcpus)
     );
     let mut record = WorkerRecord {
@@ -912,39 +914,32 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof()
     };
     worker.journal.save(&record)?;
     assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
+        worker.reserved_cpus(slice::from_ref(&instance), None)?,
         u64::from(instance.spec.resources.vcpus)
     );
     record.cleanup = CleanupState::TerminationConfirmed;
     worker.journal.save(&record)?;
-    assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
-        0
-    );
+    assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
     instance.job_group = None;
-    assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
-        0
-    );
-    instance.job_group = Some(crate::domain::JobGroupId::new());
+    assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
+    instance.job_group = Some(JobGroupId::new());
     instance.attempt = AttemptId::new();
     assert_eq!(
-        worker.reserved_cpus(std::slice::from_ref(&instance), None)?,
+        worker.reserved_cpus(slice::from_ref(&instance), None)?,
         u64::from(instance.spec.resources.vcpus)
     );
     Ok(())
 }
 
 #[test]
-fn not_started_snapshot_proves_no_vmm_was_created() -> Result<(), Box<dyn std::error::Error>> {
+fn not_started_snapshot_proves_no_vmm_was_created() -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, snapshot) = uncreated_attempt(Default::default())?;
     worker.confirm_stopped(&instance, &Some(snapshot))?;
     Ok(())
 }
 
 #[test]
-fn starting_without_a_child_identity_retains_uncertain_execution()
--> Result<(), Box<dyn std::error::Error>> {
+fn starting_without_a_child_identity_retains_uncertain_execution() -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
     snapshot.vmm = VmmState::Starting;
     assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());
@@ -953,7 +948,7 @@ fn starting_without_a_child_identity_retains_uncertain_execution()
 
 #[test]
 fn lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
     snapshot.vmm = VmmState::Running {
         process: snapshot.supervisor.clone(),
@@ -988,11 +983,9 @@ fn lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
 }
 
 #[test]
-fn missing_supervisor_metadata_keeps_stop_and_removal_ownership()
--> Result<(), Box<dyn std::error::Error>> {
+fn missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result<(), Box<dyn Error>> {
     for action in [OperationKind::Stop, OperationKind::Remove] {
-        let (_files, mut worker, instance, _snapshot) =
-            uncreated_attempt(crate::egress::EgressPolicy::None)?;
+        let (_files, mut worker, instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
         let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
         let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
         let directory = worker
@@ -1050,7 +1043,7 @@ fn missing_supervisor_metadata_keeps_stop_and_removal_ownership()
 
 #[test]
 fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let paths = || DriverPaths {
@@ -1129,7 +1122,7 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
 
 #[test]
 fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_checks()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
     let paths = DriverPaths {
@@ -1197,6 +1190,6 @@ fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_ch
             CleanupState::ResourcesRemoved
         );
     }
-    crate::recovery::check_worker_history(&root)?;
+    recovery::check_worker_history(&root)?;
     Ok(())
 }

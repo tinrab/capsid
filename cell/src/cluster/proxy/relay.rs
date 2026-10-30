@@ -4,11 +4,11 @@ use super::super::{
     Role, now,
     registry::{Registry, authorize_proxy},
 };
-use crate::node::Capability;
-use crate::versions;
 use crate::{
     domain::{AgentTag, NodeId},
     host,
+    node::{Capability, Destination, Ingress},
+    versions,
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -26,8 +26,8 @@ pub(in crate::cluster) struct Poll {
     pub agent: AgentTag,
     pub sequence: NonZeroU64,
     pub last_controller_epoch: u64,
-    pub destination: crate::node::Destination,
-    pub workers: BTreeMap<NodeId, crate::node::Ingress>,
+    pub destination: Destination,
+    pub workers: BTreeMap<NodeId, Ingress>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +35,7 @@ pub(in crate::cluster) struct Snapshot {
     pub version: u32,
     pub node: NodeId,
     pub epoch: NonZeroU64,
-    pub workers: BTreeMap<NodeId, crate::node::Ingress>,
+    pub workers: BTreeMap<NodeId, Ingress>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,7 @@ pub struct Inspection {
     /// Current retained process incarnation.
     pub agent: AgentTag,
     /// Address returned to authorized attachment clients.
-    pub destination: crate::node::Destination,
+    pub destination: Destination,
     /// Controller generation that accepted its last heartbeat.
     pub epoch: NonZeroU64,
     /// Whether the relay has a fresh authenticated heartbeat in this controller.
@@ -69,7 +69,7 @@ pub(crate) struct Plan {
     pub proxy: NodeId,
     pub agent: AgentTag,
     pub peer: String,
-    pub destination: crate::node::Destination,
+    pub destination: Destination,
     pub worker: NodeId,
     pub epoch: NonZeroU64,
 }
@@ -132,7 +132,7 @@ pub(in crate::cluster) fn execute(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(io::Error::other)?;
     let member = authorize_proxy(&tx, peer, now()?)?;
-    if let crate::node::Destination::Libp2p {
+    if let Destination::Libp2p {
         peer: transport_peer,
     } = request.destination
     {
@@ -176,10 +176,7 @@ pub(in crate::cluster) fn execute(
         if previous.request.destination != request.destination
             && !(matches!(
                 (previous.request.destination, request.destination),
-                (
-                    crate::node::Destination::Libp2p { .. },
-                    crate::node::Destination::Libp2p { .. }
-                )
+                (Destination::Libp2p { .. }, Destination::Libp2p { .. })
             ) && request.agent.generation > previous.request.agent.generation)
         {
             return Err(conflict(
@@ -219,7 +216,15 @@ pub(in crate::cluster) fn execute(
         epoch,
         seen: host::boot_time()?.millis,
     };
-    tx.execute("INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET record=excluded.record", params![member.node.to_string(), serde_json::to_string(&record).map_err(io::Error::other)?]).map_err(io::Error::other)?;
+    tx.execute(
+        "INSERT INTO proxy_relays VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
+        record=excluded.record",
+        params![
+            member.node.to_string(),
+            serde_json::to_string(&record).map_err(io::Error::other)?
+        ],
+    )
+    .map_err(io::Error::other)?;
     tx.commit().map_err(io::Error::other)?;
     let workers = registry
         .nodes(epoch, host::boot_time()?.millis)?
@@ -369,7 +374,7 @@ pub(in crate::cluster) fn peer_actor(
     })?)
     .map_err(io::Error::other)?;
     if record.node != node
-        || record.request.destination != (crate::node::Destination::Libp2p { peer })
+        || record.request.destination != (Destination::Libp2p { peer })
         || !fresh(&record, current(connection)?, host::boot_time()?.millis)
         || authorize_proxy(connection, &record.peer, now()?)?.node != node
     {

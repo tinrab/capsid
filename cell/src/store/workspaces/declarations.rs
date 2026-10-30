@@ -3,8 +3,11 @@
 use rusqlite::Connection;
 
 use super::{State, StoreError, attach, find};
-use crate::domain::{Instance, RequestId, WorkloadId, WorkspaceId};
-use crate::workspace::{self, Mount, MountRequest};
+use crate::{
+    domain::{Instance, RequestId, WorkloadId, WorkspaceId},
+    workspace::{self, Mount, MountRequest},
+};
+use std::io::Error;
 
 pub(in crate::store) fn resolve(
     connection: &Connection,
@@ -90,7 +93,7 @@ pub(in crate::store) fn references(
     )?;
     let runs = runs
         .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| Ok(row?.parse().map_err(std::io::Error::other)?))
+        .map(|row| Ok(row?.parse().map_err(Error::other)?))
         .collect::<Result<Vec<_>, StoreError>>()?;
     let mut workloads = connection.prepare(
         "SELECT DISTINCT w.id FROM workloads w JOIN workload_revisions r ON r.workload=w.id,
@@ -99,7 +102,7 @@ pub(in crate::store) fn references(
     )?;
     let workloads = workloads
         .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| Ok(row?.parse().map_err(std::io::Error::other)?))
+        .map(|row| Ok(row?.parse().map_err(Error::other)?))
         .collect::<Result<Vec<_>, StoreError>>()?;
     Ok((runs, workloads))
 }

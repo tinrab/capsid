@@ -14,22 +14,22 @@ as `conflict`, `permission_denied`, `not_found`, and `quota_exceeded`.
 
 ## Identity and brokers
 
-| Route | Purpose |
-| --- | --- |
-| `GET /v1/self` | Instance, attempt, workload, replica, resources, egress, ledgers, and children budget |
+| Route             | Purpose                                                                                             |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /v1/self`    | Instance, attempt, workload, replica, resources, egress, ledgers, and children budget               |
 | `GET /v1/brokers` | Broker routes of the sandbox's egress policy: name, URL, methods, paths, usage, remaining allowance |
 
 See [brokered egress](networking.md#brokered-egress).
 
 ## Ledgers
 
-| Route | Purpose |
-| --- | --- |
-| `GET /v1/ledgers` | The sandbox's ledger bindings |
-| `POST /v1/ledgers/{name}/entries` | Append one JSON value (`expect_next` for compare-and-append) |
-| `GET /v1/ledgers/{name}/entries?from&limit&wait_millis` | Read a page; with `wait_millis`, wait for an append |
-| `POST /v1/ledgers/{name}/snapshot?index` | Store state covering entries up to `index` and delete them |
-| `POST /v1/ledgers/{name}/lease?ttl_millis` | Acquire or renew the exclusive writer lease |
+| Route                                                   | Purpose                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------ |
+| `GET /v1/ledgers`                                       | The sandbox's ledger bindings                                |
+| `POST /v1/ledgers/{name}/entries`                       | Append one JSON value (`expect_next` for compare-and-append) |
+| `GET /v1/ledgers/{name}/entries?from&limit&wait_millis` | Read a page; with `wait_millis`, wait for an append          |
+| `POST /v1/ledgers/{name}/snapshot?index`                | Store state covering entries up to `index` and delete them   |
+| `POST /v1/ledgers/{name}/lease?ttl_millis`              | Acquire or renew the exclusive writer lease                  |
 
 A waiting read costs nothing while it waits: it is woken by an append, at most
 every five seconds per decision.
@@ -41,15 +41,15 @@ fit within the budget, bind only the parent's ledgers with no more access, use
 no egress policy or the parent's own, and end when the parent ends. A child may
 have its own smaller budget, up to four levels deep.
 
-| Route | Purpose |
-| --- | --- |
-| `POST /v1/children` | Start a child from a workload definition |
-| `GET /v1/children` | Inspections of the sandbox's children |
-| `GET /v1/children/{name}?wait_millis` | One child's inspection; for a job, wait for its result |
-| `DELETE /v1/children/{name}` | Remove a child and its instances |
-| `GET /v1/children/{name}/logs?replica&attempt&serial&offset&wait_millis` | A replica's output, live or retained; with `wait_millis`, follow it |
-| `POST /v1/children/{name}/exec?wait_millis` | Run `{ argv, replica }` in a running replica; returns state, outcome, stdout, stderr |
-| `GET /v1/children/{name}/exec/{request}?replica&attempt&wait_millis` | Status of a command started earlier |
+| Route                                                                    | Purpose                                                                              |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `POST /v1/children`                                                      | Start a child from a workload definition                                             |
+| `GET /v1/children`                                                       | Inspections of the sandbox's children                                                |
+| `GET /v1/children/{name}?wait_millis`                                    | One child's inspection; for a job, wait for its result                               |
+| `DELETE /v1/children/{name}`                                             | Remove a child and its instances                                                     |
+| `GET /v1/children/{name}/logs?replica&attempt&serial&offset&wait_millis` | A replica's output, live or retained; with `wait_millis`, follow it                  |
+| `POST /v1/children/{name}/exec?wait_millis`                              | Run `{ argv, replica }` in a running replica; returns state, outcome, stdout, stderr |
+| `GET /v1/children/{name}/exec/{request}?replica&attempt&wait_millis`     | Status of a command started earlier                                                  |
 
 Logs and commands reach a child on an enrolled worker through the same worker
 attachments as `cell logs` and `cell exec`. A command runs once per request ID

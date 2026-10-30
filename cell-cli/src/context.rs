@@ -1,10 +1,12 @@
 //! Per-user target selection. A failed target never selects a different daemon.
 
+use crate::{installation, output};
 use cell::client::{Client, ssh};
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
+    env,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -103,12 +105,12 @@ fn name(value: &str) -> io::Result<()> {
     Ok(())
 }
 fn directory() -> io::Result<PathBuf> {
-    let value = if let Some(path) = std::env::var_os("CELL_CONFIG_DIR") {
+    let value = if let Some(path) = env::var_os("CELL_CONFIG_DIR") {
         PathBuf::from(path)
-    } else if let Some(path) = std::env::var_os("XDG_CONFIG_HOME") {
+    } else if let Some(path) = env::var_os("XDG_CONFIG_HOME") {
         PathBuf::from(path).join("cell")
     } else {
-        PathBuf::from(std::env::var_os("HOME").ok_or_else(|| io::Error::other("set CELL_CONFIG_DIR or XDG_CONFIG_HOME to select the context configuration directory"))?).join(".config/cell")
+        PathBuf::from(env::var_os("HOME").ok_or_else(|| io::Error::other("set CELL_CONFIG_DIR or XDG_CONFIG_HOME to select the context configuration directory"))?).join(".config/cell")
     };
     if !value.is_absolute() {
         return Err(io::Error::other(
@@ -179,7 +181,7 @@ fn change(directory: &Path, update: impl FnOnce(&mut Config) -> io::Result<()>) 
 fn lookup(config: &Config, selected: &str) -> io::Result<Endpoint> {
     if selected == "local" {
         return Ok(Endpoint::Unix {
-            socket: crate::installation::local_socket()?,
+            socket: installation::local_socket()?,
         });
     }
     config
@@ -301,7 +303,7 @@ pub fn execute(command: Commands) -> io::Result<()> {
             values.insert(
                 "local".into(),
                 Endpoint::Unix {
-                    socket: crate::installation::local_socket()?,
+                    socket: installation::local_socket()?,
                 },
             );
             if json {
@@ -309,10 +311,10 @@ pub fn execute(command: Commands) -> io::Result<()> {
                     &serde_json::json!({"active":config.active,"contexts":values}),
                 );
             }
-            writeln!(crate::output::stdout(), "NAME\tACTIVE\tENDPOINT")?;
+            writeln!(output::stdout(), "NAME\tACTIVE\tENDPOINT")?;
             for (key, endpoint) in values {
                 writeln!(
-                    crate::output::stdout(),
+                    output::stdout(),
                     "{key}\t{}\t{}",
                     key == config.active,
                     endpoint.description()

@@ -1,10 +1,15 @@
 //! Finite execution, bounded known-failure retries, and explicit uncertain reruns.
 
 use crate::{
-    domain::{AttemptId, JobRunId, ObservedState, OperationId, RequestId, RevisionId, WorkloadId},
+    domain::{
+        AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
+        WorkloadId,
+    },
+    failure::Uncertainty,
     restart::BootTime,
 };
 use serde::{Deserialize, Serialize};
+use std::io::{Error, Result};
 
 /// Automatic retry policy for a finite run; uncertainty never selects a retry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +47,7 @@ impl Default for Settings {
 }
 impl Settings {
     /// Validate bounded policy before acquisition or durable declaration creation.
-    pub fn validate(&self) -> std::io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if !(1..=16).contains(&self.max_attempts)
             || !(100..=60000).contains(&self.backoff_ms)
             || self
@@ -50,7 +55,7 @@ impl Settings {
                 .is_some_and(|timeout| !(100..=86_400_000).contains(&timeout))
             || self.retry == RetryPolicy::Never && self.max_attempts != 1
         {
-            return Err(std::io::Error::other(
+            return Err(Error::other(
                 "job max_attempts must be 1..16, backoff_ms 100..60000, timeout_ms 100..86400000; retry='never' requires one attempt",
             ));
         }
@@ -119,7 +124,7 @@ impl Outcome {
 }
 
 /// Translate only authoritative known observations; uncertainty remains separate.
-pub(crate) fn known(instance: &crate::domain::Instance) -> Option<Outcome> {
+pub(crate) fn known(instance: &Instance) -> Option<Outcome> {
     match &instance.observed {
         ObservedState::Stopped {
             outcome: Some(outcome),
@@ -214,7 +219,7 @@ pub enum State {
 pub struct Run {
     /// Last worker-loss incident. Stale running facts cannot resolve this attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unavailability: Option<crate::failure::Uncertainty>,
+    pub unavailability: Option<Uncertainty>,
     /// Independent of operator request, revision, instance, and attempt identities.
     pub id: JobRunId,
     /// Owning declaration, retained after removal.

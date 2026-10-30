@@ -116,7 +116,11 @@ impl ControllerStore {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {
-                tx.execute("INSERT INTO worker_losses VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET record=excluded.record",params![node.id.to_string(),serde_json::to_string(&next)?])?;
+                tx.execute(
+                    "INSERT INTO worker_losses VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
+                    record=excluded.record",
+                    params![node.id.to_string(), serde_json::to_string(&next)?],
+                )?;
                 changed = true;
             }
         }

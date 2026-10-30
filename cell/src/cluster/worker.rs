@@ -6,7 +6,9 @@ use super::{
 };
 use crate::{
     domain::{NodeId, RequestId},
+    host,
     store::WorkerJournal,
+    supervisor,
 };
 use axum::http::Method;
 use cell_p2p::{Config, Identity};
@@ -60,9 +62,9 @@ pub(super) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> io::Res
     let path = root.join(CONTROLLERS);
     match private_read::<Vec<Endpoint>>(&path) {
         Ok(old) if old == controllers => Ok(()),
-        Ok(_) => crate::host::atomic_json(&path, &controllers),
+        Ok(_) => host::atomic_json(&path, &controllers),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            crate::host::atomic_json(&path, &controllers)
+            host::atomic_json(&path, &controllers)
         }
         Err(error) => Err(error),
     }
@@ -106,7 +108,7 @@ impl Drop for EnrollmentLock {
 }
 
 pub(super) fn lock(root: &Path) -> io::Result<EnrollmentLock> {
-    crate::supervisor::private_directory(root)?;
+    supervisor::private_directory(root)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -393,7 +395,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
             csr: pki::csr(&key)?,
             key: key.serialize_pem(),
         };
-        crate::host::atomic_json(&pending_path, &pending)?;
+        host::atomic_json(&pending_path, &pending)?;
         pending
     };
     pending.grant.cluster = pending.grant.cluster.with_local_peer(&root)?;
@@ -426,11 +428,11 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
         certificate,
     };
     if membership.cluster.libp2p.is_some() {
-        crate::host::atomic_json(&root.join("membership.json"), &membership)?;
+        host::atomic_json(&root.join("membership.json"), &membership)?;
         super::peers::bind_locked(&root, role).await?;
     }
     let result = verify_as(&membership, role).await?;
-    crate::host::atomic_json(&root.join("membership.json"), &membership)?;
+    host::atomic_json(&root.join("membership.json"), &membership)?;
     remove_synced(&pending_path)?;
     Ok(result)
 }
@@ -486,7 +488,7 @@ pub(super) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<Membe
             },
             key: key.serialize_pem(),
         };
-        crate::host::atomic_json(&path, &pending)?;
+        host::atomic_json(&path, &pending)?;
         pending
     };
     let certificate: Certificate = transport::request(
@@ -516,11 +518,11 @@ pub(super) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<Membe
     membership.key = pending.key;
     membership.certificate = certificate;
     if membership.cluster.libp2p.is_some() {
-        crate::host::atomic_json(&root.join("membership.json"), &membership)?;
+        host::atomic_json(&root.join("membership.json"), &membership)?;
         super::peers::bind_locked(root, role).await?;
     }
     let result = verify_as(&membership, role).await?;
-    crate::host::atomic_json(&root.join("membership.json"), &membership)?;
+    host::atomic_json(&root.join("membership.json"), &membership)?;
     remove_synced(&path)?;
     Ok(result)
 }

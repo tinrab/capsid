@@ -5,7 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-libp2p = { workspace = true, features = ["tokio", "tcp", "noise", "identify", "ping", "macros", "gossipsub", "relay", "serde", "ed25519"] }
+libp2p = { workspace = true, features = [
+  "tokio",
+  "tcp",
+  "noise",
+  "identify",
+  "ping",
+  "macros",
+  "gossipsub",
+  "relay",
+  "serde",
+  "ed25519",
+] }
 yamux.workspace = true
 serde.workspace = true
 serde_json.workspace = true

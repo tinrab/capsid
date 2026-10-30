@@ -1,9 +1,14 @@
 use super::*;
-use crate::versions;
+use crate::{
+    host,
+    store::{ControllerStore, WorkerJournal},
+    supervisor, versions,
+};
 use rcgen::KeyPair;
 use registry::Registry;
+use std::{error::Error, net::TcpListener, sync::Arc};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 #[test]
 fn management_endpoints_require_explicit_private_addresses_and_ports() -> Result {
@@ -66,8 +71,8 @@ fn issuer_overrides_csr_privileges_and_expired_certificates_fail_crypto_verifica
     let mut roots = rustls::RootCertStore::empty();
     roots.add(pki::certificates(&identity.info.ca_certificate)?[0].clone())?;
     let verifier = WebPkiClientVerifier::builder_with_provider(
-        std::sync::Arc::new(roots),
-        std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        Arc::new(roots),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
     )
     .build()?;
     verifier.verify_client_cert(&der[0], &[], UnixTime::now())?;
@@ -107,10 +112,10 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
         .token(root.path().to_owned(), Role::Worker, 900)
         .await?;
     let grant_path = root.path().join("grant.json");
-    crate::host::atomic_json(&grant_path, &grant)?;
+    host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
-    crate::supervisor::private_directory(&state)?;
-    let mut journal = crate::store::WorkerJournal::open(&state.join("worker.db"))?;
+    supervisor::private_directory(&state)?;
+    let mut journal = WorkerJournal::open(&state.join("worker.db"))?;
     let node = journal.node_id()?;
     journal.join_cluster(
         info.id,
@@ -120,7 +125,7 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
     drop(journal);
     let key = KeyPair::generate()?;
     let csr = pki::csr(&key)?;
-    crate::host::atomic_json(
+    host::atomic_json(
         &state.join("enrollment.pending.json"),
         &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
     )?;
@@ -144,7 +149,7 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
         request_id: RequestId::new(),
         csr: pki::csr(&new_key)?,
     };
-    crate::host::atomic_json(
+    host::atomic_json(
         &state.join("renewal.pending.json"),
         &serde_json::json!({"request":request,"key":new_key.serialize_pem()}),
     )?;
@@ -168,7 +173,7 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
 }
 
 fn endpoint() -> io::Result<Endpoint> {
-    let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let socket = TcpListener::bind("127.0.0.1:0")?;
     socket.local_addr()?.try_into()
 }
 
@@ -189,11 +194,11 @@ async fn copied_credentials_cannot_replace_another_workers_journal_identity() ->
             .token(root.path().to_owned(), Role::Worker, 900)
             .await?;
         let path = root.path().join(format!("{name}.json"));
-        crate::host::atomic_json(&path, &grant)?;
+        host::atomic_json(&path, &grant)?;
         join(&root.path().join(name), &path, None).await?;
     }
     let original: serde_json::Value = private_read(&root.path().join("first/membership.json"))?;
-    crate::host::atomic_json(&root.path().join("second/membership.json"), &original)?;
+    host::atomic_json(&root.path().join("second/membership.json"), &original)?;
     assert!(probe(&root.path().join("second")).await.is_err());
     assert!(renew(&root.path().join("second")).await.is_err());
     service.shutdown().await;
@@ -238,9 +243,9 @@ fn bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_foreign_en
 fn interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
-    crate::supervisor::private_directory(&directory)?;
+    supervisor::private_directory(&directory)?;
     let initial = pki::bootstrap(NodeId::new(), endpoint()?)?;
-    crate::host::atomic_json(&directory.join("bootstrap.json"), &initial)?;
+    host::atomic_json(&directory.join("bootstrap.json"), &initial)?;
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
         root.path(),
@@ -328,7 +333,10 @@ fn rejected_certificates_do_not_consume_tokens_or_leave_partial_node_ownership()
     *corrupt.csr.last_mut().ok_or("missing CSR")? ^= 1;
     assert!(registry.enroll(&corrupt, current).is_err());
     let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
-    connection.execute_batch("CREATE TRIGGER deny_acceptance BEFORE UPDATE ON tokens BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
+    connection.execute_batch(
+        "CREATE TRIGGER deny_acceptance BEFORE UPDATE ON tokens BEGIN SELECT
+        RAISE(ABORT,'injected receipt failure'); END;",
+    )?;
     assert!(registry.enroll(&request, current).is_err());
     assert_eq!(
         connection.query_row(
@@ -407,14 +415,13 @@ fn renewal_replays_the_same_certificate_and_revocation_denies_all_generations() 
 fn worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_standalone() -> Result
 {
     let root = tempfile::tempdir()?;
-    let mut journal = crate::store::WorkerJournal::open(&root.path().join("worker.db"))?;
+    let mut journal = WorkerJournal::open(&root.path().join("worker.db"))?;
     let cluster = ClusterId::new();
     let ca = digest(b"test CA");
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     let controller_root = tempfile::tempdir()?;
-    let controller =
-        crate::store::ControllerStore::open(&controller_root.path().join("controller.db"))?;
+    let controller = ControllerStore::open(&controller_root.path().join("controller.db"))?;
     assert!(
         journal
             .bind_authority(&controller.authority_epoch()?)
@@ -435,9 +442,7 @@ fn worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_s
     assert!(!root.path().join("controller.db").exists());
     for damage in ["DELETE FROM node_cluster", "DROP TABLE node_cluster"] {
         let temp = tempfile::tempdir()?;
-        drop(crate::store::WorkerJournal::open(
-            &temp.path().join("worker.db"),
-        )?);
+        drop(WorkerJournal::open(&temp.path().join("worker.db"))?);
         let connection = rusqlite::Connection::open(temp.path().join("worker.db"))?;
         connection.execute_batch(damage)?;
         assert!(check_standalone(temp.path()).is_err());
@@ -459,7 +464,7 @@ async fn real_tls_enrollment_rotation_controller_restart_and_revocation() -> Res
         .token(root.path().to_owned(), Role::Worker, 900)
         .await?;
     let grant_path = root.path().join("grant.json");
-    crate::host::atomic_json(&grant_path, &grant)?;
+    host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
     let member = join(&state, &grant_path, None).await?;
     assert_eq!(
@@ -543,7 +548,7 @@ async fn test_invalid_cluster_trust_rejects_before_creating_enrollment_state() -
             info.version = versions::STATE + 1;
         }
         let file = temporary.path().join("grant.json");
-        crate::host::atomic_json(
+        host::atomic_json(
             &file,
             &Grant {
                 cluster: info,

@@ -3,8 +3,11 @@
 use rusqlite::{Connection, OptionalExtension};
 
 use super::{StoreError, WorkerJournal};
-use crate::cluster::Role;
-use crate::domain::{ClusterId, NodeId};
+use crate::{
+    cluster::Role,
+    domain::{ClusterId, NodeId},
+};
+use std::{fs, io::ErrorKind, path::Path};
 
 pub(super) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection
@@ -71,10 +74,10 @@ pub(super) fn read_cluster(
     }
 }
 
-pub(crate) fn cluster_worker(root: &std::path::Path) -> Result<bool, StoreError> {
+pub(crate) fn cluster_worker(root: &Path) -> Result<bool, StoreError> {
     let path = root.join("worker.db");
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
         Ok(metadata) if !metadata.file_type().is_file() => {
             return Err(StoreError::Conflict(
@@ -136,14 +139,14 @@ impl WorkerJournal {
 }
 
 pub(crate) fn check_worker_cluster(
-    root: &std::path::Path,
+    root: &Path,
     node: NodeId,
     cluster: ClusterId,
     ca: &str,
     role: Role,
 ) -> Result<(), StoreError> {
     let path = root.join("worker.db");
-    if !std::fs::symlink_metadata(&path)?.file_type().is_file() {
+    if !fs::symlink_metadata(&path)?.file_type().is_file() {
         return Err(StoreError::Conflict(
             "worker journal must be a regular file".into(),
         ));
@@ -164,15 +167,15 @@ pub(crate) fn check_worker_cluster(
 /// migrating it. Empty standalone journals may be claimed once; retained
 /// cluster authority and execution records may not be rewritten by a retry.
 pub(crate) fn check_enrollment_state(
-    root: &std::path::Path,
+    root: &Path,
     cluster: ClusterId,
     ca: &str,
     role: Role,
 ) -> Result<(), StoreError> {
     let path = root.join("worker.db");
-    let metadata = match std::fs::symlink_metadata(&path) {
+    let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
     if !metadata.file_type().is_file() {
@@ -218,7 +221,7 @@ mod tests {
         drop(journal);
         let expected_epoch = controller.authority_epoch()?;
         drop(controller);
-        std::fs::remove_file(root.path().join("controller.db"))?;
+        fs::remove_file(root.path().join("controller.db"))?;
         controller = super::super::ControllerStore::open(&root.path().join("controller.db"))?;
         assert_eq!(controller.authority_epoch()?, expected_epoch);
         assert_eq!(WorkerJournal::open(&path)?.node_id()?, id);
@@ -241,13 +244,13 @@ mod tests {
             let journal = WorkerJournal::open(&path)?;
             journal.connection.execute_batch(damage)?;
             drop(journal);
-            let before = std::fs::read(&path)?;
+            let before = fs::read(&path)?;
             assert!(
                 super::super::check_controller_binding(root.path()).is_err(),
                 "{damage}"
             );
             assert!(!root.path().join("controller.db").exists());
-            assert_eq!(std::fs::read(&path)?, before);
+            assert_eq!(fs::read(&path)?, before);
             assert!(WorkerJournal::open(&path).is_err(), "{damage}");
         }
         Ok(())

@@ -1,10 +1,23 @@
 //! Local pool operations share the existing authenticated administrative boundary.
 
-use super::*;
+use super::{Action, ApiError, ApiState};
+use crate::{
+    domain::{AttemptId, RequestId},
+    pool::{ClaimRequest, ClaimState, CreateRequest, End, MutationRequest},
+    store::{ControllerStore, StoreError},
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use tokio::sync::oneshot;
 
 pub(super) async fn create(
     State(state): State<ApiState>,
-    Json(request): Json<crate::pool::CreateRequest>,
+    Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PoolCreate(request)).await
 }
@@ -20,7 +33,7 @@ pub(super) async fn inspect(
 pub(super) async fn mutate(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::pool::MutationRequest>,
+    Json(request): Json<MutationRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PoolMutate(target, request)).await
 }
@@ -28,7 +41,7 @@ pub(super) async fn mutate(
 pub(super) async fn claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::pool::ClaimRequest>,
+    Json(request): Json<ClaimRequest>,
 ) -> Result<Json<Value>, ApiError> {
     state.call(Action::PoolClaim(target, request)).await
 }
@@ -40,7 +53,7 @@ const MAX_PENDING_REPLIES: usize = 128;
 /// remain observable even when no message can enter the full control queue.
 #[derive(Default)]
 pub(super) struct Pending {
-    replies: std::collections::HashMap<RequestId, Vec<Reply>>,
+    replies: HashMap<RequestId, Vec<Reply>>,
 }
 impl Pending {
     pub(super) fn full(&self) -> bool {
@@ -65,7 +78,7 @@ impl Pending {
         store: &mut ControllerStore,
     ) -> Result<(), StoreError> {
         for request in self.disconnected() {
-            store.end_pool_claim(&request.to_string(), crate::pool::End::Cancelled, None)?;
+            store.end_pool_claim(&request.to_string(), End::Cancelled, None)?;
             self.replies.remove(&request);
         }
         for replies in self.replies.values_mut() {
@@ -80,7 +93,7 @@ impl Pending {
             let claim = store.pool_claim(&request.to_string())?;
             if matches!(
                 claim.state,
-                crate::pool::ClaimState::Waiting { .. } | crate::pool::ClaimState::Reserved { .. }
+                ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
             ) {
                 continue;
             }

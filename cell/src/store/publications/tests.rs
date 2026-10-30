@@ -1,7 +1,8 @@
 use super::*;
 use crate::domain::{AttemptId, InstanceId, RevisionId};
+use std::error::Error;
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn target() -> PublicationTarget {
     PublicationTarget {

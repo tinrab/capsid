@@ -1,6 +1,16 @@
 //! Copy opaque stopped disks under existing leases; never inspect guest files on the host.
 
-use crate::versions;
+use crate::{
+    admission::Reservations,
+    checkpoint::{Artifact, open_file},
+    disk::{Disk, DiskLease},
+    domain::{InstanceSpec, RunSpec},
+    fault, host,
+    image::PreparedImage,
+    storage::ArtifactCache,
+    store::ControllerStore,
+    supervisor, versions,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
@@ -13,14 +23,6 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::{DISK_HEADROOM, Manifest, Record};
-use crate::{
-    checkpoint::{Artifact, open_file},
-    disk::{Disk, DiskLease},
-    host,
-    image::PreparedImage,
-    storage::ArtifactCache,
-    supervisor,
-};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -28,8 +30,8 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) fn select(
     root: &Path,
     record: &Record,
-    run: &crate::domain::RunSpec,
-) -> io::Result<(cell_image::ContentDigest, crate::domain::InstanceSpec)> {
+    run: &RunSpec,
+) -> io::Result<(cell_image::ContentDigest, InstanceSpec)> {
     if record.state != super::State::Ready {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -106,7 +108,7 @@ fn artifact(path: &Path, sha256: &str) -> io::Result<Artifact> {
     })
 }
 
-pub(crate) fn reservation(root: &Path, spec: &crate::domain::InstanceSpec) -> io::Result<u64> {
+pub(crate) fn reservation(root: &Path, spec: &InstanceSpec) -> io::Result<u64> {
     let image = image(root, &spec.image)?;
     Ok(2 * u64::from(spec.resources.writable_mib) * 1024 * 1024
         + open_file(image.kernel.path())?.metadata()?.len()
@@ -131,10 +133,7 @@ pub(crate) fn headroom(root: &Path, bytes: u64) -> io::Result<()> {
 }
 
 /// Capture staging shares the same admission budget as pending VM and builder disks.
-pub(crate) fn reservations(
-    root: &Path,
-    store: &crate::store::ControllerStore,
-) -> io::Result<crate::admission::Reservations> {
+pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<Reservations> {
     let mut disk_bytes = 0_u64;
     for record in store.template_operations().map_err(io::Error::other)? {
         if record.state != super::State::Creating
@@ -157,7 +156,7 @@ pub(crate) fn reservations(
             (2 * u64::from(record.writable_mib) * 1024 * 1024).saturating_sub(allocated),
         );
     }
-    Ok(crate::admission::Reservations {
+    Ok(Reservations {
         memory_mib: 0,
         disk_bytes,
     })
@@ -219,7 +218,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
         };
         host::atomic_json(&published, &manifest)?;
         File::open(root.join("templates"))?.sync_all()?;
-        crate::fault::checkpoint(root, "template_published", record.source_attempt)?;
+        fault::checkpoint(root, "template_published", record.source_attempt)?;
         Ok(manifest)
     })();
     // No native child can outlive this copy. Release only after all input handles close.
@@ -246,7 +245,7 @@ pub(crate) fn verify(root: &Path, id: Uuid, manifest: &Manifest) -> io::Result<(
 pub(crate) fn instantiate(
     root: &Path,
     id: Uuid,
-    spec: &crate::domain::InstanceSpec,
+    spec: &InstanceSpec,
     destination: &Path,
 ) -> io::Result<()> {
     let _lock = Lock::read(root, id)?;

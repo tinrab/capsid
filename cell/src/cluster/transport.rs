@@ -1,16 +1,11 @@
 //! A bounded TLS listener exposes enrollment and worker identity operations only.
 
-use axum::{
-    body::Bytes,
-    http::{Method, Request, Response, StatusCode},
-};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::{body::Incoming, service::service_fn};
+use axum::http::StatusCode;
+use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::{Serialize, de::DeserializeOwned};
 use std::{
     convert::Infallible,
-    io,
+    future, io,
     net::SocketAddr,
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -25,16 +20,24 @@ use tokio::{
     sync::{Mutex, Semaphore, oneshot},
     task::{JoinHandle, JoinSet},
 };
-use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tokio_rustls::TlsAcceptor;
 
-use super::controllers::{self, artifacts};
 use super::{
-    BODY_LIMIT, Endpoint, Enrollment, Grant, Identity, Info, Renewal, Role, digest, initialize,
-    now, pki, present, private_read,
+    BODY_LIMIT, Endpoint, Enrollment, Grant, Identity, Info, Renewal, Role,
+    controllers::{self, artifacts},
+    digest, initialize, now, pki, present, private_read,
     registry::Registry,
     sessions::{Connect, Disconnect, Heartbeat},
 };
-use crate::{domain::NodeId, store::Replicated};
+use crate::{
+    api::ExecutionHandle,
+    client::{Attachment, Stream},
+    domain::NodeId,
+    egress::protection,
+    host,
+    node::Destination,
+    store::{NOT_LEADER, Replicated},
+};
 
 mod client;
 mod control;
@@ -48,17 +51,11 @@ const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
 /// Reach controller `target` over exactly the control transport captured in
 /// the enrollment trust record.
-pub(super) async fn connect(
-    info: &Info,
-    target: Endpoint,
-) -> io::Result<crate::client::Attachment> {
+pub(super) async fn connect(info: &Info, target: Endpoint) -> io::Result<Attachment> {
     connect_protocol(info, target, super::peers::CONTROL_PROTOCOL).await
 }
 
-pub(super) async fn connect_bulk(
-    info: &Info,
-    target: Endpoint,
-) -> io::Result<crate::client::Attachment> {
+pub(super) async fn connect_bulk(info: &Info, target: Endpoint) -> io::Result<Attachment> {
     connect_protocol(info, target, super::peers::BULK_PROTOCOL).await
 }
 
@@ -74,11 +71,7 @@ fn bulk_path(path: &str) -> bool {
         || path == artifacts::PATH
 }
 
-async fn connect_protocol(
-    info: &Info,
-    target: Endpoint,
-    protocol: &str,
-) -> io::Result<crate::client::Attachment> {
+async fn connect_protocol(info: &Info, target: Endpoint, protocol: &str) -> io::Result<Attachment> {
     super::p2p::connect_destination(
         info.peer_directory.as_deref(),
         info.control_destination(target)?,
@@ -116,7 +109,7 @@ pub struct Service {
     pub(crate) attachments: Arc<super::attachments::Broker>,
     listener: Mutex<Option<Listener>>,
     operations: Operations,
-    execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+    execution: Arc<OnceLock<ExecutionHandle>>,
     peer_streams: Mutex<JoinSet<io::Result<()>>>,
     peer_stop: tokio_util::sync::CancellationToken,
 }
@@ -199,7 +192,7 @@ impl Service {
         let binding = self.operations.run(lookup(root.clone())).await?;
         let mut remote = super::p2p::connect_destination(
             Some(&super::p2p::local_directory(&root)),
-            crate::node::Destination::Libp2p { peer },
+            Destination::Libp2p { peer },
             super::peers::DATA_PROTOCOL,
         )
         .await?;
@@ -292,7 +285,7 @@ impl Service {
             })
             .await
     }
-    pub(crate) fn attach_execution(&self, owner: crate::api::ExecutionHandle) {
+    pub(crate) fn attach_execution(&self, owner: ExecutionHandle) {
         self.execution.get_or_init(|| owner);
     }
     /// Stop the listener and its bounded connection tasks before daemon exit.
@@ -496,8 +489,7 @@ impl Service {
         self.operations
             .run(move || {
                 let identity = identity(&root)?;
-                Registry::open(&root.join("cluster"), &identity)?
-                    .listing(crate::host::boot_time()?.millis)
+                Registry::open(&root.join("cluster"), &identity)?.listing(host::boot_time()?.millis)
             })
             .await
     }
@@ -509,7 +501,7 @@ struct Context {
     identity: Arc<Identity>,
     operations: Operations,
     epoch: NonZeroU64,
-    execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+    execution: Arc<OnceLock<ExecutionHandle>>,
     attachments: Arc<super::attachments::Broker>,
     transport_peer: Option<control::Peer>,
     transport_protocol: Option<&'static str>,
@@ -525,7 +517,7 @@ async fn start(
     root: PathBuf,
     identity: Identity,
     operations: Operations,
-    execution: Arc<OnceLock<crate::api::ExecutionHandle>>,
+    execution: Arc<OnceLock<ExecutionHandle>>,
     attachments: Arc<super::attachments::Broker>,
 ) -> io::Result<Listener> {
     if let Some(expected) = identity.info.libp2p
@@ -539,7 +531,7 @@ async fn start(
     let registry = operations
         .run(move || Replicated::open_registry(&controller).map_err(io::Error::other))
         .await?;
-    crate::egress::protection::publish(&root, [], None)?;
+    protection::publish(&root, [], None)?;
     let mut network = super::p2p::Network::start(&root, &identity.info)?;
     let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity)?));
     let listener = if identity.info.control_transport == super::ControlTransport::Libp2p {
@@ -561,9 +553,7 @@ async fn start(
             }
             match take_leadership(&epoch_root, &epoch_identity) {
                 // A restarted controller can briefly believe it still leads.
-                Err(error) if error.to_string().contains(crate::store::NOT_LEADER) => {
-                    Ok(NonZeroU64::MIN)
-                }
+                Err(error) if error.to_string().contains(NOT_LEADER) => Ok(NonZeroU64::MIN),
                 result => result,
             }
         })
@@ -605,7 +595,7 @@ async fn start(
                     let (root,identity)=(Arc::clone(&context.root),Arc::clone(&context.identity));
                     match context.operations.run(move || take_leadership(&root,&identity)).await {
                         Ok(epoch)=>{ current.store(epoch.get(),Ordering::Release); leading=true; }
-                        Err(error) if error.to_string().contains(crate::store::NOT_LEADER)=>{}
+                        Err(error) if error.to_string().contains(NOT_LEADER)=>{}
                         Err(error)=>eprintln!("controller leadership: {error}"),
                     }
                 }
@@ -665,7 +655,7 @@ async fn start(
     })
 }
 
-async fn serve_connection<T: crate::client::Stream + 'static>(
+async fn serve_connection<T: Stream + 'static>(
     stream: T,
     acceptor: TlsAcceptor,
     context: Context,
@@ -713,7 +703,7 @@ async fn serve_connection<T: crate::client::Stream + 'static>(
 async fn accept_tcp(listener: &Option<TcpListener>) -> io::Result<(TcpStream, SocketAddr)> {
     match listener {
         Some(listener) => listener.accept().await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 

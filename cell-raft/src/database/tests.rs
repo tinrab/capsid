@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
+    error::Error,
+    fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,7 +14,7 @@ use crate::{
     initialize, propose, serve, start_database,
 };
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 type Members = Arc<Mutex<(BTreeMap<NodeId, Raft>, BTreeSet<NodeId>)>>;
 
 #[derive(Clone)]
@@ -62,10 +63,7 @@ fn extra(root: &Path, id: NodeId) -> PathBuf {
 
 /// Run `statement` against the member's current state, capture its changeset,
 /// and roll back, as a controller does before proposing.
-fn changeset(
-    path: &Path,
-    statement: &str,
-) -> std::result::Result<String, Box<dyn std::error::Error>> {
+fn changeset(path: &Path, statement: &str) -> std::result::Result<String, Box<dyn Error>> {
     changeset_for("main", path, statement)
 }
 
@@ -73,7 +71,7 @@ fn changeset_for(
     name: &str,
     path: &Path,
     statement: &str,
-) -> std::result::Result<String, Box<dyn std::error::Error>> {
+) -> std::result::Result<String, Box<dyn Error>> {
     let connection = Connection::open(path)?;
     let mut session = Session::new(&connection)?;
     session.attach(Some("items"))?;
@@ -97,9 +95,7 @@ fn names(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn wait<T>(
-    mut probe: impl FnMut() -> Option<T>,
-) -> std::result::Result<T, Box<dyn std::error::Error>> {
+async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> std::result::Result<T, Box<dyn Error>> {
     for _ in 0..200 {
         if let Some(value) = probe() {
             return Ok(value);
@@ -119,7 +115,7 @@ async fn member(
     root: &Path,
     members: &Members,
     id: NodeId,
-) -> std::result::Result<Raft, Box<dyn std::error::Error>> {
+) -> std::result::Result<Raft, Box<dyn Error>> {
     // Schema is part of each member's initial state, as controller migrations are.
     Connection::open(database(root, id))?.execute_batch(SCHEMA)?;
     Connection::open(extra(root, id))?.execute_batch(SCHEMA)?;
@@ -206,7 +202,7 @@ async fn members_apply_the_same_changesets_and_a_lagging_member_installs_a_copy(
     })
     .await?;
     // Each member keeps only its latest snapshot, as one file.
-    let mut files: Vec<_> = std::fs::read_dir(root.path())?
+    let mut files: Vec<_> = fs::read_dir(root.path())?
         .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
         .collect::<std::result::Result<_, _>>()?;
     files.retain(|name| name.contains(".snapshot"));
@@ -265,7 +261,7 @@ async fn a_database_behind_the_others_catches_up_without_reapplying_theirs() -> 
     initialize(&raft, BTreeMap::from([(1, BasicNode::new("member-1"))])).await?;
     wait(|| raft.metrics().borrow().current_leader).await?;
     let saved = root.path().join("extra-saved.db");
-    std::fs::copy(extra(root.path(), 1), &saved)?;
+    fs::copy(extra(root.path(), 1), &saved)?;
     for (name, path) in [
         ("main", database(root.path(), 1)),
         ("extra", extra(root.path(), 1)),
@@ -279,9 +275,9 @@ async fn a_database_behind_the_others_catches_up_without_reapplying_theirs() -> 
     for suffix in ["-wal", "-shm"] {
         let mut name = extra(root.path(), 1).into_os_string();
         name.push(suffix);
-        let _ = std::fs::remove_file(name);
+        let _ = fs::remove_file(name);
     }
-    std::fs::copy(&saved, extra(root.path(), 1))?;
+    fs::copy(&saved, extra(root.path(), 1))?;
     let raft = member(root.path(), &members, 1).await?;
     wait(|| raft.metrics().borrow().current_leader).await?;
     raft.ensure_linearizable().await?;

@@ -56,7 +56,7 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    pub(crate) fn new(root: PathBuf) -> io::Result<Self> {
+    pub(crate) fn create(root: PathBuf) -> io::Result<Self> {
         Ok(Self {
             root,
             runtime: tokio::runtime::Handle::try_current().map_err(io::Error::other)?,

@@ -1,17 +1,20 @@
 use super::*;
 
-use crate::domain::{InstanceSpec, ResourceLimits};
-use crate::volume::{Mount, VolumeSpec};
+use crate::{
+    domain::{InstanceSpec, NodeId, ResourceLimits},
+    volume::{Mount, VolumeSpec},
+};
+use std::{error::Error, fs};
 
 mod declarations;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 #[test]
 fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     use crate::domain::{ObservedState, OperationKind};
 
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f
         .store
         .attach_workspace("shared", f.input(Access::ReadOnly)?)?;
@@ -79,7 +82,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
         let volume = store.create_volume(
@@ -162,7 +165,7 @@ impl Fixture {
 
 #[test]
 fn test_guest_unmount_cannot_release_writer_admission() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f.mount()?;
     f.store.detach_workspace(
         value.id,
@@ -202,7 +205,7 @@ fn test_guest_unmount_cannot_release_writer_admission() -> Result {
 
 #[test]
 fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f.mount()?;
     let graceful = workspace::DetachRequest {
         request_id: RequestId::new(),
@@ -239,7 +242,7 @@ fn test_revocation_allows_replacement_while_busy_mount_still_protects_deletion()
 
 #[test]
 fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let input = f.input(Access::ReadWrite)?;
     let value = f.store.attach_workspace("shared", input.clone())?;
     let previous = value.execution.id;
@@ -300,7 +303,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
 
 #[test]
 fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let input = workspace::CreateRequest {
         request_id: f.workspace.creation_request,
         name: "shared".into(),
@@ -330,7 +333,7 @@ fn test_create_and_remove_replay_survive_reopen_and_name_reuse() -> Result {
 
 #[test]
 fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let make = |name: &str, bytes| workspace::CreateRequest {
         request_id: RequestId::new(),
         name: name.into(),
@@ -349,7 +352,7 @@ fn test_quota_rejection_rolls_back_uid_and_name_reservations() -> Result {
 
 #[test]
 fn test_full_history_keeps_detach_and_removal_available() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f
         .store
         .attach_workspace("shared", f.input(Access::ReadWrite)?)?;
@@ -388,7 +391,7 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
 
 #[test]
 fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let mut replacement = f.storage.spec.clone();
     replacement.name = "replacement".into();
     let replacement = f.store.create(RequestId::new(), replacement)?.instance;
@@ -411,7 +414,7 @@ fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() ->
 #[test]
 fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files() -> Result {
     use crate::domain::{ObservedState, OperationKind};
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let binding = f.mount()?;
     f.store.observe(
         f.storage.id,
@@ -450,11 +453,11 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
 
 #[test]
 fn test_authority_recovers_workspace_and_writer_ownership_after_database_loss() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let binding = f.mount()?;
     let path = f.root.path().join("controller.db");
     drop(f.store);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let store = ControllerStore::open(&path)?;
     assert_eq!(store.workspace("shared")?.id, f.workspace.id);
     assert_eq!(store.workspace_attachment(binding.id)?, binding);
@@ -463,7 +466,7 @@ fn test_authority_recovers_workspace_and_writer_ownership_after_database_loss() 
 
 #[test]
 fn test_dormant_writer_recovery_cannot_take_another_execution_reservation() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let old = f.mount()?;
     f.store
         .begin_workspace_revocation(old.id, old.execution.id)?;
@@ -492,7 +495,7 @@ fn test_dormant_writer_recovery_cannot_take_another_execution_reservation() -> R
 
 #[test]
 fn test_vm_termination_detaches_client_but_does_not_release_storage_authority() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f.mount()?;
     f.store
         .observe_workspace_termination(f.client.id, AttemptId::new())?;
@@ -523,12 +526,12 @@ fn test_vm_termination_detaches_client_but_does_not_release_storage_authority() 
 
 #[test]
 fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f.mount()?;
     f.store.observe(
         f.client.id,
         f.client.attempt,
-        crate::domain::ObservedState::Running {
+        ObservedState::Running {
             application_ready: true,
             readiness: None,
         },
@@ -560,7 +563,7 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
 
 #[test]
 fn test_storage_termination_revokes_grant_without_claiming_live_guest_unmount() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f.mount()?;
     f.store
         .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
@@ -578,7 +581,7 @@ fn test_storage_termination_revokes_grant_without_claiming_live_guest_unmount() 
 
 #[test]
 fn test_endpoint_cleanup_pins_attempts_until_actual_release() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let value = f.mount()?;
     assert!(references_attempt(&f.store.connection, f.client.attempt)?);
     assert!(references_attempt(&f.store.connection, f.storage.attempt)?);
@@ -600,7 +603,7 @@ fn test_endpoint_cleanup_pins_attempts_until_actual_release() -> Result {
 fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
     use crate::domain::ObservedState;
     use crate::workspace::data::{self, Source};
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let mount = f.mount()?;
     for instance in [&f.client, &f.storage] {
         f.store.observe(
@@ -619,7 +622,7 @@ fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
         grant: mount.execution.id,
     };
     assert!(data::authorize(&f.store, source, None, true).is_ok());
-    assert!(data::authorize(&f.store, source, Some(crate::domain::NodeId::new()), true).is_err());
+    assert!(data::authorize(&f.store, source, Some(NodeId::new()), true).is_err());
     for forged in [
         Source {
             grant: WorkspaceGrantId::new(),
@@ -646,7 +649,7 @@ fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
 fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits() -> Result {
     use crate::domain::ObservedState;
     use crate::workspace::data::{self, Source};
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let mount = f.mount()?;
     for instance in [&f.client, &f.storage] {
         f.store.observe(

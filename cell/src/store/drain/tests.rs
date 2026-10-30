@@ -1,11 +1,15 @@
 use super::*;
 use crate::{
-    domain::{InstanceSpec, NamedCreation, RunSpec},
+    domain::{
+        DesiredState, Instance, InstanceSpec, NamedCreation, OperationKind, RunSource, RunSpec,
+    },
+    job::Outcome,
     volume::{VolumeSpec, VolumeState},
-    workload::{Spec, State, UpdatePhase},
+    workload::{Spec, State, UpdatePhase, Workload},
 };
+use std::{error::Error, fs};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn instance_spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
     serde_json::from_value(
@@ -55,7 +59,7 @@ fn policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss(
         Err(StoreError::Conflict(_))
     ));
     drop(store);
-    std::fs::remove_file(&path)?;
+    fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
         store
@@ -134,7 +138,7 @@ fn draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts(
         store.begin_run_on(
             RequestId::new(),
             run,
-            crate::domain::RunSource::Registry {
+            RunSource::Registry {
                 reference: "hello".parse()?,
                 pull_request: RequestId::new()
             },
@@ -143,11 +147,7 @@ fn draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts(
         Err(StoreError::Busy(_))
     ));
     assert!(matches!(
-        store.request(
-            first.instance.id,
-            RequestId::new(),
-            crate::domain::OperationKind::Start
-        ),
+        store.request(first.instance.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
     let status = store.node_drain(node, 200)?;
@@ -176,10 +176,7 @@ fn bound_workload(
     store: &mut ControllerStore,
     node: NodeId,
     kind: &str,
-) -> std::result::Result<
-    (crate::workload::Workload, crate::domain::Instance),
-    Box<dyn std::error::Error>,
-> {
+) -> std::result::Result<(Workload, Instance), Box<dyn Error>> {
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none","placement":{"mode":"cluster"}}),
     )?;
@@ -241,14 +238,14 @@ fn job_deadline_is_observational_and_finished_data_requires_operator_cleanup() -
     );
     assert_eq!(
         store.get(&instance.id.to_string())?.desired,
-        crate::domain::DesiredState::Running
+        DesiredState::Running
     );
     let job = workload.job.ok_or("missing finite run")?;
     let run = store.job_run(&workload.id.to_string(), job)?;
     let mut finished = run.clone();
     finished.attempts = 1;
     finished.state = crate::job::State::Finished {
-        result: crate::job::Outcome::Exited {
+        result: Outcome::Exited {
             attempt: instance.attempt,
             outcome: cell_protocol::ExitOutcome::Code(0),
         },
@@ -345,9 +342,6 @@ fn drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operator_in
             .map(|r| r.selection.run_request),
         Some(rollout.selection.run_request)
     );
-    assert_eq!(
-        store.get("serving")?.desired,
-        crate::domain::DesiredState::Running
-    );
+    assert_eq!(store.get("serving")?.desired, DesiredState::Running);
     Ok(())
 }

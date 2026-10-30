@@ -1,16 +1,19 @@
 //! Shared workspaces and their attachments.
 
-use super::*;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    workspace::data,
+};
+use serde_json::Value;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners { root, store, .. } = owners;
     match action {
         Action::WorkspaceCreate(request) => encode(store.create_workspace(request)?),
-        Action::WorkspaceData(source) => {
-            encode(crate::workspace::data::select(root, store, source, None)?)
-        }
+        Action::WorkspaceData(source) => encode(data::select(root, store, source, None)?),
         Action::WorkspaceDataCheck(source) => {
-            crate::workspace::data::authorize(store, source, None, false)?;
+            data::authorize(store, source, None, false)?;
             encode(())
         }
         Action::Workspaces => encode(store.workspaces()?),

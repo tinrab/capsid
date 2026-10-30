@@ -3,6 +3,9 @@
 use std::{io, path::Path};
 
 use crate::{
+    autoscale::{ExecutionLifecycle, Source},
+    cluster, fault, host,
+    management::Jobs,
     runs::RunError,
     store::{ControllerStore, StoreError},
     worker::Worker,
@@ -78,10 +81,7 @@ pub(crate) fn inspect(
     let autoscale = store
         .autoscale(workload.id)?
         .map(|control| {
-            let queue = if matches!(
-                control.policy.source,
-                crate::autoscale::Source::Queue { .. }
-            ) {
+            let queue = if matches!(control.policy.source, Source::Queue { .. }) {
                 Some(store.autoscale_queue(workload.id)?)
             } else {
                 None
@@ -89,7 +89,7 @@ pub(crate) fn inspect(
             let lifecycle = queue
                 .as_ref()
                 .map(|queue| {
-                    Ok::<_, StoreError>(crate::autoscale::ExecutionLifecycle::observe(
+                    Ok::<_, StoreError>(ExecutionLifecycle::observe(
                         &control,
                         queue,
                         &workload,
@@ -97,22 +97,17 @@ pub(crate) fn inspect(
                     ))
                 })
                 .transpose()?;
-            let http_lifecycle =
-                if matches!(control.policy.source, crate::autoscale::Source::Http { .. }) {
-                    Some(crate::autoscale::ExecutionLifecycle::execution(
-                        &control,
-                        &workload,
-                        &store.workload_instances(workload.id)?,
-                    ))
-                } else {
-                    None
-                };
-            let mut inspection = crate::autoscale::Inspection::new(
-                control,
-                queue,
-                &crate::host::boot_time()?,
-                lifecycle,
-            );
+            let http_lifecycle = if matches!(control.policy.source, Source::Http { .. }) {
+                Some(ExecutionLifecycle::execution(
+                    &control,
+                    &workload,
+                    &store.workload_instances(workload.id)?,
+                ))
+            } else {
+                None
+            };
+            let mut inspection =
+                crate::autoscale::Inspection::new(control, queue, &host::boot_time()?, lifecycle);
             inspection.http_lifecycle = http_lifecycle;
             Ok::<_, RunError>(inspection)
         })
@@ -140,10 +135,10 @@ pub(crate) fn poll(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    management: &crate::management::Jobs,
+    management: &Jobs,
 ) -> Result<(), RunError> {
-    if let Some((epoch, nodes)) = crate::cluster::worker_inventory(root)? {
-        store.observe_worker_availability(epoch, &crate::host::boot_time()?, &nodes)?;
+    if let Some((epoch, nodes)) = cluster::worker_inventory(root)? {
+        store.observe_worker_availability(epoch, &host::boot_time()?, &nodes)?;
     }
     for workload in store.dispatch_workloads()? {
         if workload.state == super::Lifecycle::Removed {
@@ -174,7 +169,7 @@ fn poll_replica(
     root: &Path,
     worker: &mut Worker,
     store: &mut ControllerStore,
-    management: &crate::management::Jobs,
+    management: &Jobs,
     workload: &Workload,
     replica: &super::Replica,
 ) -> Result<(), RunError> {
@@ -223,7 +218,7 @@ fn poll_replica(
                     return Ok(());
                 }
             }
-            if crate::fault::run_blocked(root, "workload_accepted", replica.run_request)? {
+            if fault::run_blocked(root, "workload_accepted", replica.run_request)? {
                 return Ok(());
             }
             let state = match super::sources::launch(
@@ -236,7 +231,7 @@ fn poll_replica(
                 &workload.replica_environment(replica),
             ) {
                 Ok(Some(creation)) => {
-                    if crate::fault::run_blocked(root, "workload_created", replica.run_request)? {
+                    if fault::run_blocked(root, "workload_created", replica.run_request)? {
                         return Ok(());
                     }
                     State::Bound {
@@ -277,7 +272,7 @@ fn poll_replica(
             stop,
             remove,
         } => {
-            if crate::fault::run_blocked(root, "scale_withdrawing", replica.run_request)? {
+            if fault::run_blocked(root, "scale_withdrawing", replica.run_request)? {
                 return Ok(());
             }
             let launches = replica.retirement_launches();
@@ -306,7 +301,7 @@ fn poll_replica(
                 } else {
                     None
                 };
-            let now = crate::host::boot_time()?;
+            let now = host::boot_time()?;
             match phase {
                 super::RetirementPhase::Withdrawing => {
                     store.observe_replica(
@@ -324,7 +319,7 @@ fn poll_replica(
                     )?;
                 }
                 super::RetirementPhase::Draining { deadline } => {
-                    if crate::fault::run_blocked(root, "scale_draining", replica.run_request)? {
+                    if fault::run_blocked(root, "scale_draining", replica.run_request)? {
                         return Ok(());
                     }
                     let connected = publication.as_ref().is_some_and(|publication| {
@@ -346,9 +341,7 @@ fn poll_replica(
                             root, worker, store, request, stop, remove,
                         )?;
                     }
-                    if done
-                        && !crate::fault::run_blocked(root, "scale_removed", replica.run_request)?
-                    {
+                    if done && !fault::run_blocked(root, "scale_removed", replica.run_request)? {
                         store.observe_replica(
                             workload.id,
                             replica.id,
@@ -360,14 +353,14 @@ fn poll_replica(
             }
         }
         State::Deleting { .. } => {
-            if crate::fault::run_blocked(root, "workload_deleting", replica.run_request)? {
+            if fault::run_blocked(root, "workload_deleting", replica.run_request)? {
                 return Ok(());
             }
             let mut done = true;
             for (request, stop, remove) in replica.retirement_launches() {
                 done &= super::updates::remove_launch(root, worker, store, request, stop, remove)?;
             }
-            if done && !crate::fault::run_blocked(root, "workload_removed", replica.run_request)? {
+            if done && !fault::run_blocked(root, "workload_removed", replica.run_request)? {
                 store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
             }
         }

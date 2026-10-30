@@ -1,10 +1,25 @@
 //! Execution identities and lifecycle states independent of transport and runtime.
 
-use std::{collections::BTreeMap, fmt, io, str::FromStr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt, io,
+    num::{NonZeroU16, NonZeroU64},
+    str::FromStr,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::{
+    egress::EgressPolicy,
+    error::Category,
+    ledger::{self, Binding},
+    ports::{self, PublishedPort},
+    private_network::Attachment,
+    restart::{Control, Policy},
+    workspace::{Access, Mount, MountRequest},
+};
 use cell_protocol::ExitOutcome;
 
 /// An immutable encrypted value selected independently of a mutable secret name.
@@ -14,7 +29,7 @@ pub struct SecretReference {
     /// Persistent random secret identity.
     pub id: Uuid,
     /// Immutable value revision. Updating a name never changes this selection.
-    pub revision: std::num::NonZeroU64,
+    pub revision: NonZeroU64,
 }
 
 impl fmt::Display for SecretReference {
@@ -37,7 +52,7 @@ impl FromStr for SecretReference {
         let id = Uuid::parse_str(id)
             .map_err(|_| invalid_reference("invalid secret reference identity"))?;
         let revision = revision
-            .parse::<std::num::NonZeroU64>()
+            .parse::<NonZeroU64>()
             .map_err(|_| invalid_reference("invalid secret reference revision"))?;
         if id.is_nil() || revision.get() > i64::MAX as u64 {
             return Err(invalid_reference("invalid secret reference"));
@@ -112,7 +127,7 @@ pub struct AgentTag {
     /// Random identity allocated durably before connecting.
     pub id: AgentId,
     /// Monotonic generation retained in the worker journal.
-    pub generation: std::num::NonZeroU64,
+    pub generation: NonZeroU64,
 }
 
 identity!(
@@ -279,7 +294,7 @@ impl PendingReason {
         io::Error::new(io::ErrorKind::WouldBlock, self)
     }
 
-    pub(crate) fn from_io(mut error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+    pub(crate) fn from_io(mut error: &(dyn Error + 'static)) -> Option<Self> {
         for _ in 0..16 {
             if let Some(reason) = error.downcast_ref::<Self>() {
                 return Some(*reason);
@@ -328,7 +343,7 @@ pub enum ObservedState {
         stage: StartupStage,
         /// Classified boundary rejection, when the owner supplied one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<crate::error::Category>,
+        code: Option<Category>,
         /// Failure diagnostic, excluding secret values.
         reason: String,
     },
@@ -413,22 +428,22 @@ impl Default for ResourceLimits {
 pub struct InstanceSpec {
     /// Initial workspace identities, materialized atomically with instance creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<crate::workspace::Mount>,
+    pub workspaces: Vec<Mount>,
     /// Fixed private network and explicit service permissions, independent of egress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network: Option<crate::private_network::Attachment>,
+    pub private_network: Option<Attachment>,
     /// Immutable managed selections, supplied to a supervisor through a private stream.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
     /// Pinned ledgers reachable through the guest's local Cell socket.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<crate::ledger::Binding>,
+    pub ledgers: Vec<Binding>,
     /// What the guest may start as children through its local Cell socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<crate::guest::Budget>,
     /// Automatic policy selected before acquisition; omitted values never restart.
-    #[serde(default, skip_serializing_if = "crate::restart::Policy::is_never")]
-    pub restart: crate::restart::Policy,
+    #[serde(default)]
+    pub restart: Policy,
     /// Remove instance-owned data after a confirmed terminal result.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_remove: bool,
@@ -436,11 +451,11 @@ pub struct InstanceSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<crate::volume::Mount>,
     /// Immutable egress selection; omitted selections remain isolated.
-    #[serde(default, skip_serializing_if = "crate::egress::EgressPolicy::is_none")]
-    pub egress: crate::egress::EgressPolicy,
+    #[serde(default)]
+    pub egress: EgressPolicy,
     /// Explicit host TCP bindings, scoped to this instance and boot attempt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub published_ports: Vec<crate::ports::PublishedPort>,
+    pub published_ports: Vec<PublishedPort>,
     /// Operator-visible name, unique among retained instances.
     pub name: String,
     /// Content identity of an imported prepared image.
@@ -460,7 +475,7 @@ impl InstanceSpec {
     /// Validate guest mount paths before admitting host or worker side effects.
     pub(crate) fn validate_storage(&self) -> io::Result<()> {
         crate::volume::validate_targets(self.mounts.iter().map(|mount| mount.target.as_str()))?;
-        crate::workspace::Mount::validate_all(&self.workspaces)?;
+        Mount::validate_all(&self.workspaces)?;
         if self.workspaces.iter().any(|workspace| {
             self.mounts.iter().any(|block| {
                 cell_protocol::workspace::targets_overlap(&workspace.target, &block.target)
@@ -476,10 +491,10 @@ impl InstanceSpec {
             || self
                 .workspaces
                 .iter()
-                .any(|mount| mount.access == crate::workspace::Access::ReadWrite)
+                .any(|mount| mount.access == Access::ReadWrite)
     }
     /// Trusted union of private listening ports and host publications.
-    pub(crate) fn tcp_ports(&self) -> io::Result<std::collections::BTreeSet<std::num::NonZeroU16>> {
+    pub(crate) fn tcp_ports(&self) -> io::Result<BTreeSet<NonZeroU16>> {
         crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())
     }
 
@@ -496,7 +511,7 @@ pub(crate) const SUPERVISOR_MEMORY_MIB: u64 = 128;
 /// Node-shared peer runtime and authority overhead is charged once by the worker.
 pub(crate) fn reserved_memory_mib(
     resources: &ResourceLimits,
-    egress: crate::egress::EgressPolicy,
+    egress: EgressPolicy,
     private_network: bool,
 ) -> io::Result<u64> {
     Ok(execution_memory_mib(
@@ -512,7 +527,7 @@ pub(crate) fn reserved_memory_mib(
 /// placement. Placement supplies the overheads a worker reported for itself.
 pub(crate) fn execution_memory_mib(
     resources: &ResourceLimits,
-    egress: crate::egress::EgressPolicy,
+    egress: EgressPolicy,
     private_network: bool,
     supervisor_mib: u64,
     network_mib: u64,
@@ -520,13 +535,11 @@ pub(crate) fn execution_memory_mib(
     u64::from(resources.memory_mib)
         .saturating_add(supervisor_mib)
         .saturating_add(crate::private_network::gateway_memory_mib(private_network))
-        .saturating_add(
-            if egress != crate::egress::EgressPolicy::None || private_network {
-                network_mib
-            } else {
-                0
-            },
-        )
+        .saturating_add(if egress != EgressPolicy::None || private_network {
+            network_mib
+        } else {
+            0
+        })
         .saturating_add(if egress.policy().is_some() {
             crate::egress::gateway::MEMORY_MIB
         } else {
@@ -544,16 +557,16 @@ pub struct RunSpec {
     pub template: Option<String>,
     /// Original workspace selections, pinned before deferred acquisition.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<crate::workspace::MountRequest>,
+    pub workspaces: Vec<MountRequest>,
     /// Resolved private network identity and explicit service permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network: Option<crate::private_network::Attachment>,
+    pub private_network: Option<Attachment>,
     /// Managed environment selections, separate from ordinary environment overrides.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_environment: SecretBindings,
     /// Ledger selections, pinned to immutable ledgers when the run is accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<crate::ledger::Binding>,
+    pub ledgers: Vec<Binding>,
     /// What the guest may start as children through its local Cell socket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<crate::guest::Budget>,
@@ -561,8 +574,8 @@ pub struct RunSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<cell_protocol::ReadinessProbe>,
     /// Immutable retry policy, independent of attached output or image defaults.
-    #[serde(default, skip_serializing_if = "crate::restart::Policy::is_never")]
-    pub restart: crate::restart::Policy,
+    #[serde(default)]
+    pub restart: Policy,
     /// Persisted cleanup policy, independent of whether the caller detaches.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_remove: bool,
@@ -570,11 +583,11 @@ pub struct RunSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<crate::volume::MountRequest>,
     /// Immutable egress selection, separate from image defaults.
-    #[serde(default, skip_serializing_if = "crate::egress::EgressPolicy::is_none")]
-    pub egress: crate::egress::EgressPolicy,
+    #[serde(default)]
+    pub egress: EgressPolicy,
     /// Requested host TCP publications, independent of mutable image metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub published_ports: Vec<crate::ports::PublishedPort>,
+    pub published_ports: Vec<PublishedPort>,
     /// Requested instance name, including the client's UUID-based default.
     pub name: String,
     /// Requested local alias or registry reference, before selecting content.
@@ -700,7 +713,7 @@ pub enum RunState {
 pub struct RunIntent {
     /// Workspace identities pinned when this request was accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<crate::workspace::Mount>,
+    pub workspaces: Vec<Mount>,
     /// Explicit enrolled execution target; absent means the local worker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<NodeId>,
@@ -737,7 +750,7 @@ impl RunSpec {
         }
         #[cfg(target_os = "linux")]
         crate::secrets::validate_bindings(&self.secret_environment, &self.environment)?;
-        crate::ledger::validate_bindings(&self.ledgers)?;
+        ledger::validate_bindings(&self.ledgers)?;
         if let Some(budget) = &self.children {
             budget.validate()?;
         }
@@ -746,7 +759,7 @@ impl RunSpec {
             probe.validate()?;
         }
         crate::volume::MountRequest::validate_all(&self.mounts)?;
-        crate::workspace::MountRequest::validate_all(&self.workspaces)?;
+        MountRequest::validate_all(&self.workspaces)?;
         if self.workspaces.iter().any(|workspace| {
             self.mounts.iter().any(|block| {
                 cell_protocol::workspace::targets_overlap(&workspace.target, &block.target)
@@ -754,7 +767,7 @@ impl RunSpec {
         }) {
             return Err(io::Error::other("workspace target overlaps a block volume"));
         }
-        crate::ports::validate(&self.published_ports)?;
+        ports::validate(&self.published_ports)?;
         crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())?;
         validate_launch_input(&self.name, &self.resources, &self.argv, &self.environment)?;
         if self
@@ -875,7 +888,7 @@ pub struct Instance {
     pub pruned_attempts: u64,
     /// Durable automatic retry state; absent means disabled.
     #[serde(default, skip_serializing_if = "crate::restart::Control::is_disabled")]
-    pub restart: crate::restart::Control,
+    pub restart: Control,
     /// Final metadata retained before automatic removal of execution files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<Completion>,
@@ -890,7 +903,7 @@ pub struct Instance {
     /// Immutable launch configuration.
     pub spec: InstanceSpec,
     /// Original named-image input, committed atomically with its resolution.
-    /// Absent for resolved API requests and records created by older clients.
+    /// Absent for resolved API requests.
     #[serde(default)]
     pub creation_input: Option<NamedCreation>,
     /// Current lifecycle intent or convergence after a terminal observation.
@@ -959,7 +972,7 @@ pub enum OperationState {
         reason: String,
         /// Classified startup or boundary failure, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<crate::error::Category>,
+        code: Option<Category>,
     },
 }
 

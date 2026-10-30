@@ -1,8 +1,20 @@
 //! An owned local authority socket and bounded asynchronous grant preparation.
 
-use crate::versions;
+#[cfg(feature = "fault-injection")]
+use crate::fault;
+use crate::{
+    cluster::{sessions::Session, transport},
+    domain::{AttemptId, CleanupState, Instance, InstanceId, PendingReason, WorkerRecord},
+    egress::{
+        gateway,
+        grants::{Handle, Scope},
+    },
+    error::{BoundaryError, Category},
+    versions,
+};
 use std::{
     collections::{HashMap, VecDeque},
+    convert::Infallible,
     fs, io,
     num::NonZeroU64,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
@@ -27,12 +39,6 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use super::{Action, Request, Termination};
-use crate::{
-    cluster::sessions::Session,
-    domain::{AttemptId, Instance, InstanceId, WorkerRecord},
-    egress::grants::{Handle, Scope},
-    error::{BoundaryError, Category},
-};
 
 #[cfg(test)]
 mod tests;
@@ -110,7 +116,7 @@ pub(crate) struct Source {
 }
 
 fn unavailable() -> io::Error {
-    crate::domain::PendingReason::AuthorityUnavailable.into_io()
+    PendingReason::AuthorityUnavailable.into_io()
 }
 
 impl Source {
@@ -148,7 +154,7 @@ impl Source {
     pub fn finish(&self, owner: Scope, proof: WorkerRecord) -> io::Result<()> {
         if proof.instance != owner.instance
             || proof.attempt != owner.attempt
-            || proof.cleanup != crate::domain::CleanupState::TerminationConfirmed
+            || proof.cleanup != CleanupState::TerminationConfirmed
         {
             return Err(unavailable());
         }
@@ -277,7 +283,7 @@ impl Source {
         };
         let bytes = tokio::time::timeout(
             Duration::from_secs(2),
-            crate::cluster::transport::request_bytes(
+            transport::request_bytes(
                 &membership.cluster,
                 Some((&membership.certificate.certificate, &membership.key)),
                 axum::http::Method::POST,
@@ -291,7 +297,7 @@ impl Source {
         )
         .await
         .map_err(|_| unavailable())?
-        .map_err(crate::egress::gateway::authority_error)?;
+        .map_err(gateway::authority_error)?;
         if self.shared.lock().map_err(|_| unavailable())?.session != Some(session) {
             let _erased = Zeroizing::new(bytes);
             return Err(unavailable());
@@ -395,7 +401,7 @@ async fn request(
     let bytes = source.forward(session, action).await?;
     #[cfg(feature = "fault-injection")]
     if let Some((name, id)) = checkpoint {
-        crate::fault::reply(&source.root, name, &id.to_string()).await?;
+        fault::reply(&source.root, name, &id.to_string()).await?;
     }
     let mut response = Response::new(Full::new(Bytes::from_owner(Payload(Zeroizing::new(bytes)))));
     response.headers_mut().insert(
@@ -492,7 +498,7 @@ impl Task {
                                             *response.status_mut() = StatusCode::from_u16(Category::from_io(&error).status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
                                             response
                                         });
-                                        Ok::<_, std::convert::Infallible>(response)
+                                        Ok::<_, Infallible>(response)
                                     }
                                 });
                                 let connection = hyper::server::conn::http1::Builder::new().keep_alive(false).max_headers(16).max_buf_size(16 * 1024)

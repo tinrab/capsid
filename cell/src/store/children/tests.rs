@@ -1,12 +1,14 @@
 use super::*;
 use crate::{
-    domain::{InstanceSpec, OperationKind},
+    domain::{AttemptId, InstanceSpec, NamedCreation, OperationKind},
     guest::Budget,
     ledger::Binding,
+    workload::AcquisitionState,
 };
 use serde_json::json;
+use std::{error::Error, num::NonZeroU64};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn parent(
     store: &mut ControllerStore,
@@ -185,7 +187,7 @@ fn bind(
     store: &mut ControllerStore,
     child: &Workload,
     children: Option<Budget>,
-) -> std::result::Result<Instance, Box<dyn std::error::Error>> {
+) -> std::result::Result<Instance, Box<dyn Error>> {
     let revision = store.workload_revision(child.revision)?;
     let request = child.replicas[0].run_request;
     let mut run = revision.spec.run(revision.id);
@@ -199,18 +201,14 @@ fn bind(
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
         &source,
-        crate::workload::AcquisitionState::Ready {
+        AcquisitionState::Ready {
             template: None,
             manifest: manifest.clone(),
             resolved: Box::new(resolved.clone()),
         },
     )?;
     let created = store
-        .create_run(
-            request,
-            crate::domain::NamedCreation { run, manifest },
-            resolved,
-        )?
+        .create_run(request, NamedCreation { run, manifest }, resolved)?
         .instance;
     Ok(store.get(&created.id.to_string())?)
 }
@@ -300,7 +298,7 @@ fn children_never_reach_policies_or_brokers_their_parent_lacks() {
     use crate::egress::{EgressPolicy, access::Reference};
     let reference = |id| Reference {
         id: uuid::Uuid::from_u128(id),
-        revision: std::num::NonZeroU64::MIN,
+        revision: NonZeroU64::MIN,
     };
     let (none, public) = (EgressPolicy::None, EgressPolicy::Public);
     let (restricted, brokered) = (
@@ -309,18 +307,18 @@ fn children_never_reach_policies_or_brokers_their_parent_lacks() {
     );
     let other = EgressPolicy::Brokered(reference(2));
     for parent in [none, public, restricted, brokered] {
-        assert!(egress_within(&none, &parent));
+        assert!(parent.permits_child(&none));
     }
-    assert!(egress_within(&public, &public));
-    assert!(egress_within(&public, &brokered));
-    assert!(!egress_within(&public, &restricted));
-    assert!(!egress_within(&restricted, &public));
-    assert!(!egress_within(&brokered, &public));
-    assert!(egress_within(&restricted, &restricted));
-    assert!(egress_within(&restricted, &brokered));
-    assert!(egress_within(&brokered, &brokered));
-    assert!(!egress_within(&brokered, &restricted));
-    assert!(!egress_within(&other, &brokered));
+    assert!(public.permits_child(&public));
+    assert!(brokered.permits_child(&public));
+    assert!(!restricted.permits_child(&public));
+    assert!(!public.permits_child(&restricted));
+    assert!(!public.permits_child(&brokered));
+    assert!(restricted.permits_child(&restricted));
+    assert!(brokered.permits_child(&restricted));
+    assert!(brokered.permits_child(&brokered));
+    assert!(!restricted.permits_child(&brokered));
+    assert!(!brokered.permits_child(&other));
 }
 
 #[cfg(target_os = "linux")]
@@ -353,7 +351,6 @@ fn commands_reach_only_a_parents_own_running_children_in_their_current_attempt()
             request: RequestId::new(),
             argv: Some(vec!["/bin/true".into()]),
         }),
-        wait_millis: 0,
     };
     let refusal = |store: &mut ControllerStore, call: &GuestCall| match execute(
         root.path(),
@@ -375,7 +372,7 @@ fn commands_reach_only_a_parents_own_running_children_in_their_current_attempt()
     // A replica that has not booted has no VM to run a command in.
     assert_eq!(refusal(&mut store, &command("worker", None)), "conflict");
     // A command pinned to an earlier attempt is refused, never rerun.
-    let stale = crate::domain::AttemptId::new();
+    let stale = AttemptId::new();
     assert_ne!(stale, instance.attempt);
     assert_eq!(
         refusal(&mut store, &command("worker", Some(stale))),

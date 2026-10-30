@@ -1,19 +1,25 @@
 //! Reconcile immutable guest mount intent independently of server-side fencing.
 
-use std::collections::BTreeMap;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use cell_protocol::workspace::{self, MountStatus};
-use cell_protocol::{GuestAction, GuestResult};
+use cell_protocol::{
+    GuestAction, GuestResult,
+    workspace::{self, MountStatus},
+};
 use tokio::sync::oneshot;
 
-use crate::cluster::attachments::{self, Broker, Operation, Target};
-use crate::domain::{DesiredState, WorkspaceAttachmentId};
-use crate::store::ControllerStore;
-use crate::workspace::{Attachment, DetachMode, Grant, Intent, MountState};
+use crate::{
+    cluster::attachments::{self, Broker, Operation, Target},
+    domain::{DesiredState, WorkspaceAttachmentId},
+    store::ControllerStore,
+    workspace::{Attachment, DetachMode, Grant, Intent, MountState, data, storage},
+};
 
 #[derive(Clone)]
 enum Route {
@@ -180,7 +186,7 @@ impl Jobs {
                 };
                 if let Err(error) =
                     attachments::check(store, &target, attachments::Access::WorkspaceClient)
-                        .and_then(|()| crate::workspace::data::require_worker(root, node))
+                        .and_then(|()| data::require_worker(root, node))
                 {
                     store
                         .block_workspace_attachment(
@@ -194,7 +200,7 @@ impl Jobs {
                 }
                 Route::Remote(target)
             } else {
-                match crate::workspace::storage::execution_endpoint(root, &instance) {
+                match storage::execution_endpoint(root, &instance) {
                     Ok((socket, _)) => Route::Local(socket),
                     Err(error) => {
                         store

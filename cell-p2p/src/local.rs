@@ -1,19 +1,25 @@
 //! Private Unix API and bounded demonstration handlers for standalone peers.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::os::fd::{AsFd as _, OwnedFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    fs, future, io,
+    os::{
+        fd::{AsFd as _, OwnedFd},
+        unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    str,
+    sync::Arc,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
-use tokio::task::JoinSet;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    task::JoinSet,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Error, Event, Handle, Incoming, PeerId, Result, Runtime};
@@ -318,10 +324,10 @@ pub async fn serve_example(mut incoming: Incoming, objects: Objects, echo: bool)
         "objects-v1" => {
             if !valid_announcement(&bytes) {
                 object_reply(2, &[])
-            } else if let Some(object) = objects.0.get(
-                std::str::from_utf8(&bytes)
-                    .map_err(|_| Error::Protocol("invalid object digest"))?,
-            ) {
+            } else if let Some(object) = objects
+                .0
+                .get(str::from_utf8(&bytes).map_err(|_| Error::Protocol("invalid object digest"))?)
+            {
                 object_reply(0, object)
             } else {
                 object_reply(1, &[])
@@ -682,7 +688,7 @@ async fn accept_control(
 ) -> io::Result<(UnixStream, tokio::net::unix::SocketAddr)> {
     match socket {
         Some(socket) => socket.listener.accept().await,
-        None => std::future::pending().await,
+        None => future::pending().await,
     }
 }
 

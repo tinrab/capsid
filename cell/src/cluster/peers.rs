@@ -1,7 +1,10 @@
 //! Authenticated bindings between enrolled Cell node roles and persistent peer keys.
 
-use crate::versions;
-use std::io;
+use crate::{
+    domain::{ClusterId, NodeId, RequestId},
+    host, versions,
+};
+use std::{io, path::Path, time::Duration};
 
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -11,7 +14,6 @@ use super::{
     MemberInfo, Role, digest,
     registry::{self, Registry},
 };
-use crate::domain::{ClusterId, NodeId, RequestId};
 
 mod activation;
 #[cfg(test)]
@@ -28,7 +30,7 @@ pub const BULK_PROTOCOL: &str = "cell-bulk-v1";
 pub const DATA_PROTOCOL: &str = "cell-data-v1";
 
 /// Inspect enrolled transport selection and the live local runtime without starting networking.
-pub async fn inspect(root: &std::path::Path, role: Role) -> io::Result<serde_json::Value> {
+pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
     let member = super::worker::load_membership_as(root, role)?;
     let data = match role {
         Role::Worker => serde_json::to_value(super::connectivity::Connectivity::load(root)?)
@@ -92,7 +94,7 @@ pub async fn inspect(root: &std::path::Path, role: Role) -> io::Result<serde_jso
                 .await
                 .map_err(io::Error::other)
         };
-        match tokio::time::timeout(std::time::Duration::from_secs(3), query).await {
+        match tokio::time::timeout(Duration::from_secs(3), query).await {
             Ok(Ok(cell_p2p::local::Reply::Ok { value })) => {
                 if value["status"]["peer"] != serde_json::json!(local_peer)
                     || value["status"]["management"]["domain"]
@@ -144,7 +146,7 @@ pub struct ReplaceRequest {
 }
 
 /// Submit a stable possession proof through the node's authenticated management channel.
-pub async fn bind(root: &std::path::Path, role: Role) -> io::Result<Binding> {
+pub async fn bind(root: &Path, role: Role) -> io::Result<Binding> {
     let _lock = super::worker::lock(root)?;
     let member = super::worker::load_membership_as(root, role)?;
     let network = super::p2p::Network::client(root, &member.cluster).await?;
@@ -152,13 +154,13 @@ pub async fn bind(root: &std::path::Path, role: Role) -> io::Result<Binding> {
     super::p2p::Network::finish(network, result).await
 }
 
-pub(super) async fn bind_locked(root: &std::path::Path, role: Role) -> io::Result<Binding> {
+pub(super) async fn bind_locked(root: &Path, role: Role) -> io::Result<Binding> {
     let member = super::worker::load_membership_as(root, role)?;
     bind_membership(root, role, &member).await
 }
 
 pub(super) async fn bind_membership(
-    root: &std::path::Path,
+    root: &Path,
     role: Role,
     member: &super::worker::Membership,
 ) -> io::Result<Binding> {
@@ -182,7 +184,7 @@ pub(super) async fn bind_membership(
         _ => {
             let request =
                 BindRequest::sign(&identity, &member.certificate.member, RequestId::new())?;
-            crate::host::atomic_json(&path, &request)?;
+            host::atomic_json(&path, &request)?;
             request
         }
     };
@@ -216,8 +218,8 @@ pub(super) async fn bind_membership(
             "controller peer binding reply changed the accepted identity",
         ));
     }
-    crate::host::atomic_json(&root.join("peer-binding.json"), &binding)?;
-    crate::host::atomic_json(&retained, &request)?;
+    host::atomic_json(&root.join("peer-binding.json"), &binding)?;
+    host::atomic_json(&retained, &request)?;
     if super::present(&path)? {
         super::worker::remove_synced(&path)?;
     }
@@ -226,8 +228,8 @@ pub(super) async fn bind_membership(
 
 /// Produce a public proof for explicit administrator replacement using a new private identity.
 pub fn replacement_proof(
-    root: &std::path::Path,
-    identity_directory: &std::path::Path,
+    root: &Path,
+    identity_directory: &Path,
     role: Role,
 ) -> io::Result<BindRequest> {
     let member = super::worker::load_membership_as(root, role)?;
@@ -395,7 +397,7 @@ pub(super) async fn current_binding(
 
 /// Require the retained local transport key and node credentials to agree.
 pub(super) async fn local_binding(
-    root: &std::path::Path,
+    root: &Path,
     member: &super::worker::Membership,
 ) -> io::Result<Binding> {
     let own = PeerIdentity::load(&super::p2p::local_directory(root))?.peer_id();
@@ -418,10 +420,16 @@ pub(super) fn authorize(
     certificate: &str,
     current: i64,
 ) -> io::Result<Binding> {
-    let record: Option<String> = connection.query_row(
-        "SELECT p.record FROM peer_bindings p JOIN nodes n ON n.id=p.node JOIN certificates c ON c.node=p.node WHERE p.peer=?1 AND c.hash=?2 AND c.expires>?3 AND n.revoked=0",
-        params![peer.to_string(), certificate, current], |row| row.get(0),
-    ).optional().map_err(io::Error::other)?;
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT p.record FROM peer_bindings p JOIN nodes n ON n.id=p.node JOIN
+            certificates c ON c.node=p.node WHERE p.peer=?1 AND c.hash=?2 AND
+            c.expires>?3 AND n.revoked=0",
+            params![peer.to_string(), certificate, current],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
     let binding: Binding = serde_json::from_str(
         &record.ok_or_else(|| denied("peer has no current enrollment binding"))?,
     )
@@ -677,14 +685,36 @@ impl Registry<'_> {
             revoked: false,
         };
         let record = serde_json::to_string(&binding).map_err(io::Error::other)?;
-        tx.execute("INSERT INTO peer_bindings(node,peer,record) VALUES(?1,?2,?3) ON CONFLICT(node) DO UPDATE SET peer=excluded.peer,record=excluded.record", params![member.node.to_string(), binding.peer.to_string(), record]).map_err(io::Error::other)?;
-        tx.execute("INSERT INTO peer_binding_receipts(request,node,hash,expires,record) VALUES(?1,?2,?3,?4,?5)", params![request.request_id.to_string(), member.node.to_string(), hash, member.expires_at, record]).map_err(io::Error::other)?;
+        tx.execute(
+            "INSERT INTO peer_bindings(node,peer,record) VALUES(?1,?2,?3) ON
+            CONFLICT(node) DO UPDATE SET peer=excluded.peer,record=excluded.record",
+            params![member.node.to_string(), binding.peer.to_string(), record],
+        )
+        .map_err(io::Error::other)?;
+        tx.execute(
+            "INSERT INTO peer_binding_receipts(request,node,hash,expires,record)
+            VALUES(?1,?2,?3,?4,?5)",
+            params![
+                request.request_id.to_string(),
+                member.node.to_string(),
+                hash,
+                member.expires_at,
+                record
+            ],
+        )
+        .map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)?;
         Ok(binding)
     }
 
     pub(super) fn peer_bindings(&self) -> io::Result<Vec<Binding>> {
-        let mut statement = self.connection.prepare("SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON n.id=p.node ORDER BY p.node LIMIT 4097").map_err(io::Error::other)?;
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT p.record,n.revoked FROM peer_bindings p JOIN nodes n ON
+            n.id=p.node ORDER BY p.node LIMIT 4097",
+            )
+            .map_err(io::Error::other)?;
         let records = statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))

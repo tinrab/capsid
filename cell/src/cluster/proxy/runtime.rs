@@ -4,13 +4,14 @@ use super::{
     super::{Role, now, private_read, transport, worker},
     routes::{Close, Observation, Poll, Snapshot},
 };
-use crate::versions;
 use crate::{
-    domain::{AgentTag, NodeId, ProcessIdentity, WorkloadId},
+    cluster::{p2p::Network, peers},
+    domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, WorkloadId},
     host,
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
     store::WorkerJournal,
+    versions,
 };
 use axum::http::Method;
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,7 @@ pub struct Status {
     /// Whether the most recent control request succeeded.
     pub connected: bool,
     /// Captured handshakes and open connections by attempt.
-    pub connections: BTreeMap<crate::domain::AttemptId, u32>,
+    pub connections: BTreeMap<AttemptId, u32>,
     /// Bounded control or route diagnostic.
     pub error: Option<String>,
 }
@@ -93,7 +94,7 @@ pub async fn release(root: &Path) -> io::Result<()> {
         agent: status.agent,
         workload: status.workload,
     };
-    let network = crate::cluster::p2p::Network::client(root, &member.cluster).await?;
+    let network = Network::client(root, &member.cluster).await?;
     let closed: io::Result<serde_json::Value> = transport::request(
         &member.cluster,
         Some((&member.certificate.certificate, &member.key)),
@@ -102,7 +103,7 @@ pub async fn release(root: &Path) -> io::Result<()> {
         &close,
     )
     .await;
-    crate::cluster::p2p::Network::finish(network, closed).await?;
+    Network::finish(network, closed).await?;
     status.bound = false;
     status.connected = false;
     status.connections.clear();
@@ -177,8 +178,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
         .worker_threads(2)
         .enable_all()
         .build()?;
-    let mut network =
-        control.block_on(async { crate::cluster::p2p::Network::start(root, &member.cluster) })?;
+    let mut network = control.block_on(async { Network::start(root, &member.cluster) })?;
     if let Some(network) = &mut network {
         network.reject_incoming();
     }
@@ -188,11 +188,11 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
             member = worker::load_membership_as(root, Role::Proxy)?;
         }
         if network.is_some() {
-            control.block_on(crate::cluster::peers::bind_locked(root, Role::Proxy))?;
+            control.block_on(peers::bind_locked(root, Role::Proxy))?;
         }
         serve_running(root, service, ports, &control, &mut member)
     })();
-    control.block_on(crate::cluster::p2p::Network::finish(network, result))
+    control.block_on(Network::finish(network, result))
 }
 
 fn serve_running(
@@ -216,7 +216,7 @@ fn serve_running(
     }
     let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
     let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
-    let client = super::super::ingress::Client::new()?;
+    let client = super::super::ingress::Client::create()?;
     let stopping = Arc::new(AtomicBool::new(false));
     let signal_stop = Arc::clone(&stopping);
     let _signal = control.spawn(async move {
@@ -373,7 +373,7 @@ fn serve_running(
                     *routing
                         .write()
                         .map_err(|_| io::Error::other("proxy routing lock failed"))? =
-                        Backends::new(endpoints)?;
+                        Backends::create(endpoints)?;
                     super::super::ingress::retain(
                         root,
                         snapshot.workload,

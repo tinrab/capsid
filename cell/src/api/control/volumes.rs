@@ -1,6 +1,16 @@
 //! Named volumes.
 
-use super::*;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    cluster,
+    disk::{Disk, DiskLease},
+    node::Capability,
+    volume::{Inspection, MAX_PROVISIONING_JOBS, Ownership},
+    volume_jobs::{self, RESERVATION_MIB},
+};
+use serde_json::Value;
+use std::io;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -18,7 +28,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 return encode(volume);
             }
             if let Some(node) = request.worker {
-                let candidate = crate::cluster::placement_candidates(root, &Default::default())?
+                let candidate = cluster::placement_candidates(root, &Default::default())?
                     .into_iter()
                     .find(|candidate| {
                         candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
@@ -36,10 +46,9 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     Some(node),
                 )?);
             }
-            crate::volume_jobs::check_backend(root)?;
-            if crate::volume_jobs::reservations(root, store)?.memory_mib
-                / crate::volume_jobs::RESERVATION_MIB
-                >= crate::volume::MAX_PROVISIONING_JOBS as u64
+            volume_jobs::check_backend(root)?;
+            if volume_jobs::reservations(root, store)?.memory_mib / RESERVATION_MIB
+                >= MAX_PROVISIONING_JOBS as u64
             {
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination").into());
             }
@@ -50,15 +59,12 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         Action::Volume(target) => {
             let volume = store.volume(&target)?;
             let (instances, runs) = store.volume_references(volume.id)?;
-            encode(crate::volume::Inspection {
+            encode(Inspection {
                 workspaces: store.volume_workspaces(volume.id)?,
                 workloads: store.volume_workloads(volume.id)?,
                 ownership: match volume.worker {
-                    Some(worker) => crate::volume::Ownership::RemoteUnknown { worker },
-                    None => crate::disk::DiskLease::ownership(
-                        root,
-                        crate::disk::Disk::Volume(volume.id),
-                    )?,
+                    Some(worker) => Ownership::RemoteUnknown { worker },
+                    None => DiskLease::ownership(root, Disk::Volume(volume.id))?,
                 },
                 volume,
                 instances,
@@ -70,7 +76,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 return encode(volume);
             }
             if store.volume(&target)?.worker.is_none() {
-                crate::volume_jobs::check_backend(root)?;
+                volume_jobs::check_backend(root)?;
             }
             encode(store.remove_volume(&target, request)?)
         }

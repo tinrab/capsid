@@ -1,6 +1,6 @@
 //! Admission promises derived from the same limits used by network owners.
 
-use crate::{Config, Result};
+use crate::{Config, Result, local::LOCAL_FRAME_BYTES};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MIB: u64 = 1024 * 1024;
@@ -53,7 +53,7 @@ pub(crate) fn reservation(config: &Config) -> MemoryReservation {
         } else {
             0
         };
-    let local = clients as u64 * crate::local::LOCAL_FRAME_BYTES as u64 * 4;
+    let local = clients as u64 * LOCAL_FRAME_BYTES as u64 * 4;
     let frames = streams * (2 * limits.frame_bytes as u64 + MIB);
     let commands = limits.commands as u64 * limits.gossip_bytes as u64;
     // Both incoming gossip and local publication have a separate global rate.

@@ -1,7 +1,12 @@
 use std::{
+    env, fs,
+    future::Future,
     io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context, Poll},
+    thread::{self, Builder},
     time::Duration,
 };
 
@@ -17,14 +22,11 @@ use cell_protocol::{
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use std::{
-    future::Future,
-    pin::Pin,
-    task::{Context, Poll},
-};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio_util::io::SyncIoBridge;
-use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tokio_util::{
+    io::SyncIoBridge,
+    sync::{CancellationToken, WaitForCancellationFutureOwned},
+};
 
 use crate::{
     api::CopyRequest,
@@ -57,7 +59,7 @@ impl Client {
             Snapshot::capture(
                 &Root::open(Path::new("/"))?,
                 source.as_os_str().as_bytes(),
-                &std::env::temp_dir(),
+                &env::temp_dir(),
             )
         })
         .await
@@ -91,9 +93,9 @@ impl Client {
                 let write_handle = tokio::runtime::Handle::current();
                 let read_handle = write_handle.clone();
                 tokio::task::spawn_blocking(move || -> io::Result<Receipt> {
-                    std::thread::scope(|scope| -> io::Result<Receipt> {
+                    thread::scope(|scope| -> io::Result<Receipt> {
                         let sender_stop = cancel.clone();
-                        let sending = std::thread::Builder::new()
+                        let sending = Builder::new()
                             .name("copy-upload".into())
                             .stack_size(256 * 1024)
                             .spawn_scoped(scope, move || {
@@ -176,7 +178,7 @@ impl Client {
         };
         tokio::task::spawn_blocking(move || -> io::Result<Receipt> {
             let mut wire = SyncIoBridge::new(stream);
-            let snapshot = Snapshot::receive(&mut wire, &std::env::temp_dir())?;
+            let snapshot = Snapshot::receive(&mut wire, &env::temp_dir())?;
             snapshot.verify_source(&source)?;
             let receipt = response(read_frame(&mut wire)?)?;
             if receipt.request_id != request_id.to_string()
@@ -410,9 +412,9 @@ fn local_path(path: &Path) -> io::Result<PathBuf> {
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            std::fs::canonicalize(parent)?.join(name)
+            fs::canonicalize(parent)?.join(name)
         }
-        None => std::fs::canonicalize(path)?,
+        None => fs::canonicalize(path)?,
     };
     if contents {
         selected.push(".");

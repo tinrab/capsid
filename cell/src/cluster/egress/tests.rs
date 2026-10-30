@@ -1,12 +1,14 @@
 use super::*;
-use crate::versions;
 use crate::{
     cluster::{self, Enrollment, Role, pki, sessions},
-    domain::{AgentId, AgentTag, Instance, NodeId, ObservedState, RequestId},
+    domain::{AgentId, AgentTag, Instance, NodeId, ObservedState, OperationKind, RequestId},
     egress::{EgressPolicy, access},
+    execution::{self, Command},
+    host, versions,
 };
+use std::{error::Error, mem, path::Path};
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -16,11 +18,11 @@ struct Fixture {
     session: Session,
     store: ControllerStore,
     instance: Instance,
-    command: crate::execution::Command,
+    command: Command,
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let identity = cluster::initialize(
             root.path(),
@@ -44,7 +46,7 @@ impl Fixture {
         )?;
         let peer = certificate.member.certificate_sha256;
         let epoch = registry.next_controller_epoch()?;
-        let boot_id = crate::host::boot_id()?;
+        let boot_id = host::boot_id()?;
         let session = registry
             .connect(
                 &peer,
@@ -81,7 +83,7 @@ impl Fixture {
             },
             epoch,
             now,
-            crate::host::boot_time()?.millis,
+            host::boot_time()?.millis,
         )?;
         drop(registry);
         let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
@@ -112,9 +114,7 @@ impl Fixture {
         let instance = store
             .create_on(RequestId::new(), spec, Some(node))?
             .instance;
-        let command = store
-            .worker_command(node, None, false)?
-            .ok_or("missing command")?;
+        let command = store.worker_command(node, None)?.ok_or("missing command")?;
         Ok(Self {
             root,
             identity,
@@ -155,8 +155,7 @@ impl Fixture {
     fn accept(&mut self) -> Result {
         self.store.worker_command(
             self.session.node,
-            Some(&crate::execution::command_receipt(&self.command)?),
-            false,
+            Some(&execution::command_receipt(&self.command)?),
         )?;
         Ok(())
     }
@@ -193,7 +192,7 @@ impl Fixture {
                         id: AgentId::new(),
                         generation: NonZeroU64::MIN,
                     },
-                    boot_id: crate::host::boot_id()?,
+                    boot_id: host::boot_id()?,
                     last_controller_epoch: 0,
                 },
                 self.epoch,
@@ -210,7 +209,7 @@ impl Fixture {
             },
             self.epoch,
             now,
-            crate::host::boot_time()?.millis,
+            host::boot_time()?.millis,
         )?;
         Ok(())
     }
@@ -219,7 +218,7 @@ impl Fixture {
 #[test]
 fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring_authority()
 -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let owner_peer = fixture.peer.clone();
     let owner_session = fixture.session;
@@ -254,11 +253,9 @@ fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring
         original.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    fixture.store.request(
-        original.id,
-        RequestId::new(),
-        crate::domain::OperationKind::Remove,
-    )?;
+    fixture
+        .store
+        .request(original.id, RequestId::new(), OperationKind::Remove)?;
     fixture.another_worker()?;
     let mut spec = original.spec.clone();
     spec.name = "replacement".into();
@@ -268,12 +265,12 @@ fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring
         .instance;
     fixture.command = fixture
         .store
-        .worker_command(fixture.session.node, None, false)?
+        .worker_command(fixture.session.node, None)?
         .ok_or("missing replacement command")?;
     fixture.accept()?;
     let replacement: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
     let replacement_before = fixture.store.egress_grant(replacement.grant)?;
-    let boot = crate::host::boot_id()?;
+    let boot = host::boot_id()?;
     let terminated = |owner| Action::Terminated {
         owner,
         proof: Termination {
@@ -292,9 +289,9 @@ fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring
     fixture.session = owner_session;
     // Reopen from disk; the previous owner must close the state first.
     let path = fixture.root.path().join("controller.db");
-    drop(std::mem::replace(
+    drop(mem::replace(
         &mut fixture.store,
-        ControllerStore::open(std::path::Path::new(":memory:"))?,
+        ControllerStore::open(Path::new(":memory:"))?,
     ));
     fixture.store = ControllerStore::open(&path)?;
     for _ in 0..2 {
@@ -360,7 +357,7 @@ fn original_owner_cleanup_survives_replacement_on_another_node_without_restoring
 
 #[test]
 fn launch_requires_accepted_command_and_recovers_one_grant() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     assert!(fixture.request(fixture.launch()).is_err());
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
@@ -406,7 +403,7 @@ fn launch_requires_accepted_command_and_recovers_one_grant() -> Result {
 
 #[test]
 fn confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let owner = Scope {
         cluster: Some(fixture.identity.info.id),
@@ -420,7 +417,7 @@ fn confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Resul
             proof: Termination {
                 instance: owner.instance,
                 attempt: owner.attempt,
-                host_boot_id: crate::host::boot_id()?,
+                host_boot_id: host::boot_id()?,
                 supervisor: None,
                 cleanup: CleanupState::TerminationConfirmed,
             },
@@ -438,7 +435,7 @@ fn confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> Resul
 
 #[test]
 fn termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
     fixture.request(Action::Terminated {
@@ -446,7 +443,7 @@ fn termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> R
         proof: Termination {
             instance: handle.scope.instance,
             attempt: handle.scope.attempt,
-            host_boot_id: crate::host::boot_id()?,
+            host_boot_id: host::boot_id()?,
             supervisor: None,
             cleanup: CleanupState::TerminationConfirmed,
         },
@@ -464,7 +461,7 @@ fn termination_fences_a_committed_grant_without_replacing_or_restoring_it() -> R
 
 #[test]
 fn replaced_worker_session_cannot_issue_a_grant() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     registry.connect(
@@ -475,7 +472,7 @@ fn replaced_worker_session_cannot_issue_a_grant() -> Result {
                 id: AgentId::new(),
                 generation: NonZeroU64::new(2).ok_or("zero generation")?,
             },
-            boot_id: crate::host::boot_id()?,
+            boot_id: host::boot_id()?,
             last_controller_epoch: fixture.epoch.get(),
         },
         fixture.epoch,
@@ -501,7 +498,7 @@ fn replaced_worker_session_cannot_issue_a_grant() -> Result {
 
 #[test]
 fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat() -> Result {
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let previous = fixture.epoch;
     let (_, nodes) = cluster::worker_inventory(fixture.root.path())?.ok_or("missing inventory")?;
@@ -537,7 +534,7 @@ fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat(
             &sessions::Connect {
                 protocol: versions::CLUSTER,
                 agent: fixture.session.agent,
-                boot_id: crate::host::boot_id()?,
+                boot_id: host::boot_id()?,
                 last_controller_epoch: previous.get(),
             },
             epoch,
@@ -564,7 +561,7 @@ fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat(
         },
         epoch,
         cluster::now()?,
-        crate::host::boot_time()?.millis,
+        host::boot_time()?.millis,
     )?;
     drop(registry);
     let grant: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
@@ -584,7 +581,7 @@ fn controller_restart_keeps_preparation_pending_until_a_fresh_session_heartbeat(
 #[test]
 fn enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another_request() -> Result {
     use crate::error::{BoundaryError, Category};
-    let mut fixture = Fixture::new()?;
+    let mut fixture = Fixture::create()?;
     fixture.accept()?;
     let handle: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
     for index in 0..3 {

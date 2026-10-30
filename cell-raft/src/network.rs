@@ -1,6 +1,6 @@
 //! Raft RPCs as serializable requests, carried by any [`Transport`].
 
-use std::{future::Future, io};
+use std::{error::Error, future::Future, io};
 
 use openraft::{
     SnapshotMeta, Vote,
@@ -141,14 +141,14 @@ impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
     }
 }
 
-fn unexpected<E: std::error::Error>() -> RPCError<NodeId, BasicNode, E> {
+fn unexpected<E: Error>() -> RPCError<NodeId, BasicNode, E> {
     RPCError::Unreachable(Unreachable::new(&io::Error::other(
         "raft peer returned a mismatched response",
     )))
 }
 
 impl<T: Transport> Connection<T> {
-    async fn send<E: std::error::Error>(
+    async fn send<E: Error>(
         &self,
         request: Request,
     ) -> Result<Response, RPCError<NodeId, BasicNode, E>> {

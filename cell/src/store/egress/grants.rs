@@ -1,15 +1,20 @@
 //! Journal-backed authority and credit reservations; release requires cleanup.
 
-use std::io;
+use std::{collections::BTreeMap, io};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError, conflict, resolve};
-use crate::domain::{DesiredState, EgressGrantId, Instance, ObservedState, RequestId};
-use crate::egress::access::{Definition, Limits, Policy};
-use crate::egress::grants::{
-    Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, State, Target, Usage,
+use crate::{
+    domain::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId},
+    egress::{
+        access::{Definition, Limits, Policy},
+        grants::{
+            Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, Snapshot, State,
+            Target, Usage,
+        },
+    },
 };
 
 mod inspection;
@@ -317,7 +322,7 @@ fn owned_operation(
 impl ControllerStore {
     pub(crate) fn egress_grant_for_attempt(
         &self,
-        attempt: crate::domain::AttemptId,
+        attempt: AttemptId,
     ) -> Result<Option<Grant>, StoreError> {
         let id: Option<String> = self
             .connection
@@ -494,7 +499,10 @@ impl ControllerStore {
             };
         }
         let records = {
-            let mut statement = tx.prepare("SELECT record FROM egress_operations WHERE grant_id=?1 AND json_extract(record,'$.state.kind') != 'closed' LIMIT 65")?;
+            let mut statement = tx.prepare(
+                "SELECT record FROM egress_operations WHERE grant_id=?1 AND
+                json_extract(record,'$.state.kind') != 'closed' LIMIT 65",
+            )?;
             statement
                 .query_map([id], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?
@@ -592,11 +600,11 @@ impl ControllerStore {
         &self,
         handle: &Handle,
         now_millis: i64,
-    ) -> Result<crate::egress::grants::Snapshot, StoreError> {
+    ) -> Result<Snapshot, StoreError> {
         let grant = load(&self.connection, handle.grant)?;
         current(&self.connection, &grant, handle, now_millis, true)?;
         let policy = policy(&self.connection, &grant)?;
-        let mut brokers = std::collections::BTreeMap::new();
+        let mut brokers = BTreeMap::new();
         for (name, reference) in &policy.brokers {
             let Definition::Broker(route) = resolve(&self.connection, *reference)?.definition
             else {
@@ -604,7 +612,7 @@ impl ControllerStore {
             };
             brokers.insert(name.clone(), route);
         }
-        Ok(crate::egress::grants::Snapshot {
+        Ok(Snapshot {
             grant,
             policy,
             brokers,

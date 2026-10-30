@@ -1,7 +1,11 @@
 use super::*;
-use crate::domain::{RequestId, WorkspaceGrantId};
+use crate::{
+    domain::{RequestId, WorkspaceGrantId},
+    workspace::{Access, AttachRequest},
+};
+use std::error::Error;
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let (root, mut store, allocation, storage) = super::super::tests::fixture()?;
@@ -12,12 +16,12 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let client = store.create(RequestId::new(), client_spec)?.instance;
     let value = store.attach_workspace(
         "shared",
-        crate::workspace::AttachRequest {
+        AttachRequest {
             request_id: RequestId::new(),
             instance: client.id.to_string(),
             expected_attempt: client.attempt,
             target: "/workspaces/result".into(),
-            access: crate::workspace::Access::ReadWrite,
+            access: Access::ReadWrite,
         },
     )?;
     store.begin_workspace_grant(value.id, value.execution.id, storage.attempt)?;

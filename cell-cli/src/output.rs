@@ -4,7 +4,9 @@
 use std::{
     error::Error,
     fmt,
+    fs::{self, File, OpenOptions},
     io::{self, Write},
+    path::{Path, PathBuf},
 };
 
 #[derive(Debug)]
@@ -22,14 +24,14 @@ pub(crate) fn stdout() -> Output<io::Stdout> {
 }
 /// Reserve an exchange file before changing credentials. Drop removes incomplete output.
 pub(crate) struct JsonFile {
-    path: std::path::PathBuf,
-    file: std::fs::File,
+    path: PathBuf,
+    file: File,
     published: bool,
 }
 impl JsonFile {
-    pub fn create(path: &std::path::Path) -> io::Result<Self> {
+    pub fn create(path: &Path) -> io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
-        let file = std::fs::OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
@@ -43,11 +45,11 @@ impl JsonFile {
     pub fn publish(mut self, value: &impl serde::Serialize) -> io::Result<()> {
         json(&mut self.file, value, true)?;
         self.file.sync_all()?;
-        std::fs::File::open(
+        File::open(
             self.path
                 .parent()
                 .filter(|v| !v.as_os_str().is_empty())
-                .unwrap_or(std::path::Path::new(".")),
+                .unwrap_or(Path::new(".")),
         )?
         .sync_all()?;
         self.published = true;
@@ -57,7 +59,7 @@ impl JsonFile {
 impl Drop for JsonFile {
     fn drop(&mut self) {
         if !self.published {
-            let _ = std::fs::remove_file(&self.path);
+            let _ = fs::remove_file(&self.path);
         }
     }
 }

@@ -1,14 +1,24 @@
 //! Explicit real-KVM exercise; ordinary workspace tests never launch a VM.
 
-use super::*;
-use crate::image::PreparedImage;
-use crate::node::Capability;
-use crate::versions;
-use crate::{
-    domain::ProcessIdentity,
-    supervisor::{Snapshot, VmmState},
+use super::{
+    AttemptId, CancellationToken, Coordinator, Duration, Instant, Intent, PathBuf, Result, Worker,
+    WorkerJournal, host, image, io, management, protocol,
 };
-use std::{fs, os::unix::fs::MetadataExt};
+use crate::{
+    cluster::Role,
+    domain::{
+        CleanupState, ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind,
+        ProcessIdentity, RequestId,
+    },
+    execution::Delivery,
+    image::PreparedImage,
+    node::Capability,
+    store::{ControllerStore, StoreError},
+    supervisor::{RuntimeMode, Snapshot, SupervisorConfig, VmmState},
+    versions,
+    worker::{DriverPaths, Runtime},
+};
+use std::{error::Error, fs, num::NonZeroU64, os::unix::fs::MetadataExt, path::Path, thread};
 
 struct Owned {
     root: PathBuf,
@@ -21,7 +31,7 @@ impl Owned {
         &mut self,
         worker: &Path,
         id: AttemptId,
-    ) -> std::result::Result<Snapshot, Box<dyn std::error::Error>> {
+    ) -> std::result::Result<Snapshot, Box<dyn Error>> {
         let snapshot: Snapshot = host::read_json(
             &worker
                 .join("attempts")
@@ -63,7 +73,7 @@ impl Drop for Owned {
             .any(|process| host::process_is_live(process).unwrap_or(true))
             && Instant::now() < deadline
         {
-            std::thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(20));
         }
         let ended = self
             .processes
@@ -72,7 +82,7 @@ impl Drop for Owned {
         let removed = self.success && ended && fs::remove_dir_all(&self.root).is_ok();
         let report = serde_json::json!({"result":if self.success && removed {"pass"}else{"failed"},"checks":self.checks,
             "state_root":self.root,"state_removed":removed,"processes":self.processes,"all_owned_processes_ended":ended,
-            "cell_sha256":std::env::var_os("CELL_NATIVE_CELL").and_then(|path|crate::image::checksum(Path::new(&path)).ok()),
+            "cell_sha256":std::env::var_os("CELL_NATIVE_CELL").and_then(|path|image::checksum(Path::new(&path)).ok()),
             "state_versions":{"controller":versions::STATE,"worker":versions::STATE},
             "scope":"one Linux kernel; actual worker runtime, management guests and staged transfer; no controller-worker HTTP copy endpoint"});
         if let Some(path) = std::env::var_os("CELL_MANAGEMENT_NATIVE_REPORT") {
@@ -93,7 +103,7 @@ fn wait(mut condition: impl FnMut() -> bool) -> Result {
         if Instant::now() >= deadline {
             return Err("native management condition timed out".into());
         }
-        std::thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(30));
     }
     Ok(())
 }
@@ -105,7 +115,7 @@ fn sync(
 ) -> Result {
     for _ in 0..32 {
         if let Some(command) =
-            source.worker_command(delivery.node, journal.execution_receipt()?.as_ref(), false)?
+            source.worker_command(delivery.node, journal.execution_receipt()?.as_ref())?
         {
             delivery.command = command;
             journal.accept_execution(delivery)?;
@@ -127,12 +137,9 @@ fn sync(
     Err("command/observation synchronization did not converge".into())
 }
 
-fn install(
-    root: &Path,
-    prepared: &PreparedImage,
-) -> std::result::Result<String, Box<dyn std::error::Error>> {
+fn install(root: &Path, prepared: &PreparedImage) -> std::result::Result<String, Box<dyn Error>> {
     let manifest = prepared.transfer_manifest()?;
-    let id = crate::image::content_id(&manifest);
+    let id = image::content_id(&manifest);
     let directory = root.join("images").join(&id);
     fs::create_dir_all(&directory)?;
     for artifact in [&prepared.kernel, &prepared.runtime, &prepared.application] {
@@ -149,7 +156,7 @@ fn variant(
     root: &Path,
     original: &PreparedImage,
     assets: &Path,
-) -> std::result::Result<String, Box<dyn std::error::Error>> {
+) -> std::result::Result<String, Box<dyn Error>> {
     let bundle: serde_json::Value = host::read_json(assets)?;
     let mut manifest: serde_json::Value = serde_json::from_slice(&original.transfer_manifest()?)?;
     let directory = root.join("variant-input");
@@ -196,7 +203,7 @@ fn begin(
     runtime: &Runtime,
     image: &str,
     action: cell_protocol::copy::Action,
-) -> std::result::Result<Intent, Box<dyn std::error::Error>> {
+) -> std::result::Result<Intent, Box<dyn Error>> {
     let parent = source.get("managed")?;
     let mut report = runtime.inspect()?;
     // This fixture drives the unfinished source adapter through the internal API.
@@ -216,7 +223,7 @@ fn begin(
     Ok(lease.intent)
 }
 
-fn running(journal: &WorkerJournal, id: crate::domain::InstanceId) -> bool {
+fn running(journal: &WorkerJournal, id: InstanceId) -> bool {
     journal
         .execution_instance(id)
         .is_ok_and(|instance| matches!(instance.observed, ObservedState::Running { .. }))
@@ -267,7 +274,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     let mut journal = WorkerJournal::open(&worker_root.join("worker.db"))?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();
-    journal.join_cluster(cluster, &"c".repeat(64), crate::cluster::Role::Worker)?;
+    journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;
     let (agent, _) = journal.begin_agent()?;
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let spec: InstanceSpec = serde_json::from_value(
@@ -279,7 +286,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
         .create_on(RequestId::new(), spec, Some(node))?
         .instance;
     let command = source
-        .worker_command(node, None, false)?
+        .worker_command(node, None)?
         .ok_or("no initial command")?;
     let mut delivery = Delivery {
         cluster,
@@ -299,7 +306,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     )?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
-    let app_config: crate::supervisor::SupervisorConfig = host::read_json(
+    let app_config: SupervisorConfig = host::read_json(
         &worker_root
             .join("attempts")
             .join(parent.attempt.to_string())
@@ -321,7 +328,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
             Instant::now() < deadline,
             "initial application marker timed out"
         );
-        std::thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(30));
         first = host::guest_request(
             &app_socket,
             parent.attempt,
@@ -422,7 +429,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     );
     assert!(matches!(
         source.request(parent.id, RequestId::new(), OperationKind::Start),
-        Err(crate::store::StoreError::Busy(_))
+        Err(StoreError::Busy(_))
     ));
     assert_eq!(source.get("managed")?.attempt, stopped.attempt);
     sync(&mut source, &mut journal, &mut delivery)?;
@@ -446,7 +453,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     let restarted = source.get("managed")?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, restarted.attempt)?;
-    let config: crate::supervisor::SupervisorConfig = host::read_json(
+    let config: SupervisorConfig = host::read_json(
         &worker_root
             .join("attempts")
             .join(restarted.attempt.to_string())
@@ -475,7 +482,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
         }
     ) {
         assert!(Instant::now() < deadline, "verification exec timed out");
-        std::thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(30));
         result = host::guest_request(
             &socket,
             restarted.attempt,

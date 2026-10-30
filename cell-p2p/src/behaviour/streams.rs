@@ -1,8 +1,11 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::convert::Infallible;
-use std::future::{Ready, ready};
-use std::task::{Context, Poll};
-use std::time::Duration;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    convert::Infallible,
+    fmt::{Debug, Formatter},
+    future::{Ready, ready},
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use libp2p::{
     Multiaddr, PeerId, Stream, StreamProtocol,
@@ -42,8 +45,8 @@ pub(crate) struct Open {
     reply: oneshot::Sender<Result<Negotiated>>,
 }
 
-impl std::fmt::Debug for Open {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for Open {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Open")
             .field("protocol", &self.protocol)
@@ -51,8 +54,8 @@ impl std::fmt::Debug for Open {
     }
 }
 
-impl std::fmt::Debug for Incoming {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for Incoming {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Incoming")
             .field("peer", &self.peer)
@@ -66,8 +69,8 @@ pub(crate) struct Accepted {
     stream: Stream,
 }
 
-impl std::fmt::Debug for Accepted {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for Accepted {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Accepted")
             .field("protocol", &self.protocol)

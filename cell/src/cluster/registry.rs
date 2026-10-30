@@ -4,10 +4,13 @@ use super::{
     CERT_SECONDS, Certificate, Endpoint, Enrollment, Grant, Identity, MemberInfo, Renewal, Role,
     digest, pki, present,
 };
-use crate::domain::NodeId;
-use crate::store::{FIRST_MEMBER, Replicated, registry_path};
+use crate::{
+    domain::NodeId,
+    store::{FIRST_MEMBER, Replicated, registry_path},
+};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
+    error::Error,
     io, iter,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -43,7 +46,7 @@ pub(super) fn controllers(connection: &Connection) -> io::Result<Vec<Endpoint>> 
         .collect())
 }
 
-fn error(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+fn error(e: impl Error + Send + Sync + 'static) -> io::Error {
     io::Error::other(e)
 }
 fn role_name(role: Role) -> &'static str {
@@ -575,7 +578,15 @@ fn authorize_role(
     current: i64,
     role: Role,
 ) -> io::Result<MemberInfo> {
-    let record:Option<String>=connection.query_row("SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE c.hash=?1 AND c.expires>?2 AND n.revoked=0 AND n.role=?3",params![peer,current,role_name(role)],|r|r.get(0)).optional().map_err(error)?;
+    let record: Option<String> = connection
+        .query_row(
+            "SELECT c.record FROM certificates c JOIN nodes n ON n.id=c.node WHERE
+        c.hash=?1 AND c.expires>?2 AND n.revoked=0 AND n.role=?3",
+            params![peer, current, role_name(role)],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(error)?;
     let certificate: Certificate = serde_json::from_str(&record.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,

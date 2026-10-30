@@ -1,18 +1,25 @@
 //! Charge both stream directions before the underlying socket can perform I/O.
 
-use std::future::Future;
-use std::io;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll, ready};
+use std::{
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, ready},
+};
 
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::watch;
-use tokio::time::Instant;
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+    time::Instant,
+};
 
 use super::{Authority, Authorized};
-use crate::domain::RequestId;
-use crate::egress::grants::{Action, OperationState, Reply, Reservation};
+use crate::{
+    domain::{EgressGrantId, RequestId},
+    egress::grants::{Action, OperationState, Reply, Reservation},
+    error::{BoundaryError, Category},
+};
 
 #[cfg(test)]
 mod tests;
@@ -26,7 +33,7 @@ pub struct Metered<S, A> {
     inner: S,
     authority: Arc<A>,
     operation: RequestId,
-    grant: crate::domain::EgressGrantId,
+    grant: EgressGrantId,
     deadline: Instant,
     deadline_millis: i64,
     reserved: u64,
@@ -119,8 +126,8 @@ impl<S, A: Authority> Metered<S, A> {
             )));
         }
         if reservation.bytes == self.reserved {
-            return Poll::Ready(Err(crate::error::BoundaryError::new(
-                crate::error::Category::QuotaExceeded,
+            return Poll::Ready(Err(BoundaryError::new(
+                Category::QuotaExceeded,
                 "gateway byte allowance exhausted",
             )
             .into_io()));

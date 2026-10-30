@@ -13,14 +13,8 @@
       "FOO=oci_is_a",
       "BAR=well_written_spec"
     ],
-    "Entrypoint": [
-      "/bin/my-app-binary"
-    ],
-    "Cmd": [
-      "--foreground",
-      "--config",
-      "/etc/my-app.d/default.cfg"
-    ],
+    "Entrypoint": ["/bin/my-app-binary"],
+    "Cmd": ["--foreground", "--config", "/etc/my-app.d/default.cfg"],
     "Volumes": {
       "/var/job-result-data": {},
       "/var/log/my-app-logs": {}

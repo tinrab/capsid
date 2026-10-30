@@ -1,6 +1,8 @@
 //! CLI private network catalogue and explicit attachment selection.
-use super::*;
+use super::{Commands, print_json};
 use crate::args::NetworkCommands;
+use cell::client::Client;
+use std::{io, process::ExitCode};
 
 pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCode> {
     let Commands::Network { command } = command else {

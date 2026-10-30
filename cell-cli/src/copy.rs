@@ -1,5 +1,6 @@
-use std::{ffi::OsString, io, os::unix::ffi::OsStrExt, path::PathBuf};
+use std::{ffi::OsString, io, os::unix::ffi::OsStrExt, path::PathBuf, str};
 
+use crate::output;
 use cell::{
     client::Client,
     domain::{AttemptId, Instance, RequestId},
@@ -16,7 +17,7 @@ impl Endpoint {
         if let Some(colon) = bytes.iter().position(|byte| *byte == b':')
             && !bytes[..colon].contains(&b'/')
         {
-            let target = std::str::from_utf8(&bytes[..colon])
+            let target = str::from_utf8(&bytes[..colon])
                 .map_err(io::Error::other)?
                 .to_owned();
             crate::instance_path(&target)?;
@@ -82,7 +83,7 @@ pub(crate) async fn run(
         }
     };
     if json {
-        crate::output::json(&mut crate::output::stdout(), &receipt, false)?;
+        output::json(&mut output::stdout(), &receipt, false)?;
     } else {
         eprintln!(
             "copied {} entries ({} bytes)",

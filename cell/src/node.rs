@@ -1,6 +1,10 @@
 //! Node identity and observed host capacity, independent of cluster enrollment.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{Error, ErrorKind, Result},
+    net::SocketAddr,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +86,7 @@ pub enum Destination {
     /// Dial an operator-selected TCP endpoint.
     Tcp {
         /// Concrete nonzero listener address.
-        endpoint: std::net::SocketAddr,
+        endpoint: SocketAddr,
     },
     /// Open a stream to a pinned peer through the local host runtime.
     Libp2p {
@@ -93,14 +97,14 @@ pub enum Destination {
 
 impl Destination {
     /// Reject ambiguous socket destinations before dialing or advertising them.
-    pub fn validate(self) -> std::io::Result<()> {
+    pub fn validate(self) -> Result<()> {
         if let Self::Tcp { endpoint } = self
             && (endpoint.port() == 0
                 || endpoint.ip().is_unspecified()
                 || endpoint.ip().is_multicast())
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
                 "host destination requires an explicit unicast address and nonzero port",
             ));
         }
@@ -117,7 +121,7 @@ pub enum Ingress {
         /// Worker ingress protocol.
         version: u32,
         /// Explicit worker listener address.
-        endpoint: std::net::SocketAddr,
+        endpoint: SocketAddr,
     },
     /// Receive authenticated worker streams through the optional host peer runtime.
     Libp2p {
@@ -146,7 +150,7 @@ impl Ingress {
     }
 
     /// TCP address when this route uses a socket destination.
-    pub fn endpoint(self) -> Option<std::net::SocketAddr> {
+    pub fn endpoint(self) -> Option<SocketAddr> {
         match self {
             Self::Direct { endpoint, .. } => Some(endpoint),
             Self::Libp2p { .. } => None,
@@ -154,7 +158,7 @@ impl Ingress {
     }
 
     /// Validate an explicit destination without treating its reachability as authority.
-    pub fn validate(self) -> std::io::Result<()> {
+    pub fn validate(self) -> Result<()> {
         if let Some(endpoint) = self.endpoint() {
             crate::cluster::Endpoint::try_from(endpoint)?;
         }
@@ -174,16 +178,8 @@ impl Ingress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scheduling {
-    /// Explicit historical-attempt collection protocol supported by this worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_version: Option<u32>,
-    /// Finite jobs and attempt completion retention supported by this worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jobs_version: Option<u32>,
-    /// Protocol understood by the reporting worker.
-    pub version: u32,
     /// Operator labels, compared exactly with workload requirements.
-    pub labels: std::collections::BTreeMap<String, String>,
+    pub labels: BTreeMap<String, String>,
     /// Whether host prerequisites for public guest networking are available.
     pub public_egress: bool,
     /// Host memory charged per isolated VM in addition to guest RAM.
@@ -193,7 +189,7 @@ pub struct Scheduling {
 }
 
 /// Reject unbounded or ambiguous operator label input before reporting it.
-pub fn validate_labels(labels: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
+pub fn validate_labels(labels: &BTreeMap<String, String>) -> Result<()> {
     if labels.len() > 32
         || labels.iter().any(|(key, value)| {
             key.is_empty()
@@ -206,8 +202,8 @@ pub fn validate_labels(labels: &std::collections::BTreeMap<String, String>) -> s
                 || value.chars().any(char::is_control)
         })
     {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
             "labels require at most 32 nonempty KEY=VALUE pairs; keys use letters, digits, . _ - /",
         ));
     }

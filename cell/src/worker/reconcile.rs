@@ -1,7 +1,27 @@
 //! Reconciliation of accepted intent with supervisor observations and termination proof.
 
-use super::*;
-use crate::versions;
+use super::Worker;
+use crate::{
+    checkpoint::restore,
+    disk::{self, Disk, DiskLease},
+    domain::{
+        CleanupState, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
+        WorkerRecord,
+    },
+    egress::{self, grants::Scope},
+    error::Category,
+    fault, host,
+    logs::RetainedLog,
+    supervisor::{RuntimeMode, Snapshot, StopIntent, SupervisorConfig, VmmState},
+    versions,
+    worker::IntentStore,
+};
+use std::{
+    fs::{self, File},
+    io,
+    path::Path,
+    process::Command,
+};
 
 impl Worker {
     /// Reconcile each retained instance. Existing attempts are adopted or stopped, never silently rerun.
@@ -78,7 +98,7 @@ impl Worker {
                     "supervisor snapshot changed owners during recovery",
                 ));
             }
-            crate::disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
+            disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
             Some(final_snapshot)
         } else {
             snapshot
@@ -130,10 +150,7 @@ impl Worker {
                 self.confirm_stopped(instance, &snapshot)?;
                 self.finish_egress(instance, store)?;
             }
-            let _disk = crate::disk::DiskLease::begin_removal(
-                &self.root,
-                crate::disk::Disk::Instance(instance.id),
-            )?;
+            let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
             fault::checkpoint(&self.root, "worker_deleting", instance.attempt)?;
             for attempt in store.attempts(instance.id)? {
                 if attempt.id != instance.attempt {
@@ -146,7 +163,7 @@ impl Worker {
                         ));
                     }
                 }
-                crate::disk::collect_attempt(&self.root, attempt.id)?;
+                disk::collect_attempt(&self.root, attempt.id)?;
                 let owned = self.root.join("attempts").join(attempt.id.to_string());
                 if owned.try_exists()? {
                     fs::remove_dir_all(owned)?;
@@ -273,9 +290,8 @@ impl Worker {
                 current.observed,
                 ObservedState::Stopped { .. } | ObservedState::Failed { .. }
             ) {
-                let read = |name: &str| -> io::Result<crate::logs::RetainedLog> {
-                    let log: crate::logs::RetainedLog = match host::read_json(&directory.join(name))
-                    {
+                let read = |name: &str| -> io::Result<RetainedLog> {
+                    let log: RetainedLog = match host::read_json(&directory.join(name)) {
                         Ok(log) => log,
                         Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
                         Err(error) => return Err(error),
@@ -373,7 +389,7 @@ impl Worker {
                 instance.id,
                 instance.attempt,
                 ObservedState::Failed {
-                    code: crate::error::Category::retained(&error),
+                    code: Category::retained(&error),
                     stage: StartupStage::Admission,
                     reason: error.to_string(),
                 },
@@ -384,8 +400,7 @@ impl Worker {
         fault::checkpoint(&self.root, "worker_reserved", instance.attempt)?;
         if let Err(error) = self.prepare_and_launch(instance, store) {
             if error.kind() == io::ErrorKind::WouldBlock
-                && !crate::error::Category::retained(&error)
-                    .is_some_and(crate::error::Category::is_terminal_startup_rejection)
+                && !Category::retained(&error).is_some_and(Category::is_terminal_startup_rejection)
                 && !directory.join("launch.intent").exists()
             {
                 let pending = ObservedState::Pending {
@@ -407,7 +422,7 @@ impl Worker {
                 }
             } else {
                 ObservedState::Failed {
-                    code: crate::error::Category::retained(&error),
+                    code: Category::retained(&error),
                     stage: StartupStage::Preparation,
                     reason: error.to_string(),
                 }
@@ -491,7 +506,7 @@ impl Worker {
         store: &mut impl IntentStore,
     ) -> io::Result<()> {
         if instance.spec.egress.policy().is_some() {
-            let scope = crate::egress::grants::Scope {
+            let scope = Scope {
                 cluster: None,
                 node: self.journal.node_id().map_err(io::Error::other)?,
                 instance: instance.id,
@@ -528,7 +543,7 @@ impl Worker {
             return Err(io::Error::other("execution is still live"));
         }
         if let Some(snapshot) = snapshot
-            && !crate::disk::preparation_terminated(&self.root, instance.id, snapshot)?
+            && !disk::preparation_terminated(&self.root, instance.id, snapshot)?
         {
             return Err(io::Error::other(
                 "application disk writer termination remains unconfirmed",
@@ -568,7 +583,7 @@ impl Worker {
                 return Err(io::Error::other("VM cgroup cleanup remains pending"));
             }
         }
-        crate::egress::cleanup(
+        egress::cleanup(
             &self
                 .root
                 .join("attempts")
@@ -582,7 +597,7 @@ impl Worker {
             .join("supervisor.json");
         match host::read_json::<SupervisorConfig>(&config_path) {
             Ok(config) if config.instance == instance.id && config.attempt == instance.attempt => {
-                crate::checkpoint::restore::release_inputs(&self.root, &config)?;
+                restore::release_inputs(&self.root, &config)?;
             }
             Ok(_) => {
                 return Err(io::Error::other(

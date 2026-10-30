@@ -1,12 +1,14 @@
 //! Role-owned destination protection shared with networking helpers.
 
-use crate::versions;
-use std::collections::BTreeSet;
-use std::fs::{File, OpenOptions};
-use std::io;
-use std::net::Ipv4Addr;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use crate::{cluster, host, versions};
+use std::{
+    collections::BTreeSet,
+    fs::{File, OpenOptions},
+    io,
+    net::Ipv4Addr,
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +23,7 @@ struct Snapshot {
 }
 
 pub(super) fn read(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
-    let snapshot: Snapshot = crate::cluster::private_read(&root.join(SNAPSHOT))?;
+    let snapshot: Snapshot = cluster::private_read(&root.join(SNAPSHOT))?;
     if snapshot.version != versions::STATE || snapshot.addresses.len() > MAX_ADDRESSES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -65,7 +67,7 @@ pub(crate) fn publish(
 ) -> io::Result<()> {
     let _lock = lock(root)?;
     let mut addresses = read_optional(root)?;
-    addresses.extend(crate::cluster::protected_addresses(root)?);
+    addresses.extend(cluster::protected_addresses(root)?);
     addresses.extend(extra);
     if addresses.len() > MAX_ADDRESSES || dns.is_some_and(|dns| addresses.contains(&dns)) {
         return Err(io::Error::new(
@@ -74,7 +76,7 @@ pub(crate) fn publish(
         ));
     }
     super::linux::protection::apply_existing(root, &addresses, false)?;
-    crate::host::atomic_json(
+    host::atomic_json(
         &root.join(SNAPSHOT),
         &Snapshot {
             version: versions::STATE,
@@ -109,7 +111,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let path = root.path().join(SNAPSHOT);
         assert!(read(root.path()).is_err());
-        crate::host::atomic_json(
+        host::atomic_json(
             &path,
             &Snapshot {
                 version: versions::STATE + 1,
@@ -118,7 +120,7 @@ mod tests {
         )?;
         assert!(read(root.path()).is_err());
         let addresses = (0..=MAX_ADDRESSES as u32).map(Ipv4Addr::from).collect();
-        crate::host::atomic_json(
+        host::atomic_json(
             &path,
             &Snapshot {
                 version: versions::STATE,
@@ -138,7 +140,7 @@ mod tests {
     }
 
     fn publish_empty(path: &Path) -> io::Result<()> {
-        crate::host::atomic_json(
+        host::atomic_json(
             path,
             &Snapshot {
                 version: versions::STATE,

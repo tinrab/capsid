@@ -8,10 +8,10 @@ only inside a guest.
 
 ## Ownership alternatives
 
-| Sketch | Crash behavior | Decision |
-| --- | --- | --- |
-| Controller holds volume locks while VMs run | Controller loss releases a surviving VM's disk | Reject |
-| Supervisor updates a VMM PID in each disk record | A crash can publish the PID for only some disks | Reject |
+| Sketch                                                  | Crash behavior                                     | Decision  |
+| ------------------------------------------------------- | -------------------------------------------------- | --------- |
+| Controller holds volume locks while VMs run             | Controller loss releases a surviving VM's disk     | Reject    |
+| Supervisor updates a VMM PID in each disk record        | A crash can publish the PID for only some disks    | Reject    |
 | Per-disk locks refer to one atomic attempt-owner record | One receipt records the VMM identity for all disks | Implement |
 
 The chosen owner record has reserved, starting, running, and exited states.
@@ -34,10 +34,10 @@ attachments take the same exclusive claim as writable attachments.
 
 ## Provisioning alternatives
 
-| Sketch | Effect | Decision |
-| --- | --- | --- |
-| Format in the API actor | Allocation and formatting block control requests | Reject |
-| Format in a controller thread | Controller loss can leave an independent formatter child | Reject |
+| Sketch                                          | Effect                                                      | Decision  |
+| ----------------------------------------------- | ----------------------------------------------------------- | --------- |
+| Format in the API actor                         | Allocation and formatting block control requests            | Reject    |
+| Format in a controller thread                   | Controller loss can leave an independent formatter child    | Reject    |
 | Independent worker with a durable child receipt | Controller recovery can discover or safely retry formatting | Implement |
 
 Creation first reserves the immutable volume ID, name, request, capacity, and

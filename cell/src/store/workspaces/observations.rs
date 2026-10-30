@@ -1,6 +1,15 @@
 //! Compare execution identities before accepting storage or guest observations.
-
-use super::*;
+use super::{
+    ControllerStore, StoreError, accepts_attachment, attachment, attachments, find, instance, save,
+    save_attachment,
+};
+use crate::{
+    domain::{
+        AttemptId, InstanceId, RequestId, WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+    },
+    workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
+};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 fn current_execution(connection: &Connection, value: &Attachment) -> Result<bool, StoreError> {
     let client = instance(connection, &value.instance.to_string())?;

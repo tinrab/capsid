@@ -1,6 +1,13 @@
 //! Publisher route and snapshot files shared by the controller and publisher process.
 
-use crate::versions;
+use crate::{
+    domain::{AttemptId, ProcessIdentity, WorkloadId},
+    host,
+    network::MAX_ROUTED_ATTEMPTS,
+    restart::BootTime,
+    versions,
+    workload::{HttpInspection, PublicationTarget},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -8,12 +15,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    domain::{AttemptId, ProcessIdentity, WorkloadId},
-    host,
-    workload::PublicationTarget,
-};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,9 +26,7 @@ pub(crate) struct Route {
 
 impl Route {
     pub fn valid(&self) -> bool {
-        if self.version != versions::STATE
-            || self.targets.len() > crate::network::MAX_ROUTED_ATTEMPTS
-        {
+        if self.version != versions::STATE || self.targets.len() > MAX_ROUTED_ATTEMPTS {
             return false;
         }
         let mut attempts = BTreeSet::new();
@@ -63,14 +62,14 @@ impl Route {
 #[serde(deny_unknown_fields)]
 pub(super) struct ConnectionMetrics {
     pub version: u32,
-    pub collected_at: crate::restart::BootTime,
+    pub collected_at: BootTime,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http: Option<crate::workload::HttpInspection>,
+    pub http: Option<HttpInspection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<ConnectionMetrics>,
     pub version: u32,

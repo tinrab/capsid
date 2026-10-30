@@ -1,4 +1,6 @@
-use super::*;
+use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
+use crate::{domain::ResourceLimits, job_group::Spec, workload::State};
+use std::num::NonZeroU16;
 
 fn requested(access: Access) -> workspace::MountRequest {
     workspace::MountRequest {
@@ -10,7 +12,7 @@ fn requested(access: Access) -> workspace::MountRequest {
 
 #[test]
 fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let mut selected = spec("initial-writer");
     selected.workspaces = f
         .store
@@ -57,7 +59,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
 fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
     use crate::domain::{PreparationId, RunSource, RunSpec, RunState};
 
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let run: RunSpec = serde_json::from_value(serde_json::json!({
         "name":"queued-reader", "image":"fixture:latest", "resources":ResourceLimits::default(),
         "workspaces":[requested(Access::ReadOnly)], "egress":"none"
@@ -96,12 +98,12 @@ fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reus
 
 #[test]
 fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
-    let mut f = Fixture::new()?;
+    let mut f = Fixture::create()?;
     let group = f.store.create_job_group(
         RequestId::new(),
-        crate::job_group::Spec {
+        Spec {
             name: "queue".into(),
-            concurrency: std::num::NonZeroU16::MIN,
+            concurrency: NonZeroU16::MIN,
         },
     )?;
     let definition = serde_json::from_value(serde_json::json!({
@@ -126,12 +128,8 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
         .store
         .remove_workload(&workload.id.to_string(), RequestId::new())?;
     for replica in removed.replicas {
-        f.store.observe_replica(
-            workload.id,
-            replica.id,
-            &replica.state,
-            crate::workload::State::Removed,
-        )?;
+        f.store
+            .observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
     f.store.finish_workload_removal(workload.id)?;
     assert!(f.store.inspect_workspace("shared")?.workloads.is_empty());

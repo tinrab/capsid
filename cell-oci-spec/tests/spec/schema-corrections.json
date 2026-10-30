@@ -34,10 +34,7 @@
             "$ref": "defs.json#/definitions/uint32"
           }
         },
-        "required": [
-          "mask",
-          "group"
-        ]
+        "required": ["mask", "group"]
       }
     },
     "reason": "Runtime 1.3 config-windows.md defines affinity as an array of objects with mandatory mask and group; the supporting schema incorrectly models one object."

@@ -1,6 +1,11 @@
 //! Finite job groups.
 
-use super::*;
+use super::Owners;
+use crate::{
+    api::{Action, ApiError, encode},
+    workload::{Placement, runtime, sources},
+};
+use serde_json::Value;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
     let Owners {
@@ -27,7 +32,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 worker.validate_egress(request.spec.egress)?;
                 store.validate_private_attachment(request.spec.private_network.as_ref())?;
                 if request.spec.private_network.is_some()
-                    && matches!(request.spec.placement, crate::workload::Placement::Local)
+                    && matches!(request.spec.placement, Placement::Local)
                 {
                     crate::egress::preflight_private()?;
                 }
@@ -38,8 +43,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                         &request.spec.environment,
                     )?;
                 }
-                let source =
-                    crate::workload::sources::select_template(root, worker, store, &request.spec)?;
+                let source = sources::select_template(root, worker, store, &request.spec)?;
                 store.submit_group_job_with_source(
                     &target,
                     request.request_id,
@@ -47,7 +51,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     source,
                 )?
             };
-            let mut inspection = crate::workload::runtime::inspect(root, store, workload)?;
+            let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
                 .job_submission(request.request_id)?
                 .map(|id| store.job_run(&inspection.workload.id.to_string(), id))

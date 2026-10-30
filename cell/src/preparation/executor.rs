@@ -4,6 +4,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -26,7 +27,8 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, PreparationId, ProcessIdentity, TransferId},
-    host, image,
+    fault, host,
+    image::{self, Content},
     logs::RetainedLog,
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, RuntimeMode, VmmState},
@@ -155,7 +157,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
         resolution: None,
     };
     host::atomic_json(&directory.join("status.json"), &snapshot)?;
-    crate::fault::checkpoint(root, "builder_preparation", config.attempt)?;
+    fault::checkpoint(root, "builder_preparation", config.attempt)?;
     let result = execute(root, &directory, &config, &mut snapshot);
     if matches!(snapshot.vmm, VmmState::NotStarted) && snapshot.formatter.termination_confirmed() {
         snapshot.vmm = VmmState::Exited { code: None };
@@ -190,7 +192,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
             .consume(receipt.transfer)?;
     }
     drop(conversion);
-    crate::fault::checkpoint(root, "builder_ready", config.attempt)?;
+    fault::checkpoint(root, "builder_ready", config.attempt)?;
     Ok(())
 }
 
@@ -394,13 +396,9 @@ fn execute(
             .lines()
             .any(|line| line.trim() == "CELL_BUILDER_COMMITTED")
     {
-        let detail = serial
-            .lines()
-            .find_map(|line| line.strip_prefix("CELL_BUILDER_ERROR:"))
-            .unwrap_or("builder did not commit its output");
         return Err(io::Error::other(ImageFailure::new(
             FailureCategory::Unclassified,
-            detail,
+            "builder did not commit its output",
         )));
     }
     let messages = serial
@@ -430,7 +428,7 @@ fn execute(
         stage: "publishing".to_owned(),
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    crate::fault::checkpoint(root, "builder_publication", config.attempt)?;
+    fault::checkpoint(root, "builder_publication", config.attempt)?;
     let output_bytes = match (result.outcome, selected.cached) {
         (BuildOutcome::Reused, Some(image)) => {
             return Ok(Completed {
@@ -471,8 +469,17 @@ fn execute(
             .to_owned(),
         size_bytes: output_bytes,
     };
-    let descriptor = |asset: &Asset| serde_json::json!({"path":asset.sha256,"sha256":asset.sha256,"size_bytes":asset.size_bytes});
-    let manifest=serde_json::to_vec(&serde_json::json!({"schema_version":2,"architecture":"x86_64","guest_protocol_version":cell_protocol::VERSION,"firecracker_version":"1.17.0","kernel":descriptor(kernel),"runtime":descriptor(runtime),"application":descriptor(&application),"argv":result.resolution.defaults.argv(),"env":result.resolution.defaults.environment,"process":process})).map_err(io::Error::other)?;
+    let content = |asset: &Asset| Content {
+        sha256: asset.sha256.clone(),
+        size_bytes: asset.size_bytes,
+    };
+    let manifest = image::transfer_manifest(
+        [content(kernel), content(runtime), content(&application)],
+        result.resolution.defaults.argv(),
+        result.resolution.defaults.environment.clone(),
+        process,
+    )
+    .map_err(io::Error::other)?;
     let id = image::content_id(&manifest);
     let (objects, metadata) =
         image::manifest_requirements(&id, &manifest).map_err(io::Error::other)?;
@@ -494,7 +501,7 @@ fn execute(
         conversion: Some(selected.key),
     };
     selected.conversion.publish(&image)?;
-    crate::fault::checkpoint(root, "builder_cached", config.attempt)?;
+    fault::checkpoint(root, "builder_cached", config.attempt)?;
     Ok(Completed {
         image,
         cache_hit: false,
@@ -538,7 +545,7 @@ fn negotiate(
                         | io::ErrorKind::BrokenPipe
                 ) =>
             {
-                std::thread::sleep(Duration::from_millis(20))
+                thread::sleep(Duration::from_millis(20))
             }
             Err(error) => return Err(error),
         }
@@ -553,7 +560,7 @@ fn negotiate(
         ));
     }
     image::process_defaults(&resolution.defaults).map_err(io::Error::other)?;
-    let key = ConversionKey::new(&resolution.manifest, &config.assets.fingerprint())?;
+    let key = ConversionKey::create(&resolution.manifest, &config.assets.fingerprint())?;
     snapshot.resolution = Some(ResolvedSource {
         manifest: resolution.manifest.clone(),
         conversion: key.clone(),
@@ -563,7 +570,7 @@ fn negotiate(
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
     // The selected digest is durable before the first materialization side effect.
-    crate::fault::checkpoint(root, "builder_resolved", config.attempt)?;
+    fault::checkpoint(root, "builder_resolved", config.attempt)?;
     let conversion = loop {
         match Conversion::claim(root, &key) {
             Ok(conversion) => break conversion,
@@ -572,7 +579,7 @@ fn negotiate(
                     && Instant::now() < deadline
                     && child.try_wait()?.is_none() =>
             {
-                std::thread::sleep(Duration::from_millis(20))
+                thread::sleep(Duration::from_millis(20))
             }
             Err(error) => return Err(error),
         }
@@ -624,7 +631,7 @@ fn wait(child: &mut Child, timeout: Duration) -> io::Result<()> {
                 "image preparation deadline expired",
             ));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     }
     Ok(())
 }
@@ -699,7 +706,7 @@ fn format_disk(
     };
     snapshot.formatter = FormatterState::Starting;
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    crate::fault::checkpoint(root, "builder_formatter_authorized", config.attempt)?;
+    fault::checkpoint(root, "builder_formatter_authorized", config.attempt)?;
     let deadline = Instant::now() + FORMAT_TIMEOUT;
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -710,7 +717,7 @@ fn format_disk(
         }
     };
     let execution = (|| {
-        crate::fault::checkpoint(root, "builder_formatter_spawned", config.attempt)?;
+        fault::checkpoint(root, "builder_formatter_spawned", config.attempt)?;
         let process = match host::process_identity(child.id()) {
             Ok(process) => process,
             Err(_) if child.try_wait()?.is_some() => return Ok(()),
@@ -718,7 +725,7 @@ fn format_disk(
         };
         snapshot.formatter = FormatterState::Running { process };
         host::atomic_json(&directory.join("status.json"), snapshot)?;
-        crate::fault::checkpoint(root, "builder_formatter_recorded", config.attempt)?;
+        fault::checkpoint(root, "builder_formatter_recorded", config.attempt)?;
         wait(
             &mut child,
             deadline.saturating_duration_since(Instant::now()),
@@ -742,7 +749,7 @@ fn format_disk(
         code: status.code(),
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    crate::fault::checkpoint(root, "builder_formatter_reaped", config.attempt)?;
+    fault::checkpoint(root, "builder_formatter_reaped", config.attempt)?;
     execution?;
     if !status.success() {
         return Err(io::Error::other(

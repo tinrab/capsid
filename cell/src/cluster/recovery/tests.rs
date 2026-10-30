@@ -4,22 +4,24 @@ use crate::{
         self, CERT_SECONDS, Enrollment, Service, now, transport,
         worker::{Membership, load_membership, verify_as},
     },
+    host,
     store::WorkerJournal,
+    supervisor,
 };
-use std::{fs, path::PathBuf};
+use std::{error::Error, fs, net::TcpListener, path::PathBuf};
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+type Result = std::result::Result<(), Box<dyn Error>>;
 
 async fn fixture(
     age: i64,
-) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn std::error::Error>> {
+) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
     fixture_as(age, Role::Worker).await
 }
 
 async fn fixture_as(
     age: i64,
     role: Role,
-) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn std::error::Error>> {
+) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
     fixture_transport(age, role, false).await
 }
 
@@ -27,14 +29,14 @@ async fn fixture_transport(
     age: i64,
     role: Role,
     peer: bool,
-) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn std::error::Error>> {
+) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
     let endpoint = listener.local_addr()?.try_into()?;
     drop(listener);
     let service = Service::default();
     let worker = root.path().join("worker");
-    crate::supervisor::private_directory(&worker)?;
+    supervisor::private_directory(&worker)?;
     if peer {
         configure_peers(root.path(), &worker)?;
     }
@@ -75,7 +77,7 @@ async fn fixture_transport(
             cluster::peers::BindRequest::sign(&peer, &certificate.member, RequestId::new())?;
         registry.bind_peer(&certificate.member.certificate_sha256, role, &request, past)?;
     }
-    crate::host::atomic_json(
+    host::atomic_json(
         &worker.join("membership.json"),
         &Membership {
             cluster: info,
@@ -95,7 +97,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
     let worker_id = Identity::create(&worker.join("peer"))
         .map_err(io::Error::other)?
         .peer_id();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     drop(listener);
     let protocols = BTreeSet::from([
@@ -206,7 +208,7 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
     assert!(worker.join("recovery.pending.json").exists());
     recover(&worker, response.clone()).await?;
     // Also resume after membership publication but before pending-file cleanup.
-    crate::host::atomic_json(
+    host::atomic_json(
         &worker.join("recovery.pending.json"),
         &Pending {
             request: response.request.clone(),
@@ -305,7 +307,10 @@ async fn failed_recovery_transaction_preserves_the_original_credential_and_can_r
     let request = recovery_request(&worker, false)?;
     let identity = transport::identity(root.path())?;
     let registry = Registry::open(&root.path().join("cluster"), &identity)?;
-    registry.connection.execute_batch_unreplicated("CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT RAISE(ABORT,'injected credential publication failure'); END;")?;
+    registry.connection.execute_batch_unreplicated(
+        "CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT
+        RAISE(ABORT,'injected credential publication failure'); END;",
+    )?;
     assert!(
         service
             .recover_credentials(root.path().to_owned(), request.clone())
@@ -399,7 +404,7 @@ async fn expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> 
         "proxy-route.json",
         "proxy-status.json",
     ] {
-        crate::host::atomic_json(&proxy.join(name), &serde_json::json!({"retained":name}))?;
+        host::atomic_json(&proxy.join(name), &serde_json::json!({"retained":name}))?;
     }
     let saved = [
         "proxy-definition.json",
