@@ -276,11 +276,15 @@ impl WorkerJournal {
                     .map_err(io::Error::other)?;
                 let proof: Option<crate::domain::WorkerRecord> =
                     proof.map(|r| serde_json::from_str(&r)).transpose()?;
+                // An unknown outcome is fine once termination is confirmed:
+                // the controller retries one only under `unless-stopped`.
                 if retained.iter().any(|a| a.id == incoming.attempt)
                     || incoming.previous_attempt != Some(old.instance.attempt)
                     || !matches!(
                         old.instance.observed,
-                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+                        ObservedState::Stopped { .. }
+                            | ObservedState::Failed { .. }
+                            | ObservedState::Unknown { .. }
                     )
                     || proof.is_none_or(|p| {
                         p.instance != incoming.id || p.cleanup == CleanupState::Pending

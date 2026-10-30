@@ -198,6 +198,12 @@ pub(super) fn prepare_broker(
             headers.append(name.clone(), value.clone());
         }
     }
+    for name in &route.request_headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
+        for value in filtered.get_all(&name) {
+            headers.append(name.clone(), value.clone());
+        }
+    }
     headers.insert(
         header::HOST,
         HeaderValue::from_str(&format!(

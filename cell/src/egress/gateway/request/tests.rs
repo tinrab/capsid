@@ -4,6 +4,7 @@ fn routes() -> Result<std::collections::BTreeMap<String, BrokerRoute>> {
     let route: BrokerRoute = serde_json::from_value(serde_json::json!({
         "upstream":{"host":"api.example.com","port":443}, "methods":["POST"],"paths":["/v1/messages"],
         "secret":{"id":uuid::Uuid::new_v4(),"revision":1},"credential_header":"authorization", "credential_prefix":"Bearer ",
+        "request_headers":["anthropic-version"], "response_headers":["request-id"],
         "limits":{"concurrent":2,"requests":10,"bytes":32768,"lifetime_seconds":60,"idle_seconds":10}
     }))?;
     route.validate()?;
@@ -24,6 +25,8 @@ fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Resu
         ("x-original-url", "http://metadata.invalid"),
         ("forwarded", "host=metadata.invalid"),
         ("accept", "text/event-stream"),
+        ("anthropic-version", "2023-06-01"),
+        ("anthropic-beta", "unlisted"),
     ] {
         headers.insert(
             HeaderName::from_bytes(name.as_bytes())?,
@@ -40,6 +43,9 @@ fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Resu
     assert_eq!(prepared.origin, "/v1/messages?stream=true");
     assert_eq!(prepared.headers[header::HOST], "api.example.com:443");
     assert_eq!(prepared.headers[header::ACCEPT], "text/event-stream");
+    // Only the route's listed headers pass besides the fixed few.
+    assert_eq!(prepared.headers["anthropic-version"], "2023-06-01");
+    assert!(!prepared.headers.contains_key("anthropic-beta"));
     for name in [
         "authorization",
         "x-api-key",

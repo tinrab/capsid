@@ -351,8 +351,70 @@ pub struct BrokerRoute {
     pub credential_header: String,
     /// Public prefix prepended to the secret, for example `Bearer `.
     pub credential_prefix: String,
+    /// Further caller request headers passed upstream, such as an API version.
+    /// They can never carry credentials, cookies, or routing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<String>,
+    /// Further upstream response headers returned to the guest, such as a
+    /// request ID or rate-limit state. They can never set cookies or challenges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<String>,
     /// Attempt-scoped resource allowances.
     pub limits: Limits,
+}
+
+/// Headers a route can never pass in either direction: credentials, cookies,
+/// routing and proxy fields, and HTTP framing that the gateway owns.
+const RESERVED_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "cookie",
+    "set-cookie",
+    "www-authenticate",
+    "proxy-authenticate",
+    "host",
+    "forwarded",
+    "via",
+    "location",
+    "x-original-url",
+    "x-rewrite-url",
+    "connection",
+    "keep-alive",
+    "upgrade",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "content-length",
+];
+
+/// Check one route's pass-through header list.
+fn validate_headers(names: &[String], credential: &str) -> io::Result<()> {
+    if names.len() > 16 {
+        return Err(invalid("too many broker pass-through headers"));
+    }
+    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+    if unique.len() != names.len() {
+        return Err(invalid("duplicate broker pass-through header"));
+    }
+    for name in names {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || name == credential
+            || RESERVED_HEADERS.contains(&name.as_str())
+            || ["proxy-", "x-forwarded-", "sec-"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        {
+            return Err(invalid(
+                "broker pass-through headers must be lowercase names that carry no credentials or routing",
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl BrokerRoute {
@@ -373,6 +435,8 @@ impl BrokerRoute {
         {
             return Err(invalid("invalid broker credential mapping"));
         }
+        validate_headers(&self.request_headers, &self.credential_header)?;
+        validate_headers(&self.response_headers, &self.credential_header)?;
         if self.methods.is_empty()
             || self.methods.len() > 8
             || self.paths.is_empty()

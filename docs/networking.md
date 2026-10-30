@@ -33,6 +33,37 @@ The upstream must be public and cannot be explicitly protected. The supervisor p
 
 Real internet DNS, HTTP, and certificate-verified TLS are exercised through a disposable rootless node by `scripts/smoke_egress.py`. The flake supplies slirp4netns for that node's external link; Cell still owns each VM's TAP, filtering, NAT, and DNS. `scripts/test_egress_dns.py` separately verifies upstream TCP retry, cache behavior, UDP and TCP saturation, recovery, exec, stop, and resolver process termination. Jailed host qualification is deferred.
 
+## Brokered egress
+
+A broker route forwards requests to one fixed HTTPS upstream and adds a managed
+secret as `Authorization` or `X-API-Key` on the host, so a guest can call an API
+without ever holding its key. Routes belong to an egress policy (`cell egress
+put`). Two egress modes pin a policy revision:
+
+```sh
+cell run --egress-policy NAME IMAGE              # restricted: only the policy's destinations and brokers
+cell run --egress-policy brokered:NAME IMAGE     # public egress plus the policy's brokers
+cell deploy agents.toml --egress-policy brokered:NAME
+```
+
+The guest reaches a route at `$CELL_BROKER_URL/ROUTE/PATH`, plain HTTP on its
+private link to the attempt's host gateway; TLS to the upstream is verified on
+the host. Brokered egress sets no proxy variables, so other traffic leaves
+directly. A route admits only its listed methods and exact paths, and passes
+only `Accept`, `Content-Type`, and its own `request_headers` upstream. It
+returns only content, caching, and `Retry-After` headers plus its own
+`response_headers`. Pass-through lists can never name credential, cookie,
+routing, or framing headers. Each attempt has the policy's and the route's
+request, byte, and concurrency allowances; `cell egress status INSTANCE` shows
+usage, and a guest sees its routes with `GET /v1/brokers` on its socket.
+Refusals carry `x-cell-egress-error`: `policy_denied`, `quota_exceeded`,
+`authority_unavailable`, or `upstream_or_authority_failure`.
+
+A sandbox's children may use no egress policy or the parent's own pinned
+policy, never another. `examples/ledgers/anthropic.sh` publishes a route for
+Anthropic's Messages API; `examples/ledgers/agents.py` calls it with the
+official SDK.
+
 ## Network budgets and admission
 
 New attempts use the budget compiled from [network/limits.json](../network/limits.json). These limits apply to the egress NIC. Vsock management and published TCP streams keep their separate bounds.

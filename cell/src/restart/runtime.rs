@@ -1,11 +1,18 @@
 //! Policy decisions reuse ordinary start admission, disk fencing, and supervision.
+//!
+//! A remote instance restarts on the worker that ran it, once that worker
+//! reports the previous attempt terminated and its resources are released. An
+//! unreachable worker never proves termination, so the plan waits; moving a
+//! service elsewhere belongs to cluster failover.
 
-use std::{io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
+    cluster::{placement_candidates, require_worker},
     domain::{DesiredState, Instance, ObservedState, RequestId},
     host, management,
-    store::ControllerStore,
+    placement::Candidate,
+    store::{ControllerStore, StoreError},
     worker::Worker,
 };
 
@@ -27,15 +34,51 @@ pub(crate) fn poll(
         return Ok(());
     }
     for instance in &instances {
-        if instance.worker.is_some()
-            || instance.spec.restart.is_never()
-            || instance.desired == DesiredState::Absent
-        {
+        if instance.spec.restart.is_never() || instance.desired == DesiredState::Absent {
             continue;
         }
         advance(root, worker, store, management, instance, &now)?;
     }
     Ok(())
+}
+
+/// Whether the attempt's VM and resources are released: from the local
+/// worker journal, or from the remote worker's reported cleanup.
+fn terminated(worker: &Worker, store: &ControllerStore, instance: &Instance) -> io::Result<bool> {
+    if instance.worker.is_some() {
+        store
+            .remote_restart_ready(instance)
+            .map_err(io::Error::other)
+    } else {
+        worker.instance_terminated(instance)
+    }
+}
+
+/// Check that a restart fits: on this host's capacity, or on the instance's
+/// own worker. Remote placement is checked again when the start commits.
+fn admit(
+    root: &Path,
+    worker: &Worker,
+    store: &ControllerStore,
+    instance: &Instance,
+) -> io::Result<Vec<Candidate>> {
+    match instance.worker {
+        Some(node) => {
+            require_worker(root, node)?;
+            let candidates = placement_candidates(root, &BTreeMap::new())?;
+            if !candidates.iter().any(|candidate| candidate.node == node) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "the instance's worker is not available",
+                ));
+            }
+            Ok(candidates)
+        }
+        None => {
+            worker.admit_restart(instance, &store.list().map_err(io::Error::other)?)?;
+            Ok(Vec::new())
+        }
+    }
 }
 
 fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> io::Result<()> {
@@ -118,7 +161,7 @@ fn advance(
             }
             if matches!(instance.observed, ObservedState::Unknown { .. })
                 && instance.desired == DesiredState::Running
-                && !worker.instance_terminated(instance)?
+                && !terminated(worker, store, instance)?
             {
                 store
                     .quiesce_restart(instance.id, plan)
@@ -131,7 +174,7 @@ fn advance(
             if management.busy(instance.id) {
                 return wait(store, instance, plan, Waiting::Management);
             }
-            if !worker.instance_terminated(instance)? {
+            if !terminated(worker, store, instance)? {
                 return wait(store, instance, plan, Waiting::Termination);
             }
             if !store
@@ -140,19 +183,26 @@ fn advance(
             {
                 return wait(store, instance, plan, Waiting::History);
             }
-            if let Err(error) =
-                worker.admit_restart(instance, &store.list().map_err(io::Error::other)?)
-            {
-                return wait(
-                    store,
-                    instance,
-                    plan,
-                    Waiting::Capacity {
-                        reason: error.to_string().chars().take(8192).collect(),
-                    },
-                );
-            }
-            match worker.restart_ready(instance) {
+            let candidates = match admit(root, worker, store, instance) {
+                Ok(candidates) => candidates,
+                Err(error) => {
+                    return wait(
+                        store,
+                        instance,
+                        plan,
+                        Waiting::Capacity {
+                            reason: error.to_string().chars().take(8192).collect(),
+                        },
+                    );
+                }
+            };
+            // A remote worker checks its own retained disk when it launches.
+            let ready = if instance.worker.is_some() {
+                Ok(true)
+            } else {
+                worker.restart_ready(instance)
+            };
+            match ready {
                 Ok(false) => return Ok(()),
                 Ok(true) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
@@ -167,10 +217,22 @@ fn advance(
             if crate::fault::run_blocked(root, "restart_ready", plan.start_request)? {
                 return Ok(());
             }
-            if store
-                .start_restart(instance.id, plan, now)
-                .map_err(io::Error::other)?
-            {
+            let started = match store.start_restart(instance.id, plan, now, &candidates) {
+                Ok(started) => started,
+                // Placement on the instance's worker can be full, or the worker draining.
+                Err(error @ (StoreError::Busy(_) | StoreError::Conflict(_))) => {
+                    return wait(
+                        store,
+                        instance,
+                        plan,
+                        Waiting::Capacity {
+                            reason: error.to_string().chars().take(8192).collect(),
+                        },
+                    );
+                }
+                Err(error) => return Err(io::Error::other(error)),
+            };
+            if started && instance.worker.is_none() {
                 worker.reserve_attempt(
                     &store
                         .get(&instance.id.to_string())

@@ -232,6 +232,8 @@ fn broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Resul
             secret: secret.reference,
             credential_header: "authorization".into(),
             credential_prefix: "Bearer ".into(),
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
             limits: Limits {
                 concurrent: 64,
                 requests: 100,

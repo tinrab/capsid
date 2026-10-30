@@ -80,3 +80,30 @@ Attempt history, execution files, and internal policy operations now have
 precedes retry admission. A blocked collector prevents further history growth;
 operator receipts remain independent of attempt expiry. Node-wide quotas for
 operator receipts and retained instances remain separate work.
+
+## Enrolled workers
+
+The leading controller runs the same reconciler for instances on enrolled
+workers. Only the evidence and admission differ.
+
+Termination proof comes from the worker that ran the attempt. Its reported
+ownership record must name the attempt with cleanup no longer pending. The
+worker sends that record only after its supervisor confirms the VM ended and
+released its resources. The start transaction checks the proof again, so an
+automatic start can never overlap the previous execution. An unknown live
+execution under `unless-stopped` gets the same internal stop as locally; the
+worker quiesces it and reports the proof.
+
+A remote retry runs on the instance's own worker, which keeps its retained disk.
+That worker must be available, not draining or failed, and must have room in
+the same placement check that admits job retries. Until then the plan waits
+with the reason recorded and allocates nothing. An unreachable worker never
+proves termination, so its instances wait. A cluster service can opt into
+moving elsewhere with `failover = "replace_unreachable"`; restart never moves
+an instance itself.
+
+The plan's deadline uses the deciding controller's boot clock. After a leader
+change, the new leader's boot identity differs, so it rebases the recorded delay
+once onto its own clock, as a controller does after a host reboot. A plan
+therefore restarts at most one delay later than planned, never earlier, and
+never twice: the start transaction compares the persisted plan and attempt.

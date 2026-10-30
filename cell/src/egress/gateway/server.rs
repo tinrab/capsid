@@ -432,7 +432,6 @@ impl<A: Authority> Owner<A> {
             *lock(&self.tunnel)? = Some(Tunnel { upgrade, upstream });
             return Ok(response(StatusCode::OK, ""));
         }
-        let is_broker = prepared.broker.is_some();
         let upstream: crate::client::Attachment = if let Some(route) = &prepared.broker {
             let connector = self
                 .upstreams
@@ -481,8 +480,8 @@ impl<A: Authority> Owner<A> {
         }
         let (mut parts, incoming) = upstream.into_parts();
         request::strip_hop(&mut parts.headers)?;
-        if is_broker {
-            parts.headers = broker::response_headers(&parts.headers);
+        if let Some(route) = &prepared.broker {
+            parts.headers = broker::response_headers(&parts.headers, route);
         }
         Ok(Response::from_parts(
             parts,

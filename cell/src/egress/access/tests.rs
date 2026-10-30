@@ -131,6 +131,8 @@ fn broker_routes_reject_path_aliases_and_header_injection() -> io::Result<()> {
         },
         credential_header: "authorization".into(),
         credential_prefix: "Bearer ".into(),
+        request_headers: Vec::new(),
+        response_headers: Vec::new(),
         limits: limits(),
     };
     route.validate()?;
@@ -145,8 +147,44 @@ fn broker_routes_reject_path_aliases_and_header_injection() -> io::Result<()> {
         changed.paths = vec![path.into()];
         assert!(changed.validate().is_err(), "accepted {path}");
     }
-    let mut changed = route;
+    let mut changed = route.clone();
     changed.credential_prefix = "Bearer\r\nX-Injected: yes".into();
+    assert!(changed.validate().is_err());
+    let mut passing = route.clone();
+    passing.request_headers = vec!["anthropic-version".into(), "anthropic-beta".into()];
+    passing.response_headers = vec!["request-id".into(), "x-should-retry".into()];
+    passing.validate()?;
+    // Pass-through can never carry credentials, cookies, routing, or framing.
+    for name in [
+        "authorization",
+        "x-api-key",
+        "cookie",
+        "set-cookie",
+        "host",
+        "forwarded",
+        "x-forwarded-for",
+        "proxy-authorization",
+        "transfer-encoding",
+        "Anthropic-Version",
+        "x\r\ninjected",
+        "",
+    ] {
+        let mut changed = route.clone();
+        changed.request_headers = vec![name.into()];
+        assert!(
+            changed.validate().is_err(),
+            "accepted request header {name:?}"
+        );
+        let mut changed = route.clone();
+        changed.response_headers = vec![name.into()];
+        assert!(
+            changed.validate().is_err(),
+            "accepted response header {name:?}"
+        );
+    }
+    let mut changed = route;
+    changed.credential_header = "x-api-key".into();
+    changed.request_headers = vec!["x-api-key".into()];
     assert!(changed.validate().is_err());
     Ok(())
 }

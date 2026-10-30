@@ -3,9 +3,10 @@
 A planner asks a model to plan the work, publishes one task per question to
 `tasks`, and starts answerers as its children. Each answerer asks the model
 about its share of the tasks and appends its reply to `answers`. Every model
-call goes through the sandbox's `model` broker route, which adds the API key on
-the host; no sandbox ever holds it. The planner then follows an answerer's live
-output and runs a command in it.
+call goes through the sandbox's `model` broker route with the official
+Anthropic SDK, and the broker adds the API key on the host; no sandbox ever
+holds it. The planner then follows an answerer's live output and runs a
+command in it. `MODEL` selects the model.
 
     python agents.py plan IMAGE ANSWERERS QUESTION...
     python agents.py answer ANSWERERS
@@ -15,40 +16,45 @@ import json
 import os
 import sys
 import time
-import urllib.request
 import uuid
+
+import anthropic
 
 import cell
 from cell import Ledger
 
 NAMESPACE = uuid.UUID("5d0f3c1e-6a43-4c0e-9b7e-0b8f3f2a6c51")
+MODEL = os.environ.get("MODEL", "claude-haiku-5-5")
+
+
+_model = None
+
+
+def model():
+    """An ordinary Anthropic client whose requests go through the `model` broker.
+
+    The broker adds the real API key on the host; the key given here is a
+    placeholder the broker drops.
+    """
+    global _model
+    if _model is None:
+        _model = anthropic.Anthropic(base_url=cell.broker("model"), api_key="brokered")
+    return _model
 
 
 def ask(prompt):
     """Stream one model reply: its text and seconds to first token and to the end."""
-    request = urllib.request.Request(
-        cell.broker("model") + "/v1/messages",
-        data=json.dumps(
-            {
-                "model": "fixture",
-                "stream": True,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        ).encode(),
-        headers={"content-type": "application/json"},
-        method="POST",
-    )
+    client = model()
     started, first, text = time.monotonic(), None, ""
-    with urllib.request.urlopen(request, timeout=60) as response:
-        for line in response:
-            if not line.startswith(b"data: "):
-                continue
-            payload = line[len(b"data: ") :].strip()
-            if payload == b"[DONE]":
-                break
+    with client.messages.stream(
+        model=MODEL,
+        max_tokens=256,
+        messages=[{"role": "user", "content": prompt}],
+    ) as stream:
+        for delta in stream.text_stream:
             if first is None:
                 first = time.monotonic() - started
-            text += json.loads(payload)["delta"]
+            text += delta
     return text, round(first or 0, 3), round(time.monotonic() - started, 3)
 
 
@@ -63,16 +69,21 @@ def answer(count):
             if entry["index"] % count != ordinal:
                 continue
             reply, first, total = ask(entry["data"]["question"])
-            answers.append(
-                {
-                    "task": entry["index"],
-                    "worker": name,
-                    "reply": reply,
-                    "first_token": first,
-                    "seconds": total,
-                },
-                request_id=uuid.uuid5(NAMESPACE, f"answer-{entry['index']}"),
-            )
+            try:
+                answers.append(
+                    {
+                        "task": entry["index"],
+                        "worker": name,
+                        "reply": reply,
+                        "first_token": first,
+                        "seconds": total,
+                    },
+                    request_id=uuid.uuid5(NAMESPACE, f"answer-{entry['index']}"),
+                )
+            except cell.CellError as error:
+                # A restarted answerer redoes its tasks; the first answer stands.
+                if error.code != "conflict":
+                    raise
             with open("/tmp/answered", "a") as answered:
                 answered.write(f"{entry['index']}\n")
             print("answered", entry["index"], flush=True)
@@ -96,6 +107,9 @@ def plan(image, count, questions):
         command=["python", "/app/agents.py", "answer", str(count)],
         # The same pinned policy: public access plus the same broker routes.
         egress=me["egress"],
+        # An answerer whose VM dies restarts as the same replica, locally or
+        # on its worker, and redoes its share; finished answers stand.
+        restart="unless-stopped",
         resources={"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
         ledgers={"tasks": "read", "answers": "append"},
         request_id=uuid.uuid5(NAMESPACE, f"answerers-{me['instance']}"),

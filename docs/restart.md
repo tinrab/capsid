@@ -26,6 +26,11 @@ request.
 `--rm` cannot be combined with a policy other than `never`. Both the CLI and API
 reject that combination before image acquisition or artifact upload.
 
+Policies also apply on enrolled workers, including to a sandbox's children
+there. A retry runs on the same worker after it reports the previous VM ended,
+and waits while that worker is unavailable, draining, or full. Moving a service
+to another worker is [failover](failure.md), not restart.
+
 ## Stop and resume
 
 ```sh

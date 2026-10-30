@@ -8,6 +8,8 @@ Runs inside test_restricted_network's namespace, whose fixture upstream serves
 """
 
 import json
+import os
+import signal
 import socket
 import subprocess
 import time
@@ -82,6 +84,31 @@ def enroll(session, root, execution, report):
 
     session.wait(capable, 60)
     return worker
+
+
+def replica_configs(execution, ordinal):
+    """Attempt configurations of answerer replica `ordinal`."""
+    for path in (execution / "attempts").glob("*/supervisor.json"):
+        try:
+            config = json.loads(path.read_bytes())
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
+        replica = config.get("spec", {}).get("env", {}).get("CELL_REPLICA", "")
+        if replica.startswith("answerers-") and replica.endswith(f"-{ordinal}"):
+            yield path
+
+
+def answerer_vm(execution, ordinal):
+    """The running VMM of answerer replica `ordinal`, if any."""
+    for path in replica_configs(execution, ordinal):
+        try:
+            status = json.loads((path.parent / "status.json").read_bytes())
+        except (FileNotFoundError, json.JSONDecodeError):
+            continue
+        if status.get("vmm", {}).get("kind") == "running":
+            pid = status["vmm"]["process"]["pid"]
+            return {"pid": pid, "attempt": path.parent.name}
+    return None
 
 
 def run(root, report, image, assets, enrolled):
@@ -173,6 +200,9 @@ def run(root, report, image, assets, enrolled):
                     "secret": json.loads(secret.stdout)["reference"],
                     "credential_header": "authorization",
                     "credential_prefix": "Bearer ",
+                    # The SDK's API version must reach the upstream.
+                    "request_headers": ["anthropic-version"],
+                    "response_headers": ["request-id"],
                     "limits": limits,
                 },
             },
@@ -215,17 +245,24 @@ def run(root, report, image, assets, enrolled):
             + ('\n[placement]\nmode = "cluster"\n' if enrolled else "")
         )
         started = time.monotonic()
-        run = json.loads(
-            session.command(
-                "deploy",
-                planner,
-                "--egress-policy",
-                "brokered:agents",
-                "--json",
-                timeout=400,
-            )
+        session.command(
+            "deploy", "-d", planner, "--egress-policy", "brokered:agents", timeout=400
         )
+        # Kill one answerer's VM as soon as it runs. The planner can finish only
+        # if that answerer restarts as the same replica and does its share.
+        killed = session.wait(lambda: answerer_vm(execution, 1), 300)
+        os.kill(killed["pid"], signal.SIGKILL)
+        attempts = {killed["attempt"]}
+
+        def finished():
+            attempts.update(path.parent.name for path in replica_configs(execution, 1))
+            job = command("workload", "inspect", "planner")
+            state = (job.get("job") or {}).get("state", {})
+            return job["job"] if state.get("kind") == "finished" else None
+
+        run = {"job_submission": session.wait(finished, 400)}
         seconds = round(time.monotonic() - started, 2)
+        assert len(attempts) >= 2, attempts
         remember()
         instance = command("workload", "inspect", "planner")["instance"]
         output = session.command("logs", instance["id"])
@@ -254,7 +291,8 @@ def run(root, report, image, assets, enrolled):
         assert "CELL_BROKER_URL" in summary["environment"], summary
         assert "HTTP_PROXY" not in summary["environment"], summary
         observed = json.loads((root / "broker-observed.json").read_text())
-        assert observed["requests"] == 1 + len(QUESTIONS), observed
+        # The restarted answerer may ask again for a task it had started.
+        assert observed["requests"] >= 1 + len(QUESTIONS), observed
         assert observed["credential_matches"], observed
         ledger_text = session.command("ledger", "read", "answers")
         for text in (output, ledger_text, json.dumps(summary)):
@@ -276,6 +314,7 @@ def run(root, report, image, assets, enrolled):
                 "children_inherit_the_parents_pinned_policy",
                 "parent_follows_a_running_childs_output",
                 "parent_runs_a_command_in_a_running_child",
+                "killed_answerer_restarts_as_the_same_replica",
                 "credential_absent_from_logs_ledgers_and_guest_replies",
                 "public_egress_without_proxy_settings",
                 "all_processes_ended",

@@ -364,6 +364,43 @@ fn a_new_attempt_requires_termination_proof_and_cannot_resurrect_an_older_attemp
 }
 
 #[test]
+fn an_unknown_outcome_restarts_once_termination_is_confirmed() -> Result {
+    let mut f = Fixture::new()?;
+    f.journal.accept_execution(&f.delivery)?;
+    let original = f.delivery.command.instance.clone();
+    let mut start = f.delivery.clone();
+    start.command.sequence = next(start.command.sequence)?;
+    start.command.instance.attempt = AttemptId::new();
+    start.command.instance.previous_attempt = Some(original.attempt);
+    start.command.instance.operation = OperationId::new();
+    start.command.attempts.push(Attempt {
+        id: start.command.instance.attempt,
+        instance: original.id,
+        observed: ObservedState::Pending {
+            stage: StartupStage::Admission,
+            reason: None,
+        },
+    });
+    // A killed VM: its result is unknown, but it ended.
+    let killed = ObservedState::Unknown {
+        reason: "VMM exited without a confirmed application result".into(),
+    };
+    f.journal
+        .observe_execution(original.id, original.attempt, killed.clone())?;
+    assert!(f.journal.accept_execution(&start).is_err());
+    f.journal.save(&WorkerRecord {
+        instance: original.id,
+        attempt: original.attempt,
+        host_boot_id: "boot".into(),
+        supervisor: None,
+        observed: killed,
+        cleanup: CleanupState::TerminationConfirmed,
+    })?;
+    f.journal.accept_execution(&start)?;
+    Ok(())
+}
+
+#[test]
 fn automatic_completion_waits_for_controller_removal_and_retains_bounded_logs() -> Result {
     let mut f = Fixture::new()?;
     f.delivery.command.instance.spec.auto_remove = true;

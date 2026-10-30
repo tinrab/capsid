@@ -84,17 +84,25 @@ pub(super) fn inject(
     Ok(())
 }
 
-pub(super) fn response_headers(headers: &HeaderMap) -> HeaderMap {
+pub(super) fn response_headers(headers: &HeaderMap, route: &BrokerRoute) -> HeaderMap {
     // Never return reflected credentials, account cookies, routing fields, or
     // authentication challenges from the credential consumer to the guest.
+    // A route's own list was validated against those when it was published.
     let mut selected = HeaderMap::new();
+    let extra = route
+        .response_headers
+        .iter()
+        .filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok());
     for name in [
         header::CONTENT_TYPE,
         header::CONTENT_LENGTH,
         header::CONTENT_ENCODING,
         header::CACHE_CONTROL,
         header::RETRY_AFTER,
-    ] {
+    ]
+    .into_iter()
+    .chain(extra)
+    {
         for value in headers.get_all(&name) {
             selected.append(name.clone(), value.clone());
         }

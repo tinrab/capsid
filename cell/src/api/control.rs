@@ -29,19 +29,19 @@ fn remote_attachment_guard(instance: &crate::domain::Instance) -> io::Result<()>
     Ok(())
 }
 fn remote_spec_options(spec: &InstanceSpec) -> io::Result<()> {
-    if !spec.published_ports.is_empty() || !spec.restart.is_never() {
+    if !spec.published_ports.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "remote runs require no publications or automatic restart; use a cluster service declaration to publish ports",
+            "remote runs require no publications; use a cluster service declaration to publish ports",
         ));
     }
     Ok(())
 }
 fn remote_run_options(run: &RunSpec) -> io::Result<()> {
-    if !run.published_ports.is_empty() || !run.restart.is_never() {
+    if !run.published_ports.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "remote runs require no publications or automatic restart; use a cluster service declaration to publish ports",
+            "remote runs require no publications; use a cluster service declaration to publish ports",
         ));
     }
     Ok(())

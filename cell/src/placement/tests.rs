@@ -817,8 +817,8 @@ fn replica_spreading_precedes_lower_total_cpu_usage() -> Result {
 }
 
 #[test]
-fn omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_but_rejects_instance_restarts()
--> Result {
+fn omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_and_restarts() -> Result
+{
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
     let spec: crate::workload::Spec = serde_json::from_value(legacy.clone())?;
@@ -829,10 +829,6 @@ fn omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publications_but
     value["publish"] = serde_json::json!(["127.0.0.1:8080:80"]);
     serde_json::from_value::<crate::workload::Spec>(value.clone())?.validate()?;
     value["restart"] = serde_json::json!("on-failure");
-    assert!(
-        serde_json::from_value::<crate::workload::Spec>(value)?
-            .validate()
-            .is_err()
-    );
+    serde_json::from_value::<crate::workload::Spec>(value)?.validate()?;
     Ok(())
 }

@@ -8,6 +8,10 @@ use axum::{
 
 use super::*;
 use crate::{api::FOLLOWER_HEADER, store::Leadership};
+use std::time::Instant;
+
+/// How often the state actor reconciles, between handling messages.
+const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Serve a protected Unix socket; shutdown leaves independent VMs running.
 pub async fn serve(
@@ -131,8 +135,9 @@ pub async fn serve(
         let mut templates = crate::template::runtime::Jobs::new();
         let mut pool_claims = pools::Pending::default();
         let mut leading = false;
+        let mut reconciled = Instant::now();
         loop {
-            match receiver.recv_timeout(Duration::from_millis(50)) {
+            match receiver.recv_timeout(RECONCILE_INTERVAL) {
                 Ok(Message::EgressCredential { request, reply }) => {
                     let result =
                         egress::credential_value(&worker, &store, secret_key.as_deref(), &request);
@@ -214,6 +219,12 @@ pub async fn serve(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            // Reconcile on an interval, not after every message: under load one
+            // pass costs tens of milliseconds, which every guest call would wait.
+            if reconciled.elapsed() < RECONCILE_INTERVAL {
+                continue;
+            }
+            reconciled = Instant::now();
             // A joining controller verifies its secret key once the replicated
             // binding arrives; a mismatched key can never decrypt.
             if !key_checked && let Some(key) = &secret_key {

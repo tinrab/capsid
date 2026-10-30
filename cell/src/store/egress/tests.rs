@@ -145,6 +145,8 @@ fn broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Resu
         },
         credential_header: "authorization".into(),
         credential_prefix: "Bearer ".into(),
+        request_headers: Vec::new(),
+        response_headers: Vec::new(),
         limits: policy.limits,
     };
     let request = RequestId::new();

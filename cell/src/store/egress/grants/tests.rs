@@ -541,6 +541,8 @@ fn broker_rules_and_nested_budgets_are_checked_before_charging_either_owner() ->
             secret: secret.reference,
             credential_header: "authorization".into(),
             credential_prefix: "Bearer ".into(),
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
             limits: Limits {
                 concurrent: 1,
                 requests: 1,
@@ -670,6 +672,8 @@ fn a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Resul
             secret: secret.reference,
             credential_header: "x-api-key".into(),
             credential_prefix: String::new(),
+            request_headers: Vec::new(),
+            response_headers: Vec::new(),
             limits: Limits {
                 concurrent: 1,
                 requests: 4,

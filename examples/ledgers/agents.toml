@@ -1,0 +1,25 @@
+# A planner and three answerers calling Anthropic's API through a broker.
+# Publish the broker and policy first with ./anthropic.sh, then:
+#
+#   cell deploy agents.toml --egress-policy brokered:agents
+name = "planner"
+kind = "job"
+image = "ledger-examples"
+command = [
+  "python", "/app/agents.py", "plan", "ledger-examples", "3",
+  "What is a microVM?", "What is a ledger?", "What is a credential broker?",
+]
+environment = { MODEL = "claude-haiku-5-5" }
+ledgers = [
+  { name = "tasks", access = "append" },
+  { name = "answers", access = "append" },
+]
+children = { max = 1, cpu = 3, memory = "768MiB", images = ["ledger-examples"] }
+
+[resources]
+cpu = 1
+memory = "256MiB"
+writable = "64MiB"
+
+[job]
+timeout_ms = 600000

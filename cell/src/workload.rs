@@ -510,11 +510,6 @@ impl Template {
         }
         if let Placement::Cluster { labels } = &self.placement {
             crate::node::validate_labels(labels)?;
-            if !self.restart.is_never() {
-                return Err(io::Error::other(
-                    "cluster placement requires no automatic instance restart",
-                ));
-            }
         }
         match self.kind {
             Kind::Service if self.job.is_some() => {

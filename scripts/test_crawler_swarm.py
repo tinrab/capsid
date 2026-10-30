@@ -26,6 +26,7 @@ from acceptance_process import process
 from cli_session import CliSession
 from guest_images import digest
 from smoke import prerequisites
+from test_guest_protocol import enroll
 
 REPO = Path(__file__).resolve().parent.parent
 URLS = [
@@ -59,6 +60,11 @@ def main():
         "--kill-worker",
         action="store_true",
         help="kill one crawler VM after the first report and require the swarm to finish",
+    )
+    parser.add_argument(
+        "--enrolled",
+        action="store_true",
+        help="run the swarm on an enrolled worker instead of the controller",
     )
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
@@ -94,6 +100,7 @@ def main():
             "--leads",
             str(args.leads),
             *(["--kill-worker"] if args.kill_worker else []),
+            *(["--enrolled"] if args.enrolled else []),
             "--report-dir",
             str(args.report_dir.resolve()),
         ],
@@ -138,6 +145,9 @@ def swarm(args):
         args.assets,
         default_egress=None,
     )
+    # VMs run where the worker keeps its state.
+    execution = root / "worker" if args.enrolled else root
+    worker = None
     identities = {}
     timings = {}
     clean = False
@@ -152,6 +162,7 @@ def swarm(args):
         "result": "failed",
         "urls": urls,
         "workers": args.workers,
+        "execution": "enrolled" if args.enrolled else "local",
         "leads": args.leads,
         "timings": timings,
         "cell_sha256": digest(session.cell),
@@ -159,7 +170,7 @@ def swarm(args):
     }
 
     def remember():
-        for path in (root / "attempts").glob("*/status.json"):
+        for path in (execution / "attempts").glob("*/status.json"):
             try:
                 value = json.loads(path.read_bytes())
             except FileNotFoundError:
@@ -187,7 +198,7 @@ def swarm(args):
     def watch():
         """Keep crawler start timelines: their attempts are removed with them."""
         while not watching.wait(0.2):
-            for path in (root / "attempts").glob("*/startup.json"):
+            for path in (execution / "attempts").glob("*/startup.json"):
                 try:
                     config = json.loads((path.parent / "supervisor.json").read_bytes())
                     timeline = json.loads(path.read_bytes())
@@ -200,6 +211,8 @@ def swarm(args):
     threading.Thread(target=watch, daemon=True).start()
     try:
         session.start()
+        if args.enrolled:
+            worker = enroll(session, root, execution, args.report_dir)
         timed(
             "image_import",
             lambda: session.command(
@@ -226,6 +239,7 @@ def swarm(args):
             f'children = {{ max = 1, cpu = {cpu}, memory = "{memory}", images = ["crawler"] }}\n\n'
             '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "128MiB"\n\n'
             "[job]\ntimeout_ms = 900000\n"
+            + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
         if args.kill_worker:
             started = time.monotonic()
@@ -240,7 +254,7 @@ def swarm(args):
                 pending = [w for t, w in winners.items() if t not in reported]
                 return pending[0] if pending else None
 
-            killed = kill_crawler(root, session.wait(busy, 300))
+            killed = kill_crawler(execution, session.wait(busy, 300))
             report["killed"] = killed
             print(f"killed {killed['name']}", flush=True)
 
@@ -301,6 +315,9 @@ def swarm(args):
         report["error"] = traceback.format_exc()
         raise
     finally:
+        if worker is not None:
+            worker.terminate()
+            worker.wait(timeout=30)
         session.stop_daemon()
         report["result"] = "pass" if clean else "failed"
         report["state_root"] = None if clean else str(root)
