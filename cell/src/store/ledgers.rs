@@ -7,16 +7,131 @@ use crate::{
         Access, AppendRequest, Appended, Binding, Entry, GuestOperation, GuestReply, GuestRequest,
         Lease, LeaseRequest, LeaseToken, Ledger, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES,
         MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer,
-        validate_bindings,
+        validate_bindings, validate_name,
     },
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io;
 use uuid::Uuid;
 
 #[cfg(test)]
 mod tests;
+
+/// Most entries a workload's events ledger keeps; older ones are snapshotted away.
+const EVENTS_KEPT: u64 = 1000;
+
+/// The ledger recording workload `name`'s rollouts and replica replacements.
+pub(crate) fn events_name(workload: &str) -> String {
+    format!("{workload}-events")
+}
+
+/// Create the events ledger `name` if it does not exist.
+pub(super) fn ensure_events(connection: &Connection, name: &str) -> Result<(), StoreError> {
+    validate_name(name).map_err(|error| StoreError::Conflict(error.to_string()))?;
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name=?1)",
+        [name],
+        |row| row.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL",
+        [],
+        |row| row.get(0),
+    )?;
+    if count >= MAX_LEDGERS as i64 {
+        return Err(StoreError::Busy("ledger catalogue is full"));
+    }
+    let ledger = Ledger {
+        id: LedgerId::new(),
+        name: name.to_owned(),
+        limits: Default::default(),
+        first: 1,
+        next: 1,
+        bytes: 0,
+        state: State::Active,
+        lease: None,
+    };
+    connection.execute(
+        "INSERT INTO ledgers(id,name,record) VALUES(?1,?2,?3)",
+        params![
+            ledger.id.to_string(),
+            ledger.name,
+            serde_json::to_string(&ledger)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Append `data` to the events ledger `name`, dropping the oldest entries to
+/// make room. A removed ledger is skipped: events never block the change that
+/// caused them.
+pub(super) fn record_event(
+    connection: &Connection,
+    name: &str,
+    data: Value,
+    now_millis: u64,
+) -> Result<(), StoreError> {
+    let mut ledger = match find(connection, name) {
+        Ok(ledger) if ledger.state == State::Active => ledger,
+        Ok(_) | Err(StoreError::NotFound { .. }) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let size = serde_json::to_vec(&data)?.len() as u64;
+    let kept = EVENTS_KEPT.min(ledger.limits.entries).max(2);
+    if ledger.entries() >= kept || ledger.bytes + size > ledger.limits.bytes {
+        // Keep the newest half and record where the dropped events ended.
+        let cut = ledger.next - kept / 2;
+        let id = ledger.id.to_string();
+        let position = i64::try_from(cut).unwrap_or(i64::MAX);
+        let released: i64 = connection.query_row(
+            "SELECT COALESCE(SUM(bytes),0) FROM ledger_entries WHERE ledger=?1 AND position<?2",
+            params![id, position],
+            |row| row.get(0),
+        )?;
+        connection.execute(
+            "DELETE FROM ledger_entries WHERE ledger=?1 AND position<?2",
+            params![id, position],
+        )?;
+        let snapshot = Snapshot {
+            index: cut - 1,
+            writer: Writer::Controller,
+            committed_millis: now_millis,
+            data: json!({ "kind": "truncated" }),
+        };
+        connection.execute(
+            "INSERT INTO ledger_snapshots(ledger,record) VALUES(?1,?2)
+             ON CONFLICT(ledger) DO UPDATE SET record=excluded.record",
+            params![id, serde_json::to_string(&snapshot)?],
+        )?;
+        ledger.first = ledger.first.max(cut);
+        ledger.bytes = ledger.bytes.saturating_sub(released as u64);
+    }
+    let entry = Entry {
+        index: ledger.next,
+        writer: Writer::Controller,
+        request: RequestId::new(),
+        committed_millis: now_millis,
+        data,
+    };
+    connection.execute(
+        "INSERT INTO ledger_entries(ledger,position,bytes,record) VALUES(?1,?2,?3,?4)",
+        params![
+            ledger.id.to_string(),
+            i64::try_from(entry.index)
+                .map_err(|_| StoreError::Busy("ledger index limit reached"))?,
+            size as i64,
+            serde_json::to_string(&entry)?
+        ],
+    )?;
+    ledger.next += 1;
+    ledger.bytes += size;
+    save(connection, &ledger)
+}
 
 pub(super) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -614,7 +729,7 @@ fn check_lease(
 /// A lease holder that is no longer the current running attempt has lost it.
 fn holds(connection: &Connection, holder: Writer) -> Result<bool, StoreError> {
     Ok(match holder {
-        Writer::Operator => true,
+        Writer::Operator | Writer::Controller => true,
         Writer::Attempt { instance, attempt } => {
             let instance = find_instance(connection, instance)?;
             instance.attempt == attempt && instance.desired == DesiredState::Running

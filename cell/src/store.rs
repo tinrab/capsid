@@ -29,10 +29,11 @@ mod agent;
 mod authority;
 mod dispatch;
 pub(crate) use authority::{
-    Connection as Replicated, FIRST_MEMBER, NOT_LEADER, check_recovery_projection, prepare_join,
-    registry_path, serve_raft,
+    Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
+    prepare_join, registry_path, serve_raft,
 };
-pub(crate) use dispatch::recovery_ownership;
+pub(crate) use dispatch::{recovery_ownership, referenced_images};
+pub(crate) use runs::has_local_instances;
 mod autoscale;
 mod autoscale_queue;
 mod checkpoints;
@@ -47,6 +48,7 @@ pub(crate) use management::reservations as management_reservations;
 pub(crate) mod drain;
 pub(crate) mod failure;
 mod node;
+mod publications;
 pub(crate) mod volumes;
 pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 #[cfg(test)]
@@ -434,6 +436,11 @@ impl ControllerStore {
     /// Whether this controller leads the group and may change controller state.
     pub fn is_leader(&self) -> bool {
         self.connection.leader()
+    }
+
+    /// Observes this controller's leadership without the store.
+    pub(crate) fn leadership(&self) -> Leadership {
+        self.connection.leadership()
     }
 
     /// Address of the leading controller when this one follows.

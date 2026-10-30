@@ -263,6 +263,8 @@ impl ControllerStore {
         target: Option<crate::domain::NodeId>,
         candidates: Option<&[crate::placement::Candidate]>,
     ) -> Result<Creation, StoreError> {
+        let status = self.connection.status();
+        let several = status.voters.len() + status.learners.len() > 1;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -302,6 +304,14 @@ impl ControllerStore {
             )?),
             None => target,
         };
+        // Local execution belongs to one controller's host, which a new
+        // leader cannot reach; it would launch the instance a second time.
+        if worker.is_none() && several {
+            return Err(StoreError::Conflict(
+                "local execution needs a single controller; place the workload on an enrolled worker"
+                    .into(),
+            ));
+        }
         if let Some(node) = worker {
             drain::admit(&transaction, node)?;
             failure::admit(&transaction, node)?;
@@ -445,4 +455,14 @@ impl ControllerStore {
             operation,
         })
     }
+}
+
+/// Whether any instance runs on the controller's own host.
+pub(crate) fn has_local_instances(connection: &Connection) -> Result<bool, StoreError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM instances WHERE json_extract(record,'$.worker') IS NULL
+         AND json_extract(record,'$.observed.kind')<>'removed')",
+        [],
+        |row| row.get(0),
+    )?)
 }

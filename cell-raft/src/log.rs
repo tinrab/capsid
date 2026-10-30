@@ -34,9 +34,7 @@ pub(crate) fn connect(path: &Path) -> io::Result<Connection> {
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
              CREATE TABLE IF NOT EXISTS raft_log (position INTEGER PRIMARY KEY, record TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS raft_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS raft_snapshot (id INTEGER PRIMARY KEY CHECK (id = 1),
-                meta TEXT NOT NULL, data TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS raft_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )
         .map_err(io::Error::other)?;
     Ok(connection)

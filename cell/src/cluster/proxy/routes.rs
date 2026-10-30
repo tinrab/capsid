@@ -1,7 +1,8 @@
 //! Durable remote publication ownership participates in the existing drain barrier.
 
 use super::super::{
-    Certificate, Identity, Role, digest, now, present, private_read, registry::Registry,
+    Certificate, Endpoint, Identity, Role, digest, now, present, private_read,
+    registry::{Registry, controllers},
 };
 use crate::versions;
 use crate::{
@@ -59,6 +60,9 @@ pub(super) struct Snapshot {
     pub route: Route,
     pub stop: bool,
     pub ingress: Vec<super::super::ingress::Configuration>,
+    /// Every controller's endpoint, as in a worker's heartbeat acknowledgement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<Endpoint>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -366,6 +370,7 @@ pub(in crate::cluster) fn execute(
     };
     tx.execute("INSERT INTO proxy_routes VALUES(?1,?2,?3) ON CONFLICT(node) DO UPDATE SET record=excluded.record",
         params![member.node.to_string(),workload.id.to_string(),serde_json::to_string(&record).map_err(io::Error::other)?]).map_err(io::Error::other)?;
+    let controllers = controllers(&tx)?;
     tx.commit().map_err(io::Error::other)?;
     serde_json::to_vec(&Snapshot {
         version: versions::CLUSTER,
@@ -376,6 +381,7 @@ pub(in crate::cluster) fn execute(
         route,
         stop,
         ingress,
+        controllers,
     })
     .map_err(io::Error::other)
 }

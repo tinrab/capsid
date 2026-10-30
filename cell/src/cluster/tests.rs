@@ -244,8 +244,8 @@ fn interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     File::create(directory.join("registry.db"))?;
     let resumed = initialize(
         root.path(),
-        initial.info.controller_node,
-        initial.info.endpoint,
+        initial.node,
+        initial.endpoint,
         ControlTransport::Tcp,
     )?;
     assert_eq!(resumed.info.id, initial.info.id);

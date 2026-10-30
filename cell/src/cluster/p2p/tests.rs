@@ -92,7 +92,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             .await?;
         assert_eq!(info.libp2p, Some(controller_peer));
         assert_eq!(info.control_transport, control);
-        let destination = info.control_destination()?;
+        let destination = info.control_destination(info.primary()?)?;
         assert_eq!(
             destination,
             match control {
@@ -105,8 +105,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let mut invalid = info.clone();
         invalid.control_transport = cluster::ControlTransport::Libp2p;
         invalid.libp2p = None;
-        assert!(invalid.control_destination().is_err());
-        assert_eq!(info.control_destination()?, destination);
+        assert!(invalid.control_destination(info.primary()?).is_err());
+        assert_eq!(info.control_destination(info.primary()?)?, destination);
         assert_eq!(
             tokio::net::TcpStream::connect(endpoint).await.is_ok(),
             control == cluster::ControlTransport::Tcp
@@ -119,7 +119,12 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         };
         assert!(
             service
-                .initialize(&controller, info.controller_node, info.endpoint, other)
+                .initialize(
+                    &controller,
+                    cluster::transport::identity(&controller)?.node,
+                    cluster::transport::identity(&controller)?.endpoint,
+                    other,
+                )
                 .await
                 .is_err()
         );
@@ -159,10 +164,14 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         if control == cluster::ControlTransport::Tcp {
             let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             let mut unavailable = member.cluster.clone();
-            unavailable.endpoint = closed.local_addr()?.try_into()?;
+            unavailable.controllers = vec![closed.local_addr()?.try_into()?];
             drop(closed);
             // The live peer path must not rescue an unavailable selected TCP endpoint.
-            assert!(cluster::transport::connect(&unavailable).await.is_err());
+            assert!(
+                cluster::transport::connect(&unavailable, unavailable.primary()?)
+                    .await
+                    .is_err()
+            );
         }
         let alpn = b"cell-peer-data-test-v1";
         let server = cluster::pki::node_server(
@@ -535,8 +544,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let retained = restarted
             .initialize(
                 &controller,
-                info.controller_node,
-                info.endpoint,
+                cluster::transport::identity(&controller)?.node,
+                cluster::transport::identity(&controller)?.endpoint,
                 cluster::ControlTransport::Libp2p,
             )
             .await?;

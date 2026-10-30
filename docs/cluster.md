@@ -79,12 +79,50 @@ as a standalone controller, even if credential files are missing. Worker schema
 
 The controller's signing identity is in `cluster/identity.json`, protected by
 the private state directory and file permissions. Enrollment receipts, roles,
-certificates, and revocations live in `cluster/registry.db`. Include its WAL and
-the signing identity in the [whole-node backup](backup.md). Loss of either
+certificates, and revocations live in the replicated `controller.db.registry`.
+Include it, the controller's Raft files, and the signing identity in the
+[whole-node backup](backup.md). Loss of either
 prevents cluster startup; the daemon does not mint a replacement trust root or
 silently recreate accepted enrollment history. Controller TLS certificates
 refresh on daemon restart and last 90 days. The CA lasts five years; CA rotation
 remains separate work.
+
+## Multiple controllers
+
+A controller can be joined by others; together they replicate controller state
+through Raft, and only the elected leader changes state or serves nodes. With
+three controllers, the cluster keeps working while one is down. A single
+controller is a group of one and needs no extra configuration.
+
+On the leader, issue a controller enrollment file. On the new controller's host,
+join empty state before starting its daemon, at a private address the other
+controllers can reach:
+
+```sh
+cell cluster token --role controller --output ./controller.json
+cell node join-controller --state-dir /var/lib/cell \
+  --enrollment-file ./controller.json --address 10.0.0.12:7443
+```
+
+Start the daemon on that state directory. It receives controller state from the
+leader, and the leader promotes it to a voter once it has caught up.
+`cell cluster controllers` shows members, the leader, the term, and log
+positions. Nodes and proxies try the other controllers when theirs is down or
+follows, and learn controllers that joined later from the leader's replies.
+Controllers copy each other's prepared images, and a published service's routes
+are replicated, so a new leader keeps serving and updating them.
+
+Controllers reach each other over TCP, so a cluster that selects the libp2p
+control transport cannot add controllers yet.
+
+With more than one controller, workloads run only on enrolled workers: local
+execution on a controller's own host is refused, because another leader could
+not reach those instances. Remove local instances before adding a controller.
+
+`cell cluster controller-remove MEMBER`, run against the leader, removes a
+controller from the group. Every controller holds the cluster CA key, so a
+removed controller's host keeps that key; treat it as trusted until the CA is
+rotated.
 
 ## Recover expired worker credentials
 

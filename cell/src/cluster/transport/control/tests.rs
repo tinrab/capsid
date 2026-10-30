@@ -64,8 +64,7 @@ async fn test_partial_management_request_closes_after_node_revocation() -> Resul
         &context.identity.info,
         Some((&certificate.certificate, &key)),
     )?;
-    let name =
-        rustls::pki_types::ServerName::IpAddress(context.identity.info.endpoint.0.ip().into());
+    let name = rustls::pki_types::ServerName::IpAddress(context.identity.endpoint.0.ip().into());
     let (client, server) = tokio::io::duplex(4096);
     let serving = serve(server, acceptor, context.clone());
     let requesting = async {

@@ -139,7 +139,7 @@ fn replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
         [workload.id.to_string()],
         |row| row.get(0),
     )?;
-    let record: serde_json::Value = serde_json::from_str(&record)?;
+    let record: Value = serde_json::from_str(&record)?;
     assert!(record.get("run_request").is_none() && record.get("rollout").is_none());
     Ok(())
 }
@@ -221,7 +221,7 @@ fn operator_removal_without_a_serialized_source_preserves_its_operation_source()
     let State::Deleting { stop, .. } = deleting.replicas[0].state else {
         return Err("missing deletion".into());
     };
-    store.connection.execute(
+    store.connection.execute_unreplicated(
         "UPDATE operations SET record=json_remove(record,'$.source') WHERE request=?1",
         [stop.to_string()],
     )?;
@@ -674,5 +674,80 @@ fn removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation(
         .ok_or("pending child disappeared")?;
     assert_eq!(intent.state, crate::domain::RunState::Cancelled);
     assert!(store.pending_runs()?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn events_record_replacements_and_removal_in_the_workload_ledger()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut definition = spec()?;
+    definition.events = true;
+    let mut workload = store.deploy_workload(RequestId::new(), definition)?;
+    let ledger = store.ledger("web-events")?;
+    assert_eq!(ledger.next, 1);
+    let (first, second) = (InstanceId::new(), InstanceId::new());
+    for instance in [first, second] {
+        workload.replicas[0].state = State::Bound { instance };
+        let tx = store.connection.transaction()?;
+        save(&tx, &workload)?;
+        tx.commit()?;
+    }
+    workload.replicas.clear();
+    let tx = store.connection.transaction()?;
+    save(&tx, &workload)?;
+    tx.commit()?;
+    let entries = store
+        .read_ledger(ledger.id, crate::ledger::Query::default())?
+        .entries;
+    let kinds: Vec<_> = entries
+        .iter()
+        .map(|entry| entry.data["kind"].clone())
+        .collect();
+    assert_eq!(
+        kinds,
+        [json!("replica"), json!("replica"), json!("replica_removed")]
+    );
+    assert_eq!(entries[0].data["instance"], json!(first));
+    assert_eq!(entries[1].data["instance"], json!(second));
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.writer == crate::ledger::Writer::Controller)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_full_events_ledger_drops_its_oldest_entries_instead_of_failing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let ledger = store.create_ledger(
+        RequestId::new(),
+        crate::ledger::Spec {
+            name: "small".into(),
+            limits: crate::ledger::Limits {
+                entries: 10,
+                ..Default::default()
+            },
+        },
+    )?;
+    let tx = store.connection.transaction()?;
+    for index in 0..25 {
+        record_event(&tx, "small", json!(index), 1)?;
+    }
+    tx.commit()?;
+    let page = store.read_ledger(ledger.id, crate::ledger::Query::default())?;
+    let retained: Vec<_> = page
+        .entries
+        .iter()
+        .map(|entry| entry.data.clone())
+        .collect();
+    assert!(retained.len() <= 10 && retained.last() == Some(&json!(24)));
+    let snapshot = page.snapshot.ok_or("truncation left no snapshot")?;
+    assert_eq!(snapshot.data, json!({ "kind": "truncated" }));
+    assert_eq!(snapshot.index + 1, page.entries[0].index);
     Ok(())
 }

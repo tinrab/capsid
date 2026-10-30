@@ -563,7 +563,7 @@ def main():
             ).read_bytes()
         )
         assert (
-            "exclusive volumes require"
+            "exclusive volumes and workspace writers require"
             in session.execute(
                 "deploy", definition("writer", "two", port, volume="data"), expected=1
             ).stderr
@@ -664,7 +664,10 @@ def main():
             "-d",
             expected=1,
         )
-        assert "exclusive volumes cannot be shared across replicas" in rejected.stderr
+        assert (
+            "exclusive volumes and workspace writers permit at most one replica"
+            in rejected.stderr
+        )
         assert inspect("writer")["workload"] == before["workload"]
         assert {
             entry["instance"]["attempt"] for entry in inspect("writer")["replicas"]

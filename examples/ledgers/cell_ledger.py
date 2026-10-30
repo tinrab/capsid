@@ -16,6 +16,7 @@ import http.client
 import json
 import os
 import socket
+import threading
 import urllib.parse
 import uuid
 
@@ -126,3 +127,38 @@ class Ledger:
         """Release the lease held by this sandbox."""
         self._call("POST", "/lease", {"release": "true"})
         self.lease_token = None
+
+    def hold(self, ttl_millis=30_000):
+        """Hold the lease for a `with` block, renewing it in the background.
+
+        Renewal runs every third of `ttl_millis`. If it fails, the lease may
+        lapse; later writes then fail with `conflict` rather than interleave.
+        """
+        return _Held(self, ttl_millis)
+
+
+class _Held:
+    def __init__(self, ledger, ttl_millis):
+        self.ledger = ledger
+        self.ttl_millis = ttl_millis
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self._renew, daemon=True)
+        self.error = None
+
+    def __enter__(self):
+        lease = self.ledger.acquire(self.ttl_millis)
+        self.thread.start()
+        return lease
+
+    def _renew(self):
+        while not self.stopped.wait(self.ttl_millis / 3000):
+            try:
+                self.ledger.acquire(self.ttl_millis)
+            except (LedgerError, OSError) as error:
+                self.error = error
+                return
+
+    def __exit__(self, *_):
+        self.stopped.set()
+        self.thread.join()
+        self.ledger.release()

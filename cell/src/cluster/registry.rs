@@ -8,7 +8,7 @@ use crate::domain::NodeId;
 use crate::store::{FIRST_MEMBER, Replicated, registry_path};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::{
-    io,
+    io, iter,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -24,6 +24,23 @@ struct TokenRecord {
     node: Option<String>,
     csr_hash: Option<String>,
     certificate: Option<String>,
+}
+
+/// Every controller's TCP endpoint, in member order.
+pub(super) fn controllers(connection: &Connection) -> io::Result<Vec<Endpoint>> {
+    let mut statement = connection
+        .prepare("SELECT address FROM controllers ORDER BY member")
+        .map_err(error)?;
+    let addresses = statement
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    Ok(addresses
+        .iter()
+        .filter_map(|address| address.parse::<SocketAddr>().ok())
+        .filter_map(|address| Endpoint::try_from(address).ok())
+        .collect())
 }
 
 fn error(e: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -78,7 +95,7 @@ impl<'a> Registry<'a> {
             tx.execute("INSERT OR IGNORE INTO controller_epoch VALUES(1,0)", [])
                 .map_err(error)?;
             // The bootstrapping controller is the group's first member.
-            let node = identity.info.controller_node.to_string();
+            let node = identity.node.to_string();
             tx.execute(
                 "INSERT INTO nodes(id,role) VALUES(?1,'controller')",
                 [&node],
@@ -89,7 +106,7 @@ impl<'a> Registry<'a> {
                 params![
                     FIRST_MEMBER as i64,
                     node,
-                    SocketAddr::from(identity.info.endpoint).to_string()
+                    SocketAddr::from(identity.endpoint).to_string()
                 ],
             )
             .map_err(error)?;
@@ -223,21 +240,15 @@ impl<'a> Registry<'a> {
     }
 
     /// Endpoints of every controller except the one in this identity.
+    /// Every controller's endpoint, this controller's first.
     pub fn controller_endpoints(&self) -> io::Result<Vec<Endpoint>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT address FROM controllers ORDER BY member")
-            .map_err(error)?;
-        let addresses = statement
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(error)?;
-        Ok(addresses
-            .iter()
-            .filter_map(|address| address.parse::<SocketAddr>().ok())
-            .filter_map(|address| Endpoint::try_from(address).ok())
-            .filter(|endpoint| *endpoint != self.identity.info.endpoint)
+        let own = self.identity.endpoint;
+        Ok(iter::once(own)
+            .chain(
+                controllers(&self.connection)?
+                    .into_iter()
+                    .filter(|endpoint| *endpoint != own),
+            )
             .collect())
     }
 
@@ -358,7 +369,7 @@ impl<'a> Registry<'a> {
                 |r| r.get(0),
             )
             .map_err(error)?;
-        if exists || request.node == self.identity.info.controller_node {
+        if exists || request.node == self.identity.node {
             return Err(io::Error::other(
                 "node identity is already owned by this cluster",
             ));
@@ -488,15 +499,57 @@ impl<'a> Registry<'a> {
     }
 
     pub fn revoke(&mut self, node: NodeId) -> io::Result<()> {
-        if self
+        let tx = self
             .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        if tx
             .execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node.to_string()])
             .map_err(error)?
             == 0
         {
             return Err(io::Error::other("cluster node is unknown"));
         }
-        Ok(())
+        tx.commit().map_err(error)
+    }
+
+    /// Forget a controller removed from the group: nodes stop trying its
+    /// endpoint, and its node is revoked. Repeating this changes nothing.
+    pub fn remove_controller(&mut self, member: u64) -> io::Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let member = i64::try_from(member).map_err(error)?;
+        let node: Option<String> = tx
+            .query_row(
+                "SELECT node FROM controllers WHERE member=?1",
+                [member],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        if let Some(node) = node {
+            tx.execute("DELETE FROM controllers WHERE member=?1", [member])
+                .map_err(error)?;
+            tx.execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node])
+                .map_err(error)?;
+        }
+        tx.commit().map_err(error)
+    }
+
+    /// Whether `node` is a controller that was removed and revoked.
+    pub fn controller_revoked(&self, node: NodeId) -> io::Result<bool> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT revoked FROM nodes WHERE id=?1 AND role='controller'",
+                [node.to_string()],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+            .map_err(error)?
+            .unwrap_or(false))
     }
 }
 

@@ -1,6 +1,7 @@
-# Build an image containing cell_ledger.py, swarm.py, and Python, import it as
-# "ledger-examples", then: cell ledger create tasks; cell ledger create claims;
-# cell ledger create results; cell deploy swarm-worker.toml; cell deploy swarm-coordinator.toml
+# just build-ledger-image ledger-examples.tar
+# cell image import --name ledger-examples ledger-examples.tar
+# cell ledger create tasks; cell ledger create claims; cell ledger create results
+# cell deploy swarm-worker.toml; cell deploy swarm-coordinator.toml
 name = "swarm-coordinator"
 kind = "job"
 image = "ledger-examples"

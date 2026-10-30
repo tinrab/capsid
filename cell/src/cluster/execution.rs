@@ -82,9 +82,15 @@ impl Task {
                         }
                     }
                     if let Ok(mut slot) = saved.lock() {
-                        *slot = control_error
+                        let error: Option<String> = control_error
                             .or_else(|| download_error.clone())
                             .map(|e| e.chars().take(2048).collect());
+                        if let Some(error) = &error
+                            && *slot != Some(error.clone())
+                        {
+                            eprintln!("worker execution poll: {error}");
+                        }
+                        *slot = error;
                     }
                 }
                 tokio::select! {

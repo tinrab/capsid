@@ -46,7 +46,7 @@ pub(super) async fn cluster_networking(
     };
     Ok(Json(
         serde_json::json!({"role": "controller", "cluster": info.id,
-        "control_transport": info.control_transport, "control_destination": info.control_destination()?, "controller_endpoint": info.endpoint,
+        "control_transport": info.control_transport, "control_destination": info.control_destination(info.primary()?)?, "controllers": info.controllers,
         "local_peer": info.libp2p, "bindings": bindings, "runtime": runtime}),
     ))
 }

@@ -373,6 +373,9 @@ pub struct Template {
     /// Ledgers reachable through the guest's local Cell socket, pinned per revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<crate::ledger::Binding>,
+    /// Record rollouts and replica replacements in the ledger `NAME-events`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub events: bool,
     /// Select enrolled workers explicitly; omitted declarations remain local.
     #[serde(default, skip_serializing_if = "Placement::is_local")]
     pub placement: Placement,

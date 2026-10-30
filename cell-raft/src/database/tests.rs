@@ -9,8 +9,8 @@ use std::{
 use rusqlite::{Connection, session::Session};
 
 use crate::{
-    BasicNode, NodeId, Raft, Request, Response, Timing, Transport, changeset_command, initialize,
-    propose, serve, start_database,
+    BasicNode, NodeId, REJECTED, Raft, Request, Response, Timing, Transport, changeset_command,
+    initialize, propose, serve, start_database,
 };
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
@@ -202,6 +202,55 @@ async fn members_apply_the_same_changesets_and_a_lagging_member_installs_a_copy(
                 names(&database(root.path(), id)) == expected
                     && names(&extra(root.path(), id)) == ["only-extra"]
             })
+            .then_some(())
+    })
+    .await?;
+    // Each member keeps only its latest snapshot, as one file.
+    let mut files: Vec<_> = std::fs::read_dir(root.path())?
+        .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
+        .collect::<std::result::Result<_, _>>()?;
+    files.retain(|name| name.contains(".snapshot"));
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "log-1.db.snapshot",
+            "log-2.db.snapshot",
+            "log-3.db.snapshot"
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changeset_from_older_state_is_rejected_by_every_member_without_stopping() -> Result {
+    let root = tempfile::tempdir()?;
+    let members: Members = Arc::default();
+    for id in 1..=3 {
+        member(root.path(), &members, id).await?;
+    }
+    let first = members.lock().map_err(|_| "poisoned")?.0[&1].clone();
+    initialize(
+        &first,
+        (1..=3)
+            .map(|id| (id, BasicNode::new(format!("member-{id}"))))
+            .collect(),
+    )
+    .await?;
+    let leader = wait(|| first.metrics().borrow().current_leader).await?;
+    let raft = members.lock().map_err(|_| "poisoned")?.0[&leader].clone();
+    let path = database(root.path(), leader);
+    // Both changesets are built from the same state; the second is stale once
+    // the first is applied.
+    let first = changeset(&path, "INSERT INTO items(id,name) VALUES(1,'first')")?;
+    let stale = changeset(&path, "INSERT INTO items(id,name) VALUES(1,'stale')")?;
+    assert_eq!(propose(&raft, first).await?, "");
+    assert_eq!(propose(&raft, stale).await?, REJECTED);
+    let command = changeset(&path, "INSERT INTO items(id,name) VALUES(2,'next')")?;
+    assert_eq!(propose(&raft, command).await?, "");
+    wait(|| {
+        (1..=3)
+            .all(|id| names(&database(root.path(), id)) == ["first", "next"])
             .then_some(())
     })
     .await?;

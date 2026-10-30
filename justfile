@@ -149,6 +149,25 @@ test-warm-sandbox-pools *args:
 test-jobs *args:
     {{ python }} scripts/test_jobs.py "$@"
 
+# Exercise service updates, pinned rollback, drain, and exclusive volumes.
+[positional-arguments]
+test-updates *args:
+    {{ python }} scripts/test_updates.py "$@"
+
+# Lose the leader of three controllers during dispatch, rollout, and cleanup; needs a fault-injection build.
+[positional-arguments]
+test-ha *args:
+    {{ python }} scripts/test_ha.py "$@"
+
+# Build the ledger examples as an OCI layout archive with Docker buildx.
+build-ledger-image output:
+    docker buildx build --output type=oci,dest={{ output }} examples/ledgers
+
+# Run the ledger examples in real VMs; add --enrolled to use an enrolled worker.
+[positional-arguments]
+test-ledgers *args:
+    {{ python }} scripts/test_ledgers.py "$@"
+
 # Build trusted guest assets with the current checkpoint-capable agent.
 [positional-arguments]
 build-checkpoint-fixture output:

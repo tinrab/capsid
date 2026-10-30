@@ -316,6 +316,9 @@ fn serve_running(
                         .ok_or_else(|| io::Error::other("proxy sequence exhausted"))?;
                     pending = None;
                     host::atomic_json(&root.join("proxy-route.json"), &snapshot)?;
+                    if !snapshot.controllers.is_empty() {
+                        worker::save_controllers(root, &snapshot.controllers)?;
+                    }
                     previous = Some(snapshot.clone());
                     if snapshot.stop {
                         break;

@@ -51,19 +51,30 @@ pub(crate) async fn connect(
     source: Source,
 ) -> io::Result<crate::client::Attachment> {
     let member = load_membership(root)?;
-    let stream = super::transport::connect_bulk(&member.cluster).await?;
-    let name = rustls::pki_types::ServerName::IpAddress(member.cluster.endpoint.0.ip().into());
-    let config = super::pki::client(
+    let config = Arc::new(super::pki::client(
         &member.cluster,
         Some((&member.certificate.certificate, &member.key)),
-    )?;
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect(name, stream)
-        .await?;
-    data::http_open(
-        tls,
-        "/worker/v1/workspace-data",
-        &Request { session, source },
-    )
-    .await
+    )?);
+    // Only the leader serves workspace data; try each controller in turn.
+    let mut last = None;
+    for target in &member.cluster.controllers {
+        let opened = async {
+            let stream = super::transport::connect_bulk(&member.cluster, *target).await?;
+            let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
+            let tls = TlsConnector::from(Arc::clone(&config))
+                .connect(name, stream)
+                .await?;
+            data::http_open(
+                tls,
+                "/worker/v1/workspace-data",
+                &Request { session, source },
+            )
+            .await
+        };
+        match opened.await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no controller is known")))
 }

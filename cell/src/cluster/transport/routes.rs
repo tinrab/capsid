@@ -30,7 +30,7 @@ pub(super) async fn handle(
         *response.status_mut() = StatusCode::FORBIDDEN;
         return Ok(response);
     }
-    if path == controllers::RAFT_PATH || path == controllers::JOIN_PATH {
+    if path == controllers::RAFT_PATH || path == controllers::JOIN_PATH || path == artifacts::PATH {
         let result = controller(request, &path, &context).await;
         let (status, bytes) = match result {
             Ok(bytes) => (StatusCode::OK, bytes),
@@ -644,7 +644,7 @@ async fn attachment(
         .map_err(io::Error::other)
 }
 
-/// Controller membership traffic. Raft requires a controller certificate; a
+/// Controller traffic. Raft and artifacts require a controller certificate; a
 /// join is authorized by its single-use controller credential.
 async fn controller(
     request: Request<Incoming>,
@@ -676,7 +676,20 @@ async fn controller(
             "controller client certificate is required",
         )
     })?;
-    controllers::authorize(&identity, &certificate)?;
+    let node = controllers::authorize(&identity, &certificate)?;
+    {
+        let (root, identity) = (Arc::clone(&root), Arc::clone(&identity));
+        context
+            .operations
+            .run(move || controllers::check_removed(&root, &identity, node))
+            .await?;
+    }
+    if path == artifacts::PATH {
+        return context
+            .operations
+            .run(move || artifacts::serve(&root, &body))
+            .await;
+    }
     controllers::serve(&root, &body).await
 }
 

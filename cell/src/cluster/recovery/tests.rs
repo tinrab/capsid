@@ -305,7 +305,7 @@ async fn failed_recovery_transaction_preserves_the_original_credential_and_can_r
     let request = recovery_request(&worker, false)?;
     let identity = transport::identity(root.path())?;
     let registry = Registry::open(&root.path().join("cluster"), &identity)?;
-    registry.connection.execute_batch("CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT RAISE(ABORT,'injected credential publication failure'); END;")?;
+    registry.connection.execute_batch_unreplicated("CREATE TRIGGER deny_recovery BEFORE INSERT ON certificates BEGIN SELECT RAISE(ABORT,'injected credential publication failure'); END;")?;
     assert!(
         service
             .recover_credentials(root.path().to_owned(), request.clone())
@@ -324,7 +324,7 @@ async fn failed_recovery_transaction_preserves_the_original_credential_and_can_r
     );
     registry
         .connection
-        .execute_batch("DROP TRIGGER deny_recovery")?;
+        .execute_batch_unreplicated("DROP TRIGGER deny_recovery")?;
     let certificate = service
         .recover_credentials(root.path().to_owned(), request)
         .await?;

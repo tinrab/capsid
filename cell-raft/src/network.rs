@@ -3,6 +3,7 @@
 use std::{future::Future, io};
 
 use openraft::{
+    SnapshotMeta, Vote,
     error::{InstallSnapshotError, RPCError, RaftError, RemoteError, Unreachable},
     network::{RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::{
@@ -10,9 +11,9 @@ use openraft::{
         InstallSnapshotResponse, VoteRequest, VoteResponse,
     },
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{BasicNode, NodeId, Raft, TypeConfig};
+use crate::{BasicNode, NodeId, Raft, TypeConfig, base64};
 
 /// One Raft RPC.
 #[derive(Debug, Serialize, Deserialize)]
@@ -23,7 +24,51 @@ pub enum Request {
     /// Request a vote.
     Vote(VoteRequest<NodeId>),
     /// Send one snapshot chunk.
-    InstallSnapshot(InstallSnapshotRequest<TypeConfig>),
+    InstallSnapshot(Chunk),
+}
+
+/// A snapshot chunk, with its bytes in base64 rather than a JSON number array.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Chunk {
+    vote: Vote<NodeId>,
+    meta: SnapshotMeta<NodeId, BasicNode>,
+    offset: u64,
+    #[serde(serialize_with = "encode", deserialize_with = "decode")]
+    data: Vec<u8>,
+    done: bool,
+}
+
+fn encode<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&base64::encode(data))
+}
+
+fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    base64::decode(&text).map_err(serde::de::Error::custom)
+}
+
+impl From<InstallSnapshotRequest<TypeConfig>> for Chunk {
+    fn from(request: InstallSnapshotRequest<TypeConfig>) -> Self {
+        Self {
+            vote: request.vote,
+            meta: request.meta,
+            offset: request.offset,
+            data: request.data,
+            done: request.done,
+        }
+    }
+}
+
+impl From<Chunk> for InstallSnapshotRequest<TypeConfig> {
+    fn from(chunk: Chunk) -> Self {
+        Self {
+            vote: chunk.vote,
+            meta: chunk.meta,
+            offset: chunk.offset,
+            data: chunk.data,
+            done: chunk.done,
+        }
+    }
 }
 
 /// The receiving member's reply to one [`Request`].
@@ -59,8 +104,8 @@ pub async fn serve(raft: &Raft, request: Request) -> Response {
             Response::AppendEntries(raft.append_entries(request).await)
         }
         Request::Vote(request) => Response::Vote(raft.vote(request).await),
-        Request::InstallSnapshot(request) => {
-            Response::InstallSnapshot(raft.install_snapshot(request).await)
+        Request::InstallSnapshot(chunk) => {
+            Response::InstallSnapshot(raft.install_snapshot(chunk.into()).await)
         }
     }
 }
@@ -136,7 +181,7 @@ impl<T: Transport> RaftNetwork<TypeConfig> for Connection<T> {
         InstallSnapshotResponse<NodeId>,
         RPCError<NodeId, BasicNode, RaftError<NodeId, InstallSnapshotError>>,
     > {
-        match self.send(Request::InstallSnapshot(request)).await? {
+        match self.send(Request::InstallSnapshot(request.into())).await? {
             Response::InstallSnapshot(result) => {
                 result.map_err(|error| RPCError::RemoteError(RemoteError::new(self.target, error)))
             }

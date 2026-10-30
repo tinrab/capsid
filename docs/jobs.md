@@ -128,9 +128,10 @@ cell workload retry migration --allow-unknown
 ```
 
 The acknowledgement authorizes a new execution. It does not change the old
-run's unknown result into a known exit. Cell stops and fences the old attempt
-before replacement, including when a VMM survives supervisor loss. The attempt
-history preserves the uncertainty. This is not an exactly-once guarantee for
+run's unknown result into a known exit. A VMM that loses its supervisor is
+stopped at once, because nothing else enforces its network lifetime; its
+writable disk is retained for inspection. The attempt history preserves the
+uncertainty. This is not an exactly-once guarantee for
 external effects.
 
 ## Current limits

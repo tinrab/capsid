@@ -4,7 +4,7 @@ use super::{
     now, private_read,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat, Session},
     transport,
-    worker::{load_membership, renew_locked},
+    worker::{load_membership, renew_locked, save_controllers},
 };
 use crate::node::Capability;
 use crate::versions;
@@ -252,6 +252,11 @@ impl ClientState {
         }
         self.sequence = ack.sequence.get();
         self.pending = None;
+        if !ack.controllers.is_empty()
+            && let Err(error) = save_controllers(&self.root, &ack.controllers)
+        {
+            eprintln!("worker controller list: {error}");
+        }
         Ok(ack)
     }
 
@@ -560,9 +565,12 @@ pub async fn serve_with_connectivity(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Enrollment, Role, Service, pki, registry::Registry, worker::Membership};
+    use super::super::{
+        Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership,
+    };
     use super::*;
     use crate::node::Capacity;
+    use std::net::SocketAddr;
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     async fn fixture(
@@ -665,6 +673,28 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn heartbeats_teach_a_worker_controllers_that_joined_after_its_enrollment() -> Result {
+        let (root, service, worker, report) = fixture(1800).await?;
+        let identity = transport::identity(root.path())?;
+        let joined: SocketAddr = "127.0.0.1:9".parse()?;
+        {
+            let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
+            let grant = registry.token(Role::Controller, 900, now()?)?;
+            registry.join_controller(&grant.token, NodeId::new(), joined, now()?)?;
+        }
+        let enrolled = load_membership(&worker)?.cluster.controllers;
+        assert_eq!(enrolled.len(), 1);
+        let mut client = ClientState::open(&worker)?;
+        client.tick(report).await?;
+        assert_eq!(
+            load_membership(&worker)?.cluster.controllers,
+            [enrolled[0], Endpoint::try_from(joined)?]
+        );
+        service.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_incarnation() -> Result
     {
         let (root, service, worker, report) = fixture(24 * 3600 - 1800).await?;
@@ -687,7 +717,7 @@ mod tests {
         service.shutdown().await;
         let restarted = Service::default();
         restarted
-            .resume(root.path(), after.cluster.controller_node)
+            .resume(root.path(), transport::identity(root.path())?.node)
             .await?;
         assert!(client.tick(report.clone()).await.is_err());
         let second = client.tick(report.clone()).await?;

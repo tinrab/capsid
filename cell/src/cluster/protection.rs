@@ -17,12 +17,14 @@ pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>>
     for name in ["cluster/identity.json", "cluster/bootstrap.json"] {
         if present(&root.join(name))? {
             let identity: Identity = private_read(&root.join(name))?;
-            add(SocketAddr::from(identity.info.endpoint).ip());
+            add(SocketAddr::from(identity.endpoint).ip());
         }
     }
     if present(&root.join("membership.json"))? {
         let membership: Membership = private_read(&root.join("membership.json"))?;
-        add(SocketAddr::from(membership.cluster.endpoint).ip());
+        for endpoint in membership.cluster.controllers {
+            add(SocketAddr::from(endpoint).ip());
+        }
     }
     if present(&root.join("worker-connectivity.json"))?
         && let Connectivity::Direct(endpoint) =

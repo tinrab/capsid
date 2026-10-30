@@ -5,14 +5,13 @@
 //! changes, so each one is always exactly the state after its recorded entry.
 //! Entries for other databases only advance that record. After a crash between
 //! databases, Raft re-applies from the oldest record and each database skips
-//! what it already has. Snapshots are copies of every database.
+//! what it already has. A snapshot is a copy of every database, in one file.
 
 use std::{
-    fs,
-    io::{self, Cursor},
+    fs::{self, File},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use openraft::{
@@ -20,7 +19,8 @@ use openraft::{
     StorageError, StorageIOError, StoredMembership, storage::RaftStateMachine,
 };
 use rusqlite::{
-    Connection, MAIN_DB, OptionalExtension, backup::Progress, params, session::ConflictAction,
+    Connection, Error as SqliteError, ErrorCode, MAIN_DB, OptionalExtension, backup::Progress,
+    params, session::ConflictAction,
 };
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BasicNode, NodeId, TypeConfig, base64,
     log::{connect, read_meta, write_meta},
+    snapshot::{self, Files},
 };
 
 #[cfg(test)]
@@ -102,6 +103,10 @@ struct Command {
     changeset: String,
 }
 
+/// The reply to a changeset that conflicted with newer state and changed
+/// nothing on any member.
+pub const REJECTED: &str = "rejected";
+
 /// Encode a changeset for one named database as a command for [`DatabaseStore`].
 pub fn changeset_command(database: &str, changeset: &[u8]) -> String {
     serde_json::to_string(&Command {
@@ -162,7 +167,12 @@ impl Database {
     /// record, then record the last one, in one transaction. Entries for other
     /// databases never touch this one, so a writer holding another database's
     /// lock cannot block this apply.
-    fn apply(&self, entries: &[Entry<TypeConfig>]) -> Result<(), StorageError<NodeId>> {
+    ///
+    /// Returns the indexes of rejected entries. A changeset that conflicts
+    /// with this database was built from state older than its turn in the log;
+    /// every member rejects it the same way, so it changes nothing anywhere.
+    fn apply(&self, entries: &[Entry<TypeConfig>]) -> Result<Vec<u64>, StorageError<NodeId>> {
+        let mut rejected = Vec::new();
         let mut targeted = Vec::new();
         for entry in entries {
             if let EntryPayload::Normal(command) = &entry.payload {
@@ -173,7 +183,7 @@ impl Database {
             }
         }
         if targeted.is_empty() {
-            return Ok(());
+            return Ok(rejected);
         }
         let mut connection = self.lock();
         let transaction = connection.transaction().map_err(failed)?;
@@ -186,19 +196,25 @@ impl Database {
                 continue;
             }
             let changeset = base64::decode(&command.changeset).map_err(failed)?;
-            // Members apply the same changesets to the same states, so a
-            // conflict means divergence; stop rather than guess.
-            transaction
-                .apply_strm(
-                    &mut changeset.as_slice(),
-                    None::<fn(&str) -> bool>,
-                    |_, _| ConflictAction::SQLITE_CHANGESET_ABORT,
-                )
-                .map_err(failed)?;
+            // An aborted apply rolls back its partial changes.
+            match transaction.apply_strm(
+                &mut changeset.as_slice(),
+                None::<fn(&str) -> bool>,
+                |_, _| ConflictAction::SQLITE_CHANGESET_ABORT,
+            ) {
+                Ok(()) => {}
+                Err(SqliteError::SqliteFailure(error, _))
+                    if error.code == ErrorCode::OperationAborted =>
+                {
+                    rejected.push(log_id.index);
+                }
+                Err(error) => return Err(failed(error)),
+            }
             record.0 = Some(log_id);
         }
         record_applied(&transaction, &record)?;
-        transaction.commit().map_err(failed)
+        transaction.commit().map_err(failed)?;
+        Ok(rejected)
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -209,69 +225,84 @@ impl Database {
 
     fn scratch(&self) -> PathBuf {
         let mut name = self.path.as_os_str().to_owned();
-        name.push(format!(".snapshot-{}", std::process::id()));
+        name.push(format!(".snapshot-{}", snapshot::unique()));
         PathBuf::from(name)
     }
 
-    fn copy(&self) -> Result<Vec<u8>, StorageError<NodeId>> {
+    /// Append this database's copy to a snapshot: its name, size, and bytes.
+    fn copy_into(&self, out: &mut File) -> io::Result<()> {
         let scratch = self.scratch();
+        let result = (|| {
+            self.lock()
+                .backup(MAIN_DB, &scratch, None)
+                .map_err(io::Error::other)?;
+            let mut copy = File::open(&scratch)?;
+            let size = copy.metadata()?.len();
+            out.write_all(&(self.name.len() as u32).to_be_bytes())?;
+            out.write_all(self.name.as_bytes())?;
+            out.write_all(&size.to_be_bytes())?;
+            if io::copy(&mut copy, out)? != size {
+                return Err(io::Error::other("database copy changed while copying"));
+            }
+            Ok(())
+        })();
         let _ = fs::remove_file(&scratch);
-        self.lock()
-            .backup(MAIN_DB, &scratch, None)
-            .map_err(failed)?;
-        let data = fs::read(&scratch).map_err(failed);
-        let _ = fs::remove_file(&scratch);
-        data
+        result
     }
 
-    fn replace(&self, data: &[u8]) -> io::Result<()> {
+    /// Replace this database with `size` bytes of a copy read from `input`.
+    fn restore(&self, input: &mut dyn Read, size: u64) -> io::Result<()> {
         let scratch = self.scratch();
-        fs::write(&scratch, data)?;
-        let restored = self
-            .lock()
-            .restore(MAIN_DB, &scratch, None::<fn(Progress)>)
-            .map_err(io::Error::other);
+        let result = (|| {
+            let mut file = File::create_new(&scratch)?;
+            if io::copy(&mut input.take(size), &mut file)? != size {
+                return Err(invalid_snapshot());
+            }
+            drop(file);
+            self.lock()
+                .restore(MAIN_DB, &scratch, None::<fn(Progress)>)
+                .map_err(io::Error::other)
+        })();
         let _ = fs::remove_file(&scratch);
-        restored
+        result
     }
 }
 
-/// Snapshot data: every database's copy, in order.
-fn encode_copies(copies: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut data = Vec::new();
-    for (name, copy) in copies {
-        data.extend_from_slice(&(name.len() as u32).to_be_bytes());
-        data.extend_from_slice(name.as_bytes());
-        data.extend_from_slice(&(copy.len() as u64).to_be_bytes());
-        data.extend_from_slice(copy);
-    }
-    data
+fn invalid_snapshot() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid database snapshot")
 }
 
-fn decode_copies(mut data: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid database snapshot");
-    let take = |length: usize, data: &mut &[u8]| -> io::Result<Vec<u8>> {
-        if data.len() < length {
-            return Err(invalid());
+/// Visit each database copy in a snapshot payload, in order. `visit` gets the
+/// copy's name, size, and a reader positioned at its bytes; unread bytes are
+/// skipped.
+fn read_copies(
+    input: &mut impl Read,
+    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<()>,
+) -> io::Result<()> {
+    loop {
+        let mut length = [0; 4];
+        match input.read_exact(&mut length) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) => return Err(error),
         }
-        let (head, tail) = data.split_at(length);
-        *data = tail;
-        Ok(head.to_vec())
-    };
-    let mut copies = Vec::new();
-    while !data.is_empty() {
-        let name_length =
-            u32::from_be_bytes(take(4, &mut data)?.try_into().map_err(|_| invalid())?) as usize;
-        let name = String::from_utf8(take(name_length, &mut data)?).map_err(|_| invalid())?;
-        let copy_length =
-            u64::from_be_bytes(take(8, &mut data)?.try_into().map_err(|_| invalid())?);
-        let copy = take(
-            usize::try_from(copy_length).map_err(|_| invalid())?,
-            &mut data,
-        )?;
-        copies.push((name, copy));
+        let length = u32::from_be_bytes(length);
+        if length > 1024 {
+            return Err(invalid_snapshot());
+        }
+        let mut name = vec![0; length as usize];
+        input.read_exact(&mut name)?;
+        let name = String::from_utf8(name).map_err(|_| invalid_snapshot())?;
+        let mut size = [0; 8];
+        input.read_exact(&mut size)?;
+        let size = u64::from_be_bytes(size);
+        let mut copy = input.take(size);
+        visit(&name, size, &mut copy)?;
+        io::copy(&mut copy, &mut io::sink())?;
+        if copy.limit() != 0 {
+            return Err(invalid_snapshot());
+        }
     }
-    Ok(copies)
 }
 
 /// The member's database state machine. Clones share the connections.
@@ -279,11 +310,12 @@ fn decode_copies(mut data: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
 pub struct DatabaseStore {
     databases: Arc<Vec<Database>>,
     log: Arc<Mutex<Connection>>,
+    snapshots: Files,
 }
 
 impl DatabaseStore {
     /// Open the named machine databases. The first holds the group's
-    /// membership. Snapshots are kept in the member's log database at `log`.
+    /// membership. The latest snapshot is kept in a file beside `log`.
     pub fn open(databases: &[(&str, &Path)], log: &Path) -> io::Result<Self> {
         let mut opened = Vec::new();
         for (name, path) in databases {
@@ -308,9 +340,12 @@ impl DatabaseStore {
         if opened.is_empty() {
             return Err(io::Error::other("a database machine needs a database"));
         }
+        let snapshots = Files::new(log);
+        snapshots.clean()?;
         let store = Self {
             databases: Arc::new(opened),
             log: Arc::new(Mutex::new(connect(log)?)),
+            snapshots,
         };
         store.catch_up()?;
         Ok(store)
@@ -347,13 +382,22 @@ impl DatabaseStore {
                 continue;
             }
             if from + 1 < first {
-                let (meta, copies) = read_snapshot(&log)?
+                let (meta, mut file) = self
+                    .snapshots
+                    .current()?
                     .ok_or_else(|| io::Error::other("purged entries have no snapshot"))?;
-                let copy = copies
-                    .iter()
-                    .find(|(name, _)| *name == database.name)
-                    .ok_or_else(|| io::Error::other("snapshot lacks a machine database"))?;
-                database.replace(&copy.1)?;
+                snapshot::read_meta(&mut file)?;
+                let mut found = false;
+                read_copies(&mut file, |name, size, copy| {
+                    if name == database.name {
+                        found = true;
+                        database.restore(copy, size)?;
+                    }
+                    Ok(())
+                })?;
+                if !found {
+                    return Err(io::Error::other("snapshot lacks a machine database"));
+                }
                 from = meta.last_log_id.map_or(0, |log_id| log_id.index);
             }
             let mut statement = log
@@ -387,80 +431,34 @@ impl DatabaseStore {
             .map(|(log_id, _)| log_id.map(|log_id| log_id.index))
             .map_err(|error| io::Error::other(error.to_string()))
     }
-
-    fn save(
-        &self,
-        meta: &SnapshotMeta<NodeId, BasicNode>,
-        data: &[u8],
-    ) -> Result<(), StorageError<NodeId>> {
-        self.log()
-            .execute(
-                "INSERT INTO raft_snapshot(id,meta,data) VALUES(1,?1,?2)
-                 ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, data=excluded.data",
-                params![
-                    serde_json::to_string(meta).map_err(failed)?,
-                    base64::encode(data)
-                ],
-            )
-            .map_err(failed)?;
-        Ok(())
-    }
-}
-
-type Copies = Vec<(String, Vec<u8>)>;
-
-fn read_snapshot(
-    log: &Connection,
-) -> io::Result<Option<(SnapshotMeta<NodeId, BasicNode>, Copies)>> {
-    let record: Option<(String, String)> = log
-        .query_row(
-            "SELECT meta, data FROM raft_snapshot WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(io::Error::other)?;
-    record
-        .map(|(meta, data)| {
-            Ok((
-                serde_json::from_str(&meta).map_err(io::Error::other)?,
-                decode_copies(&base64::decode(&data)?)?,
-            ))
-        })
-        .transpose()
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
     async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<NodeId>> {
         // Apply runs on the same task, so every database is at the same entry.
         let (last_log_id, last_membership) = self.state()?;
-        let mut copies = Vec::new();
-        for database in self.databases.iter() {
-            copies.push((database.name.clone(), database.copy()?));
-        }
-        let data = encode_copies(&copies);
         let meta = SnapshotMeta {
             last_log_id,
             last_membership,
             snapshot_id: format!(
                 "{}-{}",
                 last_log_id.map_or(0, |log_id| log_id.index),
-                uuid_like()
+                snapshot::unique()
             ),
         };
-        self.save(&meta, &data)?;
+        let file = self
+            .snapshots
+            .build(&meta, |file| {
+                self.databases
+                    .iter()
+                    .try_for_each(|database| database.copy_into(file))
+            })
+            .map_err(failed)?;
         Ok(Snapshot {
             meta,
-            snapshot: Box::new(Cursor::new(data)),
+            snapshot: Box::new(file),
         })
     }
-}
-
-/// A unique suffix without a random number dependency.
-fn uuid_like() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos())
 }
 
 impl RaftStateMachine<TypeConfig> for DatabaseStore {
@@ -476,8 +474,9 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
         I::IntoIter: OptionalSend,
     {
         let entries: Vec<_> = entries.into_iter().collect();
+        let mut rejected = Vec::new();
         for database in self.databases.iter() {
-            database.apply(&entries)?;
+            rejected.extend(database.apply(&entries)?);
         }
         let mut progress = self.state()?;
         for entry in &entries {
@@ -489,7 +488,16 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
         // Written after the databases: a crash in between only re-applies
         // entries, which each database skips by its own record.
         write_meta(&self.log(), PROGRESS, &progress)?;
-        Ok(vec![String::new(); entries.len()])
+        Ok(entries
+            .iter()
+            .map(|entry| {
+                if rejected.contains(&entry.log_id.index) {
+                    REJECTED.to_owned()
+                } else {
+                    String::new()
+                }
+            })
+            .collect())
     }
 
     async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
@@ -498,51 +506,51 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
 
     async fn begin_receiving_snapshot(
         &mut self,
-    ) -> Result<Box<Cursor<Vec<u8>>>, StorageError<NodeId>> {
-        Ok(Box::new(Cursor::new(Vec::new())))
+    ) -> Result<Box<tokio::fs::File>, StorageError<NodeId>> {
+        Ok(Box::new(self.snapshots.receive().map_err(failed)?))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta<NodeId, BasicNode>,
-        snapshot: Box<Cursor<Vec<u8>>>,
+        snapshot: Box<tokio::fs::File>,
     ) -> Result<(), StorageError<NodeId>> {
-        let data = snapshot.into_inner();
-        let copies = decode_copies(&data).map_err(failed)?;
-        for database in self.databases.iter() {
-            let copy = copies
-                .iter()
-                .find(|(name, _)| *name == database.name)
-                .ok_or_else(|| failed(io::Error::other("snapshot lacks a machine database")))?;
-            database.replace(&copy.1).map_err(failed)?;
+        let mut file = self
+            .snapshots
+            .install(meta, *snapshot)
+            .await
+            .map_err(failed)?;
+        let mut restored = 0;
+        read_copies(&mut file, |name, size, copy| {
+            if let Some(database) = self.databases.iter().find(|database| database.name == name) {
+                database.restore(copy, size)?;
+                restored += 1;
+            }
+            Ok(())
+        })
+        .map_err(failed)?;
+        if restored != self.databases.len() {
+            return Err(failed(io::Error::other(
+                "snapshot lacks a machine database",
+            )));
         }
         write_meta(
             &self.log(),
             PROGRESS,
             &(meta.last_log_id, meta.last_membership.clone()),
-        )?;
-        self.save(meta, &data)
+        )
     }
 
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<NodeId>> {
-        let record: Option<(String, String)> = self
-            .log()
-            .query_row(
-                "SELECT meta, data FROM raft_snapshot WHERE id=1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(failed)?;
-        record
-            .map(|(meta, data)| {
-                Ok(Snapshot {
-                    meta: serde_json::from_str(&meta).map_err(failed)?,
-                    snapshot: Box::new(Cursor::new(base64::decode(&data).map_err(failed)?)),
-                })
-            })
-            .transpose()
+        Ok(self
+            .snapshots
+            .current()
+            .map_err(failed)?
+            .map(|(meta, file)| Snapshot {
+                meta,
+                snapshot: Box::new(tokio::fs::File::from_std(file)),
+            }))
     }
 }

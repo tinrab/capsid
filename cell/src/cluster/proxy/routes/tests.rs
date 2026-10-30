@@ -433,7 +433,7 @@ fn external_fencing_validation_and_failed_receipt_commit_leave_authority_and_own
     }
     assert!(fencing::inspect(&mut registry, NodeId::new()).is_err());
     assert!(fencing::fence(&mut registry, NodeId::new(), fencing_request(&before)).is_err());
-    registry.connection.execute_batch("CREATE TRIGGER fail_fence BEFORE INSERT ON proxy_fences BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
+    registry.connection.execute_batch_unreplicated("CREATE TRIGGER fail_fence BEFORE INSERT ON proxy_fences BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
     assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&before)).is_err());
     let after = fencing::inspect(&mut registry, fixture.node)?;
     assert_eq!(after.sha256, before.sha256);
@@ -441,7 +441,7 @@ fn external_fencing_validation_and_failed_receipt_commit_leave_authority_and_own
     fixture.send(&poll)?;
     registry
         .connection
-        .execute_batch("DROP TRIGGER fail_fence;")?;
+        .execute_batch_unreplicated("DROP TRIGGER fail_fence;")?;
     registry.revoke(fixture.node)?;
     assert!(!stopped(fixture.root.path(), fixture.workload)?);
     fencing::fence(&mut registry, fixture.node, fencing_request(&before))?;
@@ -458,13 +458,13 @@ fn external_fencing_never_releases_workers_unassigned_proxies_or_already_closed_
     let poll = fixture.poll();
     fixture.send(&poll)?;
     let snapshot = fencing::inspect(&mut registry, fixture.node)?;
-    registry.connection.execute(
+    registry.connection.execute_unreplicated(
         "UPDATE nodes SET role='worker' WHERE id=?1",
         [fixture.node.to_string()],
     )?;
     assert!(fencing::inspect(&mut registry, fixture.node).is_err());
     assert!(fencing::fence(&mut registry, fixture.node, fencing_request(&snapshot)).is_err());
-    registry.connection.execute(
+    registry.connection.execute_unreplicated(
         "UPDATE nodes SET role='proxy' WHERE id=?1",
         [fixture.node.to_string()],
     )?;

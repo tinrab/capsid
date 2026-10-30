@@ -33,6 +33,9 @@ const UPLOAD_CONCURRENCY: u32 = 2;
 pub const VERSION: u32 = 1;
 /// Request header naming the caller's API version. A different version is rejected.
 pub const VERSION_HEADER: &str = "x-cell-api";
+/// Present on replies from a controller that does not lead; its value is the
+/// leader's address, or empty when unknown.
+pub const FOLLOWER_HEADER: &str = "x-cell-follower";
 
 use std::{
     fs::{self, File},

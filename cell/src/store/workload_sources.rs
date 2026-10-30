@@ -266,7 +266,7 @@ mod tests {
                 id: RevisionId::new(),
                 ..revision.clone()
             };
-            store.connection.execute(
+            store.connection.execute_unreplicated(
                 "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
                 params![
                     extra.id.to_string(),
@@ -283,7 +283,7 @@ mod tests {
             id: RevisionId::new(),
             ..revision
         };
-        store.connection.execute(
+        store.connection.execute_unreplicated(
             "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
             params![
                 extra.id.to_string(),

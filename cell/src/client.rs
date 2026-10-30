@@ -4,6 +4,7 @@ use std::{
     io,
     num::NonZeroU32,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -75,6 +76,30 @@ enum Endpoint {
 pub struct Client {
     endpoint: Endpoint,
     transfer: TransferId,
+    leader: LeaderNotice,
+}
+
+/// Set when a reply came from a controller that does not lead: its reads may
+/// be stale, and it refuses changes. Holds the leader's address, if known.
+#[derive(Clone, Default)]
+pub struct LeaderNotice(Arc<Mutex<Option<String>>>);
+
+impl LeaderNotice {
+    /// The leader's address, or an empty string when it is unknown, if any
+    /// reply came from a follower.
+    pub fn get(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set(&self, leader: String) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(leader);
+    }
 }
 
 impl Client {
@@ -83,6 +108,7 @@ impl Client {
         Ok(Self {
             endpoint: Endpoint::Ssh(ssh::Transport::new(endpoint)?),
             transfer: TransferId::new(),
+            leader: LeaderNotice::default(),
         })
     }
 
@@ -284,6 +310,11 @@ impl Client {
         Ok(digest)
     }
 
+    /// Whether a reply came from a controller that does not lead.
+    pub fn leader_notice(&self) -> LeaderNotice {
+        self.leader.clone()
+    }
+
     /// Select a protected Unix socket.
     pub fn new(socket: PathBuf) -> Self {
         Self {
@@ -292,6 +323,7 @@ impl Client {
                 expected_pid: None,
             },
             transfer: TransferId::new(),
+            leader: LeaderNotice::default(),
         }
     }
 
@@ -304,6 +336,7 @@ impl Client {
                 expected_pid: Some(pid),
             },
             transfer: TransferId::new(),
+            leader: LeaderNotice::default(),
         }
     }
 
@@ -358,6 +391,13 @@ impl Client {
                     .map_err(io::Error::other)?;
                 drop(sender);
                 let status = response.status();
+                if let Some(leader) = response
+                    .headers()
+                    .get(crate::api::FOLLOWER_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    self.leader.set(leader.to_owned());
+                }
                 let delegated = response
                     .headers()
                     .get(crate::cluster::attachments::direct::HEADER)

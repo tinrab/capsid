@@ -1,8 +1,8 @@
 //! Ordered worker sessions make delayed observations distinguishable from liveness.
 
 use super::{
-    Role, digest,
-    registry::{Registry, authorize},
+    Endpoint, Role, digest,
+    registry::{Registry, authorize, controllers},
 };
 use crate::node::Capability;
 use crate::versions;
@@ -57,6 +57,10 @@ pub(super) struct Disconnect {
 pub(super) struct Ack {
     /// The controller accepted the worker's volume catalogue capability.
     pub volumes: bool,
+    /// Every controller's endpoint, so nodes learn controllers that joined
+    /// after their enrollment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<Endpoint>,
     pub protocol: u32,
     pub session: Session,
     pub sequence: NonZeroU64,
@@ -447,6 +451,7 @@ impl Registry<'_> {
         if request.sequence.get() == previous && last.as_ref().is_some_and(|v| v.sha == sha) {
             return Ok(Ack {
                 volumes: request.report.has(Capability::RemoteVolumes),
+                controllers: controllers(&tx)?,
                 protocol: versions::CLUSTER,
                 session: request.session,
                 sequence: request.sequence,
@@ -466,9 +471,11 @@ impl Registry<'_> {
             }),
         };
         save(&tx, member.node, &stored)?;
+        let controllers = controllers(&tx)?;
         tx.commit().map_err(db)?;
         Ok(Ack {
             volumes: request.report.has(Capability::RemoteVolumes),
+            controllers,
             protocol: versions::CLUSTER,
             session: request.session,
             sequence: request.sequence,
@@ -496,6 +503,7 @@ impl Registry<'_> {
             Phase::Disconnected { sequence, .. } if *sequence == request.sequence => {
                 return Ok(Ack {
                     volumes: false,
+                    controllers: Vec::new(),
                     protocol: versions::CLUSTER,
                     session: request.session,
                     sequence: request.sequence,
@@ -522,14 +530,38 @@ impl Registry<'_> {
         tx.commit().map_err(db)?;
         Ok(Ack {
             volumes: false,
+            controllers: Vec::new(),
             protocol: versions::CLUSTER,
             session: request.session,
             sequence: request.sequence,
         })
     }
 
+    /// Nodes as seen by the controller incarnation `epoch`, which must be current.
     pub(super) fn nodes(&self, epoch: NonZeroU64, current_millis: u64) -> io::Result<Vec<Node>> {
         check_epoch(&self.connection, epoch)?;
+        self.nodes_at(epoch, current_millis)
+    }
+
+    /// Nodes as seen by the current incarnation, for operators. A follower's
+    /// answer may lag the leader's.
+    pub(super) fn listing(&self, current_millis: u64) -> io::Result<Vec<Node>> {
+        let epoch: i64 = self
+            .connection
+            .query_row(
+                "SELECT generation FROM controller_epoch WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        let epoch = u64::try_from(epoch)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| io::Error::other("invalid controller incarnation"))?;
+        self.nodes_at(epoch, current_millis)
+    }
+
+    fn nodes_at(&self, epoch: NonZeroU64, current_millis: u64) -> io::Result<Vec<Node>> {
         let mut statement = self
             .connection
             .prepare("SELECT id,role,revoked FROM nodes WHERE role<>'controller' ORDER BY id")

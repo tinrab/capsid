@@ -286,7 +286,7 @@ fn receipt_and_removal_intent_roll_back_together_when_the_transaction_fails()
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.connection.execute_batch("CREATE TRIGGER deny_remove BEFORE INSERT ON operations WHEN json_extract(NEW.record,'$.action')='remove' BEGIN SELECT RAISE(ABORT,'injected removal failure'); END;")?;
+    store.connection.execute_batch_unreplicated("CREATE TRIGGER deny_remove BEFORE INSERT ON operations WHEN json_extract(NEW.record,'$.action')='remove' BEGIN SELECT RAISE(ABORT,'injected removal failure'); END;")?;
     assert!(
         store
             .begin_auto_remove(
@@ -307,7 +307,9 @@ fn receipt_and_removal_intent_roll_back_together_when_the_transaction_fails()
                 .get::<_, i64>(0))?,
         0
     );
-    store.connection.execute_batch("DROP TRIGGER deny_remove")?;
+    store
+        .connection
+        .execute_batch_unreplicated("DROP TRIGGER deny_remove")?;
     assert!(store.begin_auto_remove(
         instance.id,
         instance.attempt,

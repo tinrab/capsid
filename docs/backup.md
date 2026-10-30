@@ -226,22 +226,18 @@ launched. They do not contain the original client operation receipts or a
 complete sequence of later desired-state changes. Inspecting a VM cannot
 reconstruct a lost request ID or distinguish every later stop/removal intent.
 
-Controller schema 25 adds independent accepted-transaction authority in
-`controller.db.authority`. Include this file and its surviving WAL in whole-node
-backups. Startup validates and replays it before migrating controller metadata
-or opening workers. A stale or missing
-controller database can recover its accepted receipts, generated identities,
-and later stop intent from this journal. An unrecognized worker remains blocked
-for operator reconciliation. The journal cannot reconstruct application disk
-data or independently managed credentials.
+Controller state is replicated through a Raft log in `controller.db.raft`. Its
+latest snapshot is `controller.db.raft.snapshot`, and the cluster registry is
+`controller.db.registry`. Include all of them, with their surviving WAL files,
+in whole-node backups. On startup, each database re-applies the log entries it
+lacks, from the snapshot when they were compacted. A controller that loses its state in a
+group of [several controllers](cluster.md#multiple-controllers) can instead be
+removed and replaced by a newly joined one.
 
-Worker schema 10 also binds `worker.db` to the authority journal's epoch before
-the node accepts requests. If that binding exists, startup rejects a missing or
-different authority journal before migrating controller metadata. This includes
-restoring a controller snapshot from before schema 25. Preserve `worker.db` and
-the accepted authority together. Restoring only an old controller and deleting
-the authority must not create replacement history. See
-[authority binding verification](../verification/authority-binding.md).
+`worker.db` is bound to the controller history's epoch. If that binding exists,
+startup rejects a missing or different history before opening controller state.
+Preserve `worker.db` and the controller files together. Restoring only an old
+controller database and deleting its log must not create replacement history.
 
 Worker schema 11 adds the persistent node ID to that same journal. Preserve it
 in whole-node snapshots. Controller-only recovery retains this ID; provisioning

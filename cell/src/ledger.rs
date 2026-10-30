@@ -139,6 +139,8 @@ impl Ledger {
 pub enum Writer {
     /// An operator through the API.
     Operator,
+    /// Cell's controller, recording events such as a workload's rollouts.
+    Controller,
     /// Code running in one sandbox attempt.
     Attempt {
         /// Sandbox identity.

@@ -4,18 +4,20 @@
 //! the committed log after it, which openraft re-applies on start.
 
 use std::{
-    io::{self, Cursor},
+    io::{self, Read, Write},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use crate::{
+    BasicNode, NodeId, TypeConfig,
+    log::connect,
+    snapshot::{self, Files},
+};
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
     StorageError, StorageIOError, StoredMembership, storage::RaftStateMachine,
 };
-use rusqlite::{Connection, OptionalExtension, params};
-
-use crate::{BasicNode, NodeId, TypeConfig, log::connect};
 
 /// Deterministic application state. Every member applies the same commands in
 /// the same order, so `apply` must depend only on its inputs and current state.
@@ -38,14 +40,14 @@ struct Inner<M> {
 /// The member's state machine. Clones share it.
 pub struct MachineStore<M> {
     inner: Arc<Mutex<Inner<M>>>,
-    connection: Arc<Mutex<Connection>>,
+    snapshots: Files,
 }
 
 impl<M> Clone for MachineStore<M> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
-            connection: Arc::clone(&self.connection),
+            snapshots: self.snapshots.clone(),
         }
     }
 }
@@ -54,44 +56,25 @@ fn failed(error: impl std::error::Error + 'static) -> StorageError<NodeId> {
     StorageIOError::write(&error).into()
 }
 
-type StoredSnapshot = (SnapshotMeta<NodeId, BasicNode>, String);
-
-fn load(connection: &Connection) -> io::Result<Option<StoredSnapshot>> {
-    connection
-        .query_row(
-            "SELECT meta, data FROM raft_snapshot WHERE id=1",
-            [],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()
-        .map_err(io::Error::other)?
-        .map(|(meta, data)| Ok((serde_json::from_str(&meta).map_err(io::Error::other)?, data)))
-        .transpose()
-}
-
-fn persist(
-    connection: &Connection,
-    meta: &SnapshotMeta<NodeId, BasicNode>,
-    data: &str,
-) -> Result<(), StorageError<NodeId>> {
-    connection
-        .execute(
-            "INSERT INTO raft_snapshot(id,meta,data) VALUES(1,?1,?2)
-             ON CONFLICT(id) DO UPDATE SET meta=excluded.meta, data=excluded.data",
-            params![serde_json::to_string(meta).map_err(failed)?, data],
-        )
-        .map_err(failed)?;
-    Ok(())
+/// The rest of a snapshot file: the machine's serialized state.
+fn payload(file: &mut impl Read) -> io::Result<String> {
+    let mut data = String::new();
+    file.read_to_string(&mut data)?;
+    Ok(data)
 }
 
 impl<M: Machine> MachineStore<M> {
     /// Restore the machine from the member's latest snapshot, if any.
     pub fn open(path: &Path, mut machine: M) -> io::Result<Self> {
-        let connection = connect(path)?;
+        // The log database holds the entries after the snapshot.
+        connect(path)?;
+        let snapshots = Files::new(path);
+        snapshots.clean()?;
         let mut applied = None;
         let mut membership = StoredMembership::default();
-        if let Some((meta, data)) = load(&connection)? {
-            machine.restore(&data)?;
+        if let Some((meta, mut file)) = snapshots.current()? {
+            snapshot::read_meta(&mut file)?;
+            machine.restore(&payload(&mut file)?)?;
             applied = meta.last_log_id;
             membership = meta.last_membership;
         }
@@ -102,18 +85,12 @@ impl<M: Machine> MachineStore<M> {
                 membership,
                 built: 0,
             })),
-            connection: Arc::new(Mutex::new(connection)),
+            snapshots,
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner<M>> {
         self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
-    fn connection(&self) -> MutexGuard<'_, Connection> {
-        self.connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -146,10 +123,13 @@ impl<M: Machine> RaftSnapshotBuilder<TypeConfig> for MachineStore<M> {
             };
             (meta, inner.machine.snapshot())
         };
-        persist(&self.connection(), &meta, &data)?;
+        let file = self
+            .snapshots
+            .build(&meta, |file| file.write_all(data.as_bytes()))
+            .map_err(failed)?;
         Ok(Snapshot {
             meta,
-            snapshot: Box::new(Cursor::new(data.into_bytes())),
+            snapshot: Box::new(file),
         })
     }
 }
@@ -192,33 +172,38 @@ impl<M: Machine> RaftStateMachine<TypeConfig> for MachineStore<M> {
 
     async fn begin_receiving_snapshot(
         &mut self,
-    ) -> Result<Box<Cursor<Vec<u8>>>, StorageError<NodeId>> {
-        Ok(Box::new(Cursor::new(Vec::new())))
+    ) -> Result<Box<tokio::fs::File>, StorageError<NodeId>> {
+        Ok(Box::new(self.snapshots.receive().map_err(failed)?))
     }
 
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta<NodeId, BasicNode>,
-        snapshot: Box<Cursor<Vec<u8>>>,
+        snapshot: Box<tokio::fs::File>,
     ) -> Result<(), StorageError<NodeId>> {
-        let data = String::from_utf8(snapshot.into_inner()).map_err(failed)?;
-        {
-            let mut inner = self.lock();
-            inner.machine.restore(&data).map_err(failed)?;
-            inner.applied = meta.last_log_id;
-            inner.membership = meta.last_membership.clone();
-        }
-        persist(&self.connection(), meta, &data)
+        let mut file = self
+            .snapshots
+            .install(meta, *snapshot)
+            .await
+            .map_err(failed)?;
+        let data = payload(&mut file).map_err(failed)?;
+        let mut inner = self.lock();
+        inner.machine.restore(&data).map_err(failed)?;
+        inner.applied = meta.last_log_id;
+        inner.membership = meta.last_membership.clone();
+        Ok(())
     }
 
     async fn get_current_snapshot(
         &mut self,
     ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<NodeId>> {
-        Ok(load(&self.connection())
+        Ok(self
+            .snapshots
+            .current()
             .map_err(failed)?
-            .map(|(meta, data)| Snapshot {
+            .map(|(meta, file)| Snapshot {
                 meta,
-                snapshot: Box::new(Cursor::new(data.into_bytes())),
+                snapshot: Box::new(tokio::fs::File::from_std(file)),
             }))
     }
 }

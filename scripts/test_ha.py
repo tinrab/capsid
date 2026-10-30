@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""Lose the leading controller of three during dispatch, rollout, and cleanup.
+
+One enrolled worker runs every workload. Each case pauses the leader at a named
+seam, kills it, and checks that a new leader finishes the work without a
+duplicate launch or lost cleanup, and that the worker follows it. The killed
+controller then restarts as a follower. Requires a fault-injection build.
+"""
+
+import argparse
+import json
+import shutil
+import socket
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+
+import scratch
+from acceptance_http import fetch_ready, unused_port
+from acceptance_process import process
+from cli_session import CliSession
+from guest_images import digest
+from registry_fixture import RegistryFixture
+from smoke import prerequisites
+
+REPO = Path(__file__).resolve().parent.parent
+COUNTER = 'n=0; if [ -e /tmp/count ]; then n=$(cat /tmp/count); fi; n=$((n+1)); echo "$n" > /tmp/count; echo "attempt-$n"; '
+LOOP = "while :; do sleep 1; done"
+WEB = (
+    "mkdir -p /tmp/www && echo {body} > /tmp/www/data && "
+    "exec /bin/busybox httpd -f -p 8080 -h /tmp/www"
+)
+READINESS = (
+    '[readiness]\nkind = "http"\nport = 8080\npath = "/data"\ninterval_ms = 200\n'
+    "timeout_ms = 100\nsuccess_threshold = 1\nfailure_threshold = 3\n"
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cell", type=Path, default=REPO / "target/debug/cell")
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--diagnostic-unjailed", action="store_true")
+    parser.add_argument("--report-dir", type=Path, required=True)
+    args = parser.parse_args()
+    if reason := prerequisites(args.diagnostic_unjailed):
+        print(f"BLOCKED: {reason}", file=sys.stderr)
+        return 77
+    args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    shutil.copyfile(__file__, args.report_dir / "driver.py")
+    root = Path(scratch.mkdtemp(prefix="cell-ha-", default_dir="/var/tmp"))
+    registry = RegistryFixture(REPO / "fixtures/oci/hello")
+    controllers = []
+    for index in range(3):
+        state = root / f"c{index}"
+        state.mkdir(mode=0o700)
+        (state / "faults").mkdir(mode=0o700)
+        report = args.report_dir / f"c{index}"
+        report.mkdir(mode=0o700)
+        controller = CliSession(
+            args.cell,
+            state,
+            report,
+            args.diagnostic_unjailed,
+            args.assets,
+            daemon_args=("--registry-http-loopback", registry.authority),
+        )
+        controller.address = free_endpoint()
+        controllers.append(controller)
+    execution = root / "worker"
+    worker = proxy = None
+    checks, identities, failovers = [], {}, []
+    clean = False
+    report = {
+        "result": "failed",
+        "checks": checks,
+        "failovers": failovers,
+        "cell_sha256": digest(controllers[0].cell),
+        "driver_sha256": digest(Path(__file__)),
+        "guest_assets": json.loads(args.assets.read_bytes()),
+    }
+
+    def checked(name):
+        checks.append(name)
+        print(f"PASS: {name}", flush=True)
+
+    def running(controller):
+        return controller.daemon is not None and controller.daemon.poll() is None
+
+    def status(controller):
+        return json.loads(controller.command("cluster", "controllers", "--json"))
+
+    def leader(excluding=None):
+        def find():
+            for controller in controllers:
+                if controller is excluding or not running(controller):
+                    continue
+                try:
+                    if status(controller)["role"] == "leader":
+                        return controller
+                except AssertionError:
+                    continue
+            return None
+
+        return wait(find, 60)
+
+    def wait(predicate, timeout=60):
+        alive = next(controller for controller in controllers if running(controller))
+        return alive.wait(predicate, timeout)
+
+    def remember():
+        for path in (execution / "attempts").glob("*/status.json"):
+            try:
+                value = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                continue
+            records = [value["supervisor"]]
+            if value.get("vmm", {}).get("kind") == "running":
+                records.append(value["vmm"]["process"])
+            for record in records:
+                identities[(record["pid"], record["start_ticks"])] = record
+
+    def live_vmms():
+        count = 0
+        for path in (execution / "attempts").glob("*/status.json"):
+            try:
+                value = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                continue
+            if value.get("vmm", {}).get("kind") == "running" and process(
+                value["vmm"]["process"]
+            ):
+                count += 1
+        return count
+
+    def definition(name, command, *, kind="job", extra="", tables=""):
+        path = root / f"{name}.toml"
+        path.write_text(
+            f'name = "{name}"\nkind = "{kind}"\n'
+            f'image = "{registry.authority}/test/app:latest"\n'
+            f'entrypoint = "/bin/sh"\ncommand = ["-c", {json.dumps(command)}]\n'
+            'user = "0:0"\negress = "none"\n' + extra + "\n"
+            '[resources]\ncpu = 1\nmemory = "128MiB"\nwritable = "32MiB"\n\n'
+            '[placement]\nmode = "cluster"\n\n' + tables
+        )
+        return path
+
+    def inspect(controller, name):
+        return json.loads(controller.command("workload", "inspect", name))
+
+    def pause(name):
+        for controller in controllers:
+            flag = controller.root / "faults" / name
+            flag.with_suffix(".reached").unlink(missing_ok=True)
+            flag.touch()
+
+    def release(name):
+        for controller in controllers:
+            (controller.root / "faults" / name).unlink(missing_ok=True)
+
+    def node_epoch(controller):
+        for entry in json.loads(controller.command("cluster", "nodes", "--json")):
+            if entry["id"] == node and entry["availability"] == "online":
+                return entry["controller_epoch"]
+        return None
+
+    def fail_over(seam):
+        """Kill the leader once it reaches `seam`, then return the new leader."""
+        old = leader()
+        reached = old.root / "faults" / f"{seam}.reached"
+        old.wait(reached.exists, 120)
+        before = node_epoch(old)
+        term = status(old)["term"]
+        old.crash_daemon()
+        release(seam)
+        new = leader(excluding=old)
+        assert status(new)["term"] > term
+        # The replicated registry shows the old session until the worker
+        # reconnects to the new leader under its new controller epoch.
+        epoch = wait(lambda: (value := node_epoch(new)) != before and value, 120)
+        failovers.append(
+            {
+                "seam": seam,
+                "old_member": status_member[old.root],
+                "new_member": status_member[new.root],
+                "node_epoch_before": before,
+                "node_epoch_after": epoch,
+            }
+        )
+        return old, new
+
+    def rejoin(old, new):
+        """Restart a killed leader and check that it follows the new one."""
+        old.start()
+        old.wait(
+            lambda: (
+                (value := status(old))["role"] == "follower"
+                and value["leader"] == status_member[new.root]
+            ),
+            60,
+        )
+        assert leader() is new
+
+    status_member = {}
+    try:
+        first = controllers[0]
+        first.start()
+        first.command("cluster", "init", "--endpoint", first.address)
+        for controller in controllers[1:]:
+            enrollment = root / f"{controller.root.name}.json"
+            first.command(
+                "cluster", "token", "--role", "controller", "--output", enrollment
+            )
+            subprocess.run(
+                [
+                    controller.cell,
+                    "node",
+                    "join-controller",
+                    "--state-dir",
+                    controller.root,
+                    "--enrollment-file",
+                    enrollment,
+                    "--address",
+                    controller.address,
+                ],
+                capture_output=True,
+                check=True,
+                timeout=30,
+                env=controller.environment,
+            )
+            controller.start()
+        first.wait(lambda: len(status(first)["voters"]) == 3, 120)
+        for controller in controllers:
+            status_member[controller.root] = status(controller)["member"]
+        checked("three_controllers_form_one_group")
+
+        current = leader()
+        follower = next(c for c in controllers if c is not current)
+        read = follower.execute("workload", "ls", "--json")
+        assert "may be stale" in read.stderr, read.stderr
+        refused = follower.execute(
+            "deploy", "-d", definition("refused", "exit 0"), expected=1
+        )
+        assert "not the leader" in refused.stderr, refused.stderr
+        assert f"the leader is {current.address}" in refused.stderr, refused.stderr
+        assert json.loads(current.command("workload", "ls", "--json")) == []
+        checked("follower_reads_warn_and_writes_name_the_leader")
+
+        worker, node = enroll(first, root, execution, args.report_dir)
+        first.wait(lambda: node_epoch(first), 60)
+
+        current = leader()
+        # Warm the worker's image cache so the paused run below is the only one.
+        current.command("deploy", definition("job", COUNTER), timeout=300)
+        pause("workload_created")
+        current.command("deploy", "-d", definition("dispatch", COUNTER + "sleep 5"))
+        old, current = fail_over("workload_created")
+        result = json.loads(
+            current.command("workload", "wait", "dispatch", "--json", timeout=300)
+        )
+        remember()
+        assert result["attempts"] == 1, result
+        assert result["state"]["result"]["outcome"] == {"kind": "code", "value": 0}
+        logs = current.command("logs", inspect(current, "dispatch")["instance"]["id"])
+        assert "attempt-1" in logs and "attempt-2" not in logs, logs
+        rejoin(old, current)
+        assert inspect(current, "dispatch")["job"]["attempts"] == 1
+        checked("job_dispatch_survives_leader_loss_with_one_execution")
+        checked("restarted_leader_follows_without_dispatching")
+
+        current.command("deploy", definition("service", LOOP, kind="service"))
+        remember()
+        before = inspect(current, "service")
+        pause("rollout_before_create")
+        current.command(
+            "deploy",
+            "-d",
+            definition("service", "echo v2; " + LOOP, kind="service"),
+        )
+        old, current = fail_over("rollout_before_create")
+
+        def rolled():
+            value = inspect(current, "service")
+            replica = value["workload"]["replicas"][0]
+            phase = (replica.get("rollout") or {}).get("phase", {})
+            return (
+                value
+                if phase.get("kind") == "succeeded"
+                and replica["revision"] == value["workload"]["revision"]
+                and value["workload"]["revision"] != before["workload"]["revision"]
+                and value["instance"]["observed"]["kind"] == "running"
+                else None
+            )
+
+        after = current.wait(rolled, 180)
+        remember()
+        current.wait(lambda: live_vmms() == 1, 60)
+        assert after["instance"]["id"] != before["instance"]["id"]
+        rejoin(old, current)
+        assert live_vmms() == 1
+        checked("rollout_survives_leader_loss_with_one_candidate_and_old_removed")
+
+        pause("workload_deleting")
+        removal = subprocess.Popen(
+            [
+                str(current.cell),
+                "--socket",
+                str(current.socket_path),
+                "workload",
+                "rm",
+                "service",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=current.environment,
+        )
+        old, current = fail_over("workload_deleting")
+        removal.wait(timeout=30)
+        current.wait(
+            lambda: all(
+                entry["name"] != "service"
+                for entry in json.loads(current.command("workload", "ls", "--json"))
+            ),
+            180,
+        )
+        current.wait(lambda: live_vmms() == 0 or None, 60)
+        rejoin(old, current)
+        checked("cleanup_survives_leader_loss_and_finishes_on_the_new_leader")
+        checked("worker_follows_each_new_leader_with_a_new_session_epoch")
+
+        port, public = unused_port(), unused_port()
+
+        def web(body):
+            return definition(
+                "web",
+                WEB.format(body=body),
+                kind="service",
+                extra=f'publish = ["127.0.0.1:{port}:8080"]',
+                tables=READINESS,
+            )
+
+        current.command("deploy", web("one"), timeout=300)
+        proxy = serve_proxy(current, root, args.report_dir, public)
+        current.wait(lambda: fetch_ready(public) == b"one\n", 120)
+        old = leader()
+        old.crash_daemon()
+        # Published traffic does not pass through any controller.
+        assert fetch_ready(public) == b"one\n"
+        current = leader(excluding=old)
+        assert fetch_ready(public) == b"one\n"
+        # Every controller here shares one host, so the old leader's
+        # publisher holds the declared port until it rejoins and withdraws.
+        rejoin(old, current)
+        current.command("deploy", web("two"), timeout=300)
+        remember()
+        current.wait(lambda: fetch_ready(public) == b"two\n", 120)
+        assert fetch_ready(port) == b"two\n"
+        checked("published_service_keeps_serving_and_proxy_follows_the_new_leader")
+
+        for workload in json.loads(current.command("workload", "ls", "--json")):
+            current.command("workload", "rm", workload["id"])
+        current.wait(lambda: json.loads(current.command("ps", "--json")) == [], 120)
+        current.wait(
+            lambda: all(not process(record) for record in identities.values()), 60
+        )
+        checked("all_owned_instances_and_observed_processes_are_removed")
+        clean = True
+    except Exception:
+        report["error"] = traceback.format_exc()
+        raise
+    finally:
+        for controller in controllers:
+            for flag in (controller.root / "faults").iterdir():
+                flag.unlink()
+        try:
+            remember()
+            current = next(
+                (controller for controller in controllers if running(controller)),
+                None,
+            )
+            if current is not None:
+                for workload in json.loads(current.command("workload", "ls", "--json")):
+                    current.command("workload", "rm", workload["id"])
+        except Exception:
+            clean = False
+            report["cleanup_error"] = traceback.format_exc()
+        finally:
+            for child in (proxy, worker):
+                if child is not None:
+                    child.terminate()
+                    child.wait(timeout=30)
+            for controller in controllers:
+                controller.stop_daemon()
+            registry.close()
+        if any(process(record) for record in identities.values()):
+            clean = False
+        report["observed_processes"] = list(identities.values())
+        report["state_root"] = None if clean else str(root)
+        report["result"] = (
+            ("diagnostic_pass" if args.diagnostic_unjailed else "pass")
+            if clean
+            else "failed"
+        )
+        (args.report_dir / "report.json").write_text(
+            json.dumps(report, indent=2) + "\n"
+        )
+        if clean:
+            shutil.rmtree(root)
+        else:
+            print(f"RETAINED: {root}", file=sys.stderr)
+    return 0 if clean else 1
+
+
+def enroll(controller, root, execution, report_dir):
+    """Run one enrolled worker and return it with its node identity."""
+    execution.mkdir(mode=0o700)
+    enrollment = root / "worker.json"
+    controller.command("cluster", "token", "--output", enrollment)
+    joined = subprocess.run(
+        [
+            controller.cell,
+            "node",
+            "join",
+            "--state-dir",
+            execution,
+            "--enrollment-file",
+            enrollment,
+        ],
+        capture_output=True,
+        check=True,
+        timeout=15,
+        env=controller.environment,
+    )
+    node = json.loads(joined.stdout)["node"]
+    with (report_dir / "worker.log").open("wb") as output:
+        worker = subprocess.Popen(
+            [
+                controller.cell,
+                "worker",
+                "--state-dir",
+                execution,
+                "--diagnostic-unjailed",
+                "--ingress-endpoint",
+                free_endpoint(),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            env=controller.environment,
+        )
+    return worker, node
+
+
+def serve_proxy(controller, root, report_dir, public):
+    """Enroll a service proxy and publish `web` on `public`."""
+    state = root / "proxy"
+    grant = root / "proxy.json"
+    controller.command("cluster", "token", "--role", "proxy", "--output", grant)
+    subprocess.run(
+        [
+            controller.cell,
+            "proxy",
+            "join",
+            "--state-dir",
+            state,
+            "--enrollment-file",
+            grant,
+        ],
+        capture_output=True,
+        check=True,
+        timeout=15,
+        env=controller.environment,
+    )
+    with (report_dir / "proxy.log").open("wb") as output:
+        return subprocess.Popen(
+            [
+                controller.cell,
+                "proxy",
+                "serve",
+                "--state-dir",
+                state,
+                "--service",
+                "web",
+                "--publish",
+                f"127.0.0.1:{public}:8080",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
+            env=controller.environment,
+        )
+
+
+def free_endpoint():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{listener.getsockname()[1]}"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

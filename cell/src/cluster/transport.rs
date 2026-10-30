@@ -6,7 +6,7 @@ use axum::{
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{body::Incoming, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     convert::Infallible,
@@ -27,7 +27,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-use super::controllers;
+use super::controllers::{self, artifacts};
 use super::{
     BODY_LIMIT, Endpoint, Enrollment, Grant, Identity, Info, Renewal, Role, digest, initialize,
     now, pki, present, private_read,
@@ -43,14 +43,23 @@ pub(super) use client::{attachment_connect, request, request_bytes};
 use routes::handle;
 
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a reused controller connection may wait for its next request.
+const CONTROLLER_IDLE: Duration = Duration::from_secs(30);
 
-/// Select exactly the controller transport captured in the enrollment trust record.
-pub(super) async fn connect(info: &Info) -> io::Result<crate::client::Attachment> {
-    connect_protocol(info, super::peers::CONTROL_PROTOCOL).await
+/// Reach controller `target` over exactly the control transport captured in
+/// the enrollment trust record.
+pub(super) async fn connect(
+    info: &Info,
+    target: Endpoint,
+) -> io::Result<crate::client::Attachment> {
+    connect_protocol(info, target, super::peers::CONTROL_PROTOCOL).await
 }
 
-pub(super) async fn connect_bulk(info: &Info) -> io::Result<crate::client::Attachment> {
-    connect_protocol(info, super::peers::BULK_PROTOCOL).await
+pub(super) async fn connect_bulk(
+    info: &Info,
+    target: Endpoint,
+) -> io::Result<crate::client::Attachment> {
+    connect_protocol(info, target, super::peers::BULK_PROTOCOL).await
 }
 
 // Guest-driven authority work shares the bounded bulk pool so it cannot consume
@@ -62,12 +71,17 @@ fn bulk_path(path: &str) -> bool {
     ) || path == super::egress::PATH
         || path == super::egress::CREDENTIAL_PATH
         || path == super::ledgers::PATH
+        || path == artifacts::PATH
 }
 
-async fn connect_protocol(info: &Info, protocol: &str) -> io::Result<crate::client::Attachment> {
+async fn connect_protocol(
+    info: &Info,
+    target: Endpoint,
+    protocol: &str,
+) -> io::Result<crate::client::Attachment> {
     super::p2p::connect_destination(
         info.peer_directory.as_deref(),
-        info.control_destination()?,
+        info.control_destination(target)?,
         protocol,
     )
     .await
@@ -84,7 +98,8 @@ struct Listener {
     // Keeps the controller group running for as long as the cluster listens,
     // so per-request registry handles join it instead of starting their own.
     _registry: Replicated,
-    epoch: NonZeroU64,
+    /// Copies referenced images from peer controllers.
+    _artifacts: Task,
     stop: Option<oneshot::Sender<()>>,
     task: Task,
 }
@@ -337,7 +352,7 @@ impl Service {
                 self.initialize(
                     root,
                     node,
-                    identity.info.endpoint,
+                    identity.endpoint,
                     identity.info.control_transport,
                 )
                 .await?;
@@ -359,7 +374,7 @@ fn take_leadership(root: &Path, identity: &Identity) -> io::Result<NonZeroU64> {
     let mut registry = Registry::open(&root.join("cluster"), identity)?;
     registry
         .connection
-        .set_address(&SocketAddr::from(identity.info.endpoint).to_string())
+        .set_address(&SocketAddr::from(identity.endpoint).to_string())
         .map_err(io::Error::other)?;
     registry.next_controller_epoch()
 }
@@ -472,23 +487,17 @@ impl Service {
 
     /// List enrolled nodes and freshness of their current worker observations.
     pub async fn nodes(&self, root: PathBuf) -> io::Result<Vec<super::Node>> {
-        let epoch = self
-            .listener
-            .lock()
-            .await
-            .as_ref()
-            .map(|v| v.epoch)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "cluster listener is not active",
-                )
-            })?;
+        if self.listener.lock().await.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "cluster listener is not active",
+            ));
+        }
         self.operations
             .run(move || {
                 let identity = identity(&root)?;
                 Registry::open(&root.join("cluster"), &identity)?
-                    .nodes(epoch, crate::host::boot_time()?.millis)
+                    .listing(crate::host::boot_time()?.millis)
             })
             .await
     }
@@ -536,7 +545,7 @@ async fn start(
     let listener = if identity.info.control_transport == super::ControlTransport::Libp2p {
         None
     } else {
-        Some(TcpListener::bind(identity.info.endpoint.0).await?)
+        Some(TcpListener::bind(identity.endpoint.0).await?)
     };
     let identity = Arc::new(identity);
     let root = Arc::new(root);
@@ -559,6 +568,7 @@ async fn start(
             }
         })
         .await?;
+    let artifacts = Task(tokio::spawn(artifacts::run(root.as_ref().clone())));
     let context = Context {
         root,
         identity,
@@ -579,22 +589,24 @@ async fn start(
     let (stop, mut stopping) = oneshot::channel();
     let task = Task(tokio::spawn(async move {
         let mut clients = JoinSet::new();
-        let mut leadership_check = tokio::time::interval(Duration::from_millis(250));
+        let mut changes = leadership.changes();
+        let mut wanted = *changes.borrow_and_update();
         loop {
             tokio::select! {
                 _=&mut stopping=>break,
-                _=leadership_check.tick()=>{
-                    let now_leading=leadership.is_leader();
-                    if now_leading && !leading {
-                        // A new leader fences the previous leader's worker sessions.
-                        let (root,identity)=(Arc::clone(&context.root),Arc::clone(&context.identity));
-                        match context.operations.run(move || take_leadership(&root,&identity)).await {
-                            Ok(epoch)=>{ current.store(epoch.get(),Ordering::Release); leading=true; }
-                            Err(error) if error.to_string().contains(crate::store::NOT_LEADER)=>{}
-                            Err(error)=>eprintln!("controller leadership: {error}"),
-                        }
-                    } else if !now_leading {
-                        leading=false;
+                changed=changes.changed()=>{
+                    if changed.is_err() { break; }
+                    wanted = *changes.borrow_and_update();
+                    if !wanted { leading=false; }
+                }
+                // A new leader fences the previous leader's worker sessions;
+                // a failed attempt is retried while this controller leads.
+                _=tokio::time::sleep(Duration::from_millis(250)), if wanted && !leading=>{
+                    let (root,identity)=(Arc::clone(&context.root),Arc::clone(&context.identity));
+                    match context.operations.run(move || take_leadership(&root,&identity)).await {
+                        Ok(epoch)=>{ current.store(epoch.get(),Ordering::Release); leading=true; }
+                        Err(error) if error.to_string().contains(crate::store::NOT_LEADER)=>{}
+                        Err(error)=>eprintln!("controller leadership: {error}"),
                     }
                 }
                 result=accept_tcp(&listener)=>{
@@ -647,7 +659,7 @@ async fn start(
     }));
     Ok(Listener {
         _registry: registry,
-        epoch,
+        _artifacts: artifacts,
         stop: Some(stop),
         task,
     })
@@ -667,10 +679,16 @@ async fn serve_connection<T: crate::client::Stream + 'static>(
     let peer = leaf.map(|value| digest(value));
     let mut context = context;
     context.certificate = leaf.map(|value| Arc::new(value.to_vec()));
+    // Only controllers reuse a connection, for their Raft and artifact
+    // traffic; an idle one closes when no request header arrives in time.
+    let controller =
+        leaf.is_some_and(|value| controllers::authorize(&context.identity, value).is_ok());
     let upgraded = Arc::new(AtomicBool::new(false));
     let switched = Arc::clone(&upgraded);
     hyper::server::conn::http1::Builder::new()
-        .keep_alive(false)
+        .keep_alive(controller)
+        .timer(TokioTimer::new())
+        .header_read_timeout(CONTROLLER_IDLE)
         .serve_connection(
             TokioIo::new(stream),
             service_fn(move |request| {

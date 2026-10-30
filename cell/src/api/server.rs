@@ -2,10 +2,12 @@
 
 use axum::{
     extract::Request,
+    http::HeaderValue,
     middleware::{self, Next},
 };
 
 use super::*;
+use crate::{api::FOLLOWER_HEADER, store::Leadership};
 
 /// Serve a protected Unix socket; shutdown leaves independent VMs running.
 pub async fn serve(
@@ -44,6 +46,7 @@ pub async fn serve(
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
     let mut store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
+    let leadership = store.leadership();
     let mut key_checked = match &secret_key {
         Some(key) => store.check_secret_key(key).map_err(io::Error::other)?,
         None => true,
@@ -230,6 +233,9 @@ pub async fn serve(
             // leader's changes and would only fail to write its own.
             if !store.is_leader() {
                 leading = false;
+                if let Err(error) = publishers.withdraw() {
+                    eprintln!("service publications: {error}");
+                }
                 continue;
             }
             if !leading {
@@ -251,7 +257,7 @@ pub async fn serve(
                 }
             };
             worker.reserve_publications(publication_memory);
-            if let Err(error) = publishers.poll(&store) {
+            if let Err(error) = publishers.poll(&mut store) {
                 eprintln!("service publications: {error}");
             }
             if let Err(error) = pruner.poll(&mut images) {
@@ -328,7 +334,7 @@ pub async fn serve(
                     eprintln!("sandbox pool replies: {error}");
                 }
             }
-            if let Err(error) = publishers.poll(&store) {
+            if let Err(error) = publishers.poll(&mut store) {
                 eprintln!("service publications: {error}");
             }
             if let Err(error) = worker.collect_history(&mut store) {
@@ -557,6 +563,9 @@ pub async fn serve(
         .route("/v1/operations/{id}", get(operation))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn(require_version))
+        .layer(middleware::from_fn(move |request, next| {
+            mark_follower(leadership.clone(), request, next)
+        }))
         .with_state(state);
     let result = axum::serve(listener, app.into_make_service_with_connect_info::<PeerSocket>()).with_graceful_shutdown(async {
         let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -578,6 +587,18 @@ pub async fn serve(
         .map_err(|_| io::Error::other("control worker panicked"))?;
     drop(lock);
     result
+}
+
+/// Tell callers when this controller follows: its reads may be stale and it
+/// refuses changes. The value names the leader when known.
+async fn mark_follower(leadership: Leadership, request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if leadership.follows()
+        && let Ok(value) = HeaderValue::from_str(&leadership.leader_address().unwrap_or_default())
+    {
+        response.headers_mut().insert(FOLLOWER_HEADER, value);
+    }
+    response
 }
 
 /// Reject callers built against a different API. Internal callers may omit the header.

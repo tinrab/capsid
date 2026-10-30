@@ -369,16 +369,17 @@ def main():
                 root / "attempts" / live["instance"]["attempt"] / "status.json"
             ).read_bytes()
         )
+        assert process(snapshot["vmm"]["process"])
         os.kill(snapshot["supervisor"]["pid"], signal.SIGKILL)
         uncertain = session.wait(lambda: state("uncertain", "unknown"))
+        # Nothing enforces the network lifetime of a VMM without its supervisor,
+        # so the worker stops it while the application result stays unknown.
+        session.wait(lambda: not process(snapshot["vmm"]["process"]))
         session.crash_daemon()
         session.start()
         assert wait("uncertain", expected=125)["id"] == uncertain["job"]["id"]
         assert (
             inspect("uncertain")["instance"]["attempt"] == live["instance"]["attempt"]
-        )
-        assert process(snapshot["vmm"]["process"]), (
-            "positive control: old VMM must survive until acknowledged retry"
         )
         assert (
             "allow-unknown"
@@ -398,7 +399,6 @@ def main():
             ),
             timeout=30,
         )
-        assert not process(snapshot["vmm"]["process"])
         session.wait(
             lambda: (
                 "attempt-2" in session.command("logs", replacement["instance"]["id"])
@@ -416,7 +416,7 @@ def main():
         wait("uncertain", expected=130)
         remove("uncertain")
         checked(
-            "unknown_never_autoretries_and_acknowledged_retry_fences_surviving_vm_and_retains_uncertainty"
+            "unknown_never_autoretries_stops_orphaned_vm_and_acknowledged_retry_retains_uncertainty"
         )
 
         if args.defer_persistent_storage:

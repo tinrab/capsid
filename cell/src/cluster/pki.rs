@@ -25,17 +25,17 @@ pub(super) fn bootstrap(node: NodeId, endpoint: Endpoint) -> io::Result<Identity
     let certificate = params.self_signed(&key).map_err(io::Error::other)?;
     Ok(Identity {
         info: Info {
-            controllers: Vec::new(),
+            controllers: vec![endpoint],
             version: versions::STATE,
             id: ClusterId::new(),
-            controller_node: node,
-            endpoint,
             ca_certificate: certificate.pem(),
             libp2p: None,
             control_transport: super::ControlTransport::Tcp,
             peer_directory: None,
         },
         ca_key: key.serialize_pem(),
+        node,
+        endpoint,
     })
 }
 
@@ -167,11 +167,11 @@ pub(super) fn node_server(
 pub(super) fn server(identity: &Identity) -> io::Result<rustls::ServerConfig> {
     let key = KeyPair::generate().map_err(io::Error::other)?;
     let mut params = CertificateParams::default();
-    params.subject_alt_names = vec![SanType::IpAddress(identity.info.endpoint.0.ip())];
+    params.subject_alt_names = vec![SanType::IpAddress(identity.endpoint.0.ip())];
     params.distinguished_name = DistinguishedName::new();
     params.distinguished_name.push(
         DnType::CommonName,
-        format!("cell-controller-{}", identity.info.controller_node),
+        format!("cell-controller-{}", identity.node),
     );
     params.use_authority_key_identifier_extension = true;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];

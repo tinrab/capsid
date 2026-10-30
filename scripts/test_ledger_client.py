@@ -253,6 +253,16 @@ class LedgerClientTest(unittest.TestCase):
         holder.release()
         other.append({"by": "other"})
 
+    def test_held_lease_renews_past_its_lifetime_and_releases_on_exit(self):
+        holder = self.ledger("session")
+        with holder.hold(ttl_millis=300):
+            time.sleep(1)
+            holder.append({"by": "holder"})
+            with self.assertRaises(cell_ledger.LedgerError):
+                self.ledger("session").append({"by": "other"})
+        self.assertIsNone(holder.lease_token)
+        self.ledger("session").append({"by": "other"})
+
 
 if __name__ == "__main__":
     unittest.main()

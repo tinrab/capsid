@@ -3,15 +3,32 @@
 use super::*;
 use std::net::SocketAddr;
 
+/// Open a worker attachment through the first controller that accepts it.
 pub(in crate::cluster) async fn attachment_connect(
     info: &Info,
     credentials: (&str, &str),
     claim: &crate::cluster::attachments::Claim,
 ) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
+    let mut last = None;
+    for target in &info.controllers {
+        match attachment_once(info, *target, credentials, claim).await {
+            Ok(upgraded) => return Ok(upgraded),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("no controller is known")))
+}
+
+async fn attachment_once(
+    info: &Info,
+    target: Endpoint,
+    credentials: (&str, &str),
+    claim: &crate::cluster::attachments::Claim,
+) -> io::Result<TokioIo<hyper::upgrade::Upgraded>> {
     let config = Arc::new(pki::client(info, Some(credentials))?);
     tokio::time::timeout(Duration::from_secs(3), async {
-        let stream = connect_bulk(info).await?;
-        let name = rustls::pki_types::ServerName::IpAddress(info.endpoint.0.ip().into());
+        let stream = connect_bulk(info, target).await?;
+        let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
@@ -70,9 +87,9 @@ pub(in crate::cluster) async fn request<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| io::Error::other("invalid cluster response"))
 }
 
-/// Send to the configured controller, then to the leader it names or the other
-/// known controllers. A request is retried elsewhere only when it certainly
-/// did not run: the connection was refused or the controller said it follows.
+/// Send to the known controllers in order, going first to a leader one of
+/// them names. A request is retried elsewhere only when it certainly did not
+/// run: the connection was refused or the controller said it follows.
 pub(in crate::cluster) async fn request_bytes(
     info: &Info,
     credentials: Option<(&str, &str)>,
@@ -80,12 +97,14 @@ pub(in crate::cluster) async fn request_bytes(
     path: &str,
     body: &impl Serialize,
 ) -> io::Result<Vec<u8>> {
-    // Tried from the end: the configured endpoint first, then the others.
-    let mut pending = Vec::new();
-    if info.control_transport == super::super::ControlTransport::Tcp {
-        pending.extend(info.controllers.iter().rev().copied());
-    }
-    pending.push(info.endpoint);
+    // Tried from the end: the first controller first. libp2p control reaches
+    // the single controller by its peer identity.
+    let mut pending: Vec<Endpoint> =
+        if info.control_transport == super::super::ControlTransport::Tcp {
+            info.controllers.iter().rev().copied().collect()
+        } else {
+            vec![info.primary()?]
+        };
     let mut tried = Vec::new();
     let mut last = None;
     while let Some(endpoint) = pending.pop() {
@@ -93,9 +112,7 @@ pub(in crate::cluster) async fn request_bytes(
             continue;
         }
         tried.push(endpoint);
-        let mut target = info.clone();
-        target.endpoint = endpoint;
-        match request_once(&target, credentials, method.clone(), path, body).await {
+        match request_once(info, endpoint, credentials, method.clone(), path, body).await {
             Err(error) if not_executed(&error) && tried.len() < 8 => {
                 if let Some(leader) = leader_hint(&error)
                     && info.control_transport == super::super::ControlTransport::Tcp
@@ -127,6 +144,7 @@ pub(in crate::cluster) const LEADER_HINT: &str = "; leader ";
 
 async fn request_once(
     info: &Info,
+    target: Endpoint,
     credentials: Option<(&str, &str)>,
     method: Method,
     path: &str,
@@ -136,7 +154,7 @@ async fn request_once(
         path == super::super::egress::PATH || path == super::super::egress::CREDENTIAL_PATH;
     let limit = if egress {
         super::super::egress::BODY_LIMIT
-    } else if path == controllers::RAFT_PATH {
+    } else if path == controllers::RAFT_PATH || path == artifacts::PATH {
         controllers::BODY_LIMIT
     } else if path == "/worker/v1/execution"
         || path == "/worker/v1/secret-environment"
@@ -157,11 +175,11 @@ async fn request_once(
     let config = Arc::new(pki::client(info, credentials)?);
     tokio::time::timeout(REQUEST_TIMEOUT, async {
         let stream = if bulk_path(path) {
-            connect_bulk(info).await?
+            connect_bulk(info, target).await?
         } else {
-            connect(info).await?
+            connect(info, target).await?
         };
-        let name = rustls::pki_types::ServerName::IpAddress(info.endpoint.0.ip().into());
+        let name = rustls::pki_types::ServerName::IpAddress(target.0.ip().into());
         let stream = TlsConnector::from(config).connect(name, stream).await?;
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await

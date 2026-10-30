@@ -219,14 +219,14 @@ fn tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let item = store.put_secret(RequestId::new(), &key, "credential", None, b"value")?;
-    store.connection.execute(
+    store.connection.execute_unreplicated(
         "UPDATE managed_secret_revisions SET envelope=zeroblob(41)",
         [],
     )?;
     assert!(store.resolve_secret(&key, item.reference).is_err());
     store
         .connection
-        .execute("DELETE FROM managed_secret_key", [])?;
+        .execute_unreplicated("DELETE FROM managed_secret_key", [])?;
     assert!(store.resolve_secret(&key, item.reference).is_err());
     assert!(
         store
@@ -284,7 +284,7 @@ fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     // Failure after the key binding and catalogue INSERTs exercises atomic rollback.
-    store.connection.execute_batch("CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN NEW.kind='managed_secret' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
+    store.connection.execute_batch_unreplicated("CREATE TRIGGER reject_secret_receipt BEFORE INSERT ON requests WHEN NEW.kind='managed_secret' BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;")?;
     let request = RequestId::new();
     assert!(
         store
@@ -307,7 +307,7 @@ fn failed_database_write_rolls_back_key_binding_revision_and_receipt() -> Result
     }
     store
         .connection
-        .execute_batch("DROP TRIGGER reject_secret_receipt")?;
+        .execute_batch_unreplicated("DROP TRIGGER reject_secret_receipt")?;
     let created = store.put_secret(request, &key, "credential", None, b"value")?;
     assert_eq!(created.reference.revision.get(), 1);
     Ok(())

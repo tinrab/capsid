@@ -182,32 +182,15 @@ fn local_stopped(root: &Path, id: WorkloadId) -> io::Result<bool> {
     }
 }
 
-fn desired_route(
-    root: &Path,
-    id: WorkloadId,
-    mut targets: Vec<PublicationTarget>,
-) -> io::Result<()> {
+/// Mirror the replicated route for this host's publisher process to load.
+fn mirror(root: &Path, id: WorkloadId, route: &Route) -> io::Result<()> {
     let path = directory(root, id).join("route.json");
-    let old = match Route::read(&path) {
-        Ok(old) => Some(old),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    targets.sort_by_key(|target| (target.instance, target.attempt, target.revision));
-    if old.as_ref().is_some_and(|old| old.targets == targets) {
-        return Ok(());
+    match Route::read(&path) {
+        Ok(old) if old == *route => Ok(()),
+        Ok(_) => route.write(&path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => route.write(&path),
+        Err(e) => Err(e),
     }
-    let generation = old.map_or(Ok(0), |old| {
-        old.generation
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("publisher route generation exhausted"))
-    })?;
-    Route {
-        version: versions::STATE,
-        generation,
-        targets,
-    }
-    .write(&path)
 }
 
 /// Acknowledgement must name the current generation and its entire target set.
@@ -271,7 +254,7 @@ impl Jobs {
             retries: HashMap::new(),
         })
     }
-    pub fn poll(&mut self, store: &ControllerStore) -> io::Result<()> {
+    pub fn poll(&mut self, store: &mut ControllerStore) -> io::Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let workloads = store.workloads().map_err(io::Error::other)?;
@@ -293,9 +276,31 @@ impl Jobs {
         }
         Ok(())
     }
+    /// Stop this host's publishers while another controller leads. They load
+    /// routes only from this controller, which no longer advances them.
+    pub fn withdraw(&mut self) -> io::Result<()> {
+        for entry in fs::read_dir(self.root.join("publishers"))? {
+            let entry = entry?;
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<WorkloadId>().ok())
+            else {
+                continue;
+            };
+            let dir = entry.path();
+            if !dir.join("stop.json").exists() && !local_stopped(&self.root, id)? {
+                host::atomic_json(
+                    &dir.join("stop.json"),
+                    &serde_json::json!({"version":versions::STATE,"workload":id}),
+                )?;
+            }
+        }
+        Ok(())
+    }
     fn one(
         &mut self,
-        store: &ControllerStore,
+        store: &mut ControllerStore,
         workload: &Workload,
         revision: &crate::workload::Revision,
     ) -> io::Result<()> {
@@ -310,6 +315,10 @@ impl Jobs {
             }
             crate::cluster::ingress::retain(&self.root, workload.id, &[])?;
             return Ok(());
+        }
+        // A publisher withdrawn while another controller led may serve again.
+        if dir.join("stop.json").exists() && local_stopped(&self.root, workload.id)? {
+            fs::remove_file(dir.join("stop.json"))?;
         }
         let config = Config {
             version: versions::STATE,
@@ -442,7 +451,10 @@ impl Jobs {
             );
             self.retries.insert(workload.id, Instant::now());
         }
-        desired_route(&self.root, workload.id, ready.clone())?;
+        let route = store
+            .publish_route(workload.id, ready.clone())
+            .map_err(io::Error::other)?;
+        mirror(&self.root, workload.id, &route)?;
         crate::cluster::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
@@ -768,23 +780,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn route_reapply_is_idempotent_and_only_target_changes_advance_generation() -> io::Result<()> {
-        let root = tempfile::tempdir()?;
-        let id = WorkloadId::new();
-        supervisor::private_directory(&directory(root.path(), id))?;
-        desired_route(root.path(), id, Vec::new())?;
-        let path = directory(root.path(), id).join("route.json");
-        let initial = Route::read(&path)?;
-        let selected = vec![target()];
-        desired_route(root.path(), id, selected.clone())?;
-        let changed = Route::read(&path)?;
-        assert_eq!(changed.generation, initial.generation + 1);
-        desired_route(root.path(), id, selected)?;
-        assert_eq!(Route::read(&path)?, changed);
-        desired_route(root.path(), id, Vec::new())?;
-        assert_eq!(Route::read(&path)?.generation, changed.generation + 1);
-        Ok(())
+    /// Publish `targets` as the next route, as the leader's store does.
+    fn desired_route(
+        root: &Path,
+        id: WorkloadId,
+        targets: Vec<PublicationTarget>,
+    ) -> io::Result<()> {
+        let old = Route::read(&directory(root, id).join("route.json")).ok();
+        if old.as_ref().is_some_and(|old| old.targets == targets) {
+            return Ok(());
+        }
+        let route = Route {
+            version: versions::STATE,
+            generation: old.map_or(0, |old| old.generation + 1),
+            targets,
+        };
+        mirror(root, id, &route)
     }
 
     #[test]

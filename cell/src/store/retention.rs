@@ -175,7 +175,7 @@ mod tests {
                     instance: instance.id,
                     observed: ObservedState::Stopped { outcome: None },
                 };
-                store.connection.execute(
+                store.connection.execute_unreplicated(
                     "INSERT INTO attempt_history (id,instance,record) VALUES (?1,?2,?3)",
                     params![
                         attempt.id.to_string(),

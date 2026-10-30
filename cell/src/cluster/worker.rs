@@ -1,8 +1,8 @@
 //! Enrollment and renewal retain their keys before contacting the controller.
 
 use super::{
-    Certificate, Enrollment, Grant, Info, MemberInfo, Renewal, Role, digest, pki, present,
-    private_read, transport,
+    Certificate, Endpoint, Enrollment, Grant, Info, MemberInfo, Renewal, Role, digest, pki,
+    present, private_read, transport,
 };
 use crate::{
     domain::{NodeId, RequestId},
@@ -51,8 +51,31 @@ pub(super) fn load_membership(root: &Path) -> io::Result<Membership> {
     load_membership_as(root, Role::Worker)
 }
 
+/// Controllers learned from heartbeat acknowledgements. Kept beside the
+/// membership so a write cannot race a certificate renewal.
+const CONTROLLERS: &str = "controllers.json";
+
+/// Remember the controller list from an acknowledgement.
+pub(super) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> io::Result<()> {
+    let path = root.join(CONTROLLERS);
+    match private_read::<Vec<Endpoint>>(&path) {
+        Ok(old) if old == controllers => Ok(()),
+        Ok(_) => crate::host::atomic_json(&path, &controllers),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            crate::host::atomic_json(&path, &controllers)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membership> {
     let mut member: Membership = private_read(&root.join("membership.json"))?;
+    match private_read::<Vec<Endpoint>>(&root.join(CONTROLLERS)) {
+        Ok(controllers) if !controllers.is_empty() => member.cluster.controllers = controllers,
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     member.cluster = member.cluster.with_local_peer(root)?;
     if member.certificate.member.role != role {
         return Err(io::Error::other("node credentials have a different role"));

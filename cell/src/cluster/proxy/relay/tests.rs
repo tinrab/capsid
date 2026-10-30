@@ -288,7 +288,7 @@ fn proxy_and_worker_authorization_share_the_claim_transaction_and_expired_relay_
         )
         .is_err()
     );
-    registry.connection.execute(
+    registry.connection.execute_unreplicated(
         "UPDATE proxy_relays SET record=json_set(record,'$.seen',0)",
         [],
     )?;

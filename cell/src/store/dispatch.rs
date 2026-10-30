@@ -1,7 +1,7 @@
 //! Controller-owned per-node delivery order and remote observation receipts.
 
 use crate::versions;
-use std::{io, num::NonZeroU64};
+use std::{collections::BTreeSet, io, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,7 @@ use super::{ControllerStore, StoreError};
 use crate::{
     domain::{CleanupState, Instance, InstanceId, NodeId, ObservedState},
     execution::{Command, Observation, Receipt, command_receipt},
+    image::valid_content_id,
 };
 
 #[derive(Default, Serialize, Deserialize)]
@@ -84,6 +85,27 @@ fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignme
         .optional()?;
     row.map(|r| serde_json::from_str(&r).map_err(StoreError::from))
         .transpose()
+}
+
+/// Prepared images that controller intent references: those of current
+/// instances, of ready workload sources, which rollback reuses, and of
+/// unreleased management runtimes.
+pub(crate) fn referenced_images(connection: &Connection) -> Result<BTreeSet<String>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT json_extract(record,'$.spec.image') FROM instances
+         UNION SELECT json_extract(record,'$.state.resolved.image') FROM workload_sources
+         WHERE json_extract(record,'$.state.kind')='ready'
+         UNION SELECT json_extract(record,'$.intent.runtime_image') FROM remote_management
+         WHERE json_extract(record,'$.state.kind')<>'released'",
+    )?;
+    let images = statement
+        .query_map([], |row| row.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(images
+        .into_iter()
+        .flatten()
+        .filter(|image| valid_content_id(image))
+        .collect())
 }
 
 /// Current accepted resource proof and outstanding historical collection grants.

@@ -26,9 +26,11 @@ use super::{
 };
 use crate::{
     domain::NodeId,
-    store::{NOT_LEADER, Replicated, prepare_join},
+    store::{ControllerStore, NOT_LEADER, Replicated, has_local_instances, prepare_join},
 };
 
+pub(super) mod artifacts;
+mod connections;
 #[cfg(test)]
 mod tests;
 
@@ -75,7 +77,7 @@ fn credentials(root: &Path, identity: &Identity) -> io::Result<(String, String)>
     let key = KeyPair::generate().map_err(io::Error::other)?;
     let certificate = pki::sign(
         identity,
-        identity.info.controller_node,
+        identity.node,
         Role::Controller,
         &pki::csr(&key)?,
         current,
@@ -89,9 +91,11 @@ fn credentials(root: &Path, identity: &Identity) -> io::Result<(String, String)>
     Ok((value.1, value.2))
 }
 
+/// Trust information for one specific peer, with no other controllers to
+/// fall back to.
 fn peer_info(identity: &Identity, address: SocketAddr) -> io::Result<super::Info> {
     let mut info = identity.info.clone();
-    info.endpoint = Endpoint::try_from(address)?;
+    info.controllers = vec![Endpoint::try_from(address)?];
     info.control_transport = ControlTransport::Tcp;
     Ok(info)
 }
@@ -102,15 +106,7 @@ pub(crate) async fn raft(root: &Path, address: &str, request: Request) -> io::Re
         .parse()
         .map_err(|_| io::Error::new(io::ErrorKind::NotConnected, "controller address is unset"))?;
     let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
-    let (certificate, key) = credentials(root, &identity)?;
-    let bytes = transport::request_bytes(
-        &peer_info(&identity, address)?,
-        Some((&certificate, &key)),
-        Method::POST,
-        RAFT_PATH,
-        &request,
-    )
-    .await?;
+    let bytes = connections::request(root, &identity, address, RAFT_PATH, &request).await?;
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
@@ -143,6 +139,30 @@ pub(super) fn authorize(identity: &Identity, der: &[u8]) -> io::Result<NodeId> {
         .ok_or_else(denied)
 }
 
+/// Refuse a controller that was removed from the group. It still holds the
+/// CA key, so this stops reuse of its identity, not a deliberate forgery.
+/// A joining controller has no registry yet, and refuses no one.
+pub(super) fn check_removed(root: &Path, identity: &Identity, node: NodeId) -> io::Result<()> {
+    let Ok(registry) = Registry::open(&root.join("cluster"), identity) else {
+        return Ok(());
+    };
+    if registry.controller_revoked(node)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "controller was removed from the group",
+        ));
+    }
+    Ok(())
+}
+
+/// Remove controller `member` from the group, then forget it in the registry.
+/// Leader only; repeating it after an interruption completes the removal.
+pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> io::Result<()> {
+    store.remove_controller(member).map_err(io::Error::other)?;
+    let identity: Identity = private_read(&root.join("cluster/identity.json"))?;
+    Registry::open(&root.join("cluster"), &identity)?.remove_controller(member)
+}
+
 /// Serve one Raft request from an authorized controller.
 pub(super) async fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
     let request: Request = serde_json::from_slice(body)
@@ -161,6 +181,22 @@ pub(super) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     if !controller.leader() {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, NOT_LEADER));
     }
+    // Controllers reach each other over TCP, which libp2p control disables.
+    if identity.info.control_transport != ControlTransport::Tcp {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "controllers can join only a cluster that uses the TCP control transport",
+        ));
+    }
+    // Another leader could not reach instances on this controller's host.
+    let state =
+        Replicated::open_controller(&root.join("controller.db")).map_err(io::Error::other)?;
+    if has_local_instances(&state).map_err(io::Error::other)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remove local instances before adding a controller; run them on enrolled workers",
+        ));
+    }
     let mut registry = Registry::open(&root.join("cluster"), identity)?;
     let member = registry.join_controller(&request.token, request.node, request.address, now()?)?;
     registry
@@ -168,8 +204,8 @@ pub(super) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
         .add_learner(member, &request.address.to_string())
         .map_err(io::Error::other)?;
     let mut joined = identity.clone();
-    joined.info.controller_node = request.node;
-    joined.info.endpoint = Endpoint::try_from(request.address)?;
+    joined.node = request.node;
+    joined.endpoint = Endpoint::try_from(request.address)?;
     serde_json::to_vec(&JoinReply {
         member,
         epoch: registry

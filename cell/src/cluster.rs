@@ -154,10 +154,6 @@ pub struct Info {
     pub version: u32,
     /// Durable cluster authority identity.
     pub id: ClusterId,
-    /// Existing standalone node promoted to controller ownership.
-    pub controller_node: NodeId,
-    /// Private TLS management address.
-    pub endpoint: Endpoint,
     /// Pinned public CA certificate, with no private key.
     pub ca_certificate: String,
     /// Selected control connection; failed connections never switch transports.
@@ -165,9 +161,8 @@ pub struct Info {
     /// Optional pinned controller PeerId, enabling peer networking independently of control.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub libp2p: Option<cell_p2p::PeerId>,
-    /// Other controllers' TCP endpoints, tried when `endpoint` is down or
-    /// follows. Only the leader serves nodes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Every controller's private TLS management address, tried in order
+    /// until one answers; only the leader serves nodes, and a follower names it.
     pub controllers: Vec<Endpoint>,
     #[serde(skip)]
     pub(crate) peer_directory: Option<PathBuf>,
@@ -175,11 +170,11 @@ pub struct Info {
 
 impl Info {
     /// Capture the selected controller destination without transport fallback.
-    pub fn control_destination(&self) -> io::Result<crate::node::Destination> {
+    pub fn control_destination(&self, target: Endpoint) -> io::Result<crate::node::Destination> {
         self.validate()?;
         match self.control_transport {
             ControlTransport::Tcp => Ok(crate::node::Destination::Tcp {
-                endpoint: self.endpoint.into(),
+                endpoint: target.into(),
             }),
             ControlTransport::Libp2p => Ok(crate::node::Destination::Libp2p {
                 peer: self
@@ -189,8 +184,17 @@ impl Info {
         }
     }
 
+    /// The controller a node tries first.
+    pub fn primary(&self) -> io::Result<Endpoint> {
+        self.controllers
+            .first()
+            .copied()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no controller is known"))
+    }
+
     fn validate(&self) -> io::Result<()> {
         if self.version != versions::STATE
+            || self.controllers.is_empty()
             || self.control_transport == ControlTransport::Libp2p && self.libp2p.is_none()
         {
             return Err(io::Error::new(
@@ -207,14 +211,13 @@ impl Info {
         Ok(self)
     }
 
+    /// Whether both records name the same cluster authority, whichever
+    /// controller issued them.
     fn same_authority(&self, other: &Self) -> bool {
         self.version == other.version
             && self.id == other.id
-            && self.controller_node == other.controller_node
-            && self.endpoint == other.endpoint
             && self.ca_certificate == other.ca_certificate
             && self.control_transport == other.control_transport
-            && self.libp2p == other.libp2p
     }
 }
 
@@ -275,6 +278,10 @@ pub struct MemberInfo {
 struct Identity {
     info: Info,
     ca_key: String,
+    /// This controller's node.
+    node: NodeId,
+    /// This controller's private TLS management address.
+    endpoint: Endpoint,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -386,8 +393,8 @@ fn initialize(
     if present(&committed)? {
         let identity: Identity = private_read(&committed)?;
         identity.info.validate()?;
-        if identity.info.controller_node != node
-            || identity.info.endpoint != endpoint
+        if identity.node != node
+            || identity.endpoint != endpoint
             || identity.info.control_transport != control_transport
         {
             return Err(io::Error::other(
@@ -415,8 +422,8 @@ fn initialize(
         identity
     };
     identity.info.validate()?;
-    if identity.info.controller_node != node
-        || identity.info.endpoint != endpoint
+    if identity.node != node
+        || identity.endpoint != endpoint
         || identity.info.control_transport != control_transport
     {
         return Err(io::Error::other(

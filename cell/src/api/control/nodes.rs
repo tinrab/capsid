@@ -1,14 +1,20 @@
 //! Node and controller-group inspection, drain, and resume.
 
 use super::*;
+use crate::cluster::controllers;
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
-    let Owners { worker, store, .. } = owners;
+    let Owners {
+        root,
+        worker,
+        store,
+        ..
+    } = owners;
     match action {
         Action::Node => encode(worker.inspect_node()?),
         Action::Controllers => encode(store.controllers()),
         Action::ControllerRemove(member) => {
-            store.remove_controller(member)?;
+            controllers::remove(root, store, member)?;
             encode(store.controllers())
         }
         Action::NodePolicies => encode(store.node_policies()?),

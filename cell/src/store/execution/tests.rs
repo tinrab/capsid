@@ -135,7 +135,7 @@ fn retained_v1_delivery_keeps_its_receipt_and_allows_v2_stop_and_removal() -> Re
         .worker_command(node, None, false)?
         .ok_or("missing delivery")?;
     original.protocol = 1;
-    source.connection.execute("UPDATE execution_channels SET record=json_set(record,'$.pending.protocol',1) WHERE node=?1",[node.to_string()])?;
+    source.connection.execute_unreplicated("UPDATE execution_channels SET record=json_set(record,'$.pending.protocol',1) WHERE node=?1",[node.to_string()])?;
     let original_bytes = serde_json::to_vec(&original)?;
     assert!(!String::from_utf8(original_bytes.clone())?.contains("job_group"));
     let receipt = execution::command_receipt(&original)?;

@@ -1,0 +1,16 @@
+# Uses the "ledger-examples" image from swarm-coordinator.toml.
+# cell ledger create session; cell deploy session.toml
+# cell workload retry session resumes from the ledger and appends five more steps.
+name = "session"
+kind = "job"
+image = "ledger-examples"
+command = ["python", "/app/session.py"]
+egress = "none"
+ledgers = [
+  { name = "session", access = "append" },
+]
+
+[resources]
+cpu = 1
+memory = "256MiB"
+writable = "64MiB"

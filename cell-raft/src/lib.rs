@@ -1,14 +1,15 @@
 //! Replicated, durable command log for Cell controllers.
 //!
 //! A group replicates JSON commands through Raft and applies each committed
-//! command, in log order, to a deterministic [`Machine`]. The log and snapshots
-//! live in one SQLite file per member. A group of one commits locally.
+//! command, in log order, to a deterministic [`Machine`]. The log lives in one
+//! SQLite file per member, and its latest snapshot in a file beside it. A
+//! group of one commits locally.
 #![expect(
     clippy::result_large_err,
     reason = "openraft's storage and network traits fix these error types"
 )]
 
-use std::{collections::BTreeMap, io, io::Cursor, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 pub use openraft::{BasicNode, ChangeMembers, ServerState};
 use openraft::{Config, error::ClientWriteError, storage::RaftStateMachine};
@@ -18,10 +19,13 @@ mod database;
 mod log;
 mod machine;
 mod network;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use database::{APPLIED_TABLE, DatabaseStore, applied_index, caught_up, changeset_command};
+pub use database::{
+    APPLIED_TABLE, DatabaseStore, REJECTED, applied_index, caught_up, changeset_command,
+};
 pub use log::LogStore;
 pub use machine::{Machine, MachineStore};
 pub use network::{Network, Request, Response, Transport, serve};
@@ -31,6 +35,7 @@ openraft::declare_raft_types!(
     pub TypeConfig:
         D = String,
         R = String,
+        SnapshotData = tokio::fs::File,
 );
 
 /// Member identity within one group.

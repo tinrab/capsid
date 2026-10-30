@@ -86,7 +86,7 @@ def main():
         for item, result in sorted(coordinate(tasks, results, sys.argv[2:]).items()):
             print(item, result, flush=True)
     elif sys.argv[1:2] == ["work"]:
-        work(tasks, claims, results, fetch_length, name=os.environ.get("CELL_WORKER"))
+        work(tasks, claims, results, fetch_length, name=os.environ.get("CELL_REPLICA"))
     else:
         raise SystemExit("usage: swarm.py coordinate URL... | work")
 

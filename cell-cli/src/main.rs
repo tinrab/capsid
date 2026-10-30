@@ -346,15 +346,34 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
         eprintln!("Using {label}");
     }
     let client = selected.endpoint.client()?;
-    run_selected(cli.command, client, cli.socket)
-        .await
-        .map_err(|error| {
-            if remote {
-                io::Error::new(error.kind(), format!("{label}: {error}"))
-            } else {
-                error
-            }
-        })
+    let leader = client.leader_notice();
+    let result = run_selected(cli.command, client, cli.socket).await;
+    // A follower answers reads from state that may lag, and refuses changes.
+    let result = match (result, leader.get()) {
+        (Ok(code), Some(leader)) => {
+            eprintln!(
+                "warning: this controller follows {}; its answer may be stale",
+                if leader.is_empty() {
+                    "an unknown leader"
+                } else {
+                    &leader
+                }
+            );
+            Ok(code)
+        }
+        (Err(error), Some(leader)) if !leader.is_empty() => Err(io::Error::new(
+            error.kind(),
+            format!("{error}; the leader is {leader}"),
+        )),
+        (result, _) => result,
+    };
+    result.map_err(|error| {
+        if remote {
+            io::Error::new(error.kind(), format!("{label}: {error}"))
+        } else {
+            error
+        }
+    })
 }
 
 async fn remote_transport(socket: &std::path::Path) -> io::Result<()> {

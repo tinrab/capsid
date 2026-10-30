@@ -12,7 +12,7 @@ fn spec(name: &str) -> Spec {
     }
 }
 
-fn append(data: serde_json::Value) -> AppendRequest {
+fn append(data: Value) -> AppendRequest {
     AppendRequest {
         request_id: RequestId::new(),
         data,
@@ -357,7 +357,7 @@ fn bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() -> Resu
     Ok(())
 }
 
-fn snapshot_request(index: u64, data: serde_json::Value) -> SnapshotRequest {
+fn snapshot_request(index: u64, data: Value) -> SnapshotRequest {
     SnapshotRequest {
         request_id: RequestId::new(),
         index,

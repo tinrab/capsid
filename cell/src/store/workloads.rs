@@ -2,18 +2,23 @@
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use super::{ControllerStore, Resource, StoreError, find_intent, resolve_mounts, save_intent};
+use super::{
+    ControllerStore, Resource, StoreError, find_intent,
+    ledgers::{ensure_events, events_name, record_event},
+    resolve_mounts, save_intent,
+};
 mod scaling;
 use scaling::{
     desired, increment, reconcile_slots, start_rollout, validate_count, validate_template_change,
 };
 
 use crate::{
-    domain::{RequestId, RevisionId, VolumeId, WorkloadId},
+    domain::{InstanceId, RequestId, RevisionId, VolumeId, WorkloadId},
     workload::{
-        DesiredSelection, Lifecycle, Revision, Rollout, Selection, Spec, State, UpdatePhase,
-        UpdateStrategy, Workload,
+        DesiredSelection, Lifecycle, Replica, Revision, Rollout, Selection, Spec, State,
+        UpdatePhase, UpdateStrategy, Workload,
     },
 };
 
@@ -134,6 +139,15 @@ pub(super) fn request(
 }
 
 pub(super) fn save(connection: &Connection, workload: &Workload) -> Result<(), StoreError> {
+    let old: Option<Workload> = connection
+        .query_row(
+            "SELECT record FROM workloads WHERE id=?1",
+            [workload.id.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|record| serde_json::from_str(&record))
+        .transpose()?;
     connection.execute(
         "UPDATE workloads SET name=?1,record=?2 WHERE id=?3",
         params![
@@ -142,12 +156,90 @@ pub(super) fn save(connection: &Connection, workload: &Workload) -> Result<(), S
             workload.id.to_string(),
         ],
     )?;
+    if let Some(old) = old {
+        record_changes(connection, &old, workload)?;
+    }
+    Ok(())
+}
+
+/// Record what changed in the workload's events ledger, in the same
+/// transaction, when its current revision asks for events.
+fn record_changes(
+    connection: &Connection,
+    old: &Workload,
+    new: &Workload,
+) -> Result<(), StoreError> {
+    let enabled: Option<bool> = connection
+        .query_row(
+            "SELECT json_extract(record,'$.spec.events') FROM workload_revisions WHERE id=?1",
+            [new.revision.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if enabled != Some(true) {
+        return Ok(());
+    }
+    fn bound(replica: &Replica) -> Option<InstanceId> {
+        match replica.state {
+            State::Bound { instance } => Some(instance),
+            _ => None,
+        }
+    }
+    fn phase(replica: &Replica) -> Result<Option<(RevisionId, Value)>, StoreError> {
+        replica
+            .rollout
+            .as_ref()
+            .map(|rollout| {
+                Ok((
+                    rollout.selection.revision,
+                    serde_json::to_value(&rollout.phase)?["kind"].clone(),
+                ))
+            })
+            .transpose()
+    }
+    let mut events = Vec::new();
+    if old.revision != new.revision {
+        events.push(json!({ "kind": "revision", "revision": new.revision }));
+    }
+    for replica in &new.replicas {
+        let before = old.replicas.iter().find(|old| old.id == replica.id);
+        if let Some(instance) = bound(replica)
+            && before.and_then(bound) != Some(instance)
+        {
+            events.push(json!({
+                "kind": "replica", "replica": replica.id, "ordinal": replica.ordinal,
+                "revision": replica.revision, "instance": instance,
+            }));
+        }
+        let current = phase(replica)?;
+        if let Some((revision, kind)) = &current
+            && before.map(phase).transpose()?.flatten().as_ref() != current.as_ref()
+        {
+            events.push(json!({
+                "kind": "rollout", "replica": replica.id, "ordinal": replica.ordinal,
+                "revision": revision, "phase": kind,
+            }));
+        }
+    }
+    for replica in &old.replicas {
+        if !new.replicas.iter().any(|new| new.id == replica.id) {
+            events.push(json!({
+                "kind": "replica_removed", "replica": replica.id, "ordinal": replica.ordinal,
+            }));
+        }
+    }
+    let name = events_name(&new.name);
+    let now = crate::host::unix_millis()?;
+    for event in events {
+        record_event(connection, &name, event, now)?;
+    }
     Ok(())
 }
 
 pub(super) fn owner(
     connection: &Connection,
-    instance: crate::domain::InstanceId,
+    instance: InstanceId,
 ) -> Result<Option<Workload>, StoreError> {
     connection
         .query_row(
@@ -390,7 +482,7 @@ fn manual_stop(
 
 fn cleanup_request(
     connection: &rusqlite::Transaction<'_>,
-    instance: crate::domain::InstanceId,
+    instance: InstanceId,
     request: RequestId,
     action: crate::domain::OperationKind,
 ) -> Result<crate::domain::Operation, StoreError> {
@@ -440,6 +532,9 @@ pub(super) fn deploy_with_source(
     }
     let declared = spec.clone();
     super::egress::validate_selection(tx, spec.egress)?;
+    if spec.events {
+        ensure_events(tx, &events_name(&spec.name))?;
+    }
     if matches!(spec.source, crate::workload::Source::Template(_)) && source.is_none() {
         return Err(StoreError::Conflict(
             "template workloads require source resolution before acceptance".into(),
@@ -639,7 +734,7 @@ impl ControllerStore {
     /// Controller-owned cleanup, including receipts from older delegated removal.
     pub(crate) fn service_request(
         &mut self,
-        instance: crate::domain::InstanceId,
+        instance: InstanceId,
         request: RequestId,
         action: crate::domain::OperationKind,
     ) -> Result<crate::domain::Operation, StoreError> {
@@ -969,7 +1064,7 @@ impl ControllerStore {
         replica_id: crate::domain::ReplicaId,
         expected: &Rollout,
         phase: UpdatePhase,
-        promote: Option<crate::domain::InstanceId>,
+        promote: Option<InstanceId>,
     ) -> Result<(), StoreError> {
         let tx = self
             .connection

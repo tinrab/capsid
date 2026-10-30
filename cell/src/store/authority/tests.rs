@@ -78,7 +78,7 @@ fn another_roots_history_is_rejected_before_controller_open() -> Result {
     drop(worker);
     let other = root.path().join("other.db");
     drop(ControllerStore::open(&other)?);
-    fs::copy(journal_path(&other), journal_path(&path))?;
+    fs::copy(log_path(&other), log_path(&path))?;
     assert!(matches!(
         check_controller_binding(root.path()),
         Err(StoreError::Authority(_))
@@ -166,12 +166,12 @@ fn missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
     let store = ControllerStore::open(&path)?;
     assert_eq!(store.get("retained")?.id, created.instance.id);
     drop(store);
-    fs::remove_file(journal_path(&path))?;
+    fs::remove_file(log_path(&path))?;
     assert!(matches!(
         ControllerStore::open(&path),
         Err(StoreError::Authority(_))
     ));
-    assert!(!journal_path(&path).exists());
+    assert!(!log_path(&path).exists());
     Ok(())
 }
 
@@ -182,7 +182,7 @@ fn another_controllers_log_is_rejected() -> Result {
     let second = root.path().join("second.db");
     drop(ControllerStore::open(&first)?);
     drop(ControllerStore::open(&second)?);
-    fs::copy(journal_path(&first), journal_path(&second))?;
+    fs::copy(log_path(&first), log_path(&second))?;
     let opened = ControllerStore::open(&second);
     assert!(
         matches!(opened, Err(StoreError::Authority(_))),
@@ -197,7 +197,7 @@ fn a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
-    store.connection.execute_batch(&format!(
+    store.connection.execute_batch_unreplicated(&format!(
         "CREATE TRIGGER deny_apply BEFORE UPDATE ON {APPLIED_TABLE}
          BEGIN SELECT RAISE(ABORT,'injected failure'); END;"
     ))?;
