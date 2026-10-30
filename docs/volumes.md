@@ -54,13 +54,11 @@ Inspection includes `worker` and reports `remote_unknown` ownership because
 the controller does not inspect a remote host's disk leases. Local disk locks
 on the worker enforce exclusivity.
 
-The initial remote catalogue retains at most 256 identities per worker,
-including removed volumes. Creation waits while two provisioning or deletion
-requests are pending. Hitting the catalogue bound rejects new allocations instead
-of forgetting removal receipts. Worker journal 21 and controller schema 33
-preserve these records. Older readers refuse upgraded state. Capability
-negotiation keeps ordinary workloads usable against a preceding controller.
-See [remote volume verification](../verification/remote-volumes.md) for the tested
+The remote catalogue retains at most 256 identities per worker, including
+removed volumes. Creation waits while two provisioning or deletion requests are
+pending. Hitting the catalogue bound rejects new allocations instead of
+forgetting removal receipts. See
+[remote volume verification](../verification/remote-volumes.md) for the tested
 scope.
 
 `create --uid UID --gid GID` sets numeric ownership of the initial filesystem
@@ -160,15 +158,14 @@ rejected. Volume data is local to one node and is neither backed up nor
 replicated by Cell. Host or disk loss can destroy it. Power-loss and backup
 qualification remain separate from process-crash recovery.
 
-The controller schema protects volume identities, pending-run pins, and declarative
+The controller keeps volume identities, pending-run pins, and declarative
 workload ownership. Volume inspection includes `workloads`, the declarations
 that pin the volume before launch and after acquisition failure. Remove those
 declarations before deleting their volume. See [declarative services](workloads.md).
-The worker journal protects volume-aware attachment, management guests, and disk
-ownership. Older daemons reject upgraded state. The application protocol and
-prepared-image schema remain version 2. Volume mounting requires the optional
-`volume_mount_version: 1` capability in prepared images, guest bundles, and
-the running agent. Rebuild fixtures and builder bundles to add that capability.
+The worker journal keeps volume-aware attachment, management guests, and disk
+ownership. Volume mounting requires volume-mount support in prepared images,
+guest bundles, and the running agent; rebuild fixtures and builder bundles to
+add it.
 
 Resize, snapshots, automatic backups, image-directory initialization, shared
 readers, live attachment, and cross-node storage are outside this backend.

@@ -79,16 +79,12 @@ after collection; named-volume data is removed only by `cell volume rm`.
 ## Compatibility
 
 The original run input and resolved specification persist `auto_remove: true`.
-Older records default to false, preserving their retention behavior. The controller schema protects the policy and completion receipts. The worker journal
-protects cleanup ordering. Older executables reject upgraded state.
+The controller keeps the policy and completion receipts; the worker journal
+keeps cleanup ordering.
 
 `--rm` accepts the default `never` restart policy. Combining automatic removal
 with `on-failure` or `unless-stopped` fails before acquisition. See
 [automatic restart](restart.md).
-
-The health API advertises `auto_remove_version: 1`. A current CLI rejects an
-older daemon before acquisition when `--rm` is requested. Application and guest
-protocols are unchanged; the feature needs no new guest capability.
 
 See [the design](auto-remove-design.md) and
 [automatic-removal verification](../verification/auto-remove.md) for the decision,

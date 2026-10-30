@@ -190,8 +190,7 @@ the declaration starts a compatible publisher. Recovery after publisher loss
 also starts the upgraded executable. An upgrade does not retrofit handshake
 accounting into an already running process.
 
-Controller schema 15 protects launch and rollout ownership from older daemons.
-Guest protocols and trusted guest binaries are unchanged. See the
-[protocol table](versions.md) for current capabilities.
+The controller keeps launch and rollout ownership. See the
+[protocol table](versions.md) for current versions.
 Recorded results and reproduction commands are in
 [update verification](../verification/updates.md).

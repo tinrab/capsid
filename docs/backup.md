@@ -16,19 +16,16 @@ The [same-machine restore exercise](../verification/cold-restore.md) and
 procedure with a real application and named volume. The latter uses two kernels
 and filesystems on one physical computer.
 
-Inventory format 3 includes enrolled-worker execution, unreleased management
-or history-collection work, and named storage in `remote_volumes`. Ready remote
+The inventory includes enrolled-worker execution, unreleased management or
+history-collection work, and named storage in `remote_volumes`. Ready remote
 volumes remain backup dependencies even with no attached instance. Creating
 volumes block quiescence until readiness is confirmed; failed or deleting
 volumes require confirmed resource removal. A stopped instance can be quiescent while its
 `remote_instances` entry still identifies retained disks on another worker.
 Preserve every enrolled worker's state separately, including unattached named
 volumes. Inspection is passive and uses accepted receipts; it does not contact unreachable workers or authorize restarting them
-elsewhere. Older format-1 executables inventory local execution only. The
-[remote inventory verification](../verification/remote-recovery.md) records the
-original gap and its regression checks. See [remote volume recovery
-verification](../verification/remote-volume-recovery.md) for the format-3 storage
-checks.
+elsewhere. See [remote inventory verification](../verification/remote-recovery.md)
+and [remote volume recovery verification](../verification/remote-volume-recovery.md).
 
 ## Prepare a consistent backup
 
@@ -59,11 +56,9 @@ and trusted guest artifacts.
 
 ## Back up managed encryption keys
 
-Managed secrets require the current source build with controller format 36 and
-worker format 23. Retained qualified archives predate this feature. The manual
-procedure below has [functional RAM-backed acceptance](../verification/managed-secrets.md#encrypted-catalogue-and-key-restoration),
-including a real microVM after restoration. Physical-storage durability and a
-new installed archive remain unqualified.
+The manual procedure below has [functional RAM-backed acceptance](../verification/managed-secrets.md#encrypted-catalogue-and-key-restoration)
+for managed secrets, including a real microVM after restoration.
+Physical-storage durability and an installed archive remain unqualified.
 
 The encryption key is external to node state. Copying the entire state tree
 preserves encrypted revisions, immutable references, replay receipts, and their
@@ -139,11 +134,10 @@ worker reconciliation remain necessary. See [inventory verification](../verifica
    release the lock, and start the matching daemon. Inspect retained instances
    before explicitly resuming work.
 
-Controller schema 24 introduced the recovery fence. The current qualified
-package supports controller 35 and worker 22, including independent accepted
-history and persistent node identity. Use a compatible executable and complete snapshot. Clearing
-`recovery.json` does not migrate an incompatible backup or establish termination
-of an uncertain worker.
+State is only readable by the same Cell version that wrote it (see
+[protocol versions](versions.md)); restore with that version and a complete
+snapshot. Clearing `recovery.json` does not convert an incompatible backup or
+establish termination of an uncertain worker.
 
 Restoration discards changes made after the snapshot. Reconcile external side
 effects and clients that may still hold receipts from that discarded history.
@@ -238,72 +232,69 @@ startup rejects a missing or different history before opening controller state.
 Preserve `worker.db` and the controller files together. Restoring only an old
 controller database and deleting its log must not create replacement history.
 
-Worker schema 11 adds the persistent node ID to that same journal. Preserve it
-in whole-node snapshots. Controller-only recovery retains this ID; provisioning
-a separate worker from a copied journal is not a supported cloning operation.
-See [node identity verification](../verification/node-identity.md).
+The worker journal holds the persistent node ID. Preserve it in whole-node
+snapshots. Controller-only recovery retains this ID; provisioning a separate
+worker from a copied journal is not a supported cloning operation. See
+[node identity verification](../verification/node-identity.md).
 
-Worker schema 12 also retains cluster-worker ownership and the controller CA
+The worker journal also retains cluster-worker ownership and the controller CA
 digest. Include `membership.json`, any pending enrollment or renewal file, and
 the worker journal when backing up enrolled worker credentials. Copying these
 files does not provision a separate worker identity.
 
-Worker schema 13 also retains the agent generation and accepted controller epoch
-in `worker.db`. Keep them with the enrolled identity. A saved `agent-status.json`
-is historical process information; `cell node status` checks the actual process
+The worker journal also retains the agent generation and accepted controller
+epoch. Keep them with the enrolled identity. A saved `agent-status.json` is
+historical process information; `cell node status` checks the actual process
 identity before reporting it live. Stop the agent and hold its daemon lock before
 copying worker state.
 
-Worker schema 14 adds ordered accepted execution commands, the worker's local
-intent projection, and pending observations to the same journal. Preserve all
-of `worker.db` and its WAL with actual ownership records and application disks.
+The worker journal also holds ordered accepted execution commands, the
+worker's local intent projection, and pending observations. Preserve all of
+`worker.db` and its WAL with actual ownership records and application disks.
 An application exit report is separate from termination and resource-removal
-proof. An older observation acknowledgement cannot discard newer proof.
+proof, and an earlier observation acknowledgement cannot discard newer proof.
 The worker never creates a replacement controller database to recover intent.
 After restoration, reconcile retained command order with the controller before
 accepting new work. Whole-history rollback is not made safe by session counters.
 
-Controller schema 26 retains per-node pending commands, accepted receipts,
-assignments, and observation versions in accepted controller history. Worker
-schema 15 preserves the assigned node in its local intent projection and fences
-older executables before they can rewrite that ownership. Keep both histories
-with their respective nodes. A controller backup does not contain worker private
-disks. Existing cold-restore exercises qualify standalone restoration; an atomic
-cluster backup and recovery procedure remains unqualified. Reconcile command
-receipts and actual worker ownership before resuming dispatch after restoration.
+The controller retains per-node pending commands, accepted receipts,
+assignments, and observation versions in accepted history, and the worker
+journal records the assigned node in its intent projection. Keep both
+histories with their respective nodes. A controller backup does not contain
+worker private disks. Existing cold-restore exercises qualify standalone
+restoration; an atomic cluster backup and recovery procedure remains
+unqualified. Reconcile command receipts and actual worker ownership before
+resuming dispatch after restoration.
 
-Controller schema 27 additionally preserves each revision's placement policy.
-Accepted instances retain their assigned node and resource limits, which are the
+The controller also preserves each revision's placement policy. Accepted
+instances retain their assigned node and resource limits, which are the
 controller's reservations. Restore those records together with their command
-receipts. Losing a worker connection does not release the reservation or authorize
-a replacement elsewhere. Worker schema 16 requires CPU admission and service
-completion transfer before remote workload cleanup. Older workers refuse that
-journal rather than silently run with the earlier completion behavior.
+receipts. Losing a worker connection does not release the reservation or
+authorize a replacement elsewhere.
 
-Controller schema 28 additionally retains bounded remote attempt log tails in
-accepted history. Restoring the controller projection preserves those tails and
-finite-run results. Worker schema 17 requires completion transfer for every remote
-allocation. Preserve both nodes' histories; a recovered result does not prove that
-an uncertain earlier VM was terminated or authorize moving its private disk.
+The controller also retains bounded remote attempt log tails in accepted
+history, so restoring it preserves those tails and finite-run results. Preserve
+both nodes' histories; a recovered result does not prove that an uncertain
+earlier VM was terminated or authorize moving its private disk.
 
-Controller schema 29 retains explicit historical-attempt collection grants in
-accepted history. Worker schema 18 retains the accepted grants, removal receipts,
-and compact retired attempt IDs. Preserve the worker journal independently of
-controller snapshots. Replaying a granted collection after a crash is safe;
-forgetting its ownership or reusing a retired ID is not a recovery procedure.
+The controller retains explicit historical-attempt collection grants, and the
+worker journal retains the accepted grants, removal receipts, and compact
+retired attempt IDs. Preserve the worker journal independently of controller
+snapshots. Replaying a granted collection after a crash is safe; forgetting its
+ownership or reusing a retired ID is not a recovery procedure.
 
 A promoted controller additionally owns `cluster/identity.json` and
 `cluster/registry.db`, including its WAL. The identity file contains the signing
-key; the registry contains accepted enrollments, certificate receipts, and
-revocations. Preserve both under the same quiescent-source and restore fences.
-Registry schema 2 additionally stores controller generations and worker session
-receipts. Preserve them together. Restoring an older registry can discard these
-generations; session fencing does not make arbitrary history rollback safe.
-The registry is independent of the controller projection. Losing it must not
-revive revoked credentials or make a consumed enrollment token reusable.
-Startup refuses missing or mismatched cluster authority. This feature's
-[verification](../verification/enrollment.md) covers retained registry restoration
-on one host; broader cluster disaster recovery remains open.
+key; the registry contains accepted enrollments, certificate receipts,
+revocations, controller generations, and worker session receipts. Preserve both
+under the same quiescent-source and restore fences. Restoring an earlier
+registry can discard generations; session fencing does not make arbitrary
+history rollback safe. The registry is independent of the controller
+projection. Losing it must not revive revoked credentials or make a consumed
+enrollment token reusable. Startup refuses missing or mismatched cluster
+authority. This feature's [verification](../verification/enrollment.md) covers
+retained registry restoration on one host; broader cluster disaster recovery
+remains open.
 
 Stop the daemon and hold its existing lock before deliberately replacing only
 controller metadata. Preserve the live journal and worker state together.

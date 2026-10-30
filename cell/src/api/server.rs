@@ -10,46 +10,38 @@ use axum::{
 };
 
 use super::{
-    Action, ApiError, ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket,
-    UPLOAD_CONCURRENCY, VERSION, VERSION_HEADER, attempt, attempts, autoscale_queue,
-    autoscale_queue_mutation, autoscale_queue_report, cache_usage, cancel_run, checkpoints,
-    cluster_controller_remove, cluster_controllers, cluster_drain, cluster_drain_status,
-    cluster_fence_proxy, cluster_info, cluster_initialize, cluster_networking, cluster_nodes,
-    cluster_peers, cluster_proxy_ownership, cluster_recover, cluster_relays, cluster_replace_peer,
-    cluster_resume_node, cluster_revoke, cluster_token, copy_files, create, deploy_workload,
-    egress, exec, exec_session, exec_status, health, image_inspect, image_list, import,
-    import_image, inspect, job_groups, job_retry, job_run, job_runs, ledgers, list, logs,
-    node_inspect, operation, peer, pools, preparation, private_network, prune, prune_status,
-    pull_image, pull_status, release_transfer, remove, run, run_status, secrets, session_attach,
-    start, stop, tcp, templates, upload, volume_create, volume_inspect, volume_list, volume_remove,
-    workload_autoscale, workload_inspect, workload_list, workload_remove, workload_revisions,
-    workload_rollback, workload_scale, workspaces,
+    ApiState, DaemonOptions, ExecutionHandle, Message, PeerSocket, UPLOAD_CONCURRENCY, VERSION,
+    VERSION_HEADER, actor::Actor, attempt, attempts, autoscale_queue, autoscale_queue_mutation,
+    autoscale_queue_report, cache_usage, cancel_run, checkpoints, cluster_controller_remove,
+    cluster_controllers, cluster_drain, cluster_drain_status, cluster_fence_proxy, cluster_info,
+    cluster_initialize, cluster_networking, cluster_nodes, cluster_peers, cluster_proxy_ownership,
+    cluster_recover, cluster_relays, cluster_replace_peer, cluster_resume_node, cluster_revoke,
+    cluster_token, copy_files, create, deploy_workload, egress, exec, exec_session, exec_status,
+    health, image_inspect, image_list, import, import_image, inspect, job_groups, job_retry,
+    job_run, job_runs, ledgers, list, logs, node_inspect, operation, peer, pools, preparation,
+    private_network, prune, prune_status, pull_image, pull_status, release_transfer, remove, run,
+    run_status, secrets, session_attach, start, stop, tcp, templates, upload, volume_create,
+    volume_inspect, volume_list, volume_remove, workload_autoscale, workload_inspect,
+    workload_list, workload_remove, workload_revisions, workload_rollback, workload_scale,
+    workspaces,
 };
 use crate::{
-    admission::Reservations,
-    api::{
-        FOLLOWER_HEADER,
-        attachments::select,
-        control::{dispatch, refresh_admission},
-    },
+    api::FOLLOWER_HEADER,
     autoscale::runtime::Runtime,
     cluster::Service,
-    guest::children,
-    host,
     management::Recovery,
     preparation::ImageJobs,
     pruning::Pruner,
     pull::PullJobs,
-    recovery, runs,
+    recovery,
     secrets::HostKey,
     storage::ArtifactCache,
-    store::{ControllerStore, Leadership, StoreError},
+    store::{ControllerStore, Leadership},
     supervisor::{self, RuntimeMode},
+    template,
     worker::{DriverPaths, Worker},
-    workload::sources,
 };
 use rustix::fs::{FileTypeExt, MetadataExt};
-use serde_json::Value;
 use std::{
     collections::HashSet,
     env,
@@ -59,12 +51,8 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
 };
-use tokio::sync::Semaphore;
-
-/// How often the state actor reconciles, between handling messages.
-const RECONCILE_INTERVAL: Duration = Duration::from_millis(50);
+use tokio::{signal::unix::SignalKind, sync::Semaphore};
 
 /// Serve a protected Unix socket; shutdown leaves independent VMs running.
 pub async fn serve(
@@ -102,9 +90,9 @@ pub async fn serve(
     crate::cluster::check_standalone(&root)?;
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
-    let mut store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
+    let store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
     let leadership = store.leadership();
-    let mut key_checked = match &secret_key {
+    let key_checked = match &secret_key {
         Some(key) => store.check_secret_key(key).map_err(io::Error::other)?,
         None => true,
     };
@@ -140,16 +128,16 @@ pub async fn serve(
         paths.clone(),
         options.builder_concurrency,
     )?;
-    let mut management = crate::management::Jobs::open(
+    let management = crate::management::Jobs::open(
         &root,
         mode,
         paths.clone(),
         images.management_runtime(),
         Recovery::Release,
     )?;
-    let mut publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
-    let mut volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode)?;
-    let mut pulls = PullJobs::open(&root, options.registry)?;
+    let publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
+    let volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode)?;
+    let pulls = PullJobs::open(&root, options.registry)?;
     worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
     let mut pruner = Pruner::open(&root)?;
     pruner.recover(&store, &mut images)?;
@@ -182,259 +170,29 @@ pub async fn serve(
         sender: Arc::downgrade(&sender),
         commits: Arc::clone(&commits),
     });
-    let mut workspaces = crate::workspace::runtime::Jobs::new(
+    let workspaces = crate::workspace::runtime::Jobs::new(
         tokio::runtime::Handle::current(),
         Arc::clone(&cluster.attachments),
     );
-    let actor_root = root.clone();
-    let actor = thread::spawn(move || {
-        let mut autoscale = Runtime::new();
-        let mut templates = crate::template::runtime::Jobs::new();
-        let mut pool_claims = pools::Pending::default();
-        let mut leading = false;
-        let mut reconciled = Instant::now();
-        loop {
-            match receiver.recv_timeout(RECONCILE_INTERVAL) {
-                Ok(Message::EgressCredential { request, reply }) => {
-                    let result =
-                        egress::credential_value(&worker, &store, secret_key.as_deref(), &request);
-                    let _ = reply.send(result);
-                }
-                Ok(Message::Attachment {
-                    target,
-                    attempt,
-                    purpose,
-                    reply,
-                }) => {
-                    let _ = reply.send(
-                        select(&store, &actor_root, &target, attempt, purpose)
-                            .map_err(ApiError::from),
-                    );
-                }
-                Ok(Message::ManagementState { id, reply }) => {
-                    let _ = reply.send(management.state(id).map_err(ApiError::from));
-                }
-                Ok(Message::ManagementClose { id, release, reply }) => {
-                    let _ = reply.send(management.close(id, release).map_err(ApiError::from));
-                }
-                Ok(Message::Api { action, reply }) => {
-                    let claim = match action.as_ref() {
-                        Action::PoolClaim(_, request) => Some(request.request_id),
-                        _ => None,
-                    };
-                    if claim.is_some() && reply.is_closed() {
-                        // No claim was accepted before this connection disappeared.
-                    } else if claim.is_some() && pool_claims.full() {
-                        let _ = reply.send(Err(ApiError(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "pool reply queue is full".into(),
-                        )));
-                    } else {
-                        let result = dispatch(
-                            *action,
-                            &actor_root,
-                            &mut worker,
-                            &mut store,
-                            &mut images,
-                            &mut pruner,
-                            &mut pulls,
-                            &mut management,
-                            secret_key.as_deref(),
-                        );
-                        if let (Some(request), Ok(value)) = (claim, &result)
-                            && matches!(
-                                value
-                                    .get("state")
-                                    .and_then(|state| state.get("kind"))
-                                    .and_then(Value::as_str),
-                                Some("waiting" | "reserved")
-                            )
-                        {
-                            pool_claims.hold(request, reply);
-                        } else {
-                            // Accepted mutations and committed claims remain replayable.
-                            let _ = reply.send(result);
-                        }
-                    }
-                }
-                Ok(Message::Worker { request, reply }) => {
-                    let _ = reply.send(crate::cluster::execute_control(
-                        &actor_root,
-                        &mut store,
-                        request,
-                        secret_key.as_deref(),
-                    ));
-                }
-                Ok(Message::PeerProfile { config, reply }) => {
-                    let result =
-                        refresh_admission(&actor_root, &mut worker, &store, &images, &management)
-                            .and_then(|_| {
-                                let all = store.list().map_err(io::Error::other)?;
-                                worker.configure_peer_profile(&config, &all)
-                            });
-                    let _ = reply.send(result);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            // Reconcile on an interval, not after every message: under load one
-            // pass costs tens of milliseconds, which every guest call would wait.
-            if reconciled.elapsed() < RECONCILE_INTERVAL {
-                continue;
-            }
-            reconciled = Instant::now();
-            // A joining controller verifies its secret key once the replicated
-            // binding arrives; a mismatched key can never decrypt.
-            if !key_checked && let Some(key) = &secret_key {
-                match store.check_secret_key(key) {
-                    Ok(bound) => key_checked = bound,
-                    Err(error) => {
-                        eprintln!("managed secret key differs from the cluster's: {error}");
-                        key_checked = true;
-                    }
-                }
-            }
-            // Only the leading controller reconciles; a follower applies the
-            // leader's changes and would only fail to write its own.
-            if !store.is_leader() {
-                leading = false;
-                if let Err(error) = publishers.withdraw() {
-                    eprintln!("service publications: {error}");
-                }
-                continue;
-            }
-            if !leading {
-                // Waiters accepted under an earlier leader resume here.
-                if let Err(error) = store.recover_pool_waiters() {
-                    eprintln!("pool waiter recovery: {error}");
-                    continue;
-                }
-                leading = true;
-            }
-            if let Err(error) = store.promote_controllers() {
-                eprintln!("controller promotion: {error}");
-            }
-            let publication_memory = match store.publication_memory_mib() {
-                Ok(memory) => memory,
-                Err(error) => {
-                    eprintln!("service publication reservations: {error}");
-                    continue;
-                }
-            };
-            worker.reserve_publications(publication_memory);
-            if let Err(error) = publishers.poll(&mut store) {
-                eprintln!("service publications: {error}");
-            }
-            if let Err(error) = children::reap(&mut store) {
-                eprintln!("guest children: {error}");
-            }
-            if let Err(error) = pruner.poll(&mut images) {
-                eprintln!("cache pruning: {error}");
-            }
-            worker.reserve_acquisitions(pulls.reservations());
-            let helpers = refresh_admission(&actor_root, &mut worker, &store, &images, &management);
-            let instances = store.list();
-            if let Err(error) = &instances {
-                eprintln!("registry admission: {error}");
-            }
-            if let Err(error) = pulls.poll(&mut images, &mut worker, instances.as_deref().ok()) {
-                eprintln!("registry acquisition: {error}");
-            }
-            worker.reserve_acquisitions(pulls.reservations());
-            if let Err(error) = &helpers {
-                eprintln!("shared resource reservations: {error}");
-            }
-            if let Err(error) =
-                runs::poll(&actor_root, &mut worker, &mut store, &images, &mut pulls)
-            {
-                eprintln!("run acquisition: {error}");
-            }
-            if let Err(error) = crate::job_group::runtime::poll(&worker, &mut store) {
-                eprintln!("job-group reconciliation: {error}");
-            }
-            if let Err(error) = sources::poll(&actor_root, &mut store, &images, &mut pulls) {
-                eprintln!("revision acquisition: {error}");
-            }
-            if let Err(error) =
-                crate::workload::runtime::poll(&actor_root, &mut worker, &mut store, &management)
-            {
-                eprintln!("workload reconciliation: {error}");
-            }
-            if let Err(error) = host::unix_millis()
-                .map_err(StoreError::from)
-                .and_then(|now| store.expire_management(now))
-            {
-                eprintln!("remote management expiry: {error}");
-            }
-            if let Err(error) = management.poll(&mut worker) {
-                eprintln!("file management: {error}");
-            }
-            if let Err(error) = volumes.poll(&mut store) {
-                eprintln!("volume provisioning: {error}");
-            }
-            if let Err(error) = workspaces.poll(&actor_root, &mut store, &worker) {
-                eprintln!("workspace storage reconciliation: {error}");
-            }
-            if let Err(error) =
-                crate::job::runtime::poll_all(&actor_root, &mut worker, &mut store, &management)
-            {
-                eprintln!("job reconciliation: {error}");
-            }
-            if let Err(error) = crate::checkpoint::runtime::poll(&actor_root, &mut store, &worker) {
-                eprintln!("checkpoint reconciliation: {error}");
-            }
-            if let Err(error) = templates.poll(&actor_root, &mut store, &worker) {
-                eprintln!("filesystem templates: {error}");
-            }
-            if let Err(error) = worker.reconcile(&mut store) {
-                eprintln!("worker reconciliation: {error}");
-            }
-            if let Err(error) = pool_claims.cancel_disconnected(&mut store) {
-                // Failed cancellation must not allow an unowned waiter to dispatch.
-                eprintln!("sandbox pool cancellation: {error}");
-            } else {
-                if let Err(error) = crate::pool::runtime::poll(&actor_root, &worker, &mut store) {
-                    eprintln!("sandbox pool reconciliation: {error}");
-                }
-                if let Err(error) = pool_claims.finish(&store) {
-                    eprintln!("sandbox pool replies: {error}");
-                }
-            }
-            if let Err(error) = publishers.poll(&mut store) {
-                eprintln!("service publications: {error}");
-            }
-            if let Err(error) = worker.collect_history(&mut store) {
-                eprintln!("attempt history collection: {error}");
-            }
-            if let Err(error) = autoscale.poll(&actor_root, &mut store) {
-                eprintln!("autoscale reconciliation: {error}");
-            }
-            if let Err(error) =
-                crate::restart::runtime::poll(&actor_root, &mut worker, &mut store, &management)
-            {
-                eprintln!("automatic restart: {error}");
-            }
-            if let Ok(helpers) = helpers {
-                match store
-                    .list()
-                    .map_err(io::Error::other)
-                    .and_then(|instances| worker.reservations(&instances, None))
-                    .and_then(|applications| {
-                        images.reconcile(
-                            applications
-                                + helpers
-                                + Reservations {
-                                    memory_mib: publication_memory,
-                                    disk_bytes: 0,
-                                },
-                        )
-                    }) {
-                    Ok(()) => {}
-                    Err(error) => eprintln!("image reconciliation: {error}"),
-                }
-            }
-        }
-    });
+    let actor = Actor {
+        root: root.clone(),
+        worker,
+        store,
+        images,
+        management,
+        publishers,
+        volumes,
+        pulls,
+        pruner,
+        workspaces,
+        secret_key,
+        key_checked,
+        autoscale: Runtime::new(),
+        templates: template::runtime::Jobs::new(),
+        pool_claims: pools::Pending::default(),
+        leading: false,
+    };
+    let actor = thread::spawn(move || actor.run(receiver));
     let uploads = Arc::new(Semaphore::new(UPLOAD_CONCURRENCY as usize));
     let draining_uploads = Arc::clone(&uploads);
     let state = ApiState {
@@ -451,7 +209,34 @@ pub async fn serve(
         cache,
         commits,
     };
-    let app = Router::new()
+    let app = router(state, leadership);
+    let result = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<PeerSocket>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
+    cluster.shutdown().await;
+    workspace_gateway.shutdown().await;
+    guest_gateway.shutdown().await;
+    // A cancelled handler can leave a blocking cache reservation or fallocate
+    // task running. Keep the daemon lock until those tasks relinquish their
+    // permits, so a replacement daemon cannot forget their future disk budget.
+    let _uploads_drained = draining_uploads
+        .acquire_many_owned(UPLOAD_CONCURRENCY)
+        .await
+        .map_err(|_| io::Error::other("upload admission stopped before shutdown drain"))?;
+    let _ = fs::remove_file(socket);
+    actor
+        .join()
+        .map_err(|_| io::Error::other("control worker panicked"))?;
+    drop(lock);
+    result
+}
+
+/// Every route of the local API.
+fn router(state: ApiState, leadership: Leadership) -> Router {
+    Router::new()
         .route("/v1/peer-data/{node}/{peer}", get(peer::data))
         .route("/v1/workspace-data", post(workspaces::data))
         .route("/v1/private/connect", post(private_network::connect))
@@ -633,27 +418,24 @@ pub async fn serve(
         .layer(middleware::from_fn(move |request, next| {
             mark_follower(leadership.clone(), request, next)
         }))
-        .with_state(state);
-    let result = axum::serve(listener, app.into_make_service_with_connect_info::<PeerSocket>()).with_graceful_shutdown(async {
-        let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
-        tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = async { if let Some(signal) = &mut terminate { signal.recv().await; } else { future::pending::<()>().await; } } => {} }
-    }).await;
-    cluster.shutdown().await;
-    workspace_gateway.shutdown().await;
-    guest_gateway.shutdown().await;
-    // A cancelled handler can leave a blocking cache reservation or fallocate
-    // task running. Keep the daemon lock until those tasks relinquish their
-    // permits, so a replacement daemon cannot forget their future disk budget.
-    let _uploads_drained = draining_uploads
-        .acquire_many_owned(UPLOAD_CONCURRENCY)
-        .await
-        .map_err(|_| io::Error::other("upload admission stopped before shutdown drain"))?;
-    let _ = fs::remove_file(socket);
-    actor
-        .join()
-        .map_err(|_| io::Error::other("control worker panicked"))?;
-    drop(lock);
-    result
+        .with_state(state)
+}
+
+/// Resolves on Ctrl-C or SIGTERM.
+async fn shutdown_signal() {
+    let mut terminate = tokio::signal::unix::signal(SignalKind::terminate()).ok();
+    let terminated = async {
+        match &mut terminate {
+            Some(signal) => {
+                signal.recv().await;
+            }
+            None => future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminated => {}
+    }
 }
 
 /// Tell callers when this controller follows: its reads may be stale and it

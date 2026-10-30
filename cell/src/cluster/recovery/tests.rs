@@ -7,8 +7,9 @@ use crate::{
     host,
     store::WorkerJournal,
     supervisor,
+    testing::free_address,
 };
-use std::{error::Error, fs, net::TcpListener, path::PathBuf};
+use std::{error::Error, fs, path::PathBuf};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -31,9 +32,7 @@ async fn fixture_transport(
     peer: bool,
 ) -> std::result::Result<(tempfile::TempDir, Service, PathBuf), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let endpoint = listener.local_addr()?.try_into()?;
-    drop(listener);
+    let endpoint = free_address()?.try_into()?;
     let service = Service::default();
     let worker = root.path().join("worker");
     supervisor::private_directory(&worker)?;
@@ -97,9 +96,7 @@ fn configure_peers(controller: &Path, worker: &Path) -> io::Result<()> {
     let worker_id = Identity::create(&worker.join("peer"))
         .map_err(io::Error::other)?
         .peer_id();
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    let port = free_address()?.port();
     let protocols = BTreeSet::from([
         cluster::peers::CONTROL_PROTOCOL.into(),
         cluster::peers::BULK_PROTOCOL.into(),

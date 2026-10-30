@@ -31,10 +31,10 @@ paths, controller request IDs, and kernel boot IDs. Changing a context's name
 does not change the node. An unreachable selected endpoint fails without
 inspecting a different local node.
 
-Worker schema 11 adds the identity transactionally, preserving existing
-execution and the schema-10 authority binding. A modern journal with a missing
-or malformed identity blocks startup before controller initialization. Startup
-does not silently generate a replacement identity for damaged modern state.
+The worker journal records the node identity transactionally with its
+execution state. A journal with a missing or malformed identity blocks startup
+before controller initialization; startup never silently generates a
+replacement identity for damaged state.
 
 Whole-node backup and restore retain the worker journal and therefore the node
 ID. A copied journal represents the same node lineage. Starting two independent

@@ -473,12 +473,10 @@ node and verifies restoration of private instance and named-volume data.
 uv run python scripts/test_cold_restore.py --archive /path/to/cell-linux-amd64.tar.gz --inventory --diagnostic-unjailed --report-dir /var/tmp/cell-cold-restore-evidence
 ```
 
-Use a native package that supports controller schema 24 or later.
-
-Controller schema 25 also retains accepted transactions independently in
-`controller.db.authority`. Startup can reconstruct a stale or missing controller
-database before reconciling surviving workers. Preserve the journal and worker
-state during controller-only recovery. See [the backup contract](backup.md) and
+The controller retains accepted transactions independently in its Raft log.
+Startup can reconstruct a stale or missing controller database before
+reconciling surviving workers. Preserve the journal and worker state during
+controller-only recovery. See [the backup contract](backup.md) and
 [recovery verification](../verification/recovery-authority.md) for the supported
 scope. The real-VM regression is:
 

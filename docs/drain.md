@@ -68,5 +68,5 @@ retained.
 Handle volume availability and backups explicitly. Drain does not copy local
 storage or turn uncertain job results into retries. Automatic
 [stateless replacement after worker loss](failure.md) is a separate policy.
-Controller schema 34 preserves the drain policy, replay receipts, and
-replacement ownership; earlier controllers refuse upgraded state.
+The controller keeps the drain policy, replay receipts, and replacement
+ownership.

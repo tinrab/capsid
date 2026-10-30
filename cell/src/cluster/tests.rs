@@ -2,11 +2,13 @@ use super::*;
 use crate::{
     host,
     store::{ControllerStore, WorkerJournal},
-    supervisor, versions,
+    supervisor,
+    testing::free_address,
+    versions,
 };
 use rcgen::KeyPair;
 use registry::Registry;
-use std::{error::Error, net::TcpListener, sync::Arc};
+use std::{error::Error, sync::Arc};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -173,8 +175,7 @@ async fn lost_enrollment_and_renewal_responses_recover_the_original_certificates
 }
 
 fn endpoint() -> io::Result<Endpoint> {
-    let socket = TcpListener::bind("127.0.0.1:0")?;
-    socket.local_addr()?.try_into()
+    free_address()?.try_into()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

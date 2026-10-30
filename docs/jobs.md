@@ -148,9 +148,8 @@ pool = "compute"
 ```
 
 Run the worker with `cell worker --label pool=compute` and its usual state and
-runtime options. The controller requires an online matching agent advertising
-finite-job support. An older agent leaves the job visibly pending. Upgrade the
-controller before upgrading agents.
+runtime options. The controller places a job only on an online matching
+worker.
 
 Remote retries keep the original worker, instance, pinned image, and private disk.
 They wait for that worker's termination proof and completion receipt. Another
@@ -176,9 +175,8 @@ their history. Collection leaves 15 predecessors plus the current attempt, so
 further retained starts can proceed. Private disk data and retained controller
 log tails survive collection.
 
-An older agent or a filesystem error can leave collection pending. Further starts
-then wait without spending an attempt; stop and removal remain available. Upgrade
-agents advertising no `scheduling.history_version` to enable collection. See
+A filesystem error can leave collection pending. Further starts then wait
+without spending an attempt; stop and removal remain available. See
 [remote history verification](../verification/remote-history.md).
 
 Jobs do not support service restart
@@ -188,10 +186,7 @@ fail before acquisition. Named volumes use the existing exclusive attachment
 rules for local jobs; cluster placement rejects local mounts. Dynamic sharing
 remains future work.
 
-The health endpoint advertises `job_version = 1`. Schema 16 introduced durable
-job ownership; schema 17 places its retained allocation in a replica record.
-Older controllers reject the upgraded database. Workload inspection uses the
-current [workload capability and replica fields](workloads.md).
-The health endpoint additionally advertises `remote_job_version = 1`. Controller
-schema 28 retains remote attempt logs, and worker schema 17 requires their
-completion transfer. See [remote job verification](../verification/remote-jobs.md).
+Workload inspection uses the current
+[workload fields](workloads.md). The controller retains remote attempt logs,
+and a worker transfers them when an attempt completes. See
+[remote job verification](../verification/remote-jobs.md).

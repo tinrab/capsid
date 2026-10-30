@@ -65,7 +65,6 @@ running observation cannot clear that uncertainty. Fresh terminal worker facts
 can finish the original run; an explicit retry still requires the existing
 uncertainty acknowledgement and termination fencing.
 
-Controller schema 58 retains the explicit failover selection and prevents older
-controllers from applying automatic replacement to a retained service. Workload
-capability 9 includes this policy. Earlier controllers refuse upgraded state. This does not make
-local storage replicated or establish exactly-once application effects.
+The controller keeps the explicit failover selection, so a retained service is
+never replaced automatically. This does not make local storage replicated or
+establish exactly-once application effects.

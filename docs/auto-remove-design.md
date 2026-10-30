@@ -49,5 +49,5 @@ instance and attempt, even if the old name is reused while it is paused.
 Exercise fast finite jobs, nonzero exits and signals, detached cleanup, named
 volume retention, startup failure, client disconnect, controller loss during
 execution and at receipt/deletion boundaries, unknown VM loss, old request
-retries after name reuse, downgrade rejection, and bounded receipt eviction.
+retries after name reuse, and bounded receipt eviction.
 Keep application output separate from CLI progress and preserve its exit code.

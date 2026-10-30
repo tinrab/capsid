@@ -710,14 +710,13 @@ async fn accept_tcp(listener: &Option<TcpListener>) -> io::Result<(TcpStream, So
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+    use crate::testing::free_address;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_drains_a_cancelled_request_before_releasing_metadata_ownership()
     -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        let socket = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let endpoint = Endpoint::try_from(socket.local_addr()?)?;
-        drop(socket);
+        let endpoint = Endpoint::try_from(free_address()?)?;
         let service = Arc::new(Service::default());
         service
             .initialize(

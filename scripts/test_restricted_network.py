@@ -186,29 +186,27 @@ def peer_profiles(session, root, directories, peer_path):
     return profiles
 
 
-def native_guest(
-    root,
-    report,
-    broker=False,
-    enrolled=False,
-    libp2p=False,
-    prepared=None,
-    python_agent=False,
-    lifecycle=False,
-    workloads=False,
-    recovery=False,
-    preparation_loss=False,
-    admission_busy=False,
-    preparation_rejected=None,
-    preparation_cancel=None,
-    capacity_wait=False,
-    relayed=False,
-    accounting_loss=False,
-    owner_failure=None,
-    cleanup_outage=None,
-    pressure=False,
-    brokered=False,
-):
+def native_guest(root, report, options):
+    """Run one VM scenario selected by the parsed command-line `options`."""
+    broker = options.broker
+    enrolled = options.enrolled
+    libp2p = options.libp2p
+    prepared = options.prepared
+    python_agent = options.python_agent
+    lifecycle = options.lifecycle
+    workloads = options.workloads
+    recovery = options.recovery
+    preparation_loss = options.preparation_loss
+    admission_busy = options.admission_busy
+    preparation_rejected = options.preparation_rejected
+    preparation_cancel = options.preparation_cancel
+    capacity_wait = options.capacity_wait
+    relayed = options.relay
+    accounting_loss = options.accounting_loss
+    owner_failure = options.owner_failure
+    cleanup_outage = options.cleanup_outage
+    pressure = options.pressure
+    brokered = options.brokered
     prepared = prepared or REPO / "fixtures/hello/prepared.json"
     state = root / "cell"
     state.mkdir(mode=0o700)
@@ -1158,30 +1156,12 @@ def native_guest(
                             registry.close()
 
 
-def inside(
-    report,
-    vm=False,
-    broker=False,
-    enrolled=False,
-    libp2p=False,
-    prepared=None,
-    python_agent=False,
-    lifecycle=False,
-    workloads=False,
-    recovery=False,
-    preparation_loss=False,
-    admission_busy=False,
-    preparation_rejected=None,
-    preparation_cancel=None,
-    capacity_wait=False,
-    relayed=False,
-    accounting_loss=False,
-    owner_failure=None,
-    cleanup_outage=None,
-    pressure=False,
-    brokered=False,
-    agents=None,
-):
+def inside(report, options):
+    """Set up the namespace fixture and run the scenario `options` selects."""
+    vm = options.vm
+    broker = options.broker
+    enrolled = options.enrolled
+    agents = options.agents
     report.mkdir(parents=True, exist_ok=False)
     processes = []
     owner = client = None
@@ -1344,29 +1324,7 @@ def inside(
                     emit(summary)
                     return
                 if vm:
-                    summary = native_guest(
-                        root,
-                        report,
-                        broker,
-                        enrolled,
-                        libp2p,
-                        prepared,
-                        python_agent,
-                        lifecycle,
-                        workloads,
-                        recovery,
-                        preparation_loss,
-                        admission_busy,
-                        preparation_rejected,
-                        preparation_cancel,
-                        capacity_wait,
-                        relayed,
-                        accounting_loss,
-                        owner_failure,
-                        cleanup_outage,
-                        pressure,
-                        brokered=brokered,
-                    )
+                    summary = native_guest(root, report, options)
                     fixture.end(upstream)
                     assert upstream.returncode == 0
                     (report / "summary.json").write_text(
@@ -1726,30 +1684,7 @@ def main():
     elif args.guest:
         guest()
     elif args.inside:
-        inside(
-            args.report_dir.resolve(),
-            args.vm,
-            args.broker,
-            args.enrolled,
-            args.libp2p,
-            args.prepared,
-            args.python_agent,
-            args.lifecycle,
-            args.workloads,
-            args.recovery,
-            args.preparation_loss,
-            args.admission_busy,
-            args.preparation_rejected,
-            args.preparation_cancel,
-            args.capacity_wait,
-            args.relay,
-            args.accounting_loss,
-            args.owner_failure,
-            args.cleanup_outage,
-            args.pressure,
-            brokered=args.brokered,
-            agents=args.agents,
-        )
+        inside(args.report_dir.resolve(), args)
     else:
         if args.report_dir is None:
             parser.error("--report-dir is required")

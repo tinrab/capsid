@@ -113,9 +113,7 @@ Graceful controller shutdown cancels asynchronous acquisition and joins every
 worker before releasing the node state lock. Blocking filesystem operations
 can delay that shutdown; their reservations remain held until they finish.
 The 180-second session deadline bounds registry work after admission, rather
-than queue waiting or every blocking host filesystem operation. When upgrading
-from an older controller that detached its acquisition threads, wait for the
-old process to exit before starting its replacement.
+than queue waiting or every blocking host filesystem operation.
 
 The node reserves cache capacity before publication. Independent acquisition leases cover up to 385 source and plan objects. Source blobs, the plan, and the generated transport archive count against the cache quota. Pending pulls remain pruning roots across daemon loss. Completed source content can be collected once preparation owns its result. See [cache accounting](images.md#cache-limits-and-collection).
 
@@ -129,7 +127,13 @@ The acquisition adapter controls streaming limits, redirects, scope, and deadlin
 
 Docker schema-2 manifests require a private OCI metadata adaptation for umoci. The builder first verifies the original manifest, configuration, layer digests, and DiffIDs. It then changes media-type labels in a private manifest used for unpacking. Original source bytes and the selected manifest digest remain unchanged in durable results. The current materialization recipe is `cell-builder-0.1.0/umoci-0.6.0/ext4-5`.
 
-Trusted guest bundles use the [current bundle schema](versions.md) and declare that recipe and TCP forwarding and egress capabilities 1. New bundles also declare volume-mount and readiness capabilities 1. The builder control protocol remains version 2, as do the application guest protocol and prepared metadata. Rebuild older bundles with `scripts/build_builder.py`. Image catalog schema 2 protects registry roots. The controller schema protects run requests, name reservations, publication declarations, immutable egress policy, attempt history, and volume pins. The worker journal protects supervisor ownership and volume-aware disk handling. Older daemons reject upgraded state before serving or collecting cache data. See [networking](networking.md) and [named volumes](volumes.md).
+Trusted guest bundles use the [current bundle schema](versions.md) and declare
+that recipe with forwarding, egress, volume-mount, and readiness support.
+Rebuild bundles with `scripts/build_builder.py`. The image catalog protects
+registry roots. The controller keeps run requests, name reservations,
+publication declarations, immutable egress policy, attempt history, and volume
+pins. The worker journal keeps supervisor ownership and volume-aware disk
+handling. See [networking](networking.md) and [named volumes](volumes.md).
 
 ## Verification commands
 
@@ -172,10 +176,7 @@ Current controller and worker schema versions are listed in [protocol versions](
 
 ### Platform selection across upgrades
 
-New pulls persist the `linux_amd64_v1` selection policy with their verified
-metadata. Records without a policy retain the previous decoder and selection
-rules, so replay cannot silently retarget a committed pull. Unknown policies
-are rejected. Controller schema 23 and pull catalog schema 2 prevent older
-executables from opening records produced under the new policy. Worker schema
-9, image catalog schema 2, and guest protocols are unchanged.
-See [platform and upgrade verification](../verification/platform-selection.md).
+Pulls persist the `linux_amd64_v1` selection policy with their verified
+metadata, so replay cannot silently retarget a committed pull. Unknown
+policies are rejected. See
+[platform verification](../verification/platform-selection.md).

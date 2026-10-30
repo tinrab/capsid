@@ -46,7 +46,7 @@ New replicas use the revision's pinned image selection. Scaling a running
 revision does not resolve a moved registry tag. A declaration with zero replicas
 still needs a durable image-acquisition identity before later launch.
 
-Schema 18 gives every revision an acquisition record when the definition is
+Every revision has an acquisition record from when the definition is
 accepted. The record starts deferred and advances through queued, acquiring,
 and ready or failed states. A ready record contains the immutable OCI manifest
 and resolved template. Replica launch requests consume that template with a
@@ -109,15 +109,10 @@ attempt connection count. A route writer takes the write lock before publishing
 its acknowledgement. This preserves the existing guarantee that draining sees
 handshakes captured just before a route change.
 
-Older publishers must not receive a multi-target route they cannot interpret.
-Schema 19 guards route-set publisher files. The controller retains version-1
-single-target routes for live older publishers and writes version-2 sets after
-the publisher advertises support. Acknowledgement checks the complete desired
-set and generation before retirement. Replica reconciliation applies the count
-and lifecycle rules above.
-Migration must preserve a legacy live VM, its pinned launch, manual stop intent,
-listener ownership, and outstanding mutation receipts. Public inspection should
-show all replica identities and readiness rather than treating one as primary.
+Publishers receive multi-target route sets. Acknowledgement checks the
+complete desired set and generation before retirement. Replica reconciliation
+applies the count and lifecycle rules above. Public inspection shows all
+replica identities and readiness rather than treating one as primary.
 
 ## Verification sequence
 

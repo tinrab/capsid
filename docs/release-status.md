@@ -1,12 +1,18 @@
 # Local release status
 
-A portable `0.1.0-alpha.3` candidate is available with 105 completed native checks
-covering installation, ordinary applications, SSH, upgrades, image compatibility,
-persistent-volume lifecycle, and two-worker placement and networking. An
-independent operator check remains open. This is diagnostic execution for trusted
-applications. Hostile-code containment remains unqualified.
+No release candidate covers the current source. The last candidate,
+`0.1.0-alpha.3` below, predates the replicated controller, ledgers, the guest
+socket and its children, brokered egress, automatic restart on enrolled
+workers, and the single-version state contract
+([protocol versions](versions.md)); its state cannot be opened by the current
+source. All execution remains diagnostic for trusted applications.
+Hostile-code containment remains unqualified.
 
-## Current candidate
+The current source passes `just lint` and `just test`, and the guest-protocol,
+restricted-network, and crawler-swarm acceptance drivers described in
+[development](development.md), on one host.
+
+## Last candidate (alpha.3)
 
 | Artifact                                                                                       | State formats                            | Recorded acceptance                                                                      |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------- |

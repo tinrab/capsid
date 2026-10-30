@@ -99,11 +99,10 @@ same-boot legacy preparation lacks proof that formatting finished. Complete
 preparation with the original supervisor, or restart the host before upgrading.
 A legacy VM that has already passed preparation can be adopted without replacement.
 
-The worker journal prevents older workers from opening the upgraded state and bypassing disk leases, management reservations, or guest
-flush support. It also requires retained-disk handling and collection of all
-application attempts and named-volume attachments. The controller schema prevents
-downgrades that would ignore attempt history, upload identities bound to immutable
-instances, or pinned volume references.
+The worker journal records disk leases, management reservations, guest flush
+support, retained disks, and every application attempt and named-volume
+attachment. The controller keeps attempt history, upload identities bound to
+immutable instances, and pinned volume references.
 
 An explicit [application restart](start.md) claims the same disk under a new
 attempt after termination of the preceding owner. It never formats an empty

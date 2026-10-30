@@ -221,8 +221,8 @@ See [external fencing qualification](../verification/proxy-fencing.md).
 ## State and scope
 
 Keep the private node journal, membership, proxy definition, route cache, and
-status together. The shared journal is named `worker.db`; journal 22 retains
-the enrolled role and process generations. It contains no proxy VM execution.
+status together. The shared journal is named `worker.db`; it retains the
+enrolled role and process generations and contains no proxy VM execution.
 Deleting credentials does not turn proxy state into worker state, and the
 state cannot start a worker agent or standalone controller.
 
@@ -233,10 +233,7 @@ fencing the original source under the [backup contract](backup.md). The registry
 currently bounds retained proxy assignments, including closed ones, to 1024.
 It does not silently discard old ownership to admit another assignment.
 
-Controller schema 35, node journal 22, Firecracker, and guest formats are
-unchanged by attachment relays. Registry-6 controllers refuse registry 7 rather
-than ignore relay actor history. The service proxy route wire version remains 1. See
-[proxy routing verification](../verification/proxy-routing.md) and
+See [proxy routing verification](../verification/proxy-routing.md) and
 [external fencing qualification](../verification/proxy-fencing.md).
 
 Terminal and file-transfer payloads can use the attachment relay described
@@ -280,12 +277,12 @@ cell --context control exec -it remote -- /bin/sh
 cell --context control cp ./file remote:/tmp/file
 ```
 
-Current clients select a fresh relay that has acknowledged the worker's current
-data address. Once any attachment relay is registered, an unavailable or
-revoked relay causes these requests to fail. Current clients do not silently
-send those payloads through the controller. Before any relay is registered, the
-existing controller transport remains available. Older clients keep using that
-transport during upgrades. Controller-local instances retain their local path.
+Clients select a fresh relay that has acknowledged the worker's current data
+address. Once any attachment relay is registered, an unavailable or revoked
+relay causes these requests to fail; clients do not silently send those
+payloads through the controller. Before any relay is registered, the
+controller transport remains available. Controller-local instances retain
+their local path.
 
 The client obtains a scoped certificate and one-use ticket through the protected
 controller API, then connects through the relay using TLS authenticated by the
@@ -315,11 +312,10 @@ bounds controller and delegated tickets together to 32 total and eight per
 worker. Each relay accepts at most 32 encrypted connections and bounds TLS hello
 parsing to 64 KiB and five seconds.
 
-Registry 7 retains relay addresses, process generations, sequence receipts, and
-acknowledged worker destinations. Addresses are immutable per identity. Node
-journal 22 and controller schema 35 are unchanged. Registry-6 controllers refuse
-the new registry. Keep the relay definition, status, membership, and node
-journal together when restoring its state, and fence the original process.
+The registry retains relay addresses, process generations, sequence receipts,
+and acknowledged worker destinations. Addresses are immutable per identity.
+Keep the relay definition, status, membership, and node journal together when
+restoring its state, and fence the original process.
 
 Attachment authorization remains dependent on the controller. Controller loss
 cancels these channels; new authorization waits for recovery. This differs from

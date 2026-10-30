@@ -127,8 +127,6 @@ these checks. An existing instance pins its runtime, so upgrading the daemon
 alone does not add readiness gating to an already running old VM. Create a new
 instance from an updated image to adopt the capability.
 
-The CLI checks daemon capability before reading or transferring image input.
-The controller schema prevents an older daemon from ignoring readiness intent.
 Current versions are generated in [the protocol table](versions.md).
 TLS, custom HTTP headers, arbitrary command checks, and health-driven restart
 are separate work.

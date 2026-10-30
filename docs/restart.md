@@ -119,11 +119,9 @@ cell logs web --attempt ATTEMPT_UUID
 cell inspect web --attempt ATTEMPT_UUID
 ```
 
-Controller state now protects policy progress, manual suspension, and internal
-operation source. Older daemons reject upgraded state. The worker journal and
-guest protocols remain compatible with the preceding implementation. A current
-CLI checks `restart_version` before transferring input to an older daemon.
-Current versions are in the generated [protocol table](versions.md).
+The controller keeps policy progress, manual suspension, and internal
+operation source. Current versions are in the generated
+[protocol table](versions.md).
 
 Attempt history, execution files, and internal policy operations have
 [bounded retention](retention.md). A retry waits if old execution cannot be

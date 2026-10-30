@@ -112,12 +112,10 @@ Lifecycle mutation bodies contain `request_id` and an optional `expected_attempt
 precondition. This precondition applies before a new mutation is accepted. A
 retry of an already accepted operation returns its original selection.
 
-The controller schema binds lifecycle operations to attempts, retains history, and
+The controller binds lifecycle operations to attempts, retains history, and
 protects volume references. The worker journal requires volume-aware
-attachment, retained-disk handling, and collection of all attempts. Existing
-records migrate on daemon startup. A live VM started by an
-older supervisor stays on its original attempt. Older daemons reject the upgraded
-state. See [restart verification](../verification/start.md) for evidence and commands.
+attachment, retained-disk handling, and collection of all attempts. See
+[restart verification](../verification/start.md) for evidence and commands.
 
 Current controller and worker schema versions are listed in [protocol versions](versions.md).
 

@@ -224,7 +224,13 @@ A detached retry of a completed creation can return its original name after remo
 
 Named launches use `POST /v1/runs` with `request_id` and `run` fields. The daemon applies image defaults and validates the resolved specification before committing the instance. Missing sources have a separately inspectable request before that point. See [automatic acquisition](registry.md#automatic-acquisition-during-run) for waiting, offline policy, and cancellation. `POST /v1/instances` accepts a fully resolved specification and remains the input for `--prepared` and direct API clients. Both use the same creation transaction and worker lifecycle. A request ID cannot switch between these input forms. Prepared development input still reads and transfers local artifacts on the client before sending its resolved request.
 
-The controller database schema is listed in [protocol versions](versions.md). It upgrades older records without inventing original image names, child jobs, published bindings, public egress, or volume references. Inspection reports `creation_input: null` for older resolved requests, and their original resolved API input remains retryable. Missing pull policy defaults to `missing`. A named request cannot claim an older resolved request ID. Older daemons reject upgraded state before serving. The worker journal guards supervisor ownership, retained disks, and named-volume attachments; image catalog schema 2 remains unchanged.
+The controller keeps each creation's original named input with its
+resolution, without inventing image names, child jobs, published bindings,
+public egress, or volume references for resolved API requests, which report
+`creation_input: null` and remain retryable. Missing pull policy defaults to
+`missing`. A named request cannot claim a resolved request ID. The worker
+journal guards supervisor ownership, retained disks, and named-volume
+attachments.
 
 ## Prepared metadata
 

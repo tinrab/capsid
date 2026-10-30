@@ -1,8 +1,8 @@
-use super::super::{
-    Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership,
+use super::{
+    super::{Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership},
+    *,
 };
-use super::*;
-use crate::node::Capacity;
+use crate::{node::Capacity, testing::free_address};
 use std::net::SocketAddr;
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -13,9 +13,7 @@ async fn fixture(
     Box<dyn std::error::Error>,
 > {
     let root = tempfile::tempdir()?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let endpoint = listener.local_addr()?.try_into()?;
-    drop(listener);
+    let endpoint = free_address()?.try_into()?;
     let service = Service::default();
     let info = service
         .initialize(

@@ -172,11 +172,10 @@ host with the legacy cache mode can still be read, but new uploads are rejected.
 Stop that instance to use a current management guest, or create a new instance
 with current host binaries. See [disk ownership and flushes](disks.md).
 
-The controller schema protects upload target bindings, attempt history, and volume
-references. The worker journal protects management reservations, exclusive
+The controller keeps upload target bindings, attempt history, and volume
+references. The worker journal keeps management reservations, exclusive
 ownership of private and named disks, writable-disk flushes, and restart-aware
-disk retention. Older executables reject
-the upgraded state. Upload receipts also survive [application restarts](start.md).
+disk retention. Upload receipts also survive [application restarts](start.md).
 
 See the development plan for the
 remaining local-release work. [Named volumes](volumes.md) are mounted by both

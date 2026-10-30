@@ -131,15 +131,11 @@ an open socket between processes. Such declarations omit `publication` from
 inspection and retain their existing stop/start behavior. Remove and redeploy
 a declaration to select the new ownership model.
 
-The controller schema guards the new ownership records against older daemons.
-Schema 19 also prevents older controllers from changing route-set publisher
-files. Existing independent publishers keep the version-1 single-target wire
-format while they remain alive. A replacement publisher advertises capability 2
-and uses version-2 routes and snapshots without restarting the VM. The controller
-does not send route sets to a live publisher that lacks that capability.
-The application guest and forwarding protocols are unchanged. Current versions
-are generated in [the protocol table](versions.md). The acceptance driver
-is test_service_publications.py.
+The controller keeps publisher ownership records and route-set publisher
+files. A replacement publisher takes over routes and snapshots without
+restarting the VM. Current versions are generated in
+[the protocol table](versions.md). The acceptance driver is
+test_service_publications.py.
 See [verification](../verification/service-publications.md) for recorded results
-and reproduction commands. [Route-set verification](../verification/route-sets.md)
-records the wire compatibility and two-VM routing checks.
+and reproduction commands, and [route-set verification](../verification/route-sets.md)
+for the two-VM routing checks.

@@ -557,8 +557,7 @@ cell workload rm web
 ```
 
 Removal persists its intent and fences pending replica launches in one transaction.
-It also cancels pending run intents retained from older controllers. Removal
-prevents instance creation, or stops and removes an existing instance. Named volumes
+Removal prevents instance creation, or stops and removes an existing instance. Named volumes
 remain. Once instance cleanup and service publisher termination are confirmed, the declaration
 releases its name and volume pins. UUID tombstones remain inspectable and protect
 old deployment and removal retries from a later use of the name.
@@ -572,15 +571,9 @@ still govern those artifacts.
 The controller accepts at most 128 retained declarations, including failed and
 deleting declarations. Removed tombstones do not consume that capacity.
 
-Controller schema 20 adds count reconciliation and generation-based receipts to
-uniform replica ownership and revision-owned acquisition.
-Migration preserves serving and candidate launch IDs, manual stops, publication
-ownership, jobs, and mutation receipts. Existing instance records seed pinned
-image selections, and pending acquisitions retain their original child identities.
-The migration commits with the schema change in one transaction. Workload and
-update capabilities are version 4. The CLI rejects incompatible daemons before mutation.
-Older controllers reject the upgraded database. The worker journal and guest
-protocols are unchanged. See [workload verification](../verification/workloads.md)
-for real-VM checks and interruption coverage.
+The controller keeps count reconciliation, generation-based receipts, uniform
+replica ownership, and revision-owned acquisition. See
+[workload verification](../verification/workloads.md) for real-VM checks and
+interruption coverage.
 
 Current controller and worker schema versions are listed in [protocol versions](versions.md).

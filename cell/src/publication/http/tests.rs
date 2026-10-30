@@ -1,15 +1,17 @@
 //! Exercise live HTTP sockets, cancellation and exact-attempt accounting without KVM.
+use crate::{
+    network::{Backends, Destination},
+    testing::free_address,
+};
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{Shutdown, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
     slice,
     sync::{RwLock, atomic::AtomicBool, mpsc},
     time::Instant,
 };
-
-use crate::network::{Backends, Destination};
 
 use super::*;
 
@@ -183,8 +185,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> io::Result<()>
 }
 
 fn binding() -> io::Result<PublishedPort> {
-    let socket = TcpListener::bind("127.0.0.1:0")?;
-    format!("{}:8080", socket.local_addr()?.port())
+    format!("{}:8080", free_address()?.port())
         .parse()
         .map_err(io::Error::other)
 }

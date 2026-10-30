@@ -3,15 +3,11 @@ use crate::{
     domain::{NodeId, RequestId},
     host,
     node::{Destination, Ingress},
-    supervisor, versions,
+    supervisor,
+    testing::free_address,
+    versions,
 };
-use std::{
-    collections::BTreeSet,
-    error::Error,
-    fs, future, io,
-    net::{Ipv4Addr, TcpListener},
-    time::Duration,
-};
+use std::{collections::BTreeSet, error::Error, fs, future, io, time::Duration};
 
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
@@ -20,8 +16,7 @@ use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn address() -> io::Result<Multiaddr> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    format!("/ip4/127.0.0.1/tcp/{}", listener.local_addr()?.port())
+    format!("/ip4/127.0.0.1/tcp/{}", free_address()?.port())
         .parse()
         .map_err(io::Error::other)
 }
@@ -92,9 +87,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             ),
         )?;
         let service = Service::default();
-        let unused_tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let endpoint = unused_tcp.local_addr()?;
-        drop(unused_tcp);
+        let endpoint = free_address()?;
         let info = service
             .initialize(&controller, NodeId::new(), endpoint.try_into()?, control)
             .await?;
@@ -170,10 +163,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
             .ok_or("missing worker peer runtime")?;
         network.require_data()?;
         if control == cluster::ControlTransport::Tcp {
-            let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             let mut unavailable = member.cluster.clone();
-            unavailable.controllers = vec![closed.local_addr()?.try_into()?];
-            drop(closed);
+            unavailable.controllers = vec![free_address()?.try_into()?];
             // The live peer path must not rescue an unavailable selected TCP endpoint.
             assert!(
                 cluster::transport::connect(&unavailable, unavailable.primary()?)
@@ -356,9 +347,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let temporary = tempfile::tempdir()?;
     let node = temporary.path().join("worker");
     let controller = Identity::create(&temporary.path().join("controller-peer"))?.peer_id();
-    let unavailable = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let endpoint = unavailable.local_addr()?.try_into()?;
-    drop(unavailable);
+    let endpoint = free_address()?.try_into()?;
     let mut authority = cluster::pki::bootstrap(NodeId::new(), endpoint)?;
     authority.info.libp2p = Some(controller);
     let grant = cluster::Grant {
@@ -456,9 +445,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             ),
         )?;
         let service = Service::default();
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let endpoint = tcp.local_addr()?.try_into()?;
-        drop(tcp);
+        let endpoint = free_address()?.try_into()?;
         let info = service
             .initialize(
                 &controller,
@@ -629,9 +616,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         )?;
     }
     let service = Service::default();
-    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let endpoint = tcp.local_addr()?.try_into()?;
-    drop(tcp);
+    let endpoint = free_address()?.try_into()?;
     service
         .initialize(
             &controller,
@@ -758,9 +743,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
             )],
         ),
     )?;
-    let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    let endpoint = tcp.local_addr()?.try_into()?;
-    drop(tcp);
+    let endpoint = free_address()?.try_into()?;
     let service = Service::default();
     service
         .initialize(

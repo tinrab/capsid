@@ -1,23 +1,24 @@
-use std::{
-    error::Error,
-    net::{SocketAddr, TcpListener},
-    thread,
-    time::{Duration, Instant},
-};
-
-use super::*;
 use crate::{
     cluster::Service,
     domain::{InstanceSpec, RequestId},
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     store::{ControllerStore, NOT_LEADER, StoreError},
+    testing::free_address,
 };
+use std::{
+    error::Error,
+    net::SocketAddr,
+    thread,
+    time::{Duration, Instant},
+};
+
+use super::*;
 use serde_json::json;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn address() -> io::Result<SocketAddr> {
-    TcpListener::bind("127.0.0.1:0")?.local_addr()
+    free_address()
 }
 
 /// One controller as the daemon runs it: its store and its cluster service.

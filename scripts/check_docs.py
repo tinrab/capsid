@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
-LINK = re.compile(r"\]\(([^\s)]+)\)|^\[[^\]\n]+\]:\s*([^\s]+)", re.M)
+# Inline links, angle-bracket inline links (`](<...>)`), and reference definitions.
+LINK = re.compile(r"\]\(<([^>\n]+)>\)|\]\(([^\s)<]+)\)|^\[[^\]\n]+\]:\s*([^\s]+)", re.M)
 
 
 def headings(path):
@@ -35,7 +36,7 @@ def main():
             r"^```[^\n]*\n.*?^```\s*$", "", source.read_text(), flags=re.M | re.S
         )
         for match in LINK.finditer(text):
-            target = match[1] or match[2]
+            target = match[1] or match[2] or match[3]
             parts = urlsplit(target)
             if parts.scheme or parts.netloc or parts.path.startswith("/"):
                 continue

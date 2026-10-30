@@ -8,15 +8,16 @@ use crate::{
     host,
     store::WorkerJournal,
     supervisor,
+    testing::free_address,
 };
 use axum::http::Method;
 use rcgen::KeyPair;
-use std::{error::Error, fs, net::TcpListener};
+use std::{error::Error, fs};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn endpoint() -> io::Result<Endpoint> {
-    TcpListener::bind("127.0.0.1:0")?.local_addr()?.try_into()
+    free_address()?.try_into()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

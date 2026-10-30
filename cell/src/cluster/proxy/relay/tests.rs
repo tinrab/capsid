@@ -6,10 +6,11 @@ use crate::{
     },
     domain::{AgentId, RequestId},
     node::{Capability, Capacity, Destination, Ingress, Inspection},
+    testing::free_address,
     versions,
 };
 use rcgen::KeyPair;
-use std::{error::Error, net::TcpListener};
+use std::error::Error;
 type Result = std::result::Result<(), Box<dyn Error>>;
 struct Fixture {
     root: tempfile::TempDir,
@@ -357,9 +358,7 @@ fn clients_require_acknowledgement_of_the_current_controller_and_exact_worker_ad
 async fn relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_image_preparation() -> Result
 {
     let root = tempfile::tempdir()?;
-    let reservation = TcpListener::bind("127.0.0.1:0")?;
-    let endpoint = reservation.local_addr()?.try_into()?;
-    drop(reservation);
+    let endpoint = free_address()?.try_into()?;
     let service = cluster::Service::default();
     let info = service
         .initialize(

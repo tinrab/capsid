@@ -7,6 +7,7 @@ workers as children, which measure each item, so the scenario needs no egress.
 
 import argparse
 import json
+import re
 import shutil
 import sys
 import traceback
@@ -177,10 +178,13 @@ def main():
             "swarm-coordinator.toml", "swarm-coordinator.toml", events=True
         )
         text = coordinator.read_text()
-        text = text.replace(
-            '"https://example.com", "https://example.org",',
+        # The example's URLs, however the definition is formatted.
+        text, replaced = re.subn(
+            r'"https://example\.com",\s*"https://example\.org",',
             ", ".join(json.dumps(item) for item in ITEMS) + ",",
+            text,
         )
+        assert replaced == 1, "the swarm example's URL list changed"
         # Offline workers measure each item instead of fetching it.
         text = text.replace(
             'egress = "public"',

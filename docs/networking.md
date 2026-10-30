@@ -135,9 +135,15 @@ The transport carries bounded frames with directional end-of-stream messages and
 
 ## Versions and upgrades
 
-Application management protocol 2 remains unchanged. Forwarding has its own version, 1, on vsock port 1026. Prepared metadata remains schema 2 and has an optional `tcp_forwarding_version` capability. Older prepared images without that capability can run without publications. Publishing them fails before VMM creation; reimport or pull with the current bundle to prepare a compatible runtime.
+Forwarding uses its own protocol on vsock port 1026. Prepared images declare
+their forwarding support; publishing ports from an image prepared without it
+fails before VMM creation, so reimport or pull it with the current bundle.
 
-Trusted guest bundles use the [current bundle schema](versions.md) and require forwarding capability 1 and egress capability 1. Rebuild with `uv run --no-project scripts/build_builder.py`. Prepared metadata remains schema 2 with optional capabilities. Older prepared images can run with `--egress none`; public egress requires reimporting or pulling with the current bundle. The controller schema retains egress intent alongside attempt history and volume references. Older records retain no publications and isolated egress. The worker journal guards snapshot protocol 2 and volume-aware ownership. Image catalog schema 2 is unchanged. The CLI checks daemon network capabilities before image acquisition.
+Trusted guest bundles use the [current bundle schema](versions.md) and require
+forwarding and egress support. Rebuild them with
+`uv run --no-project scripts/build_builder.py`. The controller keeps egress
+intent alongside attempt history and volume references, and the CLI checks
+daemon network support before image acquisition.
 
 See [verification results and reproduction commands](../verification/networking.md). These tests use explicit diagnostic execution and do not qualify the jailed host path.
 

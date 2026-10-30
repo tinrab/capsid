@@ -65,16 +65,12 @@ long functions and dispatch tables, and widespread style drift from
 - [ ] Deferred: auditing the remaining 222 `serde(default)` and 129
       `skip_serializing_if`. Most are optional API input; each needs its own
       judgement, so do it with the per-resource API work in section 3.
-- [ ] Deferred: rewriting docs that describe upgrade paths (about 50
-      paragraphs in `backup.md`, `jobs.md`, `registry.md`, `workloads.md`,
-      `volumes.md`, `proxy.md`, `failure.md`, `drain.md`, `disks.md`,
-      `restart.md`, `readiness.md`, `service-publications.md`, `auto-remove.md`,
-      `updates.md`, `start.md`, `development.md`, `scaling-design.md`, and
-      `release-status.md`). Each paragraph needs reading in context; do it as one
-      documentation pass.
-- [ ] Deferred: deleting `verification/` (101 historical reports) and
-      `experiments/`. Docs link to many of them, and deleting evidence is the
-      owner's call; decide together with the docs pass.
+- [x] Docs no longer describe upgrade paths: 46 paragraphs across 19 files in
+      `docs/` now state what the controller and worker journal keep, without
+      schema numbers, upgrade guards, or capability versions that no longer
+      exist. `release-status.md` says no candidate covers the current source.
+- [ ] Owner decision: delete `verification/` (101 historical reports) and
+      `experiments/`? Docs still link to many reports as evidence.
 
 ## 3. Structure and readability
 
@@ -89,18 +85,23 @@ long functions and dispatch tables, and widespread style drift from
       `cell-files`, `cell-registry`, `cell-p2p`, and tests).
 - [x] Code from the last batches: one `ledger::MAX_READ_WAIT`; child egress
       narrowing is `EgressPolicy::permits_child`, beside `covers`.
-- [ ] Deferred: splitting `api::server::serve` (583 lines) into an actor type,
-      nesting `api::Action` (109 variants) per resource, and parsing cluster
-      routes into an enum. They are one connected API refactor, large enough for
-      its own batch.
+- [x] `api::server::serve` went from 583 to about 180 lines. The state actor is
+      `api::actor::Actor` with `run`, `handle(message)`, and `reconcile()`, whose
+      steps are listed once with a shared `report` helper; the router and the
+      shutdown signal are their own functions.
+- [ ] Deferred: nesting `api::Action` (109 variants) per resource and parsing
+      cluster routes into an enum. It rewrites about 400 references and every
+      variant name (clippy's `enum_variant_names` rejects `PoolAction::PoolCreate`)
+      to remove 15 `unreachable!` arms; do it when the API surface changes.
 - [ ] Deferred: the other functions over 250 lines (list in the previous
       version of this file: `cell-cli` `instances::run`, `supervise`,
       `supervisor::run`, `job::runtime::poll_at`, ...). Split each when changing it.
 - [ ] Deferred: typed errors per boundary and shared constructors for the
       repeated `invalid`, `conflict`, and `denied` helpers. Store categories
       survive wrapping now (section 1), which removes the concrete risk.
-- [ ] Deferred: typed replies for child logs and exec in `guest/children.rs`,
-      and splitting `guest/gateway.rs`.
+- [x] Child logs and exec replies are typed (`ChildLogs`, `ChildCommand`), with
+      the same wire shape. `guest/gateway.rs` keeps the listener and service
+      (352 lines); request routing moved to `guest/gateway/routes.rs`.
 
 ## 4. Style sweeps
 
@@ -133,16 +134,22 @@ long functions and dispatch tables, and widespread style drift from
       `test_guest_protocol.py`, `restricted_agents.py`, and
       `test_crawler_swarm.py`. `test_ha.py` keeps its own enrollment, which
       returns the node as well.
-- [ ] Deferred: an options object for `test_restricted_network.py`'s 20
-      positional flags, with its scenarios split into modules.
+- [x] `test_restricted_network.py` passes its parsed options from `main` to
+      `inside` and `native_guest` instead of 20 positional flags. Splitting its
+      scenarios into modules stays open.
+- [x] `test_guest_protocol.py` matched the swarm example's URL list by exact
+      text, which broke when the TOML was reformatted; it now matches any
+      layout and fails loudly if the list changes.
+- [x] `scripts/check_docs.py` understands angle-bracket links (`](<...>)`),
+      which the reformatted `network/README.md` uses.
 
 ## Also found
 
-- [ ] Two tests fail occasionally under the full parallel run and pass alone:
-      `cluster::recovery::tests::test_peer_recovery_resumes_after_binding_commit_before_membership_publication`
-      and
-      `cluster::p2p::tests::test_independent_control_selection_preserves_peer_data_renewal_and_revocation_without_fallback`.
-      Find their timing assumptions.
+- [x] Flaky cluster tests: fixtures bound port 0, closed the socket, and let a
+      service bind that port later, so a concurrent test could take it
+      (`AddrInUse`, reproduced under the full suite). `testing::free_address`
+      hands out ports from a per-process counter below Linux's ephemeral range;
+      14 fixtures in `cluster` and `publication` use it. Five full runs passed.
 
 ## Done when
 

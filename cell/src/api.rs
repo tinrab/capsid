@@ -15,6 +15,7 @@ use images::*;
 use instances::*;
 pub use server::serve;
 
+mod actor;
 mod attachments;
 pub(crate) use attachments::{Purpose, Selection, select};
 mod egress;

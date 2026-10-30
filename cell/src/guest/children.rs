@@ -2,7 +2,7 @@
 
 use std::{io, path::Path, sync::Arc, time::Duration};
 
-use cell_protocol::{ExecOverrides, ExecState, GuestAction, GuestResult};
+use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -191,30 +191,57 @@ async fn remote(
         })?
 }
 
+/// Output of a child replica's attempt, as the guest socket returns it.
+#[derive(Serialize)]
+struct ChildLogs {
+    attempt: AttemptId,
+    offset: u64,
+    next_offset: u64,
+    truncated: bool,
+    text: String,
+}
+
+/// A child command's state, as the guest socket returns it.
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ChildCommand {
+    Running {
+        attempt: AttemptId,
+    },
+    Exited {
+        attempt: AttemptId,
+        outcome: ExitOutcome,
+        stdout: String,
+        stderr: String,
+        truncated: bool,
+    },
+}
+
 fn logs(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
-    match reply {
+    let logs = match reply {
         GuestResult::Logs {
             offset,
             next_offset,
             truncated,
             bytes,
-        } => Ok(json!({
-            "attempt": attempt,
-            "offset": offset,
-            "next_offset": next_offset,
-            "truncated": truncated,
-            "text": String::from_utf8_lossy(&bytes),
-        })),
-        GuestResult::Error { message } => Err(io::Error::other(message)),
-        _ => Err(io::Error::other("unexpected child log reply")),
-    }
+        } => ChildLogs {
+            attempt,
+            offset,
+            next_offset,
+            truncated,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+        },
+        GuestResult::Error { message } => return Err(io::Error::other(message)),
+        _ => return Err(io::Error::other("unexpected child log reply")),
+    };
+    serde_json::to_value(logs).map_err(io::Error::other)
 }
 
 fn exec(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
-    match reply {
+    let command = match reply {
         GuestResult::Exec {
             state: ExecState::Running,
-        } => Ok(json!({"attempt": attempt, "state": "running"})),
+        } => ChildCommand::Running { attempt },
         GuestResult::Exec {
             state:
                 ExecState::Exited {
@@ -223,23 +250,27 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
                     stderr,
                     truncated,
                 },
-        } => Ok(json!({
-            "attempt": attempt,
-            "state": "exited",
-            "outcome": outcome,
-            "stdout": String::from_utf8_lossy(&stdout),
-            "stderr": String::from_utf8_lossy(&stderr),
-            "truncated": truncated,
-        })),
+        } => ChildCommand::Exited {
+            attempt,
+            outcome,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            truncated,
+        },
         GuestResult::Exec {
             state: ExecState::Unknown,
-        } => Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "the child has no record of this command",
-        )),
-        GuestResult::Error { message } => Err(io::Error::new(io::ErrorKind::InvalidInput, message)),
-        _ => Err(io::Error::other("unexpected child command reply")),
-    }
+        } => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "the child has no record of this command",
+            ));
+        }
+        GuestResult::Error { message } => {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        }
+        _ => return Err(io::Error::other("unexpected child command reply")),
+    };
+    serde_json::to_value(command).map_err(io::Error::other)
 }
 
 /// The current instance of one replica of `parent`'s child `name`.

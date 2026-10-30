@@ -3,10 +3,12 @@ use crate::{
     cluster::{self, Enrollment, pki},
     domain::{AgentId, RequestId},
     node::Destination,
-    supervisor, versions,
+    supervisor,
+    testing::free_address,
+    versions,
 };
 use rcgen::KeyPair;
-use std::{error::Error, net::TcpListener};
+use std::error::Error;
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -24,9 +26,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
-        let socket = TcpListener::bind("127.0.0.1:0")?;
-        let endpoint = socket.local_addr()?.try_into()?;
-        drop(socket);
+        let endpoint = free_address()?.try_into()?;
         let identity = cluster::initialize(
             root.path(),
             NodeId::new(),
