@@ -144,6 +144,36 @@ def main():
         assert "done" in logs("chatty")
         checked("a_sandbox_makes_many_local_socket_calls")
 
+        # A parent follows a running child's output and runs a command in it,
+        # on the child's worker when enrolled.
+        supervisor = root / "supervisor.toml"
+        supervisor.write_text(
+            'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
+            'command = ["python", "/app/supervise.py", "ledger-examples"]\n'
+            'children = { max = 1, cpu = 1, memory = "256MiB", images = ["ledger-examples"] }\n'
+            + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
+        )
+        session.command("deploy", supervisor, timeout=300)
+        run = wait("supervisor")
+        output = logs("supervisor")
+        assert run["state"]["result"]["outcome"] == {"kind": "code", "value": 0}, (
+            run,
+            output,
+        )
+        summary = json.loads(
+            next(line for line in output.splitlines() if line.startswith("{"))
+        )
+        assert summary["followed"] >= 4, summary
+        result = summary["exec"]
+        assert result["state"] == "exited", summary
+        assert result["outcome"] == {"kind": "code", "value": 3}, summary
+        assert result["stdout"].startswith("hello from ticker-"), summary
+        assert result["stderr"] == "oops\n", summary
+        for repeated in (summary["retried"], summary["status"]):
+            assert repeated["outcome"] == result["outcome"], summary
+            assert repeated["stdout"] == result["stdout"], summary
+        checked("a_parent_follows_and_runs_commands_in_a_running_child")
+
         coordinator = definition(
             "swarm-coordinator.toml", "swarm-coordinator.toml", events=True
         )

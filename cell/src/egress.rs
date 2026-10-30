@@ -30,6 +30,9 @@ pub enum EgressPolicy {
     Public,
     /// Exact destinations and broker routes pinned to an immutable policy revision.
     Restricted(access::Reference),
+    /// Public access as with `Public`, plus the broker routes of a pinned policy
+    /// revision. The guest never holds the routes' credentials.
+    Brokered(access::Reference),
 }
 
 impl EgressPolicy {
@@ -38,12 +41,28 @@ impl EgressPolicy {
         *self == Self::None
     }
 
+    /// The pinned policy served by the attempt's host gateway, if any.
+    pub fn policy(&self) -> Option<access::Reference> {
+        match self {
+            Self::None | Self::Public => None,
+            Self::Restricted(reference) | Self::Brokered(reference) => Some(*reference),
+        }
+    }
+
+    /// Whether the guest reaches public destinations directly.
+    pub fn public(&self) -> bool {
+        matches!(self, Self::Public | Self::Brokered(_))
+    }
+
     /// Whether every destination `other` may reach is also reachable under this policy.
     /// A private service backend must not reach more than its caller, or it could relay.
     pub fn covers(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Public, _) | (_, Self::None) => true,
-            (Self::Restricted(caller), Self::Restricted(backend)) => caller == backend,
+            (Self::Public, _) | (_, Self::None) | (Self::Brokered(_), Self::Public) => true,
+            (Self::Restricted(caller), Self::Restricted(backend))
+            | (Self::Brokered(caller), Self::Restricted(backend) | Self::Brokered(backend)) => {
+                caller == backend
+            }
             _ => false,
         }
     }
@@ -55,12 +74,21 @@ impl FromStr for EgressPolicy {
         match value {
             "none" => Ok(Self::None),
             "public" => Ok(Self::Public),
-            _ => value
-                .strip_prefix("restricted:")
-                .ok_or("egress must be public, none, or restricted:UUID:REVISION")?
-                .parse()
-                .map(Self::Restricted)
-                .map_err(|_| "invalid restricted policy reference"),
+            _ => {
+                let (policy, reference) = value.split_once(':').ok_or(
+                    "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION",
+                )?;
+                let reference = reference
+                    .parse()
+                    .map_err(|_| "invalid egress policy reference")?;
+                match policy {
+                    "restricted" => Ok(Self::Restricted(reference)),
+                    "brokered" => Ok(Self::Brokered(reference)),
+                    _ => Err(
+                        "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION",
+                    ),
+                }
+            }
         }
     }
 }
@@ -111,5 +139,15 @@ mod tests {
         assert!(reference(1).covers(&reference(1)));
         assert!(!reference(1).covers(&reference(2)));
         assert!(!reference(1).covers(&public));
+        let brokered = |revision| match reference(revision) {
+            EgressPolicy::Restricted(reference) => EgressPolicy::Brokered(reference),
+            other => other,
+        };
+        for backend in [none, public, reference(1), brokered(1)] {
+            assert!(brokered(1).covers(&backend));
+        }
+        assert!(!brokered(1).covers(&reference(2)));
+        assert!(!brokered(1).covers(&brokered(2)));
+        assert!(!reference(1).covers(&brokered(1)));
     }
 }

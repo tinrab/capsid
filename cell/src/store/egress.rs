@@ -80,10 +80,10 @@ pub(super) fn validate_selection(
     connection: &Connection,
     selection: crate::egress::EgressPolicy,
 ) -> Result<(), StoreError> {
-    if let crate::egress::EgressPolicy::Restricted(reference) = selection {
+    if let Some(reference) = selection.policy() {
         let Definition::Policy(policy) = resolve(connection, reference)?.definition else {
             return Err(conflict(
-                "restricted egress requires a policy revision, not a broker route",
+                "restricted and brokered egress require a policy revision, not a broker route",
             ));
         };
         validate_brokers(connection, &policy)?;

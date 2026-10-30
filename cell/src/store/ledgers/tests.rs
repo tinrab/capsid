@@ -225,6 +225,7 @@ fn guest(instance: &Instance, ledger: LedgerId, operation: LedgerOperation) -> G
         instance: instance.id,
         attempt: instance.attempt,
         operation: GuestOperation::Ledger { ledger, operation },
+        wait_millis: 0,
     }
 }
 
@@ -237,7 +238,7 @@ fn execute(
 ) -> std::result::Result<LedgerReply, StoreError> {
     match crate::guest::execute(Path::new("/nonexistent"), store, node, call, now) {
         Ok(GuestReply::Ledger(reply)) => Ok(reply),
-        Ok(GuestReply::Child(_)) => Err(StoreError::Conflict("unexpected child reply".into())),
+        Ok(_) => Err(StoreError::Conflict("unexpected reply".into())),
         Err(RunError::Store(error)) => Err(error),
         Err(RunError::Io(error)) => Err(StoreError::Io(error)),
     }

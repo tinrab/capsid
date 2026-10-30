@@ -50,6 +50,7 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
         rustix::process::geteuid().as_raw(),
         None,
         config.context,
+        false,
     )?;
     serde_json::to_writer(
         io::stdout().lock(),

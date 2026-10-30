@@ -173,6 +173,9 @@ def serve(state, path):
                 status, reply = state.error(404, "not_found", "unknown endpoint")
             elif parts[1:] == ["self"]:
                 status, reply = 200, {"instance": "parent", "name": "coordinator"}
+            elif parts[1:] == ["brokers"]:
+                url = "http://172.30.0.1:3128/broker/anthropic"
+                status, reply = 200, [{"name": "anthropic", "url": url}]
             elif parts[1:2] == ["children"]:
                 status, reply = state.child(self.command, parts[2:], headers, body)
             elif len(parts) == 4 and parts[1] == "ledgers":
@@ -301,6 +304,13 @@ class LedgerClientTest(unittest.TestCase):
     def test_identity_and_children_use_the_versioned_protocol(self):
         client = cell.Client(str(self.socket))
         self.assertEqual(cell.identity(client)["instance"], "parent")
+        self.assertEqual(
+            cell.broker("anthropic", client),
+            "http://172.30.0.1:3128/broker/anthropic",
+        )
+        with self.assertRaises(cell.CellError) as error:
+            cell.broker("missing", client)
+        self.assertEqual(error.exception.code, "not_found")
         request = uuid.uuid4()
         child = cell.spawn(
             "crawler",

@@ -17,6 +17,7 @@ use instances::*;
 pub use server::serve;
 
 mod attachments;
+pub(crate) use attachments::{Selection, select};
 mod egress;
 mod files;
 mod job_groups;
@@ -366,7 +367,7 @@ enum Message {
         target: String,
         attempt: Option<AttemptId>,
         logs: Option<(u64, bool)>,
-        reply: oneshot::Sender<Result<attachments::Selection, ApiError>>,
+        reply: oneshot::Sender<Result<Selection, ApiError>>,
     },
     ManagementState {
         id: AttemptId,

@@ -154,7 +154,8 @@ pub(super) enum Commands {
     /// Deploy a service or finite job from a local TOML definition.
     Deploy {
         file: PathBuf,
-        /// Pin a restricted policy name or UUID:REVISION instead of file egress.
+        /// Pin a restricted policy name or UUID:REVISION instead of file egress;
+        /// prefix `brokered:` to keep public access and add its broker routes.
         #[arg(long)]
         egress_policy: Option<String>,
         /// Return after accepting the declaration, before acquisition and launch finish.
@@ -681,7 +682,8 @@ pub(super) struct RunArgs {
     /// Guest IPv4 internet access. Private attachment is independent.
     #[arg(long, env = "CELL_EGRESS", default_value = "public")]
     pub(super) egress: cell::egress::EgressPolicy,
-    /// Select a restricted policy name or immutable UUID:REVISION before creation.
+    /// Select a restricted policy name or immutable UUID:REVISION before creation;
+    /// prefix `brokered:` to keep public access and add its broker routes.
     #[arg(long, conflicts_with = "egress")]
     pub(super) egress_policy: Option<String>,
     #[arg(short = 'd', long)]

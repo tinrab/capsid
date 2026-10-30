@@ -527,13 +527,11 @@ pub(crate) fn execution_memory_mib(
                 0
             },
         )
-        .saturating_add(
-            if matches!(egress, crate::egress::EgressPolicy::Restricted(_)) {
-                crate::egress::gateway::MEMORY_MIB
-            } else {
-                0
-            },
-        )
+        .saturating_add(if egress.policy().is_some() {
+            crate::egress::gateway::MEMORY_MIB
+        } else {
+            0
+        })
 }
 
 /// Original named-image launch request, compared before resolving mutable names.

@@ -6,7 +6,7 @@ use crate::{
     ledger::{
         Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, LeaseToken, Ledger,
         LedgerOperation, LedgerReply, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES,
-        MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer,
+        MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer, committed,
         validate_bindings, validate_name,
     },
 };
@@ -454,6 +454,7 @@ impl ControllerStore {
             },
         )?;
         tx.commit()?;
+        committed();
         Ok(Appended {
             ledger,
             index: entry.index,

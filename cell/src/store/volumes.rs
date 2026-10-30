@@ -148,7 +148,7 @@ impl ControllerStore {
             resources.0 = resources.0.saturating_add(
                 u64::from(instance.spec.resources.memory_mib)
                     + overhead
-                    + if instance.spec.egress == crate::egress::EgressPolicy::Public {
+                    + if instance.spec.egress.public() {
                         report
                             .scheduling
                             .as_ref()

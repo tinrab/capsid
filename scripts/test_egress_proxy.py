@@ -73,6 +73,7 @@ def fixture(config_path):
     (root / "namespace-ready").touch()
     wait_for(lambda: (root / "configured").exists())
     ending = threading.Event()
+    observing = threading.Lock()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -123,6 +124,24 @@ def fixture(config_path):
                 return
             self.broker()
 
+        def model(self, body):
+            """Stream a fake model reply in a few server-sent events."""
+            prompt = json.loads(body)["messages"][-1]["content"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            words = f"answer to {prompt}".split(" ")
+            for index, word in enumerate(words):
+                delta = word if index == 0 else " " + word
+                event = f"data: {json.dumps({'delta': delta})}\n\n".encode()
+                self.wfile.write(f"{len(event):x}\r\n".encode() + event + b"\r\n")
+                self.wfile.flush()
+                time.sleep(0.05)
+            done = b"data: [DONE]\n\n"
+            self.wfile.write(f"{len(done):x}\r\n".encode() + done + b"\r\n0\r\n\r\n")
+            self.wfile.flush()
+
         def broker(self):
             token = Path(config["broker_token_file"]).read_text()
             authenticated = self.headers.get("Authorization") == "Bearer " + token
@@ -139,25 +158,30 @@ def fixture(config_path):
             if length > 16384:
                 self.send_error(413)
                 return
-            self.rfile.read(length)
+            body = self.rfile.read(length)
             observations = root / "broker-observed.json"
-            previous = (
-                json.loads(observations.read_text())
-                if observations.exists()
-                else {"requests": 0}
-            )
-            previous.update(
-                {
-                    "requests": previous["requests"] + 1,
-                    "credential_matches": authenticated,
-                    "caller_overrides_removed": stripped,
-                    "method": self.command,
-                    "path": self.path,
-                }
-            )
-            observations.write_text(json.dumps(previous))
+            # Concurrent agents call the broker at once.
+            with observing:
+                previous = (
+                    json.loads(observations.read_text())
+                    if observations.exists()
+                    else {"requests": 0}
+                )
+                previous.update(
+                    {
+                        "requests": previous["requests"] + 1,
+                        "credential_matches": authenticated,
+                        "caller_overrides_removed": stripped,
+                        "method": self.command,
+                        "path": self.path,
+                    }
+                )
+                observations.write_text(json.dumps(previous))
             if not authenticated or not stripped:
                 self.send_error(403)
+                return
+            if self.path == "/v1/messages":
+                self.model(body)
                 return
             if self.path == "/v1/redirect":
                 self.send_response(302)

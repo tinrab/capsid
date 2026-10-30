@@ -18,6 +18,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
+import restricted_agents
 import restricted_workloads
 import test_egress_proxy as fixture
 from acceptance_process import process as process_alive
@@ -206,6 +207,7 @@ def native_guest(
     owner_failure=None,
     cleanup_outage=None,
     pressure=False,
+    brokered=False,
 ):
     prepared = prepared or REPO / "fixtures/hello/prepared.json"
     state = root / "cell"
@@ -552,7 +554,11 @@ def native_guest(
                     Path(restricted_workloads.__file__).read_bytes()
                 ).hexdigest(),
             }
-        application = "set -e; mkdir -p /state; /bin/busybox wget -Y on -O /state/result http://page.fixture.test/; echo FETCHED; "
+        if brokered:
+            # Public egress sets no proxy; the broker URL is the only gateway hint.
+            application = 'set -e; mkdir -p /state; test -z "$HTTP_PROXY$http_proxy$HTTPS_PROXY"; test -n "$CELL_BROKER_URL"; echo allowed-page > /state/result; echo FETCHED; '
+        else:
+            application = "set -e; mkdir -p /state; /bin/busybox wget -Y on -O /state/result http://page.fixture.test/; echo FETCHED; "
         if broker:
             application += '/bin/busybox wget -Y off -S -O /state/stream --post-data=fixture --header="Authorization: caller" --header="X-API-Key: caller" --header="Cookie: session=caller" --header="X-Original-URL: http://metadata.invalid/" "$CELL_BROKER_URL/api/v1/stream"; echo STREAMED; '
         application += "sleep 120"
@@ -576,7 +582,7 @@ def native_guest(
                 "--prepared",
                 prepared,
                 "--egress-policy",
-                "native",
+                "brokered:native" if brokered else "native",
                 "--detach",
                 *placement,
                 "--memory-mib",
@@ -798,7 +804,8 @@ def native_guest(
             capture_output=True,
             timeout=6,
         )
-        assert denied.returncode != 0
+        # Brokered egress keeps public access, so only restricted egress denies.
+        assert brokered or denied.returncode != 0
         attempt = instance["attempt"]
         context = json.loads(
             (execution_state / "attempts" / attempt / "supervisor.json").read_text()
@@ -1100,9 +1107,15 @@ def native_guest(
             )
             + broker_checks
             + [
-                "guest_uses_injected_proxy",
-                "ordinary_file_retrieval",
-                "direct_ipv4_denied",
+                *(
+                    ["public_egress_without_proxy_settings"]
+                    if brokered
+                    else [
+                        "guest_uses_injected_proxy",
+                        "ordinary_file_retrieval",
+                        "direct_ipv4_denied",
+                    ]
+                ),
                 "grant_accounting",
                 "revocation_denies_new_requests_while_vm_remains_manageable",
                 "confirmed_stop_and_removal",
@@ -1166,6 +1179,8 @@ def inside(
     owner_failure=None,
     cleanup_outage=None,
     pressure=False,
+    brokered=False,
+    agents=None,
 ):
     report.mkdir(parents=True, exist_ok=False)
     processes = []
@@ -1313,6 +1328,21 @@ def inside(
                 )
                 (root / "configured").touch()
                 fixture.wait_for(lambda: (root / "serving").exists())
+                if agents:
+                    summary = restricted_agents.run(
+                        root,
+                        report,
+                        agents,
+                        REPO / "fixtures/builder/builder.json",
+                        enrolled,
+                    )
+                    fixture.end(upstream)
+                    assert upstream.returncode == 0
+                    (report / "summary.json").write_text(
+                        json.dumps(summary, indent=2) + "\n"
+                    )
+                    emit(summary)
+                    return
                 if vm:
                     summary = native_guest(
                         root,
@@ -1335,6 +1365,7 @@ def inside(
                         owner_failure,
                         cleanup_outage,
                         pressure,
+                        brokered=brokered,
                     )
                     fixture.end(upstream)
                     assert upstream.returncode == 0
@@ -1550,6 +1581,16 @@ def main():
     parser.add_argument("--guest", action="store_true")
     parser.add_argument("--vm", action="store_true")
     parser.add_argument("--broker", action="store_true")
+    parser.add_argument(
+        "--agents",
+        type=Path,
+        help="run the brokered agent tree from this ledger-examples OCI archive",
+    )
+    parser.add_argument(
+        "--brokered",
+        action="store_true",
+        help="keep public egress and add the policy's broker routes",
+    )
     parser.add_argument("--enrolled", action="store_true")
     parser.add_argument("--libp2p", action="store_true")
     parser.add_argument(
@@ -1623,6 +1664,22 @@ def main():
         parser.error("--libp2p requires --enrolled")
     if args.python_agent and not (args.vm and args.broker and args.prepared):
         parser.error("--python-agent requires --vm --broker --prepared")
+    if (
+        args.brokered
+        and not (args.vm and args.broker)
+        or args.brokered
+        and (args.workloads or args.lifecycle or args.python_agent)
+    ):
+        parser.error("--brokered requires --vm --broker and no workload options")
+    if (
+        args.agents
+        and not (args.vm and args.broker)
+        or args.agents
+        and (args.workloads or args.lifecycle or args.python_agent or args.libp2p)
+    ):
+        parser.error("--agents requires --vm --broker and no workload options")
+    if args.agents:
+        args.agents = args.agents.resolve(strict=True)
     if args.lifecycle and not (args.vm and args.broker):
         parser.error("--lifecycle requires --vm --broker")
     if args.workloads and not (args.vm and args.broker):
@@ -1690,6 +1747,8 @@ def main():
             args.owner_failure,
             args.cleanup_outage,
             args.pressure,
+            brokered=args.brokered,
+            agents=args.agents,
         )
     else:
         if args.report_dir is None:
@@ -1712,6 +1771,8 @@ def main():
                 str(args.report_dir.resolve()),
                 *(["--vm"] if args.vm else []),
                 *(["--broker"] if args.broker else []),
+                *(["--brokered"] if args.brokered else []),
+                *(["--agents", str(args.agents)] if args.agents else []),
                 *(["--enrolled"] if args.enrolled else []),
                 *(["--libp2p"] if args.libp2p else []),
                 *(["--relay"] if args.relay else []),

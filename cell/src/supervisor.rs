@@ -200,11 +200,17 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         ));
     }
     match (config.spec.egress, &config.restricted_context) {
-        (crate::egress::EgressPolicy::Restricted(_), Some(context))
-            if context.handle.scope.instance == config.instance
+        (egress, Some(context))
+            if egress.policy().is_some()
+                && context.handle.scope.instance == config.instance
                 && context.handle.scope.attempt == attempt
                 && context.api_socket.is_absolute() => {}
-        (crate::egress::EgressPolicy::Restricted(_), _) | (_, Some(_)) => {
+        (egress, _) if egress.policy().is_some() => {
+            return Err(io::Error::other(
+                "restricted supervisor context does not match execution",
+            ));
+        }
+        (_, Some(_)) => {
             return Err(io::Error::other(
                 "restricted supervisor context does not match execution",
             ));
@@ -287,10 +293,14 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     if config.restricted_context.is_some() {
         let environment = launch_environment
             .get_or_insert_with(|| crate::secrets::LaunchEnvironment::new(&config.spec.env));
-        environment.configure_proxy(
-            crate::egress::gateway::PROXY_ADDRESS,
-            config.spec.private_network.as_ref(),
-        );
+        if config.spec.egress.public() {
+            environment.configure_broker(crate::egress::gateway::PROXY_ADDRESS);
+        } else {
+            environment.configure_proxy(
+                crate::egress::gateway::PROXY_ADDRESS,
+                config.spec.private_network.as_ref(),
+            );
+        }
         environment.validate_launch(
             &config.spec.argv,
             &config.spec.process,
@@ -372,7 +382,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     startup::record(&directory, attempt, startup::Boundary::FilesReady)?;
     host::atomic_json(&status_path, &snapshot)?;
     let root = vm_root(state, &config);
-    let public_egress = config.spec.egress == crate::egress::EgressPolicy::Public;
+    let public_egress = config.spec.egress.public();
     let mut network = if public_egress
         || config.private_context.is_some()
         || config.restricted_context.is_some()
@@ -390,6 +400,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 tap_uid,
                 config.private_context.clone(),
                 context.clone(),
+                public_egress,
             )
         } else if let Some(context) = &config.private_context {
             crate::egress::NetworkLease::start_private(

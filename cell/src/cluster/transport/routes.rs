@@ -1,6 +1,7 @@
 //! Cluster HTTP routing with authorization beside each operation.
 
 use super::*;
+use crate::guest::{GuestReply, attach, decide_waiting};
 use crate::node::Capability;
 use crate::versions;
 
@@ -56,6 +57,24 @@ pub(super) async fn handle(
         };
         let mut response = Response::new(Full::new(Bytes::from(body)));
         *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+        return Ok(response);
+    }
+    if path == super::super::guest::PATH {
+        let result = guest(request, peer, &context).await;
+        let (status, bytes) = match result {
+            Ok(bytes) => (StatusCode::OK, bytes),
+            Err(error) => (
+                StatusCode::from_u16(crate::error::Category::from_io(&error).status())
+                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                format!("{error}").into_bytes(),
+            ),
+        };
+        let mut response = Response::new(Full::new(Bytes::from(bytes)));
+        *response.status_mut() = status;
+        response.headers_mut().insert(
+            "content-type",
+            axum::http::HeaderValue::from_static("application/json"),
+        );
         return Ok(response);
     }
     if let Some(transport) = &context.transport_peer
@@ -158,7 +177,6 @@ pub(super) async fn handle(
         None
     };
     let private_services = path == "/worker/v1/private";
-    let guest_request = path == super::super::guest::PATH;
     let proxy_request = path == "/proxy/v1/routes"
         || path == "/proxy/v1/close"
         || path == "/proxy/v1/relay"
@@ -182,7 +200,6 @@ pub(super) async fn handle(
                         || secret_environment
                         || egress_request
                         || private_services
-                        || guest_request
                     {
                         if method != Method::POST {
                             return Err(io::Error::new(
@@ -219,9 +236,7 @@ pub(super) async fn handle(
                         {
                             let _ = termination_binding.set(owner.attempt);
                         }
-                        let request = if guest_request {
-                            crate::cluster::dispatch::Request::Guest { peer, epoch, body }
-                        } else if private_services {
+                        let request = if private_services {
                             crate::cluster::dispatch::Request::PrivateServices { peer, epoch, body }
                         } else if direct_attachment {
                             crate::cluster::dispatch::Request::DirectAttachment {
@@ -700,6 +715,51 @@ fn require_peer(peer: Option<String>) -> io::Result<String> {
             "worker client certificate is required",
         )
     })
+}
+
+/// Decide a guest call relayed by a worker. An empty ledger read waits here
+/// for an append between decisions, without holding a blocking operation.
+async fn guest(
+    request: Request<Incoming>,
+    peer: Option<String>,
+    context: &Context,
+) -> io::Result<Vec<u8>> {
+    if request.method() != Method::POST {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "execution requires POST",
+        ));
+    }
+    let peer = require_peer(peer)?;
+    let body = Limited::new(request.into_body(), BODY_LIMIT)
+        .collect()
+        .await
+        .map_err(|_| io::Error::other("cluster request exceeds its size limit"))?
+        .to_bytes()
+        .to_vec();
+    let call: super::super::guest::Request = serde_json::from_slice(&body)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid guest request"))?;
+    let owner = context.execution.get().cloned().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "controller execution owner is unavailable",
+        )
+    })?;
+    let epoch = context.epoch;
+    let reply = decide_waiting(call.call.wait_millis, || {
+        let (owner, peer, body) = (owner.clone(), peer.clone(), body.clone());
+        async move {
+            let reply = context
+                .operations
+                .run(move || {
+                    owner.call(crate::cluster::dispatch::Request::Guest { peer, epoch, body })
+                })
+                .await?;
+            serde_json::from_slice::<GuestReply>(&reply).map_err(io::Error::other)
+        }
+    })
+    .await?;
+    serde_json::to_vec(&attach(reply, &context.attachments).await?).map_err(io::Error::other)
 }
 
 #[cfg(test)]

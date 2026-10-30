@@ -5,22 +5,34 @@
 //! Calls that change cluster state are decided where controller state lives:
 //! the local daemon, or the leading controller for an enrolled worker.
 
-use std::io;
+use std::{future::Future, io, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+use crate::{
+    domain::Instance,
+    egress::gateway::PROXY_ADDRESS,
+    runs::RunError,
+    store::{ControllerStore, StoreError},
+};
 use crate::{
     domain::{AttemptId, InstanceId, LedgerId, RequestId},
     egress::EgressPolicy,
-    ledger::{LedgerOperation, LedgerReply},
+    ledger::{LedgerOperation, LedgerReply, commits},
     workload::{Spec, mib},
 };
+#[cfg(target_os = "linux")]
+use serde_json::json;
+use tokio::time::Instant;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod children;
 #[cfg(target_os = "linux")]
 pub(crate) mod gateway;
+#[cfg(test)]
+mod tests;
 
 /// One call from a guest, with the identity its host attached.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,7 +44,14 @@ pub struct GuestCall {
     pub attempt: AttemptId,
     /// Requested operation.
     pub operation: GuestOperation,
+    /// For a ledger read that finds no entries, how long the deciding
+    /// controller may wait for an append before replying, up to `MAX_DECISION_WAIT`.
+    #[serde(default)]
+    pub wait_millis: u64,
 }
+
+/// Longest one decision waits for an append, within transport deadlines.
+pub const MAX_DECISION_WAIT: Duration = Duration::from_secs(5);
 
 /// Operations a guest may request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,16 +66,22 @@ pub enum GuestOperation {
     },
     /// Start, inspect, or remove a child workload within the sandbox's budget.
     Child(ChildOperation),
+    /// List the sandbox's broker routes with their remaining allowance.
+    Brokers,
 }
 
 /// Reply to a [`GuestCall`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum GuestReply {
+pub(crate) enum GuestReply {
     /// Reply to a ledger operation.
     Ledger(LedgerReply),
-    /// Reply to a child operation: the child's or children's inspection.
-    Child(Value),
+    /// Reply to a child or broker operation.
+    Value(Value),
+    /// Guest I/O the controller selected in its state actor. The controller
+    /// performs it before replying, so a guest never receives this variant.
+    #[cfg(target_os = "linux")]
+    Attach(Box<children::Attachment>),
 }
 
 /// What a sandbox may start as children, declared with the sandbox.
@@ -131,6 +156,23 @@ pub enum ChildOperation {
         #[serde(default)]
         offset: u64,
     },
+    /// Run a command in a running child replica, or query one started earlier.
+    Exec {
+        /// Child name.
+        name: String,
+        /// Replica ordinal.
+        #[serde(default)]
+        replica: u16,
+        /// The replica's attempt when the command was started; a query for a
+        /// replica that restarted since is refused rather than rerun.
+        #[serde(default)]
+        attempt: Option<AttemptId>,
+        /// Idempotency identity, also the command's identity in the child.
+        request: RequestId,
+        /// Command to start; absent to query the command started with `request`.
+        #[serde(default)]
+        argv: Option<Vec<String>>,
+    },
     /// Remove one child and its instances.
     Remove {
         /// Idempotency identity.
@@ -140,12 +182,14 @@ pub enum ChildOperation {
     },
 }
 
-/// Whether `child` may reach no further than `parent`.
+/// Whether `child` may reach no further than `parent`. A child only uses its
+/// parent's own policy, so it never gains broker routes its parent lacks.
 pub(crate) fn egress_within(child: &EgressPolicy, parent: &EgressPolicy) -> bool {
-    match parent {
-        EgressPolicy::Public => true,
-        EgressPolicy::None => *child == EgressPolicy::None,
-        restricted => *child == EgressPolicy::None || child == restricted,
+    match child {
+        EgressPolicy::None => true,
+        EgressPolicy::Public => parent.public(),
+        EgressPolicy::Restricted(reference) => parent.policy() == Some(*reference),
+        EgressPolicy::Brokered(_) => child == parent,
     }
 }
 
@@ -154,17 +198,17 @@ pub(crate) fn egress_within(child: &EgressPolicy, parent: &EgressPolicy) -> bool
 #[cfg(target_os = "linux")]
 pub(crate) fn execute(
     root: &std::path::Path,
-    store: &mut crate::store::ControllerStore,
+    store: &mut ControllerStore,
     node: Option<crate::domain::NodeId>,
     call: &GuestCall,
     now_millis: u64,
-) -> Result<GuestReply, crate::runs::RunError> {
+) -> Result<GuestReply, RunError> {
     let instance = store.get(&call.instance.to_string())?;
     if instance.worker != node
         || instance.attempt != call.attempt
         || instance.desired != crate::domain::DesiredState::Running
     {
-        return Err(crate::store::StoreError::Conflict(
+        return Err(StoreError::Conflict(
             "guest call does not belong to the current running attempt".into(),
         )
         .into());
@@ -173,8 +217,81 @@ pub(crate) fn execute(
         GuestOperation::Ledger { ledger, operation } => Ok(GuestReply::Ledger(
             store.ledger_guest(&instance, *ledger, operation, now_millis)?,
         )),
-        GuestOperation::Child(operation) => {
-            children::execute(root, store, &instance, operation).map(GuestReply::Child)
-        }
+        GuestOperation::Child(operation) => children::execute(root, store, &instance, operation),
+        GuestOperation::Brokers => brokers(store, &instance, now_millis).map(GuestReply::Value),
     }
+}
+
+/// Decide a call with `decide`. While it reads a ledger and finds no entries,
+/// wait for an append in this process and decide again, up to `wait_millis`.
+pub(crate) async fn decide_waiting<E, F, D>(
+    wait_millis: u64,
+    mut decide: D,
+) -> Result<GuestReply, E>
+where
+    D: FnMut() -> F,
+    F: Future<Output = Result<GuestReply, E>>,
+{
+    let deadline = Instant::now() + Duration::from_millis(wait_millis).min(MAX_DECISION_WAIT);
+    loop {
+        // Subscribe first, so an append between the read and the wait still wakes it.
+        let mut commits = commits();
+        let reply = decide().await?;
+        let empty = matches!(
+            &reply,
+            GuestReply::Ledger(LedgerReply::Page(page))
+                if page.entries.is_empty() && page.snapshot.is_none()
+        );
+        if !empty || Instant::now() >= deadline {
+            return Ok(reply);
+        }
+        let _ = tokio::time::timeout_at(deadline, commits.changed()).await;
+    }
+}
+
+/// Perform the guest I/O an `Attach` reply selected, outside the state actor.
+#[cfg(target_os = "linux")]
+pub(crate) async fn attach(
+    reply: GuestReply,
+    broker: &std::sync::Arc<crate::cluster::attachments::Broker>,
+) -> io::Result<GuestReply> {
+    match reply {
+        GuestReply::Attach(attachment) => children::attach(*attachment, broker)
+            .await
+            .map(GuestReply::Value),
+        reply => Ok(reply),
+    }
+}
+
+/// The broker routes of the sandbox's pinned policy, as its guest addresses
+/// them, with the current attempt's usage. Never includes a credential.
+#[cfg(target_os = "linux")]
+fn brokers(
+    store: &ControllerStore,
+    instance: &Instance,
+    now_millis: u64,
+) -> Result<Value, RunError> {
+    if instance.spec.egress.policy().is_none() {
+        return Ok(json!([]));
+    }
+    let grant = store
+        .egress_grant_for_attempt(instance.attempt)?
+        .ok_or_else(|| StoreError::Conflict("this attempt has no network grant yet".into()))?;
+    let now = i64::try_from(now_millis).map_err(io::Error::other)?;
+    let inspection = store.inspect_egress_grant(grant.id, now)?;
+    Ok(inspection
+        .brokers
+        .iter()
+        .map(|(name, broker)| {
+            json!({
+                "name": name,
+                "url": format!("http://{PROXY_ADDRESS}/broker/{name}"),
+                "upstream": broker.route.upstream,
+                "methods": broker.route.methods,
+                "paths": broker.route.paths,
+                "usage": broker.usage,
+                "remaining": broker.remaining,
+            })
+        })
+        .collect())
 }

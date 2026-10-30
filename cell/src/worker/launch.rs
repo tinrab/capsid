@@ -5,7 +5,7 @@ use super::*;
 impl Worker {
     /// Validate a resolved specification at the API boundary before durable creation.
     pub(crate) fn validate_egress(&self, policy: crate::egress::EgressPolicy) -> io::Result<()> {
-        if matches!(policy, crate::egress::EgressPolicy::Restricted(_))
+        if policy.policy().is_some()
             && !self.egress_authority
             && (self.private_api.is_none()
                 || self.private_gateway_kind != crate::private_network::GatewayKind::ControllerApi)
@@ -102,14 +102,15 @@ impl Worker {
                 .as_ref()
                 .map_or(&instance.spec.env, |environment| environment.expose()),
         );
-        if matches!(
-            instance.spec.egress,
-            crate::egress::EgressPolicy::Restricted(_)
-        ) {
-            validation.configure_proxy(
+        match instance.spec.egress {
+            crate::egress::EgressPolicy::Restricted(_) => validation.configure_proxy(
                 crate::egress::gateway::PROXY_ADDRESS,
                 instance.spec.private_network.as_ref(),
-            );
+            ),
+            crate::egress::EgressPolicy::Brokered(_) => {
+                validation.configure_broker(crate::egress::gateway::PROXY_ADDRESS);
+            }
+            crate::egress::EgressPolicy::None | crate::egress::EgressPolicy::Public => {}
         }
         validation.validate_launch(
             &instance.spec.argv,
@@ -151,10 +152,7 @@ impl Worker {
             })
             .transpose()?;
         let config = SupervisorConfig {
-            restricted_context: if matches!(
-                instance.spec.egress,
-                crate::egress::EgressPolicy::Restricted(_)
-            ) {
+            restricted_context: if instance.spec.egress.policy().is_some() {
                 Some(crate::egress::gateway::Context {
                     api_socket: store
                         .restricted_authority()

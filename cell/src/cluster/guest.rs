@@ -12,7 +12,7 @@ pub(super) const PATH: &str = "/worker/v1/guest";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Request {
+pub(in crate::cluster) struct Request {
     pub session: Session,
     pub call: GuestCall,
 }

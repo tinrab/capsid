@@ -3,8 +3,23 @@
 use crate::domain::{AttemptId, InstanceId, LedgerId, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, io, str::FromStr};
+use std::{collections::BTreeSet, io, str::FromStr, sync::LazyLock};
+use tokio::sync::watch;
 use uuid::Uuid;
+
+/// Appends committed by this process, so waiting readers wake on a commit
+/// instead of polling. A wake only means "read again"; it names no ledger.
+static COMMITS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Record that an append committed.
+pub(crate) fn committed() {
+    COMMITS.send_modify(|count| *count = count.wrapping_add(1));
+}
+
+/// Subscribe before reading, then wait on the receiver for a later commit.
+pub(crate) fn commits() -> watch::Receiver<u64> {
+    COMMITS.subscribe()
+}
 
 /// Maximum named ledgers retained by one controller.
 pub const MAX_LEDGERS: usize = 256;

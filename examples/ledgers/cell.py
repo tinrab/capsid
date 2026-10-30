@@ -11,6 +11,7 @@ credentials or cluster addresses are needed.
     index = tasks.append({"url": "https://example.com"})
     worker = cell.spawn("crawler", image="crawler:1", command=["python", "crawl.py"])
     print(worker.wait())
+    model = cell.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
 """
 
 import http.client
@@ -101,6 +102,23 @@ def _client(client):
 def identity(client=None):
     """This sandbox's identity: instance, attempt, workload, replica, and grants."""
     return _client(client).call("GET", "/self")
+
+
+def brokers(client=None):
+    """This sandbox's broker routes: `name`, `url`, `methods`, `paths`, `remaining`.
+
+    A broker forwards requests to a fixed upstream and adds a credential the
+    sandbox never sees. Send requests to `url` plus an allowed path.
+    """
+    return _client(client).call("GET", "/brokers")
+
+
+def broker(name, client=None):
+    """The base URL of broker route `name`, for an HTTP client or SDK."""
+    for route in brokers(client):
+        if route["name"] == name:
+            return route["url"]
+    raise CellError(404, "not_found", f"no broker route named {name}")
 
 
 class Ledger:
@@ -267,19 +285,53 @@ class Child:
             "GET", f"/children/{urllib.parse.quote(self.name)}", query
         )
 
-    def logs(self, replica=0, attempt=None, serial=False, offset=0):
-        """Retained output of a replica's attempt: `text`, `next_offset`.
+    def logs(self, replica=0, attempt=None, serial=False, offset=0, wait_millis=0):
+        """Output of a replica's attempt from `offset`: `text`, `next_offset`.
 
-        Without `attempt`, reads the current attempt. A running child on an
-        enrolled worker shows output once it finishes.
+        Without `attempt`, reads the current attempt. With `wait_millis`, waits
+        up to that long for output past `offset`, to follow a running child.
         """
         query = {"replica": replica, "offset": offset}
         if attempt is not None:
             query["attempt"] = attempt
+        if wait_millis:
+            query["wait_millis"] = wait_millis
         if serial:
             query["serial"] = "true"
         return self.client.call(
             "GET", f"/children/{urllib.parse.quote(self.name)}/logs", query
+        )
+
+    def follow(self, replica=0, offset=0):
+        """Yield a running replica's output as it arrives, forever."""
+        while True:
+            page = self.logs(replica, offset=offset, wait_millis=10_000)
+            if page["text"]:
+                yield page["text"]
+            offset = page["next_offset"]
+
+    def exec(self, argv, replica=0, wait_millis=30_000, request_id=None):
+        """Run `argv` in a running replica and wait up to `wait_millis` for it.
+
+        Returns `state` (`running` or `exited`), the command's `request` and
+        `attempt`, and once exited its `outcome`, `stdout`, and `stderr`.
+        Retrying with the same `request_id` never runs the command twice.
+        """
+        headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
+        return self.client.call(
+            "POST",
+            f"/children/{urllib.parse.quote(self.name)}/exec",
+            {"wait_millis": wait_millis},
+            {"argv": list(argv), "replica": replica},
+            headers,
+        )
+
+    def command(self, request, attempt, replica=0, wait_millis=30_000):
+        """Status of a command `exec` started, waiting up to `wait_millis`."""
+        return self.client.call(
+            "GET",
+            f"/children/{urllib.parse.quote(self.name)}/exec/{request}",
+            {"replica": replica, "attempt": attempt, "wait_millis": wait_millis},
         )
 
     def wait(self, wait_millis=30_000):

@@ -95,7 +95,7 @@ impl ControllerStore {
             Authorization::Expired
         } else {
             match execution(&tx, &grant.scope) {
-                Ok(instance) if instance.spec.egress == EgressPolicy::Restricted(grant.policy) => {
+                Ok(instance) if instance.spec.egress.policy() == Some(grant.policy) => {
                     Authorization::Active
                 }
                 Ok(_) | Err(StoreError::Conflict(_) | StoreError::NotFound { .. }) => {

@@ -294,3 +294,92 @@ fn trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     )));
     Ok(())
 }
+
+#[test]
+fn children_never_reach_policies_or_brokers_their_parent_lacks() {
+    use crate::egress::{EgressPolicy, access::Reference};
+    let reference = |id| Reference {
+        id: uuid::Uuid::from_u128(id),
+        revision: std::num::NonZeroU64::MIN,
+    };
+    let (none, public) = (EgressPolicy::None, EgressPolicy::Public);
+    let (restricted, brokered) = (
+        EgressPolicy::Restricted(reference(1)),
+        EgressPolicy::Brokered(reference(1)),
+    );
+    let other = EgressPolicy::Brokered(reference(2));
+    for parent in [none, public, restricted, brokered] {
+        assert!(egress_within(&none, &parent));
+    }
+    assert!(egress_within(&public, &public));
+    assert!(egress_within(&public, &brokered));
+    assert!(!egress_within(&public, &restricted));
+    assert!(!egress_within(&restricted, &public));
+    assert!(!egress_within(&brokered, &public));
+    assert!(egress_within(&restricted, &restricted));
+    assert!(egress_within(&restricted, &brokered));
+    assert!(egress_within(&brokered, &brokered));
+    assert!(!egress_within(&brokered, &restricted));
+    assert!(!egress_within(&other, &brokered));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
+    use crate::{
+        guest::{ChildOperation, GuestCall, GuestOperation, execute},
+        runs::RunError,
+    };
+
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    store.create_ledger(
+        RequestId::new(),
+        crate::ledger::Spec {
+            name: "results".into(),
+            limits: Default::default(),
+        },
+    )?;
+    let parent = parent(&mut store, Some(budget()))?;
+    let (_, worker) = store.spawn_child(&parent, RequestId::new(), child("worker")?)?;
+    let instance = bind(&mut store, &worker, None)?;
+    let command = |name: &str, attempt| GuestCall {
+        instance: parent.id,
+        attempt: parent.attempt,
+        operation: GuestOperation::Child(ChildOperation::Exec {
+            name: name.into(),
+            replica: 0,
+            attempt,
+            request: RequestId::new(),
+            argv: Some(vec!["/bin/true".into()]),
+        }),
+        wait_millis: 0,
+    };
+    let refusal = |store: &mut ControllerStore, call: &GuestCall| match execute(
+        root.path(),
+        store,
+        None,
+        call,
+        1000,
+    ) {
+        Err(RunError::Store(StoreError::Conflict(_))) => "conflict",
+        Err(RunError::Store(StoreError::NotFound { .. })) => "not_found",
+        Err(_) => "other error",
+        Ok(_) => "accepted",
+    };
+    // Another sandbox's workload is not a child of this parent.
+    assert_eq!(
+        refusal(&mut store, &command("coordinator", None)),
+        "not_found"
+    );
+    // A replica that has not booted has no VM to run a command in.
+    assert_eq!(refusal(&mut store, &command("worker", None)), "conflict");
+    // A command pinned to an earlier attempt is refused, never rerun.
+    let stale = crate::domain::AttemptId::new();
+    assert_ne!(stale, instance.attempt);
+    assert_eq!(
+        refusal(&mut store, &command("worker", Some(stale))),
+        "conflict"
+    );
+    Ok(())
+}

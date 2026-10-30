@@ -178,16 +178,14 @@ fn memory_delta(parent: &Instance, report: &Inspection) -> u64 {
     let helper = u64::from(protocol::MEMORY_MIB).saturating_add(overhead);
     let application = u64::from(parent.spec.resources.memory_mib)
         .saturating_add(overhead)
-        .saturating_add(
-            if parent.spec.egress == crate::egress::EgressPolicy::Public {
-                report
-                    .scheduling
-                    .as_ref()
-                    .map_or(256, |s| s.public_egress_mib)
-            } else {
-                0
-            },
-        );
+        .saturating_add(if parent.spec.egress.public() {
+            report
+                .scheduling
+                .as_ref()
+                .map_or(256, |s| s.public_egress_mib)
+        } else {
+            0
+        });
     helper.saturating_sub(application)
 }
 
@@ -220,13 +218,11 @@ fn admit(
         memory = memory.saturating_add(
             u64::from(instance.spec.resources.memory_mib)
                 .saturating_add(overhead)
-                .saturating_add(
-                    if instance.spec.egress == crate::egress::EgressPolicy::Public {
-                        public
-                    } else {
-                        0
-                    },
-                ),
+                .saturating_add(if instance.spec.egress.public() {
+                    public
+                } else {
+                    0
+                }),
         );
         disk = disk.saturating_add(u64::from(instance.spec.resources.writable_mib) * 1024 * 1024);
     }

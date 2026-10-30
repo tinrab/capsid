@@ -221,7 +221,12 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         } else {
             "application-log.json"
         };
-        let log: crate::logs::RetainedLog = host::read_json(&directory.join(name))?;
+        // An attempt that has not started its application has no output yet.
+        let log = match host::read_json::<crate::logs::RetainedLog>(&directory.join(name)) {
+            Ok(log) => log,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+            Err(error) => return Err(error),
+        };
         log.validate()?;
         let mut bytes = Vec::new();
         cell_protocol::write_frame(&mut bytes, &log.chunk(offset))?;

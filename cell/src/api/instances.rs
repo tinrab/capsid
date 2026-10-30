@@ -328,107 +328,106 @@ pub(super) async fn session_attach(
     let selection = state
         .attachment_target(target.clone(), query.attempt, None)
         .await?;
-    let guest: Box<dyn AttachmentStream> =
-        if let attachments::Selection::Remote { target } = selection {
-            if attachments::accepts_proxy(request.headers())
-                && let Some(plan) = state
-                    .cluster
-                    .attachment_plan((*state.root).clone(), target.node)
-                    .await?
-            {
-                let value = state
-                    .cluster
-                    .delegate_attachment(
-                        (*state.root).clone(),
-                        plan,
-                        target,
-                        crate::cluster::attachments::Operation::Attach {
-                            exec_id: id.to_string(),
-                            offset: query.offset,
-                        },
-                        Box::new(permit),
-                    )
-                    .await?;
-                return Ok(attachments::delegated(value));
-            }
-            let mut channel = state
+    let guest: Box<dyn AttachmentStream> = if let Selection::Remote { target } = selection {
+        if attachments::accepts_proxy(request.headers())
+            && let Some(plan) = state
                 .cluster
-                .attachments
-                .open(
+                .attachment_plan((*state.root).clone(), target.node)
+                .await?
+        {
+            let value = state
+                .cluster
+                .delegate_attachment(
+                    (*state.root).clone(),
+                    plan,
                     target,
                     crate::cluster::attachments::Operation::Attach {
                         exec_id: id.to_string(),
                         offset: query.offset,
                     },
+                    Box::new(permit),
                 )
                 .await?;
-            attachments::attached(&mut channel).await?;
-            Box::new(channel)
-        } else {
-            let attachments::Selection::Local {
-                socket: Some(socket),
-                attempt,
-                running: true,
-            } = selection
-            else {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "attachment requires a running instance".into(),
-                ));
-            };
-            let endpoint = GuestEndpoint {
-                socket,
-                attempt: attempt.to_string(),
-                request_id: id.to_string(),
-            };
-            let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
-        let mut wire = host::connect_vsock(
-            &endpoint.socket,
-            cell_protocol::session::PORT,
-            Duration::from_secs(2),
-        )?;
-        cell_protocol::write_frame(
-            &mut wire,
-            &cell_protocol::session::Attach {
-                version: cell_protocol::session::VERSION,
-                attempt_id: endpoint.attempt,
-                exec_id: endpoint.request_id,
-                offset: query.offset,
-            },
-        )?;
-        match cell_protocol::read_frame::<cell_protocol::session::Event>(&mut wire)? {
-            cell_protocol::session::Event::Attached => {}
-            cell_protocol::session::Event::Error { message } => {
-                return Err(io::Error::other(message));
-            }
-            cell_protocol::session::Event::Rejected { reason } => {
-                use cell_protocol::session::Rejection;
-                return Err(match reason {
-                    Rejection::Busy => {
-                        io::Error::new(io::ErrorKind::AlreadyExists, "command already attached")
-                    }
-                    Rejection::Unknown => io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "unknown command, boot, or streaming version; command was not executed",
-                    ),
-                    Rejection::OffsetAhead => io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "output offset is ahead of the command",
-                    ),
-                });
-            }
-            _ => return Err(io::Error::other("unexpected guest attachment response")),
+            return Ok(attachments::delegated(value));
         }
-        let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
-        socket.set_read_timeout(None)?;
-        socket.set_write_timeout(None)?;
-        socket.set_nonblocking(true)?;
-        Ok(socket)
-    })
-    .await
-    .map_err(io::Error::other)??;
-            Box::new(tokio::net::UnixStream::from_std(socket)?)
+        let mut channel = state
+            .cluster
+            .attachments
+            .open(
+                target,
+                crate::cluster::attachments::Operation::Attach {
+                    exec_id: id.to_string(),
+                    offset: query.offset,
+                },
+            )
+            .await?;
+        attachments::attached(&mut channel).await?;
+        Box::new(channel)
+    } else {
+        let Selection::Local {
+            socket: Some(socket),
+            attempt,
+            running: true,
+        } = selection
+        else {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "attachment requires a running instance".into(),
+            ));
         };
+        let endpoint = GuestEndpoint {
+            socket,
+            attempt: attempt.to_string(),
+            request_id: id.to_string(),
+        };
+        let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let mut wire = host::connect_vsock(
+                &endpoint.socket,
+                cell_protocol::session::PORT,
+                Duration::from_secs(2),
+            )?;
+            cell_protocol::write_frame(
+                &mut wire,
+                &cell_protocol::session::Attach {
+                    version: cell_protocol::session::VERSION,
+                    attempt_id: endpoint.attempt,
+                    exec_id: endpoint.request_id,
+                    offset: query.offset,
+                },
+            )?;
+            match cell_protocol::read_frame::<cell_protocol::session::Event>(&mut wire)? {
+                cell_protocol::session::Event::Attached => {}
+                cell_protocol::session::Event::Error { message } => {
+                    return Err(io::Error::other(message));
+                }
+                cell_protocol::session::Event::Rejected { reason } => {
+                    use cell_protocol::session::Rejection;
+                    return Err(match reason {
+                        Rejection::Busy => {
+                            io::Error::new(io::ErrorKind::AlreadyExists, "command already attached")
+                        }
+                        Rejection::Unknown => io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "unknown command, boot, or streaming version; command was not executed",
+                        ),
+                        Rejection::OffsetAhead => io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "output offset is ahead of the command",
+                        ),
+                    });
+                }
+                _ => return Err(io::Error::other("unexpected guest attachment response")),
+            }
+            let socket: std::os::unix::net::UnixStream = wire.into_socket().into();
+            socket.set_read_timeout(None)?;
+            socket.set_write_timeout(None)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        Box::new(tokio::net::UnixStream::from_std(socket)?)
+    };
     let upgrade = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
         let _permit = permit;
@@ -699,7 +698,7 @@ pub(super) async fn exec_status(
         exec_id: id.to_string(),
     };
     match s.attachment_target(v, query.attempt, None).await? {
-        attachments::Selection::Local {
+        Selection::Local {
             socket: Some(socket),
             attempt,
             ..
@@ -715,7 +714,7 @@ pub(super) async fn exec_status(
             });
             Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
         }
-        attachments::Selection::Local { socket: None, .. } => Ok(Json(
+        Selection::Local { socket: None, .. } => Ok(Json(
             serde_json::to_value(cell_protocol::GuestResult::Exec {
                 state: cell_protocol::ExecState::Unknown,
             })
@@ -751,12 +750,12 @@ pub(super) async fn logs(
         .attachment_target(v.clone(), q.attempt, Some((q.offset, q.serial)))
         .await?
     {
-        attachments::Selection::Complete { result } => {
+        Selection::Complete { result } => {
             return Ok(
                 Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response(),
             );
         }
-        attachments::Selection::Remote { target } => {
+        Selection::Remote { target } => {
             if attachments::accepts_proxy(&headers)
                 && let Some(plan) = s
                     .cluster
@@ -801,7 +800,7 @@ pub(super) async fn logs(
                 Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response(),
             );
         }
-        attachments::Selection::Local { .. } => {}
+        Selection::Local { .. } => {}
     }
     s.call(Action::Logs(v, q.offset, q.serial, q.attempt))
         .await

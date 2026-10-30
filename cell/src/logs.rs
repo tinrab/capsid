@@ -113,7 +113,7 @@ pub(crate) fn retained(
     }
     if instance.worker.is_some() {
         return Err(StoreError::Conflict(
-            "remote attempt completion logs are not available or have left controller retention; live attachment routing is pending".into(),
+            "remote attempt logs are read through the worker running it".into(),
         )
         .into());
     }

@@ -144,13 +144,9 @@ pub async fn serve(
                     logs,
                     reply,
                 }) => {
-                    let _ = reply.send(attachments::select(
-                        &store,
-                        &actor_root,
-                        &target,
-                        attempt,
-                        logs,
-                    ));
+                    let _ = reply.send(
+                        select(&store, &actor_root, &target, attempt, logs).map_err(ApiError::from),
+                    );
                 }
                 Ok(Message::ManagementState { id, reply }) => {
                     let _ = reply.send(management.state(id).map_err(ApiError::from));

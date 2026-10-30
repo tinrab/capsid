@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::{InstanceSpec, NodeId};
+use crate::egress::EgressPolicy;
 use crate::egress::access::{Destination, Operation, Permission};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -640,5 +641,96 @@ fn broker_rules_and_nested_budgets_are_checked_before_charging_either_owner() ->
         }
     );
     assert_eq!(usage.brokers["api"], usage.usage);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> Result {
+    use crate::egress::access::BrokerRoute;
+    use crate::guest::{GuestCall, GuestOperation, GuestReply, execute};
+    use crate::secrets::HostKey;
+
+    let root = tempfile::tempdir()?;
+    let Fixture {
+        mut store, grant, ..
+    } = fixture(&root.path().join("controller.db"))?;
+    let key_path = root.path().join("host.key");
+    HostKey::create(&key_path)?;
+    let key = HostKey::load(&key_path)?;
+    let secret = store.put_secret(RequestId::new(), &key, "provider", None, b"fixture-key")?;
+    let route = store.put_egress(
+        RequestId::new(),
+        "provider-route",
+        None,
+        Definition::Broker(BrokerRoute {
+            upstream: Destination::authority("api.example.com:443", None)?,
+            methods: vec!["POST".into()],
+            paths: vec!["/v1/messages".into()],
+            secret: secret.reference,
+            credential_header: "x-api-key".into(),
+            credential_prefix: String::new(),
+            limits: Limits {
+                concurrent: 1,
+                requests: 4,
+                bytes: 20,
+                lifetime_seconds: 1,
+                idle_seconds: 1,
+            },
+        }),
+    )?;
+    let Definition::Policy(mut policy) = store.egress_revision(grant.policy)?.definition else {
+        unreachable!()
+    };
+    policy.brokers.insert("model".into(), route.reference);
+    let selected = store.put_egress(
+        RequestId::new(),
+        "with-model",
+        None,
+        Definition::Policy(policy),
+    )?;
+    let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+        "name":"brokered", "image":"fixture", "argv":["/bin/true"], "env":{},
+        "resources":crate::domain::ResourceLimits::default(), "egress":EgressPolicy::Brokered(selected.reference)
+    }))?;
+    let instance = store.create(RequestId::new(), spec)?.instance;
+    let call = GuestCall {
+        instance: instance.id,
+        attempt: instance.attempt,
+        operation: GuestOperation::Brokers,
+        wait_millis: 0,
+    };
+    // Routes are listed from the attempt's grant, which launch issues.
+    assert!(execute(root.path(), &mut store, None, &call, 1000).is_err());
+    let issued = store.issue_egress_grant(
+        Issue {
+            request_id: RequestId::new(),
+            scope: Scope {
+                instance: instance.id,
+                attempt: instance.attempt,
+                ..grant.scope
+            },
+        },
+        1000,
+    )?;
+    let handle = Handle {
+        grant: issued.id,
+        scope: issued.scope,
+    };
+    let target = Target::Broker {
+        route: "model".into(),
+        method: "POST".into(),
+        path: "/v1/messages".into(),
+    };
+    store.reserve_egress_operation(RequestId::new(), &handle, target, 1000)?;
+    let GuestReply::Value(routes) = execute(root.path(), &mut store, None, &call, 1000)? else {
+        unreachable!()
+    };
+    assert_eq!(routes[0]["name"], "model");
+    assert_eq!(routes[0]["url"], "http://172.30.0.1:3128/broker/model");
+    assert_eq!(routes[0]["paths"], serde_json::json!(["/v1/messages"]));
+    assert_eq!(routes[0]["usage"]["requests"], 1);
+    assert_eq!(routes[0]["remaining"]["requests"], 2);
+    assert!(!routes.to_string().contains("fixture-key"));
     Ok(())
 }

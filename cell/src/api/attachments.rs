@@ -2,10 +2,11 @@
 
 use super::*;
 use crate::cluster::attachments::{self as transport, Operation, Target};
+use crate::runs::RunError;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Selection {
+pub(crate) enum Selection {
     /// A VM on this host. `socket` is absent before its supervisor exists.
     Local {
         socket: Option<PathBuf>,
@@ -32,13 +33,15 @@ pub(super) fn check_expected(
     Ok(())
 }
 
-pub(super) fn select(
+/// Select where to read `target`'s logs or send it a command. Called in the
+/// state actor; the caller performs the selected I/O outside it.
+pub(crate) fn select(
     store: &ControllerStore,
     root: &std::path::Path,
     target: &str,
     expected: Option<AttemptId>,
     logs: Option<(u64, bool)>,
-) -> Result<Selection, ApiError> {
+) -> Result<Selection, RunError> {
     let instance = store.get(target)?;
     store.pool_access(instance.id, false)?;
     if let Some((offset, serial)) = logs {
@@ -78,14 +81,14 @@ pub(super) fn select(
         });
     }
     if expected.is_some_and(|attempt| attempt != instance.attempt) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
+        return Err(StoreError::Conflict(
             "selected VM attempt changed; command was not rerun".into(),
-        ));
+        )
+        .into());
     }
     if let Some(node) = instance.worker {
         if expected.is_none() {
-            return Err(ApiError(StatusCode::CONFLICT, "remote exec requires expected_attempt; use a current CLI and preserve that attempt when retrying".into()));
+            return Err(StoreError::Conflict("remote exec requires expected_attempt; use a current CLI and preserve that attempt when retrying".into()).into());
         }
         let target = Target {
             node,
@@ -97,10 +100,10 @@ pub(super) fn select(
         return Ok(Selection::Remote { target });
     }
     if store.checkpoint_busy(instance.id)? || store.template_busy(instance.id)? {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
+        return Err(StoreError::Conflict(
             "instance is owned by an active checkpoint or template capture".into(),
-        ));
+        )
+        .into());
     }
     let socket = match host::read_json::<SupervisorConfig>(
         &root

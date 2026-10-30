@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use cell::client::Client;
 use cell::domain::{EgressGrantId, RequestId};
+use cell::egress::EgressPolicy;
 use cell::egress::access::{self, Definition, Entry, PutRequest, Reference, RemoveRequest};
 use cell::egress::grants::{Grant, Inspection, OperationFilter, OperationPage, RevokeRequest};
 use clap::Subcommand;
@@ -60,7 +61,13 @@ pub enum Commands {
     },
 }
 
-pub async fn selection(client: &Client, selector: &str) -> io::Result<cell::egress::EgressPolicy> {
+/// Pin a policy by name or `UUID:REVISION`. A `brokered:` prefix keeps public
+/// access and adds the policy's broker routes; otherwise egress is restricted.
+pub async fn selection(client: &Client, selector: &str) -> io::Result<EgressPolicy> {
+    let (brokered, selector) = match selector.strip_prefix("brokered:") {
+        Some(selector) => (true, selector),
+        None => (false, selector),
+    };
     let path = if selector.contains(':') {
         let reference: Reference = selector.parse()?;
         format!(
@@ -75,10 +82,14 @@ pub async fn selection(client: &Client, selector: &str) -> io::Result<cell::egre
     if !matches!(entry.definition, Definition::Policy(_)) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "restricted egress requires a policy, not a broker route",
+            "egress requires a policy, not a broker route",
         ));
     }
-    Ok(cell::egress::EgressPolicy::Restricted(entry.reference))
+    Ok(if brokered {
+        EgressPolicy::Brokered(entry.reference)
+    } else {
+        EgressPolicy::Restricted(entry.reference)
+    })
 }
 
 pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode> {

@@ -490,10 +490,7 @@ impl Worker {
         instance: &Instance,
         store: &mut impl IntentStore,
     ) -> io::Result<()> {
-        if matches!(
-            instance.spec.egress,
-            crate::egress::EgressPolicy::Restricted(_)
-        ) {
+        if instance.spec.egress.policy().is_some() {
             let scope = crate::egress::grants::Scope {
                 cluster: None,
                 node: self.journal.node_id().map_err(io::Error::other)?,

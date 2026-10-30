@@ -99,6 +99,14 @@ impl LaunchEnvironment {
         for key in ["NO_PROXY", "no_proxy"] {
             self.values.insert(key.into(), bypass.clone());
         }
+        self.configure_broker(endpoint);
+    }
+
+    /// Point the guest at the gateway's broker routes without proxying other traffic.
+    pub(crate) fn configure_broker(&mut self, endpoint: &str) {
+        if let Some(mut old) = self.values.remove("CELL_BROKER_URL") {
+            old.zeroize();
+        }
         self.values.insert(
             "CELL_BROKER_URL".into(),
             format!("http://{endpoint}/broker"),

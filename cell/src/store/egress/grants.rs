@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError, conflict, resolve};
 use crate::domain::{DesiredState, EgressGrantId, Instance, ObservedState, RequestId};
-use crate::egress::EgressPolicy;
 use crate::egress::access::{Definition, Limits, Policy};
 use crate::egress::grants::{
     Grant, Handle, Issue, OperationState, Outcome, Reservation, Scope, State, Target, Usage,
@@ -213,7 +212,7 @@ fn current(
     if grant.state != State::Active || (require_deadline && now >= grant.deadline_millis) {
         return Err(conflict("network grant is revoked or expired"));
     }
-    if execution(connection, &grant.scope)?.spec.egress != EgressPolicy::Restricted(grant.policy) {
+    if execution(connection, &grant.scope)?.spec.egress.policy() != Some(grant.policy) {
         return Err(conflict(
             "network grant policy does not match the execution",
         ));
@@ -629,8 +628,8 @@ impl ControllerStore {
             return Ok(grant);
         }
         let instance = execution(&tx, &request.scope)?;
-        let EgressPolicy::Restricted(reference) = instance.spec.egress else {
-            return Err(conflict("execution has no restricted policy"));
+        let Some(reference) = instance.spec.egress.policy() else {
+            return Err(conflict("execution has no restricted or brokered policy"));
         };
         super::validate_selection(&tx, instance.spec.egress)?;
         let exists: bool = tx.query_row(

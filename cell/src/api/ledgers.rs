@@ -1,14 +1,14 @@
 //! Ledger resource boundary. Operators append as `Writer::Operator`.
 
 use super::*;
-use crate::guest::GuestCall;
+use crate::guest::{GuestCall, attach, decide_waiting};
 use crate::ledger::{
     AppendRequest, CreateRequest, Page, Query as LedgerQuery, RemoveRequest, SnapshotRequest,
+    commits,
 };
 
 /// Longest a read waits for new entries.
 const MAX_WAIT: Duration = Duration::from_secs(30);
-const WAIT_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) async fn create(
     State(state): State<ApiState>,
@@ -70,6 +70,7 @@ pub(super) async fn read(
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(params.wait_millis).min(MAX_WAIT);
     loop {
+        let mut commits = commits();
         let reply = state
             .call(Action::LedgerRead(target.clone(), query))
             .await?;
@@ -78,7 +79,7 @@ pub(super) async fn read(
         if !page.entries.is_empty() || tokio::time::Instant::now() >= deadline {
             return Ok(reply);
         }
-        tokio::time::sleep(WAIT_INTERVAL).await;
+        let _ = tokio::time::timeout_at(deadline, commits.changed()).await;
     }
 }
 
@@ -96,5 +97,11 @@ pub(super) async fn guest(
     State(state): State<ApiState>,
     Json(call): Json<GuestCall>,
 ) -> Result<Json<Value>, ApiError> {
-    state.call(Action::Guest(call)).await
+    let reply = decide_waiting(call.wait_millis, || async {
+        let Json(reply) = state.call(Action::Guest(call.clone())).await?;
+        Ok::<_, ApiError>(serde_json::from_value(reply).map_err(io::Error::other)?)
+    })
+    .await?;
+    let reply = attach(reply, &state.cluster.attachments).await?;
+    Ok(Json(serde_json::to_value(reply).map_err(io::Error::other)?))
 }

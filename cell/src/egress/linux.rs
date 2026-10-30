@@ -309,7 +309,8 @@ impl NetworkLease {
         )
     }
 
-    /// Prepare host-mediated HTTP access while denying all guest forwarding.
+    /// Prepare host-mediated HTTP access. Without `public`, deny all guest
+    /// forwarding; with it, forward as public egress does and add the gateway.
     pub fn start_restricted(
         directory: &Path,
         attempt: AttemptId,
@@ -317,6 +318,7 @@ impl NetworkLease {
         tap_uid: u32,
         private_context: Option<crate::private_network::Context>,
         context: super::gateway::Context,
+        public: bool,
     ) -> io::Result<Self> {
         if context.handle.scope.attempt != attempt
             || private_context.as_ref().is_some_and(|private| {
@@ -331,7 +333,7 @@ impl NetworkLease {
             options,
             tap_uid,
             private_context,
-            false,
+            public,
             Some(context),
         )
     }
@@ -698,6 +700,9 @@ impl NetworkLease {
                 Budget::load()?.policy(INSTANCE_POLICY)
             );
 
+            if self.lease.restricted.is_some() {
+                policy.push_str("\ninsert rule inet cell_egress input iifname \"guest0\" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 3128 accept\n");
+            }
             if self.lease.private_context.is_some() {
                 policy.push_str("\nadd chain inet cell_egress private_services { type nat hook prerouting priority dstnat; policy accept; }\nadd rule inet cell_egress private_services iifname \"guest0\" ip saddr 172.30.0.2 ip daddr 198.19.0.0/16 meta l4proto tcp redirect to :1054\ninsert rule inet cell_egress input iifname \"guest0\" ip saddr 172.30.0.2 ip daddr 172.30.0.1 tcp dport 1054 accept\n");
             }
@@ -1183,7 +1188,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
     let context = lease
         .restricted
         .ok_or_else(|| io::Error::other("proxy has no restricted context"))?;
-    if context.handle.scope.attempt != attempt || lease.public_egress {
+    if context.handle.scope.attempt != attempt {
         return Err(io::Error::other("invalid restricted proxy owner"));
     }
     for (resource, limit) in [

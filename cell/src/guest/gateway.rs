@@ -22,6 +22,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     net::{UnixListener, UnixStream},
@@ -33,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use cell_protocol::guest::{PORT, REQUEST_HEADER, VERSION};
 
-use super::{ChildOperation, GuestCall, GuestOperation, GuestReply};
+use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
     client::Client,
     cluster::sessions::Session,
@@ -53,7 +54,9 @@ const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 pub const LEASE_HEADER: &str = "x-cell-lease";
 /// Longest a guest read waits for new entries.
 const MAX_WAIT: Duration = Duration::from_secs(30);
-const WAIT_INTERVAL: Duration = Duration::from_millis(100);
+/// How often a wait for a child's state or output polls for it.
+const ATTACH_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_COMMAND_BYTES: usize = 64 * 1024;
 const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a new connection may take to send its request headers.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -339,6 +342,7 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (request.method().clone(), segments.as_slice()) {
         (Method::GET, ["self"]) => Ok(identity(context)),
+        (Method::GET, ["brokers"]) => value(authority(context, GuestOperation::Brokers).await?),
         (Method::GET, ["ledgers"]) => Ok(json!(bindings(context))),
         (method, ["ledgers", name, action]) => {
             ledger(context, request, method, name, action, &query).await
@@ -359,9 +363,7 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
             .await
         }
         (Method::GET, ["children", name]) => {
-            let wait =
-                Duration::from_millis(number(&query, "wait_millis")?.unwrap_or(0)).min(MAX_WAIT);
-            let deadline = Instant::now() + wait;
+            let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
             loop {
                 let value = child(
                     context,
@@ -373,29 +375,75 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
                 if finished(&value) || Instant::now() >= deadline {
                     return Ok(value);
                 }
-                tokio::time::sleep(WAIT_INTERVAL).await;
+                tokio::time::sleep(ATTACH_INTERVAL).await;
             }
         }
         (Method::GET, ["children", name, "logs"]) => {
-            child(
+            let operation = ChildOperation::Logs {
+                name: (*name).to_owned(),
+                replica: replica(&query)?,
+                attempt: attempt(&query)?,
+                serial: query.get("serial").is_some_and(|value| value == "true"),
+                offset: number(&query, "offset")?.unwrap_or(0),
+            };
+            // Follow: wait for output past `offset`, polling the child's VM gently.
+            let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
+            loop {
+                let value = child(context, operation.clone()).await?;
+                if value["text"] != "" || Instant::now() >= deadline {
+                    return Ok(value);
+                }
+                tokio::time::sleep(ATTACH_INTERVAL).await;
+            }
+        }
+        (Method::POST, ["children", name, "exec"]) => {
+            let request_id = request_id(&request)?;
+            let command: Command =
+                serde_json::from_value(json_body(request, MAX_COMMAND_BYTES).await?)
+                    .map_err(|error| invalid(&format!("invalid command: {error}")))?;
+            if command.argv.is_empty() {
+                return Err(invalid("command needs at least an executable"));
+            }
+            let deadline = Instant::now() + wait(&query, MAX_WAIT)?;
+            let started = child(
                 context,
-                ChildOperation::Logs {
+                ChildOperation::Exec {
                     name: (*name).to_owned(),
-                    replica: number(&query, "replica")?
-                        .map(u16::try_from)
-                        .transpose()
-                        .map_err(|_| invalid("replica must be a replica ordinal"))?
-                        .unwrap_or(0),
-                    attempt: query
-                        .get("attempt")
-                        .map(|value| value.parse::<AttemptId>())
-                        .transpose()
-                        .map_err(|_| invalid("attempt must be an attempt id"))?,
-                    serial: query.get("serial").is_some_and(|value| value == "true"),
-                    offset: number(&query, "offset")?.unwrap_or(0),
+                    replica: command.replica,
+                    attempt: None,
+                    request: request_id,
+                    argv: Some(command.argv),
                 },
             )
+            .await?;
+            command_result(
+                context,
+                name,
+                command.replica,
+                request_id,
+                started,
+                deadline,
+            )
             .await
+        }
+        (Method::GET, ["children", name, "exec", request]) => {
+            let request_id = request
+                .parse::<RequestId>()
+                .map_err(|_| invalid("command id must be a request id"))?;
+            let replica = replica(&query)?;
+            let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
+            let status = child(
+                context,
+                ChildOperation::Exec {
+                    name: (*name).to_owned(),
+                    replica,
+                    attempt: attempt(&query)?,
+                    request: request_id,
+                    argv: None,
+                },
+            )
+            .await?;
+            command_result(context, name, replica, request_id, status, deadline).await
         }
         (Method::DELETE, ["children", name]) => {
             let request_id = request_id(&request)?;
@@ -410,6 +458,68 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
         }
         _ => Err(not_found()),
     }
+}
+
+/// A command for a child, from the request body.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    argv: Vec<String>,
+    #[serde(default)]
+    replica: u16,
+}
+
+/// Poll a child command until it exits or `deadline` passes. The reply names
+/// the command and the attempt it runs in, so a caller can query it later.
+async fn command_result(
+    context: &Context,
+    name: &str,
+    replica: u16,
+    request: RequestId,
+    mut value: Value,
+    deadline: Instant,
+) -> io::Result<Value> {
+    let attempt: AttemptId = serde_json::from_value(value["attempt"].clone())
+        .map_err(|_| io::Error::other("child command reply has no attempt"))?;
+    while value["state"] == "running" && Instant::now() < deadline {
+        tokio::time::sleep(ATTACH_INTERVAL).await;
+        value = child(
+            context,
+            ChildOperation::Exec {
+                name: name.to_owned(),
+                replica,
+                attempt: Some(attempt),
+                request,
+                argv: None,
+            },
+        )
+        .await?;
+    }
+    value["request"] = json!(request);
+    Ok(value)
+}
+
+fn replica(query: &BTreeMap<String, String>) -> io::Result<u16> {
+    number(query, "replica")?
+        .map(u16::try_from)
+        .transpose()
+        .map_err(|_| invalid("replica must be a replica ordinal"))
+        .map(Option::unwrap_or_default)
+}
+
+fn attempt(query: &BTreeMap<String, String>) -> io::Result<Option<AttemptId>> {
+    query
+        .get("attempt")
+        .map(|value| value.parse::<AttemptId>())
+        .transpose()
+        .map_err(|_| invalid("attempt must be an attempt id"))
+}
+
+/// The `wait_millis` query, bounded by `MAX_WAIT`.
+fn wait(query: &BTreeMap<String, String>, default: Duration) -> io::Result<Duration> {
+    Ok(number(query, "wait_millis")?
+        .map_or(default, Duration::from_millis)
+        .min(MAX_WAIT))
 }
 
 fn bindings(context: &Context) -> Vec<Value> {
@@ -437,6 +547,7 @@ fn identity(context: &Context) -> Value {
             .and_then(|ordinal| ordinal.parse::<u16>().ok()),
         "node": instance.worker,
         "resources": instance.spec.resources,
+        "egress": instance.spec.egress,
         "ledgers": bindings(context),
         "children": instance.spec.children,
     })
@@ -448,9 +559,15 @@ fn finished(child: &Value) -> bool {
 }
 
 async fn child(context: &Context, operation: ChildOperation) -> io::Result<Value> {
-    match authority(context, GuestOperation::Child(operation)).await? {
-        GuestReply::Child(value) => Ok(value),
-        GuestReply::Ledger(_) => Err(io::Error::other("child authority returned a ledger reply")),
+    value(authority(context, GuestOperation::Child(operation)).await?)
+}
+
+fn value(reply: GuestReply) -> io::Result<Value> {
+    match reply {
+        GuestReply::Value(value) => Ok(value),
+        _ => Err(io::Error::other(
+            "guest authority returned an unexpected reply",
+        )),
     }
 }
 
@@ -511,19 +628,25 @@ async fn ledger(
                 from: number(query, "from")?.unwrap_or(1),
                 limit: number(query, "limit")?.map_or(MAX_READ_ENTRIES, |limit| limit as usize),
             };
-            let wait =
-                Duration::from_millis(number(query, "wait_millis")?.unwrap_or(0)).min(MAX_WAIT);
-            let deadline = Instant::now() + wait;
+            // Each decision waits for an append where the ledger lives, so an
+            // idle reader costs one call per `MAX_DECISION_WAIT`, not a poll.
+            let deadline = Instant::now() + wait(query, Duration::ZERO)?;
             loop {
-                let reply =
-                    ledger_call(context, binding, LedgerOperation::Read(query_value)).await?;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let reply = ledger_waiting(
+                    context,
+                    binding,
+                    LedgerOperation::Read(query_value),
+                    remaining,
+                )
+                .await?;
                 let LedgerReply::Page(page) = reply else {
                     return Err(io::Error::other("ledger authority returned an append"));
                 };
-                if !page.entries.is_empty() || Instant::now() >= deadline {
+                if !page.entries.is_empty() || page.snapshot.is_some() || Instant::now() >= deadline
+                {
                     return Ok(json!(page));
                 }
-                tokio::time::sleep(WAIT_INTERVAL).await;
             }
         }
         _ => Err(not_found()),
@@ -604,21 +727,45 @@ async fn ledger_call(
     binding: &Binding,
     operation: LedgerOperation,
 ) -> io::Result<LedgerReply> {
+    ledger_waiting(context, binding, operation, Duration::ZERO).await
+}
+
+/// Perform a ledger operation; a read that finds no entries may wait up to
+/// `wait` where controller state lives, for an append.
+async fn ledger_waiting(
+    context: &Context,
+    binding: &Binding,
+    operation: LedgerOperation,
+    wait: Duration,
+) -> io::Result<LedgerReply> {
     let ledger = binding
         .ledger
         .ok_or_else(|| io::Error::other("ledger binding was not pinned"))?;
-    match authority(context, GuestOperation::Ledger { ledger, operation }).await? {
+    match authority_waiting(context, GuestOperation::Ledger { ledger, operation }, wait).await? {
         GuestReply::Ledger(reply) => Ok(reply),
-        GuestReply::Child(_) => Err(io::Error::other("ledger authority returned a child reply")),
+        _ => Err(io::Error::other(
+            "ledger authority returned an unexpected reply",
+        )),
     }
 }
 
 /// Decide one call where controller state lives.
 async fn authority(context: &Context, operation: GuestOperation) -> io::Result<GuestReply> {
+    authority_waiting(context, operation, Duration::ZERO).await
+}
+
+/// Decide one call, letting an empty ledger read wait up to `wait` for an append.
+async fn authority_waiting(
+    context: &Context,
+    operation: GuestOperation,
+    wait: Duration,
+) -> io::Result<GuestReply> {
+    let wait = wait.min(MAX_DECISION_WAIT);
     let call = GuestCall {
         instance: context.instance.id,
         attempt: context.instance.attempt,
         operation,
+        wait_millis: wait.as_millis() as u64,
     };
     let decided = async {
         match &context.endpoint {
@@ -631,7 +778,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> io::Result<G
             }
         }
     };
-    tokio::time::timeout(AUTHORITY_TIMEOUT, decided)
+    tokio::time::timeout(AUTHORITY_TIMEOUT + wait, decided)
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "guest authority timed out"))?
 }

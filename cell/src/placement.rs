@@ -8,7 +8,6 @@ use rusqlite::Connection;
 use crate::node::Capability;
 use crate::{
     domain::{Instance, InstanceSpec, NodeId, ObservedState, RequestId},
-    egress::EgressPolicy,
     node::Inspection,
     store::StoreError,
 };
@@ -145,11 +144,11 @@ fn select_for<'a>(
             && !crate::cluster::private_services::capable(&candidate.report)
         {
             Some(Rejection::PrivateNetwork)
-        } else if matches!(spec.egress, EgressPolicy::Restricted(_))
+        } else if spec.egress.policy().is_some()
             && !candidate.report.has(Capability::RestrictedEgress)
         {
             Some(Rejection::RestrictedEgress)
-        } else if spec.egress == EgressPolicy::Public && !capabilities.public_egress {
+        } else if spec.egress.public() && !capabilities.public_egress {
             Some(Rejection::PublicEgress)
         } else if !spec.secret_environment.is_empty()
             && !candidate.report.has(Capability::SecretEnvironment)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::egress::EgressPolicy;
 use crate::node::Capability;
 use crate::versions;
 use crate::{

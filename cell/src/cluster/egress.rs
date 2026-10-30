@@ -26,7 +26,7 @@ pub(crate) fn require(
     node: crate::domain::NodeId,
     policy: crate::egress::EgressPolicy,
 ) -> io::Result<()> {
-    if !matches!(policy, crate::egress::EgressPolicy::Restricted(_)) {
+    if policy.policy().is_none() {
         return Ok(());
     }
     let (_, nodes) = super::worker_inventory(root)?.ok_or_else(denied)?;
