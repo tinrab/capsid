@@ -13,7 +13,6 @@ PYTHON = ["scripts", "examples", "cell-oci-spec/tools"]
 def main():
     for command in [
         ["cargo", "fmt", "--all", "--", "--check"],
-        [sys.executable, "scripts/check_versions.py"],
         [sys.executable, "scripts/check_docs.py"],
         [*RUFF, "check", "--no-cache", *PYTHON],
         [*RUFF, "format", "--no-cache", "--check", *PYTHON],

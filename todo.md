@@ -65,12 +65,9 @@ long functions and dispatch tables, and widespread style drift from
 - [ ] Deferred: auditing the remaining 222 `serde(default)` and 129
       `skip_serializing_if`. Most are optional API input; each needs its own
       judgement, so do it with the per-resource API work in section 3.
-- [x] Docs no longer describe upgrade paths: 46 paragraphs across 19 files in
-      `docs/` now state what the controller and worker journal keep, without
-      schema numbers, upgrade guards, or capability versions that no longer
-      exist. `release-status.md` says no candidate covers the current source.
-- [ ] Owner decision: delete `verification/` (101 historical reports) and
-      `experiments/`? Docs still link to many reports as evidence.
+- [x] `docs/`, `verification/`, and `experiments/` are deleted, with
+      `scripts/check_versions.py`, which only generated `docs/versions.md`.
+      README, the style guide, and `network/README.md` no longer link to them.
 
 ## 3. Structure and readability
 
@@ -140,8 +137,8 @@ long functions and dispatch tables, and widespread style drift from
 - [x] `test_guest_protocol.py` matched the swarm example's URL list by exact
       text, which broke when the TOML was reformatted; it now matches any
       layout and fails loudly if the list changes.
-- [x] `scripts/check_docs.py` understands angle-bracket links (`](<...>)`),
-      which the reformatted `network/README.md` uses.
+- [x] `scripts/check_docs.py` understands angle-bracket link targets, which
+      the reformatted `network/README.md` uses.
 
 ## Also found
 

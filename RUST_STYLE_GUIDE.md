@@ -63,7 +63,7 @@ Use [justfile](justfile) recipes as the entry points for development checks:
 
 `build`, `test`, and `run` accept additional arguments. Invoke these variadic recipes separately so a following recipe name does not become an argument.
 
-[scripts/dev.py](scripts/dev.py) defines fast and source check tiers. Update that runner when changing tier coverage. Keep command descriptions aligned with the recipes. See [development and verification](docs/development.md) for guest builds, runtime prerequisites, and acceptance drivers.
+[scripts/dev.py](scripts/dev.py) defines fast and source check tiers. Update that runner when changing tier coverage. Keep command descriptions aligned with the recipes. The justfile lists guest builds and acceptance drivers.
 
 ## Lint policy
 
@@ -890,7 +890,7 @@ Represent lifecycle alternatives with enums and state-specific data instead of f
 
 Make mutations safe to retry with the same request identity. A replayed receipt must describe the same accepted operation. Do not resolve a changed image name or select a new attempt while replaying an accepted request.
 
-Preserve tombstones, attempt ownership, and cleanup evidence until the relevant lifecycle permits collection. Keep controller persistence, the authority journal, and worker journals consistent with their recovery contracts. A process restart or database reconstruction must not erase accepted intent or authorize duplicate execution. See [backup and recovery](docs/backup.md).
+Preserve tombstones, attempt ownership, and cleanup evidence until the relevant lifecycle permits collection. Keep controller persistence, the authority journal, and worker journals consistent with their recovery contracts. A process restart or database reconstruction must not erase accepted intent or authorize duplicate execution.
 
 Before an operation, check the current instance, attempt, worker, session, and epoch identities that authorize it. A cached route or PID alone does not prove current authority. Preserve host-boot and process-start identity checks used by supervision and cleanup. Recheck ownership at the point where it authorizes a side effect.
 
@@ -963,9 +963,9 @@ Document public APIs. Document private items when their purpose or assumptions a
 
 Use `# Errors`, `# Panics`, and `# Safety` sections when applicable. State when an error or panic occurs. For unsafe functions and traits, explain the obligations required to use or implement them safely. Link related items with rustdoc links. [API documentation][documentation]
 
-### Explain decisions in implementation comments
+### Avoid implementation comments
 
-Use `//` for a local explanation of an algorithm, invariant, unusual ordering, or constraint. Explain why a surprising choice is necessary. Remove comments that merely translate the next statement into English.
+Do not write `//` comments by default. Write one only to document a workaround or something genuinely complicated, such as a subtle invariant or an ordering that would otherwise look wrong, and explain why. Remove comments that merely translate the next statement into English.
 
 Put an assertion's useful failure explanation in its message so the explanation accompanies the failure. Put a safety argument immediately beside the unsafe operation it justifies.
 
@@ -1051,7 +1051,7 @@ Treat the safe code that maintains an unsafe abstraction's invariants as part of
 
 For Rust changes, run `just lint`, relevant tests, and `just verify` before handoff. Use the actual recipes so verification includes metadata, documentation links, the OCI feature matrix, and the normal CLI rebuild. For documentation-only changes, check affected links and command descriptions without rebuilding unrelated runtime fixtures.
 
-For runtime changes, run the relevant acceptance driver against the rebuilt executable and guest assets. Rebuild affected fixtures instead of testing a stale binary or guest bundle. Keep source, binary, fixture, and report identities consistent. See [development and verification](docs/development.md) for driver prerequisites and expected evidence.
+For runtime changes, run the relevant acceptance driver against the rebuilt executable and guest assets. Rebuild affected fixtures instead of testing a stale binary or guest bundle. Keep source, binary, fixture, and report identities consistent.
 
 Report which checks passed and what they establish. Record missing prerequisites and incomplete checks. An ignored test or a driver reporting `BLOCKED` is incomplete verification.
 
@@ -1061,7 +1061,6 @@ Two worker namespaces on one host establish local cluster behavior. Diagnostic u
 
 These sources describe the language and crate behavior used in this guide. The coding rules above are the project's own policy; a reference does not make every recommendation a language requirement.
 
-- [Development and verification](docs/development.md) documents cell's build, fixture, and acceptance workflows.
 - [Cell OCI models](cell-oci-spec/README.md) describes wire models, validation, and generation.
 - [Google Rust Style Guide][google] informs the organization of focused style rules.
 - [Rust Style Guide][style] and [Rust API Guidelines][api] describe formatting, naming, and API conventions.

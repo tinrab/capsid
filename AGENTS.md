@@ -10,6 +10,8 @@ Follow [RUST_STYLE_GUIDE.md](RUST_STYLE_GUIDE.md) when writing or reviewing Rust
 Use the [justfile](justfile) recipes for formatting, linting, builds, and tests.
 Use host Rust inside `nix develop` and run Python tools through `uv`.
 
+Avoid code comments. Write one only to document a workaround or something very complicated, and then explain why.
+
 # File structure
 
 ## Thirdparty
