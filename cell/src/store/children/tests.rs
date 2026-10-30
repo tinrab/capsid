@@ -170,3 +170,127 @@ fn children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     assert!(store.orphaned_children()?.is_empty());
     Ok(())
 }
+
+fn budget_of(cpu: u16, memory: u32) -> Budget {
+    Budget {
+        max: 4,
+        cpu,
+        memory,
+        images: vec!["crawler:1".into()],
+    }
+}
+
+/// Start `child`'s replica as the workload runtime would, with its budget.
+fn bind(
+    store: &mut ControllerStore,
+    child: &Workload,
+    children: Option<Budget>,
+) -> std::result::Result<Instance, Box<dyn std::error::Error>> {
+    let revision = store.workload_revision(child.revision)?;
+    let request = child.replicas[0].run_request;
+    let mut run = revision.spec.run(revision.id);
+    run.name = format!("wl-{request}");
+    let mut resolved: InstanceSpec = serde_json::from_value(json!({
+        "name": run.name, "image": "a".repeat(64), "argv": ["/bin/true"], "env": {},
+        "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
+    }))?;
+    resolved.children = children;
+    let manifest = cell_image::ContentDigest::read(b"fixed manifest".as_slice())?;
+    let source = store.request_revision_source(revision.id)?;
+    store.observe_revision_source(
+        &source,
+        crate::workload::AcquisitionState::Ready {
+            template: None,
+            manifest: manifest.clone(),
+            resolved: Box::new(resolved.clone()),
+        },
+    )?;
+    let created = store
+        .create_run(
+            request,
+            crate::domain::NamedCreation { run, manifest },
+            resolved,
+        )?
+        .instance;
+    Ok(store.get(&created.id.to_string())?)
+}
+
+fn lead(name: &str, children: Budget) -> std::result::Result<Spec, serde_json::Error> {
+    let mut spec = child(name)?;
+    spec.children = Some(children);
+    Ok(spec)
+}
+
+#[test]
+fn nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    store.create_ledger(
+        RequestId::new(),
+        crate::ledger::Spec {
+            name: "results".into(),
+            limits: Default::default(),
+        },
+    )?;
+    let parent = parent(&mut store, Some(budget_of(4, 4096)))?;
+    let mut wider = lead("wider", budget_of(1, 256))?;
+    if let Some(own) = &mut wider.children {
+        own.images.push("other:1".into());
+    }
+    assert!(denied(store.spawn_child(&parent, RequestId::new(), wider)));
+    // A lead takes its own CPU plus what it may give its children.
+    assert!(matches!(
+        store.spawn_child(
+            &parent,
+            RequestId::new(),
+            lead("greedy", budget_of(4, 256))?
+        ),
+        Err(StoreError::QuotaExceeded(_))
+    ));
+    let (_, first) = store.spawn_child(&parent, RequestId::new(), lead("a", budget_of(1, 256))?)?;
+    store.spawn_child(&parent, RequestId::new(), lead("b", budget_of(1, 256))?)?;
+    assert!(matches!(
+        store.spawn_child(&parent, RequestId::new(), child("c")?),
+        Err(StoreError::QuotaExceeded(_))
+    ));
+
+    // The lead spends only its own budget, and its children end with it.
+    let lead = bind(&mut store, &first, Some(budget_of(1, 256)))?;
+    let (_, worker) = store.spawn_child(&lead, RequestId::new(), child("w")?)?;
+    assert!(matches!(
+        store.spawn_child(&lead, RequestId::new(), child("x")?),
+        Err(StoreError::QuotaExceeded(_))
+    ));
+    store.remove_workload(&first.id.to_string(), RequestId::new())?;
+    assert!(store.orphaned_children()?.contains(&worker.id));
+    Ok(())
+}
+
+#[test]
+fn trees_stop_four_levels_below_the_operators_sandbox() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    store.create_ledger(
+        RequestId::new(),
+        crate::ledger::Spec {
+            name: "results".into(),
+            limits: Default::default(),
+        },
+    )?;
+    let mut current = parent(&mut store, Some(budget_of(100, 100 * 1024)))?;
+    for (level, cpu) in [50, 20, 10, 5].into_iter().enumerate() {
+        let budget = budget_of(cpu, cpu as u32 * 1024);
+        let (_, next) = store.spawn_child(
+            &current,
+            RequestId::new(),
+            lead(&format!("l{level}"), budget.clone())?,
+        )?;
+        current = bind(&mut store, &next, Some(budget))?;
+    }
+    assert!(denied(store.spawn_child(
+        &current,
+        RequestId::new(),
+        child("too-deep")?
+    )));
+    Ok(())
+}

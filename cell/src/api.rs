@@ -73,7 +73,6 @@ use crate::{
         PreparationId, RequestId, RunSpec, TransferId,
     },
     host, image,
-    logs::RetainedLog,
     preparation::{ImageJobs, ImportRequest},
     pruning::{PruneRequest, Pruner},
     pull::{PullJobs, PullRequest},

@@ -357,41 +357,9 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
         }
         Action::Logs(target, offset, serial, selected) => {
             let instance = store.get(&target)?;
-            let selected = selected.unwrap_or(instance.attempt);
-            if instance.worker.is_some()
-                && let Some(log) = store.remote_completion_log(instance.id, selected, serial)?
-            {
-                return encode(log.chunk(offset));
-            }
-            let attempt = store.attempt(&instance.id.to_string(), selected)?;
-            if instance
-                .completion
-                .as_ref()
-                .is_some_and(|c| c.attempt.id == attempt.id)
-                && let Some(log) = store.completion_log(instance.id, serial)?
-            {
-                return encode(log.chunk(offset));
-            }
-            if instance.worker.is_some() {
-                return Err(ApiError(StatusCode::CONFLICT,"remote attempt completion logs are not available or have left controller retention; live attachment routing is pending".into()));
-            }
-            let name = if serial {
-                "serial-log.json"
-            } else {
-                "application-log.json"
-            };
-            let log = match host::read_json::<RetainedLog>(
-                &root
-                    .join("attempts")
-                    .join(attempt.id.to_string())
-                    .join(name),
-            ) {
-                Ok(log) => log,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => RetainedLog::default(),
-                Err(e) => return Err(e.into()),
-            };
-            log.validate()?;
-            encode(log.chunk(offset))
+            encode(crate::logs::retained(
+                root, store, &instance, selected, offset, serial,
+            )?)
         }
         _ => unreachable!("action routed to the wrong resource handler"),
     }

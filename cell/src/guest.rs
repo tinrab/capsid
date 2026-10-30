@@ -114,6 +114,23 @@ pub enum ChildOperation {
         /// Child name.
         name: String,
     },
+    /// Read retained output of one child replica's attempt.
+    Logs {
+        /// Child name.
+        name: String,
+        /// Replica ordinal.
+        #[serde(default)]
+        replica: u16,
+        /// An earlier attempt of the replica; the current one when absent.
+        #[serde(default)]
+        attempt: Option<AttemptId>,
+        /// Read the console instead of the application's output.
+        #[serde(default)]
+        serial: bool,
+        /// First byte offset to read.
+        #[serde(default)]
+        offset: u64,
+    },
     /// Remove one child and its instances.
     Remove {
         /// Idempotency identity.

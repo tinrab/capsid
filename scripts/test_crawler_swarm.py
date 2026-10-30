@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -47,6 +48,12 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument(
         "--pages", type=int, default=1, help="load each site this many times"
+    )
+    parser.add_argument(
+        "--leads",
+        type=int,
+        default=0,
+        help="start this many team leads, each starting --workers crawlers",
     )
     parser.add_argument(
         "--kill-worker",
@@ -84,6 +91,8 @@ def main():
             str(args.workers),
             "--pages",
             str(args.pages),
+            "--leads",
+            str(args.leads),
             *(["--kill-worker"] if args.kill_worker else []),
             "--report-dir",
             str(args.report_dir.resolve()),
@@ -143,6 +152,7 @@ def swarm(args):
         "result": "failed",
         "urls": urls,
         "workers": args.workers,
+        "leads": args.leads,
         "timings": timings,
         "cell_sha256": digest(session.cell),
         "image_sha256": digest(args.image),
@@ -172,6 +182,22 @@ def swarm(args):
         output = session.command("ledger", "read", ledger)
         return [json.loads(line) for line in output.splitlines() if line.strip()]
 
+    timelines, watching = {}, threading.Event()
+
+    def watch():
+        """Keep crawler start timelines: their attempts are removed with them."""
+        while not watching.wait(0.2):
+            for path in (root / "attempts").glob("*/startup.json"):
+                try:
+                    config = json.loads((path.parent / "supervisor.json").read_bytes())
+                    timeline = json.loads(path.read_bytes())
+                except (FileNotFoundError, json.JSONDecodeError):
+                    continue
+                replica = config.get("spec", {}).get("env", {}).get("CELL_REPLICA", "")
+                if replica.startswith("crawlers-"):
+                    timelines[replica] = timeline
+
+    threading.Thread(target=watch, daemon=True).start()
     try:
         session.start()
         timed(
@@ -182,14 +208,22 @@ def swarm(args):
         )
         for name in ("tasks", "claims", "reports"):
             session.command("ledger", "create", name)
+        if args.leads:
+            # Each lead runs on 1 vCPU and 256 MiB and starts its own crawlers.
+            command = ["coordinate-tree", "crawler", str(args.leads), str(args.workers)]
+            cpu = args.leads * (1 + args.workers)
+            memory = f"{args.leads * (256 + 1024 * args.workers)}MiB"
+        else:
+            command = ["coordinate", "crawler", str(args.workers)]
+            cpu, memory = args.workers, f"{args.workers}GiB"
         definition = root / "coordinator.toml"
         definition.write_text(
             'name = "coordinator"\nkind = "job"\nimage = "crawler"\n'
-            f"command = {json.dumps(['python', '/app/crawler.py', 'coordinate', 'crawler', str(args.workers), *urls])}\n"
+            f"command = {json.dumps(['python', '/app/crawler.py', *command, *urls])}\n"
             'egress = "public"\nevents = true\n'
             'ledgers = [{ name = "tasks", access = "append" }, '
             '{ name = "claims", access = "append" }, { name = "reports", access = "append" }]\n'
-            f'children = {{ max = 1, cpu = {args.workers}, memory = "{args.workers}GiB", images = ["crawler"] }}\n\n'
+            f'children = {{ max = 1, cpu = {cpu}, memory = "{memory}", images = ["crawler"] }}\n\n'
             '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "128MiB"\n\n'
             "[job]\ntimeout_ms = 900000\n"
         )
@@ -232,6 +266,9 @@ def swarm(args):
         )[-4000:]
         reports = [entry["data"] for entry in entries("reports")]
         report["reports"] = reports
+        watching.set()
+        report["startup"] = startup(timelines, report["coordinator_logs"], reports)
+        print(json.dumps(report["startup"], indent=1), flush=True)
         report["claims"] = len(entries("claims"))
         report["events"] = [entry["data"] for entry in entries("coordinator-events")]
         for item in reports:
@@ -249,7 +286,7 @@ def swarm(args):
 
         def crawlers_gone():
             return all(
-                not entry["name"].startswith("crawlers-")
+                not entry["name"].startswith(("crawlers-", "leads-"))
                 or entry["state"]["kind"] == "removed"
                 for entry in json.loads(session.command("workload", "ls", "--json"))
             )
@@ -275,6 +312,37 @@ def swarm(args):
         else:
             print(f"RETAINED: {root}", file=sys.stderr)
     return 0 if clean else 1
+
+
+def startup(timelines, logs, reports):
+    """Seconds from the coordinator's spawn to each stage of each crawler's start."""
+    summary = next(
+        (json.loads(line) for line in logs.splitlines() if line.startswith("{")), {}
+    )
+    spawned = summary.get("spawned")
+    if spawned is None:
+        return {}
+    # Supervisor timelines use the boot clock; reports use wall time.
+    offset = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    stages = {}
+    for replica, timeline in timelines.items():
+        stages[replica] = {
+            name: round(timeline[name]["millis"] / 1000 + offset - spawned, 2)
+            for name in (
+                "preparation_started",
+                "files_ready",
+                "vmm_started",
+                "management_ready",
+            )
+            if timeline.get(name)
+        }
+    for item in reports:
+        stage = stages.setdefault(item["worker"], {})
+        stage["process_started"] = round(item["worker_started"] - spawned, 2)
+        stage["first_report"] = min(
+            stage.get("first_report", 1e9), round(item["reported"] - spawned, 2)
+        )
+    return stages
 
 
 def kill_crawler(root, replica):

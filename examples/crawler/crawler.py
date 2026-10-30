@@ -7,7 +7,12 @@ its title and size. Ledger order decides which worker wins a task, so each URL
 is loaded once by a winning worker.
 
     python crawler.py coordinate IMAGE WORKERS URL...
+    python crawler.py coordinate-tree IMAGE LEADS WORKERS URL...
     python crawler.py crawl
+
+With `coordinate-tree`, the coordinator starts team leads, and each lead starts
+its own crawlers from a budget carved out of the coordinator's. Removing the
+leads removes their crawlers too.
 """
 
 import json
@@ -64,6 +69,7 @@ def load(url, timeout=60):
 
 
 def crawl(name):
+    started = time.time()
     tasks, claims, reports = Ledger("tasks"), Ledger("claims"), Ledger("reports")
     winners, start, claim_start = {}, 1, 1
     while True:
@@ -85,7 +91,14 @@ def crawl(name):
                 report = {"ok": False, "error": str(error)[:500]}
             try:
                 reports.append(
-                    {"task": task, "url": url, "worker": name, **report},
+                    {
+                        "task": task,
+                        "url": url,
+                        "worker": name,
+                        "worker_started": started,
+                        "reported": time.time(),
+                        **report,
+                    },
                     request_id=uuid.uuid5(NAMESPACE, f"report-{task}"),
                 )
             except cell.CellError as error:
@@ -95,11 +108,14 @@ def crawl(name):
         start = page["next"]
 
 
-def coordinate(image, count, urls):
+LEDGERS = {"tasks": "read", "claims": "append", "reports": "append"}
+CRAWLER = {"cpu": 1, "memory": "1GiB", "writable": "256MiB"}
+
+
+def start_crawlers(image, count):
+    """Start `count` crawlers as this sandbox's children, once across retries."""
     me = cell.identity()
-    tasks, reports = Ledger("tasks"), Ledger("reports")
-    started = time.monotonic()
-    workers = cell.spawn(
+    return cell.spawn(
         "crawlers",
         image=image,
         kind="service",
@@ -109,16 +125,97 @@ def coordinate(image, count, urls):
         # A crawler whose VM dies restarts as the same replica and finishes
         # the tasks it won; `on-failure` would not retry an unknown outcome.
         restart="unless-stopped",
-        resources={"cpu": 1, "memory": "1GiB", "writable": "256MiB"},
-        ledgers={"tasks": "read", "claims": "append", "reports": "append"},
+        resources=CRAWLER,
+        ledgers=LEDGERS,
         request_id=uuid.uuid5(NAMESPACE, f"crawlers-{me['instance']}"),
     )
+
+
+def lead(image, count):
+    """A team lead: start this replica's crawlers and keep them until removed."""
+    start_crawlers(image, count)
+    while True:
+        time.sleep(3600)
+
+
+def start_leads(image, leads, count):
+    me = cell.identity()
+    return cell.spawn(
+        "leads",
+        image=image,
+        kind="service",
+        replicas=leads,
+        command=["python", "/app/crawler.py", "lead", image, str(count)],
+        egress="public",
+        restart="unless-stopped",
+        resources={"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
+        ledgers=LEDGERS,
+        children={
+            "max": 1,
+            "cpu": count,
+            "memory": f"{count}GiB",
+            "images": [image],
+        },
+        request_id=uuid.uuid5(NAMESPACE, f"leads-{me['instance']}"),
+    )
+
+
+def report_failures(child, current, reported):
+    """Print each replica's failure or restart once, with the ended attempt's output.
+
+    `current` maps each replica to its attempt last seen; `reported` holds the
+    attempts already printed.
+    """
+    for entry in child.inspect().get("replicas", []):
+        instance = entry.get("instance")
+        if instance is None:
+            continue
+        ordinal, attempt = entry["replica"]["ordinal"], instance["attempt"]
+        observed = instance.get("observed", {})
+        previous = current.get(ordinal, attempt)
+        current[ordinal] = attempt
+        if previous != attempt:
+            ended, event = previous, "restarted"
+        elif observed.get("kind") in ("failed", "unknown", "stopped"):
+            ended, event = attempt, observed["kind"]
+        else:
+            continue
+        if ended in reported:
+            continue
+        reported.add(ended)
+        try:
+            output = child.logs(replica=ordinal, attempt=ended)["text"][-1000:]
+        except cell.CellError as error:
+            output = f"(output unavailable: {error.message})"
+        print(
+            json.dumps(
+                {
+                    "replica": ordinal,
+                    event: ended,
+                    "observed": observed,
+                    "output": output,
+                }
+            ),
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def coordinate(image, count, urls, leads=0):
+    tasks, reports = Ledger("tasks"), Ledger("reports")
+    started = time.monotonic()
+    spawned = time.time()
+    if leads:
+        workers = start_leads(image, leads, count)
+    else:
+        workers = start_crawlers(image, count)
     indexes = {}
     for url in urls:
         index = tasks.append({"url": url}, request_id=uuid.uuid5(NAMESPACE, url))
         indexes[index] = url
-    done, start = {}, 1
+    done, start, current, reported = {}, 1, {}, set()
     while len(done) < len(indexes):
+        report_failures(workers, current, reported)
         page = reports.read(start, wait_millis=10_000)
         for entry in page["entries"]:
             if entry["data"]["task"] in indexes:
@@ -129,6 +226,7 @@ def coordinate(image, count, urls):
         "ok": sum(report["ok"] for report in done.values()),
         "workers": sorted({report["worker"] for report in done.values()}),
         "seconds": round(time.monotonic() - started, 2),
+        "spawned": spawned,
     }
     print(json.dumps(summary), flush=True)
     workers.remove()
@@ -138,10 +236,18 @@ def coordinate(image, count, urls):
 def main():
     if sys.argv[1:2] == ["coordinate"]:
         coordinate(sys.argv[2], int(sys.argv[3]), sys.argv[4:])
+    elif sys.argv[1:2] == ["coordinate-tree"]:
+        image, leads, count = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+        coordinate(image, count, sys.argv[5:], leads=leads)
+    elif sys.argv[1:2] == ["lead"]:
+        lead(sys.argv[2], int(sys.argv[3]))
     elif sys.argv[1:2] == ["crawl"]:
         crawl(os.environ.get("CELL_REPLICA", "crawler"))
     else:
-        raise SystemExit("usage: crawler.py coordinate IMAGE WORKERS URL... | crawl")
+        raise SystemExit(
+            "usage: crawler.py coordinate IMAGE WORKERS URL... | "
+            "coordinate-tree IMAGE LEADS WORKERS URL... | lead IMAGE WORKERS | crawl"
+        )
 
 
 if __name__ == "__main__":

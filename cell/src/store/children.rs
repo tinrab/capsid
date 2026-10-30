@@ -10,13 +10,13 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     ControllerStore, Resource, StoreError,
-    workloads::{deploy_with_source, find, request, revision},
+    workloads::{deploy_with_source, find, owner, request, revision},
 };
 use crate::{
     domain::{DesiredState, Instance, InstanceId, ObservedState, RequestId, WorkloadId},
     guest::egress_within,
     ledger::{Access, validate_name},
-    workload::{Lifecycle, Placement, Source, Spec, Workload},
+    workload::{Lifecycle, Placement, Source, Spec, Template, Workload},
 };
 
 #[cfg(test)]
@@ -65,6 +65,50 @@ fn current(
         .collect()
 }
 
+/// Most levels of children below a sandbox started by an operator.
+const MAX_DEPTH: usize = 4;
+
+/// CPU and memory a child takes from its parent's budget: its own replicas,
+/// and what each replica may give its own children.
+fn charge(template: &Template, replicas: u16) -> (u32, u32) {
+    let replicas = u32::from(replicas);
+    let (own_cpu, own_memory) = template
+        .children
+        .as_ref()
+        .map_or((0, 0), |own| (u32::from(own.cpu), own.memory));
+    (
+        (u32::from(template.resources.cpu) + own_cpu) * replicas,
+        template
+            .resources
+            .memory
+            .saturating_add(own_memory)
+            .saturating_mul(replicas),
+    )
+}
+
+/// How many child links lead from an operator's sandbox down to `instance`.
+fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, StoreError> {
+    let mut depth = 0;
+    while let Some(workload) = owner(connection, instance)? {
+        let parent: Option<String> = connection
+            .query_row(
+                "SELECT parent FROM guest_children WHERE workload=?1",
+                [workload.id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(parent) = parent else { break };
+        instance = parent
+            .parse()
+            .map_err(|_| StoreError::Conflict("invalid child parent".into()))?;
+        depth += 1;
+        if depth > MAX_DEPTH {
+            break;
+        }
+    }
+    Ok(depth)
+}
+
 /// Reject definition features a guest may not choose for its children.
 fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
     let budget = parent
@@ -85,12 +129,20 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         || !spec.secret_environment.is_empty()
         || spec.http.is_some()
         || spec.autoscale.is_some()
-        || spec.children.is_some()
         || spec.placement != Placement::Local
     {
         return Err(denied(
-            "children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, start children, or choose placement",
+            "children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement",
         ));
+    }
+    if let Some(own) = &spec.children {
+        own.validate()
+            .map_err(|error| StoreError::Conflict(error.to_string()))?;
+        if !own.images.iter().all(|image| budget.images.contains(image)) {
+            return Err(denied(
+                "a child's children budget may name only its parent's images",
+            ));
+        }
     }
     if !egress_within(&spec.egress, &parent.spec.egress) {
         return Err(denied("a child cannot reach further than its parent"));
@@ -139,6 +191,9 @@ impl ControllerStore {
                 .children
                 .as_ref()
                 .ok_or_else(|| denied("this sandbox declares no children budget"))?;
+            if depth(&tx, parent.id)? >= MAX_DEPTH {
+                return Err(denied("this tree of children is already four levels deep"));
+            }
             let children = current(&tx, parent.id)?;
             if children.iter().any(|(existing, _)| *existing == name) {
                 return Err(StoreError::Conflict(format!("child {name} already exists")));
@@ -148,18 +203,12 @@ impl ControllerStore {
                     "the children budget allows no more children",
                 ));
             }
-            let (mut cpu, mut memory) = (
-                u32::from(spec.resources.cpu) * u32::from(spec.replicas),
-                spec.resources
-                    .memory
-                    .saturating_mul(u32::from(spec.replicas)),
-            );
+            let (mut cpu, mut memory) = charge(&spec, spec.replicas);
             for (_, child) in &children {
-                let revision = revision(&tx, child.revision)?;
-                let replicas = u32::from(child.desired_replicas);
-                cpu += u32::from(revision.spec.resources.cpu) * replicas;
-                memory =
-                    memory.saturating_add(revision.spec.resources.memory.saturating_mul(replicas));
+                let existing = revision(&tx, child.revision)?.spec;
+                let (child_cpu, child_memory) = charge(&existing, child.desired_replicas);
+                cpu += child_cpu;
+                memory = memory.saturating_add(child_memory);
             }
             if cpu > u32::from(budget.cpu) || memory > budget.memory {
                 return Err(StoreError::QuotaExceeded(

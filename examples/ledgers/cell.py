@@ -207,6 +207,7 @@ def spawn(
     egress="none",
     ledgers=None,
     restart=None,
+    children=None,
     request_id=None,
     client=None,
 ):
@@ -216,7 +217,9 @@ def spawn(
     child never gets more than its parent. Retrying with the same `request_id`
     returns the original child. Children end when this sandbox ends. With
     `restart="unless-stopped"`, a child restarts as the same replica even after
-    its VM dies; `"on-failure"` restarts only confirmed failures.
+    its VM dies; `"on-failure"` restarts only confirmed failures. `children`
+    gives the child its own budget, `{max, cpu, memory, images}`, taken from
+    this sandbox's.
     """
     client = _client(client)
     definition = {
@@ -238,6 +241,8 @@ def spawn(
         definition["resources"] = resources
     if restart is not None:
         definition["restart"] = restart
+    if children is not None:
+        definition["children"] = children
     headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
     client.call("POST", "/children", body=definition, headers=headers)
     return Child(name, client)
@@ -260,6 +265,21 @@ class Child:
         query = {"wait_millis": wait_millis} if wait_millis else None
         return self.client.call(
             "GET", f"/children/{urllib.parse.quote(self.name)}", query
+        )
+
+    def logs(self, replica=0, attempt=None, serial=False, offset=0):
+        """Retained output of a replica's attempt: `text`, `next_offset`.
+
+        Without `attempt`, reads the current attempt. A running child on an
+        enrolled worker shows output once it finishes.
+        """
+        query = {"replica": replica, "offset": offset}
+        if attempt is not None:
+            query["attempt"] = attempt
+        if serial:
+            query["serial"] = "true"
+        return self.client.call(
+            "GET", f"/children/{urllib.parse.quote(self.name)}/logs", query
         )
 
     def wait(self, wait_millis=30_000):

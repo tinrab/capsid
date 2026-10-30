@@ -147,6 +147,8 @@ class FakeLedgers:
             child = self.children.get(path[0]) if path else None
             if child is None:
                 return self.error(404, "not_found", "no such child")
+            if path[1:] == ["logs"]:
+                return 200, {"text": "crawled\n", "offset": 0, "next_offset": 8}
             if method == "DELETE":
                 del self.children[path[0]]
             return 200, child
@@ -315,6 +317,7 @@ class LedgerClientTest(unittest.TestCase):
             definition["ledgers"], [{"name": "results", "access": "append"}]
         )
         self.assertEqual(child.wait()["job"]["state"]["kind"], "finished")
+        self.assertEqual(child.logs()["text"], "crawled\n")
         self.assertEqual(len(cell.children(client)), 1)
         child.remove()
         self.assertEqual(cell.children(client), [])

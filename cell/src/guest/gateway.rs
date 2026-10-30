@@ -376,6 +376,27 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
                 tokio::time::sleep(WAIT_INTERVAL).await;
             }
         }
+        (Method::GET, ["children", name, "logs"]) => {
+            child(
+                context,
+                ChildOperation::Logs {
+                    name: (*name).to_owned(),
+                    replica: number(&query, "replica")?
+                        .map(u16::try_from)
+                        .transpose()
+                        .map_err(|_| invalid("replica must be a replica ordinal"))?
+                        .unwrap_or(0),
+                    attempt: query
+                        .get("attempt")
+                        .map(|value| value.parse::<AttemptId>())
+                        .transpose()
+                        .map_err(|_| invalid("attempt must be an attempt id"))?,
+                    serial: query.get("serial").is_some_and(|value| value == "true"),
+                    offset: number(&query, "offset")?.unwrap_or(0),
+                },
+            )
+            .await
+        }
         (Method::DELETE, ["children", name]) => {
             let request_id = request_id(&request)?;
             child(
