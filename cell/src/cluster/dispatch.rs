@@ -100,7 +100,7 @@ pub(crate) enum Request {
         epoch: NonZeroU64,
         body: Vec<u8>,
     },
-    Ledger {
+    Guest {
         peer: String,
         epoch: NonZeroU64,
         body: Vec<u8>,
@@ -301,18 +301,22 @@ pub(crate) fn execute(
         Request::PrivateServices { peer, epoch, body } => {
             super::private_services::execute(root, store, &mut registry, &peer, epoch, &body)
         }
-        Request::Ledger { peer, epoch, body } => {
-            let request: super::ledgers::Request = serde_json::from_slice(&body).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid ledger request")
+        Request::Guest { peer, epoch, body } => {
+            let request: super::guest::Request = serde_json::from_slice(&body).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid guest request")
             })?;
             registry.with_execution(&peer, request.session, epoch, |_| {
-                let reply = store
-                    .ledger_guest(
-                        Some(request.session.node),
-                        &request.guest,
-                        crate::host::unix_millis()?,
-                    )
-                    .map_err(controller_error)?;
+                let reply = crate::guest::execute(
+                    root,
+                    store,
+                    Some(request.session.node),
+                    &request.call,
+                    crate::host::unix_millis()?,
+                )
+                .map_err(|error| match error {
+                    crate::runs::RunError::Store(error) => controller_error(error),
+                    crate::runs::RunError::Io(error) => error,
+                })?;
                 serde_json::to_vec(&reply).map_err(io::Error::other)
             })
         }

@@ -159,14 +159,14 @@ test-updates *args:
 test-ha *args:
     {{ python }} scripts/test_ha.py "$@"
 
-# Build the ledger examples as an OCI layout archive with Docker buildx.
+# Build the guest protocol examples as an OCI layout archive with Docker buildx.
 build-ledger-image output:
     docker buildx build --output type=oci,dest={{ output }} examples/ledgers
 
-# Run the ledger examples in real VMs; add --enrolled to use an enrolled worker.
+# Run the guest protocol examples in real VMs; add --enrolled to use an enrolled worker.
 [positional-arguments]
-test-ledgers *args:
-    {{ python }} scripts/test_ledgers.py "$@"
+test-guest-protocol *args:
+    {{ python }} scripts/test_guest_protocol.py "$@"
 
 # Build trusted guest assets with the current checkpoint-capable agent.
 [positional-arguments]

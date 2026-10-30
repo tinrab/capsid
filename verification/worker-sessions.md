@@ -95,4 +95,4 @@ giving workers a durable accepted-attempt projection. The existing local
 independent controller would create conflicting authorities. Controller schema
 changes also need a migration protocol for the independent accepted-history
 journal before adding distributed placement. See the remaining
-[cluster checklist](../plan.md#open-qualification-checklist).
+cluster checklist.

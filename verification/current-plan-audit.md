@@ -9,7 +9,7 @@ source differs from the retained fingerprints.
 The diagnostic implementation covers the initial application, Docker-like CLI,
 local orchestration, SSH control, small-cluster execution, and managed secrets.
 The complete plan is not qualified for release. The six unchecked entries in
-[plan.md](../plan.md#open-qualification-checklist) remain open; future relay and shared-workspace milestones
+plan.md remain open; future relay and shared-workspace milestones
 also remain outside the initial implementation scope.
 
 ## Current source verification
@@ -54,7 +54,7 @@ does not mark the overall goal complete.
 | Recovery, backup restoration, replay identity, and ownership fencing                                             | [Controller authority](recovery-authority.md), [installed restore](installed-state-restore.md), [key restoration](managed-secrets.md#encrypted-catalogue-and-key-restoration)     | Unreachable-source uncertainty, arbitrary installed relocation, and physical durability remain open                                           |
 | Resource pressure, malformed inputs, network denial, credentials, stale observations, and interrupted lifecycle  | Fresh workspace tests and [pilot matrix](cluster-pilot.md#remaining-pilot-matrix)                                                                                                 | Narrower checks do not prove the complete current-release pilot matrix                                                                        |
 | Performance measurements and operational progress                                                                | [Endurance measurements](endurance.md), [release status](../docs/release-status.md), structured CLI/API observations in the recorded workflows                                    | Measurements remain specific to their hardware and artifact; no current-source performance promise                                            |
-| Installation and diagnosis by another operator                                                                   | [Installation guide](../docs/installation.md) and the still-unchecked operator entry in [the plan](../plan.md#open-qualification-checklist)                                       | The user confirmed no independent operator report is available; more agent-run tests cannot establish this requirement                        |
+| Installation and diagnosis by another operator                                                                   | [Installation guide](../docs/installation.md) and the still-unchecked operator entry in the plan                                       | The user confirmed no independent operator report is available; more agent-run tests cannot establish this requirement                        |
 
 The interrupted 608-cycle endurance run is retained as a failure and is not the
 1,000-cycle result. Likewise, earlier unflushed-storage and fixture failures

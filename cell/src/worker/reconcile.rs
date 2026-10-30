@@ -19,7 +19,7 @@ impl Worker {
         if let Some(gateway) = &self.workspace_gateway {
             gateway.update(&instances, node);
         }
-        if let Some(gateway) = &self.ledger_gateway {
+        if let Some(gateway) = &self.guest_gateway {
             gateway.update(&instances, node);
         }
         self.bootstrap_retries.retain(|attempt, _| {

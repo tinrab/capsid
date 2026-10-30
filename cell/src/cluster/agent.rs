@@ -401,10 +401,10 @@ pub async fn serve_with_connectivity(
         mode,
         crate::workspace::gateway::Endpoint::Worker,
     );
-    let ledger_gateway = crate::ledger::gateway::Service::start(
+    let guest_gateway = crate::guest::gateway::Service::start(
         root.clone(),
         mode,
-        crate::ledger::gateway::Endpoint::Worker,
+        crate::guest::gateway::Endpoint::Worker,
     );
     let startup = (|| {
         let kvm = kvm_ioctls::Kvm::new().map_err(io::Error::other)?;
@@ -412,7 +412,7 @@ pub async fn serve_with_connectivity(
         let mut worker = Worker::open(root.clone(), mode, paths)?;
         worker.configure_network(network_options)?;
         worker.configure_workspace_gateway(workspace_gateway.handle());
-        worker.configure_ledger_gateway(ledger_gateway.handle());
+        worker.configure_guest_gateway(guest_gateway.handle());
         if connectivity.ingress() {
             worker.configure_private_relay(super::private_services::socket(&root));
         }
@@ -498,7 +498,7 @@ pub async fn serve_with_connectivity(
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
         egress.source().update(result.as_ref().ok().map(|ack|ack.session));
         workspace_gateway.update(result.as_ref().ok().map(|ack|ack.session));
-        ledger_gateway.update(result.as_ref().ok().map(|ack|ack.session));
+        guest_gateway.update(result.as_ref().ok().map(|ack|ack.session));
         if let Some(private)=&private { private.update(result.as_ref().ok().map(|ack|ack.session)); }
         match result {
             Ok(ack) => {
@@ -544,7 +544,7 @@ pub async fn serve_with_connectivity(
     }.await;
     execution.shutdown().await;
     workspace_gateway.shutdown().await;
-    ledger_gateway.shutdown().await;
+    guest_gateway.shutdown().await;
     attachments.shutdown().await;
     if let Some(ingress) = ingress {
         ingress.shutdown().await;

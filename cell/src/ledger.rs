@@ -383,24 +383,10 @@ pub struct LeaseRequest {
     pub release: bool,
 }
 
-/// One guest operation, sent by the worker that owns the guest's VM.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GuestRequest {
-    /// Sandbox that sent the operation, taken from the VM's supervisor state.
-    pub instance: InstanceId,
-    /// Attempt that sent the operation. Only the current attempt is admitted.
-    pub attempt: AttemptId,
-    /// Pinned ledger selected through the sandbox's binding.
-    pub ledger: LedgerId,
-    /// Requested operation.
-    pub operation: GuestOperation,
-}
-
-/// Operations a bound guest may request.
+/// Operations a guest may request on a bound ledger.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum GuestOperation {
+pub enum LedgerOperation {
     /// Append one entry; requires `Access::Append`.
     Append(AppendRequest),
     /// Read committed entries.
@@ -411,10 +397,10 @@ pub enum GuestOperation {
     Lease(LeaseRequest),
 }
 
-/// Authority reply to a guest operation.
+/// Authority reply to a guest's ledger operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum GuestReply {
+pub enum LedgerReply {
     /// Committed append.
     Appended(Appended),
     /// Committed entries.
@@ -424,6 +410,3 @@ pub enum GuestReply {
     /// Current lease after the operation, if any.
     Lease(Option<Lease>),
 }
-
-#[cfg(target_os = "linux")]
-pub(crate) mod gateway;

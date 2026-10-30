@@ -70,7 +70,7 @@ fn bulk_path(path: &str) -> bool {
         "/worker/v1/artifact" | "/worker/v1/attachment" | "/worker/v1/workspace-data"
     ) || path == super::egress::PATH
         || path == super::egress::CREDENTIAL_PATH
-        || path == super::ledgers::PATH
+        || path == super::guest::PATH
         || path == artifacts::PATH
 }
 

@@ -147,7 +147,8 @@ outcomes, timing, capacity, and inspection.
 | `resources.writable` | `"2048MiB"`, constrained by ordinary private disk admission |
 | `update` | Replacement strategy and startup/drain deadlines; see [updates and rollback](updates.md) |
 | `mounts` | Array of existing named-volume selections, shown below |
-| `ledgers` | Array of `{ name, access }` bindings (`"read"` or `"append"`) to existing ledgers, reachable from the guest at `/run/cell/cell.sock`; see `examples/ledgers/` |
+| `ledgers` | Array of `{ name, access }` bindings (`"read"` or `"append"`) to existing ledgers, reachable from the guest through its local socket at `/run/cell/cell.sock` (`/v1/ledgers/...`); see `examples/ledgers/` and its `cell.py` client |
+| `children` | Optional `{ max, cpu, memory, images }` budget for children the guest starts through its local socket (`POST /v1/children`); children may bind only this workload's ledgers, reach no further, and end when it does |
 | `events` | `false` by default; `true` creates the ledger `NAME-events`, where the controller records revision changes, rollout phases, and which instance each replica runs, keeping the newest 1000 entries |
 
 Resource quantities use integral `MiB`, `GiB`, or `TiB`, subject to the existing

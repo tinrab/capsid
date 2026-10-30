@@ -85,5 +85,5 @@ Record cold and warm startup separately. Keep source test results distinct from
 native runtime acceptance and historical archives.
 
 Follow [todo.md](../todo.md) for the alpha acceptance tasks. The wider
-[plan](../plan.md) retains production containment, the full cluster pilot, shared
+plan retains production containment, the full cluster pilot, shared
 workspaces, public reverse tunnels, HA, snapshots, autoscaling, and other runtimes.

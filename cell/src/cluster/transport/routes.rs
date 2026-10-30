@@ -158,7 +158,7 @@ pub(super) async fn handle(
         None
     };
     let private_services = path == "/worker/v1/private";
-    let ledger_request = path == super::super::ledgers::PATH;
+    let guest_request = path == super::super::guest::PATH;
     let proxy_request = path == "/proxy/v1/routes"
         || path == "/proxy/v1/close"
         || path == "/proxy/v1/relay"
@@ -182,7 +182,7 @@ pub(super) async fn handle(
                         || secret_environment
                         || egress_request
                         || private_services
-                        || ledger_request
+                        || guest_request
                     {
                         if method != Method::POST {
                             return Err(io::Error::new(
@@ -219,8 +219,8 @@ pub(super) async fn handle(
                         {
                             let _ = termination_binding.set(owner.attempt);
                         }
-                        let request = if ledger_request {
-                            crate::cluster::dispatch::Request::Ledger { peer, epoch, body }
+                        let request = if guest_request {
+                            crate::cluster::dispatch::Request::Guest { peer, epoch, body }
                         } else if private_services {
                             crate::cluster::dispatch::Request::PrivateServices { peer, epoch, body }
                         } else if direct_attachment {

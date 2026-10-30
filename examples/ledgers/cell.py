@@ -1,15 +1,16 @@
-"""Minimal client for Cell ledgers, for code running inside a Cell sandbox.
+"""Minimal client for the local Cell socket, for code running inside a sandbox.
 
-Copy this single file into an image. It uses only the standard library and
-talks to the local Cell socket; Cell attaches the sandbox's identity, so no
+Copy this single file into an image. It uses only the standard library. The
+Cell process running the sandbox attaches its identity to every call, so no
 credentials or cluster addresses are needed.
 
-    from cell_ledger import Ledger
+    import cell
 
-    tasks = Ledger("tasks")
+    me = cell.identity()
+    tasks = cell.Ledger("tasks")
     index = tasks.append({"url": "https://example.com"})
-    for entry in tasks.follow(start=1):
-        print(entry["index"], entry["data"])
+    worker = cell.spawn("crawler", image="crawler:1", command=["python", "crawl.py"])
+    print(worker.wait())
 """
 
 import http.client
@@ -22,9 +23,10 @@ import uuid
 
 SOCKET = "/run/cell/cell.sock"
 LOOPBACK = ("127.0.0.1", 7377)
+VERSION = "/v1"
 
 
-class LedgerError(Exception):
+class CellError(Exception):
     """A categorized rejection, such as `conflict` or `permission_denied`."""
 
     def __init__(self, status, code, message):
@@ -37,35 +39,32 @@ class LedgerError(Exception):
 class _UnixConnection(http.client.HTTPConnection):
     def __init__(self, path, timeout):
         super().__init__("cell", timeout=timeout)
-        self._path = path
+        self.path = path
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
-        self.sock.connect(self._path)
+        self.sock.connect(self.path)
 
 
-class Ledger:
-    """One ledger bound to this sandbox, selected by its binding name."""
+class Client:
+    """One connection target: the sandbox's local Cell socket."""
 
-    def __init__(self, name, socket_path=None, timeout=45):
-        self.name = name
+    def __init__(self, socket_path=None, timeout=45):
         self.socket_path = socket_path or os.environ.get("CELL_SOCKET", SOCKET)
         self.timeout = timeout
-        self.lease_token = None
 
     def _connection(self):
         if os.path.exists(self.socket_path):
             return _UnixConnection(self.socket_path, self.timeout)
         return http.client.HTTPConnection(*LOOPBACK, timeout=self.timeout)
 
-    def _call(self, method, path, query=None, body=None, headers=None):
-        target = f"/ledgers/{urllib.parse.quote(self.name)}{path}"
+    def call(self, method, path, query=None, body=None, headers=None):
+        """Send one request and return its JSON reply, or raise `CellError`."""
+        target = VERSION + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
         headers = dict(headers or {})
-        if self.lease_token is not None:
-            headers["x-cell-lease"] = self.lease_token
         payload = None
         if body is not None:
             payload = json.dumps(body).encode()
@@ -79,12 +78,45 @@ class Ledger:
             connection.close()
         if response.status != 200:
             reply = reply if isinstance(reply, dict) else {}
-            raise LedgerError(
+            raise CellError(
                 response.status,
                 reply.get("code", "internal"),
-                reply.get("error", "ledger request failed"),
+                reply.get("error", "Cell request failed"),
             )
         return reply
+
+
+_default = None
+
+
+def _client(client):
+    global _default
+    if client is not None:
+        return client
+    if _default is None:
+        _default = Client()
+    return _default
+
+
+def identity(client=None):
+    """This sandbox's identity: instance, attempt, workload, replica, and grants."""
+    return _client(client).call("GET", "/self")
+
+
+class Ledger:
+    """One ledger bound to this sandbox, selected by its binding name."""
+
+    def __init__(self, name, client=None, socket_path=None, timeout=45):
+        self.name = name
+        self.client = client or Client(socket_path, timeout)
+        self.lease_token = None
+
+    def _call(self, method, path, query=None, body=None, headers=None):
+        headers = dict(headers or {})
+        if self.lease_token is not None:
+            headers["x-cell-lease"] = self.lease_token
+        target = f"/ledgers/{urllib.parse.quote(self.name)}{path}"
+        return self.client.call(method, target, query, body, headers)
 
     def append(self, data, expect_next=None, request_id=None):
         """Commit one JSON value and return its index.
@@ -154,7 +186,7 @@ class _Held:
         while not self.stopped.wait(self.ttl_millis / 3000):
             try:
                 self.ledger.acquire(self.ttl_millis)
-            except (LedgerError, OSError) as error:
+            except (CellError, OSError) as error:
                 self.error = error
                 return
 
@@ -162,3 +194,79 @@ class _Held:
         self.stopped.set()
         self.thread.join()
         self.ledger.release()
+
+
+def spawn(
+    name,
+    image,
+    command=None,
+    kind="job",
+    replicas=1,
+    environment=None,
+    resources=None,
+    egress="none",
+    ledgers=None,
+    request_id=None,
+    client=None,
+):
+    """Start a child workload within this sandbox's children budget.
+
+    `ledgers` maps this sandbox's binding names to `"read"` or `"append"`; a
+    child never gets more than its parent. Retrying with the same `request_id`
+    returns the original child. Children end when this sandbox ends.
+    """
+    client = _client(client)
+    definition = {
+        "name": name,
+        "kind": kind,
+        "image": image,
+        "egress": egress,
+        "environment": environment or {},
+        "ledgers": [
+            {"name": ledger, "access": access}
+            for ledger, access in (ledgers or {}).items()
+        ],
+    }
+    if kind == "service":
+        definition["replicas"] = replicas
+    if command is not None:
+        definition["command"] = command
+    if resources is not None:
+        definition["resources"] = resources
+    headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
+    client.call("POST", "/children", body=definition, headers=headers)
+    return Child(name, client)
+
+
+def children(client=None):
+    """Inspections of this sandbox's current children."""
+    return _client(client).call("GET", "/children")
+
+
+class Child:
+    """A workload this sandbox started."""
+
+    def __init__(self, name, client=None):
+        self.name = name
+        self.client = _client(client)
+
+    def inspect(self, wait_millis=0):
+        """The child's inspection; for a job, wait up to `wait_millis` for its result."""
+        query = {"wait_millis": wait_millis} if wait_millis else None
+        return self.client.call(
+            "GET", f"/children/{urllib.parse.quote(self.name)}", query
+        )
+
+    def wait(self, wait_millis=30_000):
+        """Wait for a job child's final result and return its inspection."""
+        while True:
+            child = self.inspect(wait_millis)
+            if (child.get("job") or {}).get("state", {}).get("kind") == "finished":
+                return child
+
+    def remove(self, request_id=None):
+        """Remove the child and its instances."""
+        headers = {"x-cell-request-id": str(request_id or uuid.uuid4())}
+        return self.client.call(
+            "DELETE", f"/children/{urllib.parse.quote(self.name)}", headers=headers
+        )

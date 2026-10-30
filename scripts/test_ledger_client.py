@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the ledger client and examples against an in-memory local Cell socket."""
+"""Check the guest client and examples against an in-memory local Cell socket."""
 
 import http.server
 import json
@@ -16,9 +16,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "examples/ledgers"))
 
-import cell_ledger  # noqa: E402
 import session  # noqa: E402
 import swarm  # noqa: E402
+
+import cell  # noqa: E402
 
 
 class FakeLedgers:
@@ -31,6 +32,7 @@ class FakeLedgers:
             for name in names
         }
         self.receipts = {}
+        self.children = {}
 
     def error(self, status, code, message):
         return status, {"error": message, "code": code}
@@ -124,6 +126,31 @@ class FakeLedgers:
                 return 200, {"token": ledger["lease"]["token"]}
             return self.error(404, "not_found", "unknown local Cell endpoint")
 
+    def child(self, method, path, headers, body):
+        """Children as the host reports them: a spawned job finishes at once."""
+        with self.lock:
+            if method == "POST" and not path:
+                request = headers.get("x-cell-request-id")
+                existing = self.children.get(body["name"])
+                if existing and existing["request"] != request:
+                    return self.error(409, "conflict", "child already exists")
+                if existing:
+                    return 200, existing
+                self.children[body["name"]] = {
+                    "request": request,
+                    "definition": body,
+                    "job": {"state": {"kind": "finished"}},
+                }
+                return 200, self.children[body["name"]]
+            if method == "GET" and not path:
+                return 200, list(self.children.values())
+            child = self.children.get(path[0]) if path else None
+            if child is None:
+                return self.error(404, "not_found", "no such child")
+            if method == "DELETE":
+                del self.children[path[0]]
+            return 200, child
+
 
 def serve(state, path):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -139,20 +166,26 @@ def serve(state, path):
             parts = target.path.strip("/").split("/")
             length = int(self.headers.get("content-length", 0))
             body = json.loads(self.rfile.read(length)) if length else None
-            if len(parts) != 3 or parts[0] != "ledgers":
+            headers = {key.lower(): value for key, value in self.headers.items()}
+            if parts[:1] != ["v1"]:
                 status, reply = state.error(404, "not_found", "unknown endpoint")
-            else:
-                headers = {key.lower(): value for key, value in self.headers.items()}
+            elif parts[1:] == ["self"]:
+                status, reply = 200, {"instance": "parent", "name": "coordinator"}
+            elif parts[1:2] == ["children"]:
+                status, reply = state.child(self.command, parts[2:], headers, body)
+            elif len(parts) == 4 and parts[1] == "ledgers":
                 status, reply = state.handle(
-                    self.command, parts[1], parts[2], query, headers, body
+                    self.command, parts[2], parts[3], query, headers, body
                 )
+            else:
+                status, reply = state.error(404, "not_found", "unknown endpoint")
             payload = json.dumps(reply).encode()
             self.send_response(status)
             self.send_header("content-length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
 
-        do_GET = do_POST = dispatch
+        do_GET = do_POST = do_DELETE = dispatch
 
     class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
@@ -175,7 +208,7 @@ class LedgerClientTest(unittest.TestCase):
         self.directory.cleanup()
 
     def ledger(self, name):
-        return cell_ledger.Ledger(name, socket_path=str(self.socket))
+        return cell.Ledger(name, socket_path=str(self.socket))
 
     def test_append_is_idempotent_ordered_and_categorized(self):
         tasks = self.ledger("tasks")
@@ -183,10 +216,10 @@ class LedgerClientTest(unittest.TestCase):
         self.assertEqual(tasks.append({"a": 1}, request_id=request), 1)
         self.assertEqual(tasks.append({"a": 1}, request_id=request), 1)
         self.assertEqual(tasks.append({"b": 2}, expect_next=2), 2)
-        with self.assertRaises(cell_ledger.LedgerError) as error:
+        with self.assertRaises(cell.CellError) as error:
             tasks.append({"c": 3}, expect_next=2)
         self.assertEqual(error.exception.code, "conflict")
-        with self.assertRaises(cell_ledger.LedgerError) as error:
+        with self.assertRaises(cell.CellError) as error:
             self.ledger("unbound").read()
         self.assertEqual(error.exception.status, 404)
         page = tasks.read()
@@ -248,7 +281,7 @@ class LedgerClientTest(unittest.TestCase):
         holder.acquire(10_000)
         holder.append({"by": "holder"})
         other = self.ledger("session")
-        with self.assertRaises(cell_ledger.LedgerError):
+        with self.assertRaises(cell.CellError):
             other.append({"by": "other"})
         holder.release()
         other.append({"by": "other"})
@@ -258,10 +291,36 @@ class LedgerClientTest(unittest.TestCase):
         with holder.hold(ttl_millis=300):
             time.sleep(1)
             holder.append({"by": "holder"})
-            with self.assertRaises(cell_ledger.LedgerError):
+            with self.assertRaises(cell.CellError):
                 self.ledger("session").append({"by": "other"})
         self.assertIsNone(holder.lease_token)
         self.ledger("session").append({"by": "other"})
+
+    def test_identity_and_children_use_the_versioned_protocol(self):
+        client = cell.Client(str(self.socket))
+        self.assertEqual(cell.identity(client)["instance"], "parent")
+        request = uuid.uuid4()
+        child = cell.spawn(
+            "crawler",
+            image="crawler:1",
+            command=["python", "crawl.py"],
+            ledgers={"results": "append"},
+            request_id=request,
+            client=client,
+        )
+        # A retry with the same request ID returns the same child.
+        cell.spawn("crawler", image="crawler:1", request_id=request, client=client)
+        definition = self.state.children["crawler"]["definition"]
+        self.assertEqual(
+            definition["ledgers"], [{"name": "results", "access": "append"}]
+        )
+        self.assertEqual(child.wait()["job"]["state"]["kind"], "finished")
+        self.assertEqual(len(cell.children(client)), 1)
+        child.remove()
+        self.assertEqual(cell.children(client), [])
+        with self.assertRaises(cell.CellError) as error:
+            child.inspect()
+        self.assertEqual(error.exception.status, 404)
 
 
 if __name__ == "__main__":

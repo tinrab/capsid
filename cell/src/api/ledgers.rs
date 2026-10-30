@@ -1,9 +1,9 @@
 //! Ledger resource boundary. Operators append as `Writer::Operator`.
 
 use super::*;
+use crate::guest::GuestCall;
 use crate::ledger::{
-    AppendRequest, CreateRequest, GuestRequest, Page, Query as LedgerQuery, RemoveRequest,
-    SnapshotRequest,
+    AppendRequest, CreateRequest, Page, Query as LedgerQuery, RemoveRequest, SnapshotRequest,
 };
 
 /// Longest a read waits for new entries.
@@ -91,10 +91,10 @@ pub(super) async fn snapshot(
     state.call(Action::LedgerSnapshot(target, request)).await
 }
 
-/// Guest operations relayed by the local worker's ledger gateway.
+/// Guest calls relayed by this daemon's guest gateway.
 pub(super) async fn guest(
     State(state): State<ApiState>,
-    Json(request): Json<GuestRequest>,
+    Json(call): Json<GuestCall>,
 ) -> Result<Json<Value>, ApiError> {
-    state.call(Action::LedgerGuest(request)).await
+    state.call(Action::Guest(call)).await
 }

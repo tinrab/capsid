@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Run the ledger examples in real VMs on a local daemon or an enrolled worker.
+"""Run the guest protocol examples in real VMs, locally or on an enrolled worker.
 
-The image comes from `just build-ledger-image`. Swarm workers handle a task by
-measuring its item, so the scenario needs no egress.
+The image comes from `just build-ledger-image`. The swarm coordinator starts its
+workers as children, which measure each item, so the scenario needs no egress.
 """
 
 import argparse
@@ -23,12 +23,6 @@ from smoke import prerequisites
 REPO = Path(__file__).resolve().parent.parent
 EXAMPLES = REPO / "examples/ledgers"
 ITEMS = ["https://example.com", "https://example.org", "https://example.net"]
-WORKER = (
-    "import os, sys; sys.path.insert(0, '/app'); import swarm; "
-    "from cell_ledger import Ledger; "
-    "swarm.work(Ledger('tasks'), Ledger('claims'), Ledger('results'), len, "
-    "name=os.environ['CELL_REPLICA'])"
-)
 
 
 def main():
@@ -79,18 +73,10 @@ def main():
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record
 
-    def definition(source, name, *, command=None, events=False):
+    def definition(source, name, *, events=False):
         text = (EXAMPLES / source).read_text()
         if events:
             text = text.replace("\nkind = ", "\nevents = true\nkind = ", 1)
-        if command is not None:
-            original = next(
-                line for line in text.splitlines() if line.startswith("command = ")
-            )
-            text = text.replace(
-                original,
-                f'command = {json.dumps(command)}\negress = "none"',
-            )
         if args.enrolled:
             text += '\n[placement]\nmode = "cluster"\n'
         path = root / name
@@ -142,27 +128,24 @@ def main():
         }
         checked("session_resumes_from_its_ledger_in_a_new_attempt")
 
-        session.command(
-            "deploy",
-            "-d",
-            definition(
-                "swarm-worker.toml",
-                "swarm-worker.toml",
-                command=["python", "-c", WORKER],
-                events=True,
-            ),
+        coordinator = definition(
+            "swarm-coordinator.toml", "swarm-coordinator.toml", events=True
         )
-        coordinator = definition("swarm-coordinator.toml", "swarm-coordinator.toml")
         text = coordinator.read_text()
         text = text.replace(
-            '"https://example.com", "https://example.org"',
-            ", ".join(json.dumps(item) for item in ITEMS),
+            '"https://example.com", "https://example.org",',
+            ", ".join(json.dumps(item) for item in ITEMS) + ",",
+        )
+        # Offline workers measure each item instead of fetching it.
+        text = text.replace(
+            'egress = "public"',
+            'egress = "none"\nenvironment = { SWARM_OFFLINE = "1" }',
         )
         coordinator.write_text(text)
-        session.command("deploy", coordinator, timeout=300)
+        run = json.loads(session.command("deploy", coordinator, "--json", timeout=300))
         remember()
         tasks = {entry["index"]: entry["data"]["item"] for entry in entries("tasks")}
-        assert sorted(tasks.values()) == sorted(ITEMS), tasks
+        assert sorted(tasks.values()) == sorted(ITEMS), (tasks, run)
         winners = {}
         for claim in entries("claims"):
             winners.setdefault(claim["data"]["task"], claim["data"]["worker"])
@@ -173,27 +156,26 @@ def main():
             assert result["data"]["worker"] == winners[task], (result, winners)
             assert result["data"]["result"] == len(tasks[task])
         claimants = {claim["data"]["worker"] for claim in entries("claims")}
-        assert claimants == {f"swarm-worker-{n}" for n in range(3)}, claimants
-        checked("swarm_completes_each_task_once_by_its_first_claimant")
+        # Workers that boot after the tasks are done never claim one.
+        assert claimants and all(name.startswith("workers-") for name in claimants), (
+            claimants
+        )
+        checked("coordinator_spawns_its_workers_and_completes_each_task_once")
 
-        # The controller records each worker replica's binding.
-        bound = session.wait(
-            lambda: (
-                {
-                    event["data"]["ordinal"]
-                    for event in entries("swarm-worker-events")
-                    if event["data"]["kind"] == "replica"
-                }
-                == {0, 1, 2}
-            ),
-            30,
-        )
-        assert bound
-        assert all(
-            event["writer"]["kind"] == "controller"
-            for event in entries("swarm-worker-events")
-        )
-        checked("workload_events_record_each_replica_binding")
+        def workers_gone():
+            return all(
+                not entry["name"].startswith("workers-")
+                or entry["state"]["kind"] == "removed"
+                for entry in json.loads(session.command("workload", "ls", "--json"))
+            )
+
+        session.wait(workers_gone, 120)
+        checked("children_end_with_their_coordinator")
+
+        events = entries("swarm-coordinator-events")
+        assert any(event["data"]["kind"] == "replica" for event in events), events
+        assert all(event["writer"]["kind"] == "controller" for event in events)
+        checked("workload_events_record_the_coordinator_binding")
 
         session.command("deploy", coordinator, timeout=60)
         assert len(entries("tasks")) == len(ITEMS)

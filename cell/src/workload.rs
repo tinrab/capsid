@@ -222,7 +222,7 @@ impl Default for Resources {
     }
 }
 
-mod mib {
+pub(crate) mod mib {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
@@ -373,6 +373,9 @@ pub struct Template {
     /// Ledgers reachable through the guest's local Cell socket, pinned per revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<crate::ledger::Binding>,
+    /// What the guest may start as children through its local socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<crate::guest::Budget>,
     /// Record rollouts and replica replacements in the ledger `NAME-events`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub events: bool,
@@ -582,6 +585,7 @@ impl Template {
             private_network: self.private_network.clone(),
             secret_environment: self.secret_environment.clone(),
             ledgers: self.ledgers.clone(),
+            children: self.children.clone(),
             readiness: self.readiness.clone(),
             restart: self.restart,
             name,

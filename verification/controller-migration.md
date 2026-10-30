@@ -96,6 +96,6 @@ state was removed, and current sources match the qualified snapshot.
 
 The native tests use diagnostic unjailed Firecracker on one Linux kernel.
 Independent-kernel worker execution, placement, reservations, artifact transfer,
-and proxy routing remain in [the cluster checklist](../plan.md#open-qualification-checklist).
+and proxy routing remain in the cluster checklist.
 Whole-history rollback still requires the fences and operator reconciliation
 described in [backup.md](../docs/backup.md).

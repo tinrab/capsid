@@ -1,8 +1,8 @@
 //! Host side of the guest's local Cell socket.
 //!
-//! Each running attempt with ledger bindings gets a listener on its VMM's vsock
-//! port. The connecting process must be that VMM, so the sandbox and attempt
-//! come from supervisor state and never from the request.
+//! Each running attempt gets a listener on its VMM's vsock port. The
+//! connecting process must be that VMM, so the sandbox and attempt come from
+//! supervisor state and never from the request.
 
 use std::{
     collections::BTreeMap,
@@ -31,20 +31,24 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    AppendRequest, Binding, GuestOperation, GuestReply, GuestRequest, LeaseRequest, LeaseToken,
-    MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Query, SnapshotRequest,
-};
+use cell_protocol::guest::{PORT, REQUEST_HEADER, VERSION};
+
+use super::{ChildOperation, GuestCall, GuestOperation, GuestReply};
 use crate::{
     client::Client,
     cluster::sessions::Session,
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, RequestId},
     error::{BoundaryError, Category},
+    ledger::{
+        AppendRequest, Binding, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply,
+        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_SNAPSHOT_BYTES, Query, SnapshotRequest,
+    },
     supervisor::RuntimeMode,
+    workload::Spec,
 };
 
-/// Header carrying a caller-chosen idempotency identity for a write.
-pub const REQUEST_HEADER: &str = "x-cell-request-id";
+/// Largest child definition a guest may send.
+const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 /// Header carrying the lease token while a lease is held.
 pub const LEASE_HEADER: &str = "x-cell-lease";
 /// Longest a guest read waits for new entries.
@@ -66,7 +70,6 @@ impl Handle {
             .filter(|instance| {
                 instance.desired == DesiredState::Running
                     && instance.worker.is_none_or(|owner| owner == node)
-                    && !instance.spec.ledgers.is_empty()
             })
             .cloned()
             .collect();
@@ -74,7 +77,7 @@ impl Handle {
     }
 }
 
-/// Where guest operations are decided.
+/// Where guest calls are decided.
 #[derive(Clone)]
 pub(crate) enum Endpoint {
     /// The controller in this process, through its local API socket.
@@ -145,8 +148,7 @@ impl Service {
                     let Ok(Ok((socket, process))) = located else {
                         continue;
                     };
-                    let path = socket
-                        .with_file_name(format!("vsock.sock_{}", cell_protocol::ledger::PORT));
+                    let path = socket.with_file_name(format!("vsock.sock_{PORT}"));
                     let uid = if mode == RuntimeMode::Jailed {
                         65534
                     } else {
@@ -155,7 +157,7 @@ impl Service {
                     let listener = match bind(&path, uid) {
                         Ok(listener) => listener,
                         Err(error) => {
-                            eprintln!("ledger gateway {}: {error}", instance.attempt);
+                            eprintln!("guest gateway {}: {error}", instance.attempt);
                             continue;
                         }
                     };
@@ -214,7 +216,7 @@ fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
             return Err(io::Error::other(
-                "ledger gateway path is not an owned socket",
+                "guest gateway path is not an owned socket",
             ));
         }
         fs::remove_file(path)?;
@@ -245,7 +247,7 @@ async fn accept(
                 connections.spawn(async move {
                     let _permit = permit;
                     if let Err(error) = serve(context, stream).await {
-                        eprintln!("ledger gateway: {error}");
+                        eprintln!("guest gateway: {error}");
                     }
                 });
             }
@@ -265,7 +267,7 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> io::Result<()> {
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "ledger source is not the owned VMM",
+            "guest connection is not the owned VMM",
         ));
     }
     http1::Builder::new()
@@ -306,7 +308,14 @@ fn not_found() -> io::Error {
 }
 
 async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Value> {
-    let path = request.uri().path().to_owned();
+    let Some(path) = request
+        .uri()
+        .path()
+        .strip_prefix(VERSION)
+        .map(str::to_owned)
+    else {
+        return Err(not_found());
+    };
     let query: BTreeMap<String, String> = request
         .uri()
         .query()
@@ -318,20 +327,115 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
         .unwrap_or_default();
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     match (request.method().clone(), segments.as_slice()) {
-        (Method::GET, ["ledgers"]) => Ok(json!(
-            context
-                .instance
-                .spec
-                .ledgers
-                .iter()
-                .map(|binding| json!({"name": binding.name, "access": binding.access}))
-                .collect::<Vec<_>>()
-        )),
-        (Method::POST, ["ledgers", name, "entries"]) => {
-            let binding = binding(context, name)?;
+        (Method::GET, ["self"]) => Ok(identity(context)),
+        (Method::GET, ["ledgers"]) => Ok(json!(bindings(context))),
+        (method, ["ledgers", name, action]) => {
+            ledger(context, request, method, name, action, &query).await
+        }
+        (Method::GET, ["children"]) => child(context, ChildOperation::List).await,
+        (Method::POST, ["children"]) => {
+            let request_id = request_id(&request)?;
+            let spec: Spec =
+                serde_json::from_value(json_body(request, MAX_DEFINITION_BYTES).await?)
+                    .map_err(|error| invalid(&format!("invalid child definition: {error}")))?;
+            child(
+                context,
+                ChildOperation::Spawn {
+                    request: request_id,
+                    spec: Box::new(spec),
+                },
+            )
+            .await
+        }
+        (Method::GET, ["children", name]) => {
+            let wait =
+                Duration::from_millis(number(&query, "wait_millis")?.unwrap_or(0)).min(MAX_WAIT);
+            let deadline = Instant::now() + wait;
+            loop {
+                let value = child(
+                    context,
+                    ChildOperation::Inspect {
+                        name: (*name).to_owned(),
+                    },
+                )
+                .await?;
+                if finished(&value) || Instant::now() >= deadline {
+                    return Ok(value);
+                }
+                tokio::time::sleep(WAIT_INTERVAL).await;
+            }
+        }
+        (Method::DELETE, ["children", name]) => {
+            let request_id = request_id(&request)?;
+            child(
+                context,
+                ChildOperation::Remove {
+                    request: request_id,
+                    name: (*name).to_owned(),
+                },
+            )
+            .await
+        }
+        _ => Err(not_found()),
+    }
+}
+
+fn bindings(context: &Context) -> Vec<Value> {
+    context
+        .instance
+        .spec
+        .ledgers
+        .iter()
+        .map(|binding| json!({"name": binding.name, "access": binding.access}))
+        .collect()
+}
+
+/// The sandbox's identity, from its host's record of the instance.
+fn identity(context: &Context) -> Value {
+    let instance = &context.instance;
+    let environment = &instance.spec.env;
+    json!({
+        "instance": instance.id,
+        "attempt": instance.attempt,
+        "name": instance.spec.name,
+        "workload": environment.get("CELL_WORKLOAD"),
+        "replica": environment.get("CELL_REPLICA"),
+        "ordinal": environment
+            .get("CELL_REPLICA_ORDINAL")
+            .and_then(|ordinal| ordinal.parse::<u16>().ok()),
+        "node": instance.worker,
+        "resources": instance.spec.resources,
+        "ledgers": bindings(context),
+        "children": instance.spec.children,
+    })
+}
+
+/// Whether a child job has a final result.
+fn finished(child: &Value) -> bool {
+    child["job"]["state"]["kind"] == "finished"
+}
+
+async fn child(context: &Context, operation: ChildOperation) -> io::Result<Value> {
+    match authority(context, GuestOperation::Child(operation)).await? {
+        GuestReply::Child(value) => Ok(value),
+        GuestReply::Ledger(_) => Err(io::Error::other("child authority returned a ledger reply")),
+    }
+}
+
+async fn ledger(
+    context: &Context,
+    request: Request<Incoming>,
+    method: Method,
+    name: &str,
+    action: &str,
+    query: &BTreeMap<String, String>,
+) -> io::Result<Value> {
+    let binding = binding(context, name)?;
+    match (method, action) {
+        (Method::POST, "entries") => {
             let request_id = request_id(&request)?;
             let lease = lease(&request)?;
-            let expected_next = number(&query, "expect_next")?;
+            let expected_next = number(query, "expect_next")?;
             let data = json_body(request, MAX_ENTRY_BYTES).await?;
             let append = AppendRequest {
                 request_id,
@@ -340,16 +444,15 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
                 lease,
             };
             append.encoded()?;
-            authority(context, binding, GuestOperation::Append(append))
+            ledger_call(context, binding, LedgerOperation::Append(append))
                 .await
                 .map(reply)
         }
-        (Method::POST, ["ledgers", name, "snapshot"]) => {
-            let binding = binding(context, name)?;
+        (Method::POST, "snapshot") => {
             let request_id = request_id(&request)?;
             let lease = lease(&request)?;
             let index =
-                number(&query, "index")?.ok_or_else(|| invalid("snapshot requires ?index=N"))?;
+                number(query, "index")?.ok_or_else(|| invalid("snapshot requires ?index=N"))?;
             let data = json_body(request, MAX_SNAPSHOT_BYTES).await?;
             let snapshot = SnapshotRequest {
                 request_id,
@@ -358,32 +461,31 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
                 lease,
             };
             snapshot.encoded()?;
-            authority(context, binding, GuestOperation::Snapshot(snapshot))
+            ledger_call(context, binding, LedgerOperation::Snapshot(snapshot))
                 .await
                 .map(reply)
         }
-        (Method::POST, ["ledgers", name, "lease"]) => {
-            let binding = binding(context, name)?;
+        (Method::POST, "lease") => {
             let operation = LeaseRequest {
-                ttl_millis: number(&query, "ttl_millis")?.unwrap_or(30_000),
+                ttl_millis: number(query, "ttl_millis")?.unwrap_or(30_000),
                 release: query.get("release").is_some_and(|value| value == "true"),
             };
-            authority(context, binding, GuestOperation::Lease(operation))
+            ledger_call(context, binding, LedgerOperation::Lease(operation))
                 .await
                 .map(reply)
         }
-        (Method::GET, ["ledgers", name, "entries"]) => {
-            let binding = binding(context, name)?;
+        (Method::GET, "entries") => {
             let query_value = Query {
-                from: number(&query, "from")?.unwrap_or(1),
-                limit: number(&query, "limit")?.map_or(MAX_READ_ENTRIES, |limit| limit as usize),
+                from: number(query, "from")?.unwrap_or(1),
+                limit: number(query, "limit")?.map_or(MAX_READ_ENTRIES, |limit| limit as usize),
             };
             let wait =
-                Duration::from_millis(number(&query, "wait_millis")?.unwrap_or(0)).min(MAX_WAIT);
+                Duration::from_millis(number(query, "wait_millis")?.unwrap_or(0)).min(MAX_WAIT);
             let deadline = Instant::now() + wait;
             loop {
-                let reply = authority(context, binding, GuestOperation::Read(query_value)).await?;
-                let GuestReply::Page(page) = reply else {
+                let reply =
+                    ledger_call(context, binding, LedgerOperation::Read(query_value)).await?;
+                let LedgerReply::Page(page) = reply else {
                     return Err(io::Error::other("ledger authority returned an append"));
                 };
                 if !page.entries.is_empty() || Instant::now() >= deadline {
@@ -396,12 +498,12 @@ async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Valu
     }
 }
 
-fn reply(reply: GuestReply) -> Value {
+fn reply(reply: LedgerReply) -> Value {
     match reply {
-        GuestReply::Appended(appended) => json!({"index": appended.index}),
-        GuestReply::Page(page) => json!(page),
-        GuestReply::Snapshot(snapshot) => json!({"index": snapshot.index}),
-        GuestReply::Lease(lease) => json!(lease),
+        LedgerReply::Appended(appended) => json!({"index": appended.index}),
+        LedgerReply::Page(page) => json!(page),
+        LedgerReply::Snapshot(snapshot) => json!({"index": snapshot.index}),
+        LedgerReply::Lease(lease) => json!(lease),
     }
 }
 
@@ -465,36 +567,39 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
 }
 
-async fn authority(
+async fn ledger_call(
     context: &Context,
     binding: &Binding,
-    operation: GuestOperation,
-) -> io::Result<GuestReply> {
+    operation: LedgerOperation,
+) -> io::Result<LedgerReply> {
     let ledger = binding
         .ledger
         .ok_or_else(|| io::Error::other("ledger binding was not pinned"))?;
-    let request = GuestRequest {
+    match authority(context, GuestOperation::Ledger { ledger, operation }).await? {
+        GuestReply::Ledger(reply) => Ok(reply),
+        GuestReply::Child(_) => Err(io::Error::other("ledger authority returned a child reply")),
+    }
+}
+
+/// Decide one call where controller state lives.
+async fn authority(context: &Context, operation: GuestOperation) -> io::Result<GuestReply> {
+    let call = GuestCall {
         instance: context.instance.id,
         attempt: context.instance.attempt,
-        ledger,
         operation,
     };
-    let call = async {
+    let decided = async {
         match &context.endpoint {
-            Endpoint::Local(socket) => {
-                Client::new(socket.clone())
-                    .post("/v1/ledger-guest", &request)
-                    .await
-            }
+            Endpoint::Local(socket) => Client::new(socket.clone()).post("/v1/guest", &call).await,
             Endpoint::Worker => {
                 let session = (*context.session.borrow()).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotConnected, "worker is disconnected")
                 })?;
-                crate::cluster::ledgers::call(&context.root, session, request).await
+                crate::cluster::guest::call(&context.root, session, call).await
             }
         }
     };
-    tokio::time::timeout(AUTHORITY_TIMEOUT, call)
+    tokio::time::timeout(AUTHORITY_TIMEOUT, decided)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "ledger authority timed out"))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "guest authority timed out"))?
 }

@@ -188,4 +188,4 @@ execution is described in [worker agents](workers.md). Automatic service placeme
 and resource reservations are described in [service placement](placement.md).
 [Node draining](drain.md) is available for explicit evacuation. Separately
 enrolled proxy routing and broader cluster failure recovery remain
-in [the cluster checklist](../plan.md#open-qualification-checklist).
+in the cluster checklist.

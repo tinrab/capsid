@@ -1,11 +1,13 @@
 """Agent swarm over three ledgers: tasks, claims, and results.
 
-The coordinator appends one entry per task. Workers follow `tasks`, claim each
-task by appending to `claims`, and do the work only when their claim is the
-first one for that task in ledger order. Ledger order is the same for every
-reader, so exactly one worker wins each task without any lock service.
+The coordinator starts its workers as a child service, appends one entry per
+task, and collects results. Workers follow `tasks`, claim each task by
+appending to `claims`, and do the work only when their claim is the first one
+for that task in ledger order. Ledger order is the same for every reader, so
+exactly one worker wins each task without any lock service. The workers end
+when the coordinator does.
 
-    python swarm.py coordinate https://a.example https://b.example
+    python swarm.py coordinate IMAGE WORKERS https://a.example https://b.example
     python swarm.py work
 """
 
@@ -15,7 +17,8 @@ import sys
 import time
 import uuid
 
-from cell_ledger import Ledger
+import cell
+from cell import Ledger
 
 NAMESPACE = uuid.UUID("5b0b8e64-6f4e-4f39-9a8e-6b3c1f2d7a10")
 
@@ -80,15 +83,37 @@ def fetch_length(url):
         return len(response.read())
 
 
+def start_workers(image, count):
+    """Start the worker service as this sandbox's child, once even across retries."""
+    offline = os.environ.get("SWARM_OFFLINE")
+    return cell.spawn(
+        "workers",
+        image=image,
+        kind="service",
+        replicas=count,
+        command=["python", "/app/swarm.py", "work"],
+        environment={"SWARM_OFFLINE": offline} if offline else {},
+        egress="none" if offline else "public",
+        resources={"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
+        ledgers={"tasks": "read", "claims": "append", "results": "append"},
+        request_id=uuid.uuid5(NAMESPACE, f"workers-{cell.identity()['instance']}"),
+    )
+
+
 def main():
     tasks, claims, results = Ledger("tasks"), Ledger("claims"), Ledger("results")
     if sys.argv[1:2] == ["coordinate"]:
-        for item, result in sorted(coordinate(tasks, results, sys.argv[2:]).items()):
+        image, count, items = sys.argv[2], int(sys.argv[3]), sys.argv[4:]
+        workers = start_workers(image, count)
+        for item, result in sorted(coordinate(tasks, results, items).items()):
             print(item, result, flush=True)
+        workers.remove()
     elif sys.argv[1:2] == ["work"]:
-        work(tasks, claims, results, fetch_length, name=os.environ.get("CELL_REPLICA"))
+        # Offline workers measure each item instead of fetching it.
+        handle = len if os.environ.get("SWARM_OFFLINE") else fetch_length
+        work(tasks, claims, results, handle, name=os.environ.get("CELL_REPLICA"))
     else:
-        raise SystemExit("usage: swarm.py coordinate URL... | work")
+        raise SystemExit("usage: swarm.py coordinate IMAGE WORKERS URL... | work")
 
 
 if __name__ == "__main__":

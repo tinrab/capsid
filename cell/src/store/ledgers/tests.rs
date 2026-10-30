@@ -1,7 +1,11 @@
 use super::*;
-use crate::ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest};
-use serde_json::json;
-use std::io;
+use crate::{
+    domain::NodeId,
+    guest::{GuestCall, GuestOperation, GuestReply},
+    ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
+    runs::RunError,
+};
+use std::{io, path::Path};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -193,6 +197,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         private_network: None,
         secret_environment: Default::default(),
         ledgers: bindings,
+        children: None,
         restart: Default::default(),
         auto_remove: false,
         mounts: Vec::new(),
@@ -215,12 +220,26 @@ fn binding(name: &str, access: Access) -> Binding {
     }
 }
 
-fn guest(instance: &Instance, ledger: LedgerId, operation: GuestOperation) -> GuestRequest {
-    GuestRequest {
+fn guest(instance: &Instance, ledger: LedgerId, operation: LedgerOperation) -> GuestCall {
+    GuestCall {
         instance: instance.id,
         attempt: instance.attempt,
-        ledger,
-        operation,
+        operation: GuestOperation::Ledger { ledger, operation },
+    }
+}
+
+/// Decide `call` as the guest gateway's authority does.
+fn execute(
+    store: &mut ControllerStore,
+    node: Option<NodeId>,
+    call: &GuestCall,
+    now: u64,
+) -> std::result::Result<LedgerReply, StoreError> {
+    match crate::guest::execute(Path::new("/nonexistent"), store, node, call, now) {
+        Ok(GuestReply::Ledger(reply)) => Ok(reply),
+        Ok(GuestReply::Child(_)) => Err(StoreError::Conflict("unexpected child reply".into())),
+        Err(RunError::Store(error)) => Err(error),
+        Err(RunError::Io(error)) => Err(StoreError::Io(error)),
     }
 }
 
@@ -245,18 +264,19 @@ fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
         .instance;
     assert_eq!(instance.spec.ledgers[0].ledger, Some(tasks));
 
-    let reply = store.ledger_guest(
+    let reply = execute(
+        &mut store,
         None,
         &guest(
             &instance,
             results,
-            GuestOperation::Append(append(json!("done"))),
+            LedgerOperation::Append(append(json!("done"))),
         ),
         5,
     )?;
     assert!(matches!(
         reply,
-        GuestReply::Appended(Appended { index: 1, .. })
+        LedgerReply::Appended(Appended { index: 1, .. })
     ));
     let page = store.read_ledger(results, Query::default())?;
     assert_eq!(
@@ -267,31 +287,35 @@ fn guests_append_as_their_current_attempt_within_their_binding() -> Result {
         }
     );
 
-    let denied = |result: std::result::Result<GuestReply, StoreError>| matches!(result, Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied);
+    let denied = |result: std::result::Result<LedgerReply, StoreError>| matches!(result, Err(StoreError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied);
     // A read binding cannot append, and an unbound ledger is invisible.
-    assert!(denied(store.ledger_guest(
+    assert!(denied(execute(
+        &mut store,
         None,
-        &guest(&instance, tasks, GuestOperation::Append(append(json!(1)))),
+        &guest(&instance, tasks, LedgerOperation::Append(append(json!(1)))),
         5,
     )));
-    assert!(denied(store.ledger_guest(
+    assert!(denied(execute(
+        &mut store,
         None,
-        &guest(&instance, other, GuestOperation::Read(Query::default())),
+        &guest(&instance, other, LedgerOperation::Read(Query::default())),
         5
     )));
     assert!(matches!(
-        store.ledger_guest(
+        execute(
+            &mut store,
             None,
-            &guest(&instance, tasks, GuestOperation::Read(Query::default())),
+            &guest(&instance, tasks, LedgerOperation::Read(Query::default())),
             5
         )?,
-        GuestReply::Page(_)
+        LedgerReply::Page(_)
     ));
     // The local worker cannot speak for a sandbox placed on another node.
     assert!(matches!(
-        store.ledger_guest(
+        execute(
+            &mut store,
             Some(NodeId::new()),
-            &guest(&instance, results, GuestOperation::Read(Query::default())),
+            &guest(&instance, results, LedgerOperation::Read(Query::default())),
             5,
         ),
         Err(StoreError::Conflict(_))
@@ -310,17 +334,18 @@ fn stale_and_stopped_attempts_cannot_append() -> Result {
             bound_spec("agent", vec![binding("tasks", Access::Append)]),
         )?
         .instance;
-    let mut stale = guest(&instance, ledger, GuestOperation::Append(append(json!(1))));
+    let mut stale = guest(&instance, ledger, LedgerOperation::Append(append(json!(1))));
     stale.attempt = AttemptId::new();
     assert!(matches!(
-        store.ledger_guest(None, &stale, 5),
+        execute(&mut store, None, &stale, 5),
         Err(StoreError::Conflict(_))
     ));
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(matches!(
-        store.ledger_guest(
+        execute(
+            &mut store,
             None,
-            &guest(&instance, ledger, GuestOperation::Append(append(json!(2)))),
+            &guest(&instance, ledger, LedgerOperation::Append(append(json!(2)))),
             5
         ),
         Err(StoreError::Conflict(_))
@@ -439,9 +464,10 @@ fn a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result 
         ttl_millis,
         release: false,
     };
-    let GuestReply::Lease(Some(held)) = store.ledger_guest(
+    let LedgerReply::Lease(Some(held)) = execute(
+        &mut store,
         None,
-        &guest(&first, ledger, GuestOperation::Lease(lease(1000))),
+        &guest(&first, ledger, LedgerOperation::Lease(lease(1000))),
         10,
     )?
     else {
@@ -449,32 +475,36 @@ fn a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result 
     };
     // Another writer cannot take the lease or append without its token.
     assert!(matches!(
-        store.ledger_guest(
+        execute(
+            &mut store,
             None,
-            &guest(&second, ledger, GuestOperation::Lease(lease(1000))),
+            &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
             20
         ),
         Err(StoreError::Conflict(_))
     ));
     assert!(matches!(
-        store.ledger_guest(
+        execute(
+            &mut store,
             None,
-            &guest(&second, ledger, GuestOperation::Append(append(json!("x")))),
+            &guest(&second, ledger, LedgerOperation::Append(append(json!("x")))),
             20
         ),
         Err(StoreError::Conflict(_))
     ));
     let mut owned = append(json!("leader write"));
     owned.lease = Some(held.token);
-    store.ledger_guest(
+    execute(
+        &mut store,
         None,
-        &guest(&first, ledger, GuestOperation::Append(owned)),
+        &guest(&first, ledger, LedgerOperation::Append(owned)),
         30,
     )?;
     // Renewal keeps the token.
-    let GuestReply::Lease(Some(renewed)) = store.ledger_guest(
+    let LedgerReply::Lease(Some(renewed)) = execute(
+        &mut store,
         None,
-        &guest(&first, ledger, GuestOperation::Lease(lease(1000))),
+        &guest(&first, ledger, LedgerOperation::Lease(lease(1000))),
         40,
     )?
     else {
@@ -485,9 +515,10 @@ fn a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result 
 
     // Stopping the holder's attempt voids its lease before expiry.
     store.request(first.id, RequestId::new(), OperationKind::Stop)?;
-    let GuestReply::Lease(Some(taken)) = store.ledger_guest(
+    let LedgerReply::Lease(Some(taken)) = execute(
+        &mut store,
         None,
-        &guest(&second, ledger, GuestOperation::Lease(lease(1000))),
+        &guest(&second, ledger, LedgerOperation::Lease(lease(1000))),
         50,
     )?
     else {

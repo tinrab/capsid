@@ -25,6 +25,7 @@ pub mod failure;
 mod fault;
 #[cfg(target_os = "linux")]
 pub mod formatter;
+pub mod guest;
 #[cfg(target_os = "linux")]
 pub mod host;
 pub mod image;

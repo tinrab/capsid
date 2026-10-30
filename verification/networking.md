@@ -185,7 +185,7 @@ uv run --no-project scripts/test_egress_faults.py --report-dir /tmp/cell-network
 
 Add `--older /path/to/worker-1/cell` to the runtime suite to exercise live upgrade. Run `test_publication_versions.py` with `--older-schema 4 --capability egress` for the older controller, or `--older-schema 5 --capability skip` for the independent worker migration. Each requires its corresponding real older executable.
 
-The reports in this section left upstream TCP fallback and resolver pressure open; the following increment exercises both. These results establish diagnostic execution. Jailed qualification is deferred, and the wider local-release requirements in [the plan](../plan.md#milestone-2-docker-like-local-release) remain incomplete.
+The reports in this section left upstream TCP fallback and resolver pressure open; the following increment exercises both. These results establish diagnostic execution. Jailed qualification is deferred, and the wider local-release requirements in the plan remain incomplete.
 
 ## DNS concurrency and resolver lifetime
 
@@ -299,4 +299,4 @@ cargo build -p cell --example network_lease --locked
 uv run --no-project scripts/test_network_slots.py --report-dir /tmp/cell-slots
 ```
 
-The 768 MiB network charge is conservative and can limit instance density. It reserves resolver ceilings rather than typical resident memory. The kernel allowance is admission headroom, not a separately enforced aggregate kernel-memory ceiling in diagnostic mode. The wider local-release requirements, including interactive sessions, file copy, and named volumes, remain in [the plan](../plan.md#milestone-2-docker-like-local-release).
+The 768 MiB network charge is conservative and can limit instance density. It reserves resolver ceilings rather than typical resident memory. The kernel allowance is admission headroom, not a separately enforced aggregate kernel-memory ceiling in diagnostic mode. The wider local-release requirements, including interactive sessions, file copy, and named volumes, remain in the plan.

@@ -31,8 +31,8 @@ use vsock::{VMADDR_CID_ANY, VsockListener};
 mod checkpoint;
 mod copy;
 mod forwarding;
+mod guest;
 mod identity;
-mod ledgers;
 mod readiness;
 mod sessions;
 mod volumes;
@@ -955,7 +955,7 @@ fn run() -> io::Result<()> {
     {
         root.configure_dns(&attempt)?;
     }
-    ledgers::start(&cmdline)?;
+    guest::start(&cmdline)?;
     let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, GUEST_PORT)?;
     let session_registry = sessions::Registry::default();
     listener.set_nonblocking(true)?;

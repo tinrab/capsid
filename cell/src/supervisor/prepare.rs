@@ -176,11 +176,7 @@ pub(super) fn prepare(
     } else {
         ""
     };
-    let ledger_boot = if config.spec.ledgers.is_empty() {
-        String::new()
-    } else {
-        format!(" {}", cell_protocol::ledger::BOOT_ARGUMENT)
-    };
+    let guest_boot = format!(" {}", cell_protocol::guest::BOOT_ARGUMENT);
     let tcp_boot = if tcp_ports.is_empty() {
         String::new()
     } else {
@@ -194,7 +190,7 @@ pub(super) fn prepare(
         )
     };
     let mut json = serde_json::json!({
-        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{tcp_boot}{extra}{private_boot}{ledger_boot}{}", config.attempt, if config.template.is_some() && !config.require_existing_disk { " cell.template=fresh" } else { "" })},
+        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{tcp_boot}{extra}{private_boot}{guest_boot}{}", config.attempt, if config.template.is_some() && !config.require_existing_disk { " cell.template=fresh" } else { "" })},
         "machine-config": {"vcpu_count": config.spec.resources.vcpus, "mem_size_mib": config.spec.resources.memory_mib},
         "drives": [
             {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},

@@ -270,7 +270,7 @@ pub(super) fn dispatch(
         | Action::LedgerRemove(..)
         | Action::LedgerAppend(..)
         | Action::LedgerRead(..)
-        | Action::LedgerGuest(..)
+        | Action::Guest(..)
         | Action::LedgerSnapshot(..) => ledgers::dispatch(
             action,
             Owners {

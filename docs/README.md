@@ -2,7 +2,7 @@
 
 Start with [the alpha contract](alpha.md), [installation](installation.md), [images](images.md), or [remote operation](remote.md). Build and acceptance commands are in [development recipes](development.md).
 
-The [plan](../plan.md) tracks product direction and release gates. The [alpha checklist](../todo.md) tracks development toward v0.1. Detailed evidence remains under [verification](../verification/current-plan-audit.md).
+The plan tracks product direction and release gates. The [alpha checklist](../todo.md) tracks development toward v0.1. Detailed evidence remains under [verification](../verification/current-plan-audit.md).
 
 ## Guides and design notes
 

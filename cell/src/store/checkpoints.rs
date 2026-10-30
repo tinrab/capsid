@@ -561,6 +561,7 @@ mod tests {
             private_network: None,
             secret_environment: Default::default(),
             ledgers: Default::default(),
+            children: None,
             restart: crate::restart::Policy::UnlessStopped,
             auto_remove: false,
             mounts: Vec::new(),

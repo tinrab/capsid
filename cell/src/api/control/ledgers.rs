@@ -1,10 +1,10 @@
 //! Ledger catalogue and operator entries.
 
 use super::*;
-use crate::ledger::Writer;
+use crate::{guest, ledger::Writer};
 
 pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiError> {
-    let Owners { store, .. } = owners;
+    let Owners { root, store, .. } = owners;
     match action {
         Action::LedgerCreate(request) => {
             encode(store.create_ledger(request.request_id, request.spec)?)
@@ -26,9 +26,13 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let now = host::unix_millis()?;
             encode(store.snapshot_ledger(ledger, Writer::Operator, &request, now)?)
         }
-        Action::LedgerGuest(request) => {
-            encode(store.ledger_guest(None, &request, host::unix_millis()?)?)
-        }
+        Action::Guest(call) => encode(guest::execute(
+            root,
+            store,
+            None,
+            &call,
+            host::unix_millis()?,
+        )?),
         _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

@@ -2,10 +2,10 @@
 
 use super::*;
 use crate::{
-    domain::{DesiredState, LedgerId, NodeId},
+    domain::{DesiredState, LedgerId},
     ledger::{
-        Access, AppendRequest, Appended, Binding, Entry, GuestOperation, GuestReply, GuestRequest,
-        Lease, LeaseRequest, LeaseToken, Ledger, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES,
+        Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, LeaseToken, Ledger,
+        LedgerOperation, LedgerReply, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES,
         MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer,
         validate_bindings, validate_name,
     },
@@ -462,55 +462,47 @@ impl ControllerStore {
 
     /// Admit one guest operation from the current running attempt of a sandbox.
     /// `node` is the worker that relayed it, or `None` for the local worker.
-    pub fn ledger_guest(
+    /// Perform `operation` for the current running attempt of `instance`,
+    /// within its binding of `ledger`.
+    pub(crate) fn ledger_guest(
         &mut self,
-        node: Option<NodeId>,
-        request: &GuestRequest,
+        instance: &Instance,
+        ledger: LedgerId,
+        operation: &LedgerOperation,
         now_millis: u64,
-    ) -> Result<GuestReply, StoreError> {
-        let instance = self.get(&request.instance.to_string())?;
-        if instance.worker != node
-            || instance.attempt != request.attempt
-            || instance.desired != DesiredState::Running
-        {
-            return Err(StoreError::Conflict(
-                "ledger access does not belong to the current running attempt".into(),
-            ));
-        }
+    ) -> Result<LedgerReply, StoreError> {
         let binding = instance
             .spec
             .ledgers
             .iter()
-            .find(|binding| binding.ledger == Some(request.ledger))
+            .find(|binding| binding.ledger == Some(ledger))
             .ok_or_else(|| denied("sandbox does not bind this ledger"))?;
         let writer = Writer::Attempt {
             instance: instance.id,
             attempt: instance.attempt,
         };
-        match &request.operation {
-            GuestOperation::Append(append) => {
+        match operation {
+            LedgerOperation::Append(append) => {
                 if binding.access != Access::Append {
                     return Err(denied("ledger binding is read-only"));
                 }
-                self.append_ledger(request.ledger, writer, append, now_millis)
-                    .map(GuestReply::Appended)
+                self.append_ledger(ledger, writer, append, now_millis)
+                    .map(LedgerReply::Appended)
             }
-            GuestOperation::Read(query) => self
-                .read_ledger(request.ledger, *query)
-                .map(GuestReply::Page),
-            GuestOperation::Snapshot(snapshot) => {
+            LedgerOperation::Read(query) => self.read_ledger(ledger, *query).map(LedgerReply::Page),
+            LedgerOperation::Snapshot(snapshot) => {
                 if binding.access != Access::Append {
                     return Err(denied("ledger binding is read-only"));
                 }
-                self.snapshot_ledger(request.ledger, writer, snapshot, now_millis)
-                    .map(GuestReply::Snapshot)
+                self.snapshot_ledger(ledger, writer, snapshot, now_millis)
+                    .map(LedgerReply::Snapshot)
             }
-            GuestOperation::Lease(lease) => {
+            LedgerOperation::Lease(lease) => {
                 if binding.access != Access::Append {
                     return Err(denied("ledger binding is read-only"));
                 }
-                self.lease_ledger(request.ledger, writer, *lease, now_millis)
-                    .map(GuestReply::Lease)
+                self.lease_ledger(ledger, writer, *lease, now_millis)
+                    .map(LedgerReply::Lease)
             }
         }
     }

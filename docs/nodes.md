@@ -44,4 +44,4 @@ Keep the source fenced under the [restore contract](backup.md).
 Node inspection is the first cluster increment. Worker credentials now have a
 separate [enrollment workflow](cluster.md). See [worker execution](workers.md) and
 [workload placement](placement.md) for remote workloads and resource reservations.
-Draining and further cluster work remain in [the pilot checklist](../plan.md#open-qualification-checklist).
+Draining and further cluster work remain in the pilot checklist.

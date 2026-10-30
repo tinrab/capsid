@@ -45,6 +45,7 @@ mod management;
 mod templates;
 pub use management::Lease as ManagementLease;
 pub(crate) use management::reservations as management_reservations;
+mod children;
 pub(crate) mod drain;
 pub(crate) mod failure;
 mod node;

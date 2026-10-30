@@ -122,6 +122,6 @@ Qualification uses real diagnostic unjailed microVMs on one kernel. It does not
 establish cross-host operation or production isolation. Detached instance
 selection is available; workload placement, reservations, multi-node scaling,
 drain, proxy attachments, ingress, and expired-credential recovery remain in
-[the cluster checklist](../plan.md#open-qualification-checklist). Whole-cluster
+the cluster checklist. Whole-cluster
 rollback still requires explicit ownership reconciliation and coordinated
 backups; session counters do not make arbitrary history restoration safe.

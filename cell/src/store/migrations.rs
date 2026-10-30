@@ -71,6 +71,7 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     egress::initialize(connection)?;
     ledgers::initialize(connection)?;
     publications::initialize(connection)?;
+    children::initialize(connection)?;
     connection.pragma_update(None, "user_version", versions::STATE)?;
     connection.execute_batch("COMMIT;")?;
     Ok(())

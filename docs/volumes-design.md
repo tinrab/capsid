@@ -1,6 +1,6 @@
 # Named local volume implementation
 
-This work completes the local block-volume contract in [the plan](../plan.md#managed-local-volumes).
+This work completes the local block-volume contract in the plan.
 Named volumes have independent IDs and deletion, immutable instance references,
 and one attached VM at a time. Formatting an initially empty file is a host
 operation. Mounting and interpreting guest-written filesystem contents happen

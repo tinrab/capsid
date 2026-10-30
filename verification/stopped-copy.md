@@ -160,4 +160,4 @@ absent, the original application status is unchanged, and final removal collects
 all owned application resources.
 
 Stopped copy does not complete the local release. Restarting retained instances
-and named local volumes remain in [the checklist](../plan.md#milestone-2-docker-like-local-release).
+and named local volumes remain in the checklist.

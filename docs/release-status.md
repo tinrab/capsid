@@ -90,7 +90,7 @@ or key reconfiguration.
 - Jailed-system and additional physical-host qualification remain deferred.
 - The full [pilot fault matrix](../verification/cluster-pilot.md#remaining-pilot-matrix),
   broader cross-host recovery, additional invoking operating systems, and broader
-  packaged worker deployments retain their separate gates in [plan.md](../plan.md).
+  packaged worker deployments retain their separate gates in plan.md.
 - Controller key reconfiguration and physical backup durability remain unfinished.
 
 The [alpha checklist](../todo.md) tracks the remaining first-release work. Public

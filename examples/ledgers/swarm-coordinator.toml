@@ -1,16 +1,24 @@
 # just build-ledger-image ledger-examples.tar
 # cell image import --name ledger-examples ledger-examples.tar
 # cell ledger create tasks; cell ledger create claims; cell ledger create results
-# cell deploy swarm-worker.toml; cell deploy swarm-coordinator.toml
+# cell deploy swarm-coordinator.toml
+#
+# The coordinator starts three workers as its children, within its budget, and
+# lends them its ledgers. They are removed when it finishes.
 name = "swarm-coordinator"
 kind = "job"
 image = "ledger-examples"
-command = ["python", "/app/swarm.py", "coordinate", "https://example.com", "https://example.org"]
-egress = "none"
+command = [
+  "python", "/app/swarm.py", "coordinate", "ledger-examples", "3",
+  "https://example.com", "https://example.org",
+]
+egress = "public"
 ledgers = [
   { name = "tasks", access = "append" },
-  { name = "results", access = "read" },
+  { name = "claims", access = "append" },
+  { name = "results", access = "append" },
 ]
+children = { max = 1, cpu = 3, memory = "768MiB", images = ["ledger-examples"] }
 
 [resources]
 cpu = 1

@@ -10,7 +10,7 @@ or a stale attempt after a restart elsewhere, cannot interleave steps.
 
 import time
 
-from cell_ledger import Ledger
+from cell import Ledger
 
 SNAPSHOT_EVERY = 20
 

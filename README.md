@@ -94,6 +94,6 @@ OpenSSH and Cell. It needs no local KVM or daemon. See
 Use the host Rust toolchain, `nix develop` for Firecracker and guest tools, and `uv`
 for Python scripts. [Development recipes](docs/development.md) contain fixture
 workflows, builds, and acceptance commands. [todo.md](todo.md) tracks the first
-alpha. [plan.md](plan.md) tracks later capabilities and qualification.
+alpha. plan.md tracks later capabilities and qualification.
 See [removing an installation](docs/uninstall.md) for program and data cleanup.
 The [documentation index](docs/README.md) links to detailed contracts and evidence.

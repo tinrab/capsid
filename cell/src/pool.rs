@@ -112,6 +112,7 @@ impl Spec {
             private_network: None,
             secret_environment: BTreeMap::new(),
             ledgers: Default::default(),
+            children: None,
             readiness: self.readiness.clone(),
             restart: Default::default(),
             auto_remove: false,

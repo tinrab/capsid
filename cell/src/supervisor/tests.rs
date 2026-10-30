@@ -23,6 +23,7 @@ fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
             private_network: None,
             secret_environment: Default::default(),
             ledgers: Default::default(),
+            children: None,
             restart: Default::default(),
             auto_remove: false,
             mounts: Vec::new(),

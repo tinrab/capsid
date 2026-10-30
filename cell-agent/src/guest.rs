@@ -1,4 +1,4 @@
-//! Local Cell socket for bound ledgers, spliced to the host over vsock.
+//! The local Cell socket, spliced to the host over vsock.
 //!
 //! The agent forwards bytes only. The host attaches this VM's identity and
 //! enforces bindings, so nothing the application sends can change who it is.
@@ -19,11 +19,11 @@ use std::{
     thread,
 };
 
-use cell_protocol::ledger::{BOOT_ARGUMENT, LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET};
+use cell_protocol::guest::{BOOT_ARGUMENT, LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET};
 use nix::mount::{MsFlags, mount};
 use vsock::{VMADDR_CID_HOST, VsockStream};
 
-/// Serve the local socket when the boot configuration binds ledgers.
+/// Serve the local socket when the boot configuration asks for it.
 pub(crate) fn start(cmdline: &str) -> io::Result<()> {
     if !cmdline
         .split_whitespace()
@@ -34,7 +34,7 @@ pub(crate) fn start(cmdline: &str) -> io::Result<()> {
     let socket = Path::new("/run/app").join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
-        .ok_or_else(|| io::Error::other("ledger socket has no parent"))?;
+        .ok_or_else(|| io::Error::other("local socket has no parent"))?;
     fs::create_dir_all(directory)?;
     // Keep the socket off the persistent application overlay.
     mount(
@@ -64,7 +64,7 @@ fn serve<S: Local>(incoming: impl Iterator<Item = io::Result<S>>, active: &Arc<A
         let active = Arc::clone(active);
         thread::spawn(move || {
             if let Err(error) = splice(local) {
-                eprintln!("ledger socket: {error}");
+                eprintln!("local socket: {error}");
             }
             active.fetch_sub(1, Ordering::AcqRel);
         });
@@ -111,7 +111,7 @@ fn splice<S: Local>(local: S) -> io::Result<()> {
     let _ = download_from.shutdown(Shutdown::Both);
     upload
         .join()
-        .map_err(|_| io::Error::other("ledger socket upload panicked"))??;
+        .map_err(|_| io::Error::other("local socket upload panicked"))??;
     result.map(|_| ())
 }
 

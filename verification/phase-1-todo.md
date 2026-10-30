@@ -2,7 +2,7 @@
 
 # Phase 1: run one application reliably in a microVM
 
-Build the first milestone in [plan.md](../plan.md#milestone-1-one-complete-application). Work in section order. Keep blocked acceptance checks open while continuing work that can be verified independently. Check an item only after its behavior is demonstrated, and record the command or test that proves it in the implementation change.
+Build the first milestone in plan.md. Work in section order. Keep blocked acceptance checks open while continuing work that can be verified independently. Check an item only after its behavior is demonstrated, and record the command or test that proves it in the implementation change.
 
 The existing flake packages Firecracker and jailer. A basic KVM guest boot was verified during planning, but full jailed execution remains unverified. The tasks below establish repeatable checks in the repository.
 

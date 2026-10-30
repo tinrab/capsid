@@ -423,6 +423,9 @@ pub struct InstanceSpec {
     /// Pinned ledgers reachable through the guest's local Cell socket.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<crate::ledger::Binding>,
+    /// What the guest may start as children through its local Cell socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<crate::guest::Budget>,
     /// Automatic policy selected before acquisition; omitted values never restart.
     #[serde(default, skip_serializing_if = "crate::restart::Policy::is_never")]
     pub restart: crate::restart::Policy,
@@ -553,6 +556,9 @@ pub struct RunSpec {
     /// Ledger selections, pinned to immutable ledgers when the run is accepted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ledgers: Vec<crate::ledger::Binding>,
+    /// What the guest may start as children through its local Cell socket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub children: Option<crate::guest::Budget>,
     /// Explicit readiness policy, independent of image process creation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readiness: Option<cell_protocol::ReadinessProbe>,
@@ -734,6 +740,9 @@ impl RunSpec {
         #[cfg(target_os = "linux")]
         crate::secrets::validate_bindings(&self.secret_environment, &self.environment)?;
         crate::ledger::validate_bindings(&self.ledgers)?;
+        if let Some(budget) = &self.children {
+            budget.validate()?;
+        }
         crate::restart::validate(self.restart, self.auto_remove)?;
         if let Some(probe) = &self.readiness {
             probe.validate()?;

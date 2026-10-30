@@ -917,6 +917,7 @@ mod tests {
             }),
             secret_environment: Default::default(),
             ledgers: Default::default(),
+            children: None,
             restart: Default::default(),
             auto_remove: false,
             mounts: vec![],

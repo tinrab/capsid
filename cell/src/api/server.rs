@@ -58,12 +58,12 @@ pub async fn serve(
         crate::workspace::gateway::Endpoint::Local(socket.clone()),
     );
     worker.configure_workspace_gateway(workspace_gateway.handle());
-    let ledger_gateway = crate::ledger::gateway::Service::start(
+    let guest_gateway = crate::guest::gateway::Service::start(
         root.clone(),
         mode,
-        crate::ledger::gateway::Endpoint::Local(socket.clone()),
+        crate::guest::gateway::Endpoint::Local(socket.clone()),
     );
-    worker.configure_ledger_gateway(ledger_gateway.handle());
+    worker.configure_guest_gateway(guest_gateway.handle());
     worker.bind_controller(&store)?;
     worker.configure_private_networks(store.private_networks().map_err(io::Error::other)?);
     worker.configure_private_api(if socket.is_absolute() {
@@ -260,6 +260,9 @@ pub async fn serve(
             if let Err(error) = publishers.poll(&mut store) {
                 eprintln!("service publications: {error}");
             }
+            if let Err(error) = crate::guest::children::reap(&mut store) {
+                eprintln!("guest children: {error}");
+            }
             if let Err(error) = pruner.poll(&mut images) {
                 eprintln!("cache pruning: {error}");
             }
@@ -398,7 +401,7 @@ pub async fn serve(
             "/v1/networks/{target}/remove",
             post(private_network::remove),
         )
-        .route("/v1/ledger-guest", post(ledgers::guest))
+        .route("/v1/guest", post(ledgers::guest))
         .route("/v1/ledgers", get(ledgers::list).post(ledgers::create))
         .route("/v1/ledgers/{target}", get(ledgers::inspect))
         .route("/v1/ledgers/{target}/remove", post(ledgers::remove))
@@ -573,7 +576,7 @@ pub async fn serve(
     }).await;
     cluster.shutdown().await;
     workspace_gateway.shutdown().await;
-    ledger_gateway.shutdown().await;
+    guest_gateway.shutdown().await;
     // A cancelled handler can leave a blocking cache reservation or fallocate
     // task running. Keep the daemon lock until those tasks relinquish their
     // permits, so a replacement daemon cannot forget their future disk budget.

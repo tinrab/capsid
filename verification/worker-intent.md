@@ -115,5 +115,5 @@ identities ended before test-state removal. The current source matches the
 qualified snapshot. The default development CLI was rebuilt after feature tests.
 
 These checks run on one Linux kernel. The remaining distributed work is in
-[the cluster checklist](../plan.md#open-qualification-checklist). Backup and restore
+the cluster checklist. Backup and restore
 still require the fences and ownership reconciliation in [backup.md](../docs/backup.md).
