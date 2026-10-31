@@ -525,6 +525,7 @@ pub fn resolve_run(
         process,
         resources: input.resources.clone(),
         runtime: input.runtime,
+        isolation: input.isolation,
     })
 }
 

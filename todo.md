@@ -69,8 +69,9 @@ Each one is my pick; say so if you want another.
    and import every image twice.
 2. **The request never names a Docker runtime.** The worker maps
    `Isolation::Gvisor` to a Docker runtime name from host configuration
-   (`cell worker --gvisor-runtime runsc-kvm`, default `runsc`). The gVisor
-   platform (systrap or KVM) is a node choice, not a spec field.
+   (`cell worker --gvisor-runtime runsc-kvm`, and the same flag on `cell
+   daemon`). gVisor is opt-in per node: without the flag, nothing is probed.
+   The gVisor platform (systrap or KVM) is a node choice, not a spec field.
 3. **A worker reports gVisor only after proving it works.** At startup the
    worker checks that the configured runtime is registered and runs a probe
    container under it: the agent from the guest bundle in a one-file image
@@ -91,19 +92,35 @@ Each one is my pick; say so if you want another.
 
 ## Phase 1: the model and the refusals
 
-Testable without a working gVisor.
+Done. `just lint` and `just test` pass.
 
-- `Isolation` in `domain.rs` beside `Runtime`, with `Display`, `FromStr`,
-  serde, and `Runtime::validate` refusing `Gvisor` on Firecracker.
-- Carry it through `InstanceSpec`, `RunSpec`, workload `Template`, children
-  (inherit), the API, `cell run --isolation`, manifests (`isolation =`),
-  `cell ps` and `inspect` columns, and `versions::STATE` and
-  `versions::CLUSTER` bumps.
-- Worker: `--gvisor-runtime`, the startup probe (Decision 3), `gvisor` in
-  the node report, `Rejection::Isolation` in placement, and the `doctor`
-  check.
-- Unit tests for validation, child inheritance, and placement; the probe
-  failing cleanly on this machine before the host prerequisites are applied.
+- [x] `Isolation` (`standard`, `gvisor`) in `domain.rs`, on `InstanceSpec`,
+      `RunSpec`, and the workload template (`isolation =` in manifests),
+      with `cell run --isolation`. Children inherit their parent's runtime
+      and isolation. `Runtime::validate_isolation` refuses gVisor on
+      Firecracker for runs and instances. `cell ps` shows `docker+gvisor`.
+      No state version bump: the field is optional and defaults to
+      `standard`.
+- [x] Admission counts 96 MiB of supervisor overhead for a gVisor container
+      (32 for `runc`), a guess until phase 2 measures it.
+- [x] `Docker::gvisor` holds the runtime name. `Worker::open` runs the probe
+      (`runtime/docker/probe.rs`) in `gvisor-probe/` under the worker root:
+      a throwaway `cell-probe:1` container (an image with only `/tmp`, built
+      through the Engine API) runs `cell-agent container-probe` twice. A
+      failure is logged with the runtime argument to add, and clears the
+      name, so the node omits `Capability::Gvisor`; placement then answers
+      `Rejection::Isolation` and the worker refuses gVisor specs.
+- [x] `cell doctor --docker-socket S --gvisor-runtime R` checks that `R` is
+      registered with `--host-uds=all` and `--overlay2=none`.
+- [x] Checked on this machine before the host prerequisites: the probe fails
+      with "the container cannot reach the host over its channel; the
+      runtime needs --host-uds=all", the node reports no `gvisor`, and `cell
+      run --isolation gvisor` is refused before any pull. With `runc` standing
+      in for gVisor (`just test-docker --isolation gvisor --gvisor-runtime
+      runc`), the probe passes and all 16 checks pass, which covers the
+      plumbing. `test_docker.py` now follows only its own containers'
+      volumes: other software on this Docker host creates anonymous volumes
+      during a run.
 
 ## Phase 2: run under gVisor
 
@@ -136,10 +153,12 @@ Testable without a working gVisor.
   - no host path outside the container's mounts is reachable
   - a fork bomb and a memory hog stay inside the container's limits and the
     worker keeps serving other instances
-- **An operator policy for untrusted work:** `cell worker
-  --require-isolation gvisor` makes the worker refuse `runc` containers, so
-  a node meant for untrusted code cannot run them by mistake. Placement and
-  the node report follow it.
+- [x] **An operator policy for untrusted work:** `--require-isolation
+      gvisor` on `cell worker` and `cell daemon` makes the worker refuse
+      `runc` containers, so a node meant for untrusted code cannot run them
+      by mistake. The node report carries `minimum_isolation`, and placement
+      answers `Rejection::Isolation`. Checked with `runc` standing in for
+      gVisor: a standard Docker run is refused, a gVisor one runs.
 - `inspect` and the node report state the isolation each instance actually
   got.
 

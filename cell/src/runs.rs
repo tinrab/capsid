@@ -83,6 +83,7 @@ fn local_capacity(
         spec.egress,
         spec.private_network.is_some(),
         spec.runtime,
+        spec.isolation,
         &store.list()?,
     ) {
         Ok(()) => Ok(true),

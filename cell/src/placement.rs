@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::Connection;
 
 use crate::{
-    domain::{Instance, InstanceId, InstanceSpec, NodeId, ObservedState, RequestId, WorkloadId},
+    domain::{
+        Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
+        WorkloadId,
+    },
     execution::ACTIVE_CAPACITY,
     node::{Capability, Inspection},
     store::{StoreError, drain, failure, job_groups, workloads},
@@ -132,6 +135,11 @@ fn select_for<'a>(
             Some(Rejection::Execution)
         } else if !candidate.report.runtimes.contains(&spec.runtime) {
             Some(Rejection::Runtime)
+        } else if (spec.isolation == Isolation::Gvisor && !candidate.report.has(Capability::Gvisor))
+            || (spec.runtime == Runtime::Docker
+                && spec.isolation < candidate.report.minimum_isolation)
+        {
+            Some(Rejection::Isolation)
         } else if !spec.workspaces.is_empty() && !candidate.report.has(Capability::WorkspaceData) {
             Some(Rejection::Workspaces)
         } else if spec.private_network.is_some()
@@ -243,6 +251,7 @@ enum Rejection {
     Storage,
     Execution,
     Runtime,
+    Isolation,
     Unavailable,
 }
 
@@ -274,6 +283,9 @@ impl Rejection {
             }
             Some(Self::Runtime) => {
                 "placement blocked: no online worker supports the instance's runtime"
+            }
+            Some(Self::Isolation) => {
+                "placement blocked: no online worker provides the instance's isolation"
             }
             Some(Self::Unavailable) => {
                 "placement blocked: every matching worker is draining or unavailable"

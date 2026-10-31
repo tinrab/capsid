@@ -75,6 +75,7 @@ fn retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
     let created = store.create(
         RequestId::new(),
         InstanceSpec {
+            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    domain::{AttemptId, InstanceSpec, NamedCreation, OperationKind, Runtime},
+    domain::{AttemptId, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime},
     guest::Budget,
     ledger::Binding,
     workload::AcquisitionState,
@@ -14,8 +14,18 @@ fn parent(
     store: &mut ControllerStore,
     children: Option<Budget>,
 ) -> std::result::Result<Instance, StoreError> {
+    parent_on(store, children, Runtime::Firecracker, Isolation::Standard)
+}
+
+fn parent_on(
+    store: &mut ControllerStore,
+    children: Option<Budget>,
+    runtime: Runtime,
+    isolation: Isolation,
+) -> std::result::Result<Instance, StoreError> {
     let spec = InstanceSpec {
-        runtime: Runtime::Firecracker,
+        isolation,
+        runtime,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),
@@ -130,6 +140,30 @@ fn children_stay_within_their_parents_budget_and_replay_by_request() -> Result {
         store.child(parent.id, "b")?.name,
         format!("b-{}", &parent.id.to_string()[..8])
     );
+    Ok(())
+}
+
+#[test]
+fn children_run_on_their_parents_runtime_and_isolation() -> Result {
+    let root = tempfile::tempdir()?;
+    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    store.create_ledger(
+        RequestId::new(),
+        crate::ledger::Spec {
+            name: "results".into(),
+            limits: Default::default(),
+        },
+    )?;
+    let parent = parent_on(
+        &mut store,
+        Some(budget()),
+        Runtime::Docker,
+        Isolation::Gvisor,
+    )?;
+    let (_, child) = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
+    let revision = store.workload_revision(child.revision)?;
+    assert_eq!(revision.spec.runtime, Runtime::Docker);
+    assert_eq!(revision.spec.isolation, Isolation::Gvisor);
     Ok(())
 }
 

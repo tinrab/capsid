@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{NodeId, Runtime};
+use crate::domain::{Isolation, NodeId, Runtime};
 
 /// One feature a node supports in its current configuration and runtime mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -36,6 +36,8 @@ pub enum Capability {
     SecretEnvironment,
     /// Restricted egress through an authenticated network authority.
     RestrictedEgress,
+    /// Docker instances under gVisor, with a runtime that passed its probe.
+    Gvisor,
 }
 
 /// The selected standalone node. Capacity is an observation, not a reservation.
@@ -68,6 +70,9 @@ pub struct Inspection {
     pub runtimes: BTreeSet<Runtime>,
     /// Whether the worker explicitly runs without jailer containment.
     pub diagnostic_unjailed: bool,
+    /// The weakest isolation this worker accepts for Docker instances.
+    #[serde(default, skip_serializing_if = "Isolation::is_standard")]
+    pub minimum_isolation: Isolation,
     /// Host capacity observed while handling this inspection.
     pub capacity: Capacity,
 }

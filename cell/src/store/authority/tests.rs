@@ -22,6 +22,7 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

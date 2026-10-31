@@ -16,6 +16,8 @@ pub struct DoctorOptions {
     pub minimum_free_bytes: u64,
     /// The Docker Engine API socket, when this host runs `docker` instances.
     pub docker_socket: Option<PathBuf>,
+    /// The Docker runtime meant for gVisor instances.
+    pub gvisor_runtime: Option<String>,
 }
 
 /// Outcome of an individual prerequisite check.
@@ -130,6 +132,13 @@ mod linux {
                 docker::engine(socket).map_err(|error| error.to_string()),
                 "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.",
             ));
+            if let Some(runtime) = &options.gvisor_runtime {
+                report.checks.push(Check::from_result(
+                    "gvisor",
+                    docker::gvisor_arguments(socket, runtime).map_err(|error| error.to_string()),
+                    "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
+                ));
+            }
         }
         report.checks.push(Check::from_result(
             "kvm",

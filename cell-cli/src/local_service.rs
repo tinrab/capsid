@@ -22,6 +22,8 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
             diagnostic_unjailed,
             guest_assets,
             docker_socket,
+            gvisor_runtime,
+            require_isolation,
             cache_limit_mib,
             builder_concurrency,
             registry_http_loopback,
@@ -54,6 +56,8 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                     Ok(Docker {
                         socket,
                         agent: preparation::guest_agent(assets)?,
+                        gvisor: gvisor_runtime,
+                        minimum_isolation: require_isolation,
                     })
                 })
                 .transpose()?;

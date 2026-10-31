@@ -583,6 +583,7 @@ mod tests {
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
         let spec = InstanceSpec {
+            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             name: name.into(),
             image: "image".into(),

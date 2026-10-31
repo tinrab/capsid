@@ -561,6 +561,7 @@ fn candidate(cpu: usize) -> Candidate {
             operating_system: "linux".into(),
             runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
+            minimum_isolation: Default::default(),
             scheduling: Some(Scheduling {
                 labels: BTreeMap::from([("zone".into(), "a".into())]),
                 public_egress: false,
@@ -763,6 +764,18 @@ fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Res
     // One capable but full worker means waiting, even beside an incapable one.
     assert!(blocked(&spec, &[incapable(), full()])?.contains("waiting for capacity"));
     assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));
+    let mut gvisor = spec.clone();
+    gvisor.isolation = Isolation::Gvisor;
+    assert!(blocked(&gvisor, &[candidate(1)])?.contains("instance's isolation"));
+    let mut docker = spec.clone();
+    docker.runtime = Runtime::Docker;
+    let mut strict = candidate(1);
+    strict.report.runtimes.insert(Runtime::Docker);
+    strict.report.minimum_isolation = Isolation::Gvisor;
+    assert!(blocked(&docker, &[strict])?.contains("instance's isolation"));
+    let mut capable = full();
+    capable.report.capabilities.insert(Capability::Gvisor);
+    assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));
     assert!(blocked(&spec, &[])?.contains("no online enrolled worker"));
     Ok(())
 }

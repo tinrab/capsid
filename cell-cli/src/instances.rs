@@ -9,8 +9,8 @@ use cell::{
     api::{self, CreateRequest, ExecRequest, MutationRequest, RunRequest},
     client::Client,
     domain::{
-        Attempt, AttemptId, Instance, InstanceSpec, ObservedState, Operation, OperationKind,
-        OperationState, RequestId, ResourceLimits, RunSpec, RunState, StartupStage,
+        Attempt, AttemptId, Instance, InstanceSpec, Isolation, ObservedState, Operation,
+        OperationKind, OperationState, RequestId, ResourceLimits, RunSpec, RunState, StartupStage,
     },
     error::{BoundaryError, Category},
     store::Creation,
@@ -57,6 +57,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 writable_mib,
                 cpus,
                 runtime,
+                isolation,
                 argv,
             } = *args;
             cell::volume::MountRequest::validate_all(&mounts)?;
@@ -133,6 +134,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         process,
                         resources,
                         runtime,
+                        isolation,
                     };
                     client
                         .post(
@@ -170,6 +172,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         stop_signal,
                         resources,
                         runtime,
+                        isolation,
                     };
                     let response: cell::runs::RunResponse = client
                         .post(
@@ -254,7 +257,10 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         "{}\t{}\t{}\t{}\t{}\t{}",
                         instance.spec.name,
                         state_name(&instance.observed),
-                        instance.spec.runtime,
+                        match instance.spec.isolation {
+                            Isolation::Standard => instance.spec.runtime.to_string(),
+                            isolation => format!("{}+{isolation}", instance.spec.runtime),
+                        },
                         ports,
                         instance.id,
                         instance.attempt

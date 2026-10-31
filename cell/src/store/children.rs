@@ -174,9 +174,10 @@ impl ControllerStore {
         let name = spec.name.clone();
         validate_name(&name).map_err(|error| StoreError::Conflict(error.to_string()))?;
         check_definition(parent, &spec)?;
-        // Children follow their parent: onto its runtime, and onto enrolled
-        // workers when it runs on one.
+        // Children follow their parent: onto its runtime and isolation, and
+        // onto enrolled workers when it runs on one.
         spec.template.runtime = parent.spec.runtime;
+        spec.template.isolation = parent.spec.isolation;
         if parent.worker.is_some() {
             spec.placement = Placement::Cluster {
                 labels: Default::default(),

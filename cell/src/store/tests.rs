@@ -447,6 +447,7 @@ fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> Result
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -470,6 +471,7 @@ fn spec(name: &str) -> InstanceSpec {
 fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
     Ok(NamedCreation {
         run: RunSpec {
+            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             template: None,
             workspaces: Vec::new(),

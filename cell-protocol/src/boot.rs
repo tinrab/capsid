@@ -18,6 +18,8 @@ pub const CONTAINER_CHANNEL: &str = "/.cell/channel";
 pub const CONTAINER_DATA: &str = "/.cell/data";
 /// Guest-to-host channel port of a container's restricted egress proxy.
 pub const EGRESS_PORT: u32 = 1035;
+/// Channel port of a runtime probe, in both directions.
+pub const PROBE_PORT: u32 = 1037;
 /// Where a container's application reaches the restricted egress proxy.
 pub const CONTAINER_PROXY: &str = "127.0.0.1:3128";
 /// Boot file name inside the channel directory.

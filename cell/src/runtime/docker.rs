@@ -12,7 +12,7 @@ use std::{
 };
 
 use bollard::{
-    API_DEFAULT_VERSION,
+    API_DEFAULT_VERSION, Docker as Client,
     errors::Error as DockerError,
     models::{
         ContainerCreateBody, HostConfig, Mount, MountType, SystemInfoCgroupVersionEnum,
@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    domain::{InstanceId, VolumeId},
+    domain::{InstanceId, Isolation, VolumeId},
     host,
     image::ContainerImage,
     runtime::{self, Exit},
@@ -59,6 +59,13 @@ pub struct Docker {
     pub socket: PathBuf,
     /// The static guest agent, bind-mounted read-only as each container's PID 1.
     pub agent: PathBuf,
+    /// The Docker runtime that runs gVisor instances, once probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gvisor: Option<String>,
+    /// The weakest isolation accepted, so a node meant for untrusted code
+    /// cannot run plain `runc` containers by mistake.
+    #[serde(default)]
+    pub minimum_isolation: Isolation,
 }
 
 /// The host directory shared with an instance's container for agent sockets.
@@ -101,7 +108,7 @@ pub(crate) fn prepare(
     let name = container_name(config.instance);
     let archive = image.archive.clone();
     let manifest = image.manifest.clone();
-    let body = spec(state, config, docker, &reference, &channel);
+    let body = spec(state, config, docker, &reference, &channel)?;
     let require_existing = config.require_existing_disk;
     call(&docker.socket, move |client| async move {
         if let Some(existing) = inspect(&client, &name).await? {
@@ -143,7 +150,7 @@ pub(crate) fn spec(
     docker: &Docker,
     image: &str,
     channel: &Path,
-) -> ContainerCreateBody {
+) -> io::Result<ContainerCreateBody> {
     let bind = |source: &Path, target: &str, read_only: bool| Mount {
         target: Some(target.to_owned()),
         source: Some(source.to_string_lossy().into_owned()),
@@ -153,7 +160,16 @@ pub(crate) fn spec(
     };
     let resources = &config.spec.resources;
     let memory = i64::from(resources.memory_mib) * 1024 * 1024;
-    ContainerCreateBody {
+    let runtime = match config.spec.isolation {
+        Isolation::Standard => None,
+        Isolation::Gvisor => Some(docker.gvisor.clone().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this worker has no working gvisor runtime",
+            )
+        })?),
+    };
+    Ok(ContainerCreateBody {
         image: Some(image.to_owned()),
         entrypoint: Some(vec![AGENT.to_owned()]),
         cmd: Some(Vec::new()),
@@ -198,10 +214,11 @@ pub(crate) fn spec(
             cap_drop: Some(vec!["NET_RAW".to_owned()]),
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
             init: Some(false),
+            runtime,
             ..Default::default()
         }),
         ..Default::default()
-    }
+    })
 }
 
 /// Start the instance's container for one attempt.
@@ -287,11 +304,7 @@ pub(crate) fn instances(socket: &Path, state: &Path) -> io::Result<Vec<InstanceI
 }
 
 /// Load an OCI archive and check that Docker holds the expected manifest.
-async fn load_archive(
-    client: &bollard::Docker,
-    archive: &Path,
-    manifest: &ContentDigest,
-) -> io::Result<()> {
+async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest) -> io::Result<()> {
     let reference = image_reference(manifest);
     let file = tokio::fs::File::open(archive).await?;
     let mut progress =
@@ -310,6 +323,34 @@ async fn load_archive(
         ))
     })?;
     Ok(())
+}
+
+/// Check that a gVisor runtime is registered with the arguments Cell needs:
+/// Unix sockets in bind mounts for the channel, and no root filesystem
+/// overlay, so stop and start keep files. The startup probe is the proof.
+pub(crate) fn gvisor_arguments(socket: &Path, runtime: &str) -> io::Result<String> {
+    let runtime = runtime.to_owned();
+    call(socket, move |client| async move {
+        let info = client.info().await.map_err(io::Error::other)?;
+        let registered = info
+            .runtimes
+            .unwrap_or_default()
+            .remove(&runtime)
+            .ok_or_else(|| io::Error::other(format!("docker has no runtime named {runtime}")))?;
+        let arguments = registered.runtime_args.unwrap_or_default();
+        let missing: Vec<_> = ["--host-uds=all", "--overlay2=none"]
+            .into_iter()
+            .filter(|wanted| !arguments.iter().any(|argument| argument == wanted))
+            .collect();
+        if missing.is_empty() {
+            Ok(format!("{runtime} runs with {}", arguments.join(" ")))
+        } else {
+            Err(io::Error::other(format!(
+                "{runtime} lacks {}",
+                missing.join(" and ")
+            )))
+        }
+    })
 }
 
 /// Describe the Docker engine, or say why Cell cannot use it.
@@ -527,7 +568,7 @@ struct State {
     exit_code: Option<i32>,
 }
 
-async fn inspect(client: &bollard::Docker, name: &str) -> io::Result<Option<State>> {
+async fn inspect(client: &Client, name: &str) -> io::Result<Option<State>> {
     match client.inspect_container(name, None).await {
         Ok(response) => {
             let state = response.state.unwrap_or_default();
@@ -569,10 +610,7 @@ fn conflict(error: &DockerError) -> bool {
 
 /// Run one Engine API exchange on its own thread and runtime, so synchronous
 /// supervisors and async callers can both use it.
-fn call<T, F>(
-    socket: &Path,
-    exchange: impl FnOnce(bollard::Docker) -> F + Send + 'static,
-) -> io::Result<T>
+fn call<T, F>(socket: &Path, exchange: impl FnOnce(Client) -> F + Send + 'static) -> io::Result<T>
 where
     T: Send + 'static,
     F: Future<Output = io::Result<T>>,
@@ -583,15 +621,17 @@ where
             .enable_all()
             .build()?
             .block_on(async move {
-                let client =
-                    bollard::Docker::connect_with_unix(&socket, TIMEOUT_SECS, API_DEFAULT_VERSION)
-                        .map_err(io::Error::other)?;
+                let client = Client::connect_with_unix(&socket, TIMEOUT_SECS, API_DEFAULT_VERSION)
+                    .map_err(io::Error::other)?;
                 exchange(client).await
             })
     })
     .join()
     .map_err(|_| io::Error::other("docker client thread panicked"))?
 }
+
+mod probe;
+pub(crate) use probe::probe;
 
 #[cfg(test)]
 mod tests;

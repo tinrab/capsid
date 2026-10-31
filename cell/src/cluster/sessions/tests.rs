@@ -109,6 +109,7 @@ impl Fixture {
                 operating_system: "linux".into(),
                 runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
+                minimum_isolation: Default::default(),
                 capacity: crate::node::Capacity {
                     logical_cpus: 2,
                     memory_total_mib: 1024,

@@ -717,6 +717,7 @@ pub(super) fn reporting(capabilities: &[Capability]) -> Inspection {
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([Runtime::Firecracker]),
         diagnostic_unjailed: true,
+        minimum_isolation: Default::default(),
         capacity: Capacity {
             logical_cpus: 1,
             memory_total_mib: 1024,

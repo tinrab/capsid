@@ -23,6 +23,7 @@ fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
         instance: InstanceId::new(),
         attempt,
         spec: InstanceSpec {
+            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

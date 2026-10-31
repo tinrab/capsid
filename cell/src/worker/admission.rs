@@ -5,8 +5,8 @@ use crate::{
     admission::{self, Reservations, UploadAllocation},
     cluster::{self, egress::MEMORY_MIB},
     domain::{
-        self, CleanupState, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason,
-        ResourceLimits, Runtime, StartupStage, WorkerRecord,
+        self, CleanupState, Instance, InstanceId, InstanceSpec, Isolation, ObservedState,
+        PendingReason, ResourceLimits, Runtime, StartupStage, WorkerRecord,
     },
     egress::{EgressPolicy, protection},
     fault,
@@ -130,12 +130,13 @@ impl Worker {
         egress: EgressPolicy,
         private_network: bool,
         runtime: Runtime,
+        isolation: Isolation,
         all: &[Instance],
     ) -> io::Result<()> {
         retention::admit_metadata(&self.root)?;
         self.admit_cpus(resources, all, None)?;
         self.admit_capacity(
-            domain::reserved_memory_mib(resources, egress, private_network, runtime)?,
+            domain::reserved_memory_mib(resources, egress, private_network, runtime, isolation)?,
             self.reservations(all, None)?,
             u64::from(resources.writable_mib),
         )

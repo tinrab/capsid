@@ -656,6 +656,7 @@ fn uncreated_attempt(
         .create(
             RequestId::new(),
             InstanceSpec {
+                isolation: Default::default(),
                 runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),
                 private_network: None,
@@ -1065,6 +1066,7 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
         .create(
             RequestId::new(),
             InstanceSpec {
+                isolation: Default::default(),
                 runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),
                 private_network: None,

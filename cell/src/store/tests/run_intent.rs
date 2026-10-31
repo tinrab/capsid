@@ -5,6 +5,7 @@ use crate::domain::{
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         template: None,
         workspaces: Vec::new(),
@@ -37,6 +38,7 @@ fn source() -> RunSource {
 }
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,

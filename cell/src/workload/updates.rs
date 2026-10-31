@@ -223,6 +223,7 @@ fn advance(
                     revision.spec.egress,
                     revision.spec.private_network.is_some(),
                     revision.spec.runtime,
+                    revision.spec.isolation,
                     &store.list()?,
                 )?;
             }

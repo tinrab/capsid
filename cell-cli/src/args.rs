@@ -290,6 +290,12 @@ pub(super) enum Commands {
         /// Run `docker` instances through this Docker Engine API socket.
         #[arg(long)]
         docker_socket: Option<PathBuf>,
+        /// Run gVisor instances with this Docker runtime, once it passes a probe.
+        #[arg(long, requires = "docker_socket")]
+        gvisor_runtime: Option<String>,
+        /// Refuse Docker instances with weaker isolation, such as plain runc.
+        #[arg(long, requires = "docker_socket", default_value = "standard")]
+        require_isolation: cell::domain::Isolation,
         /// Limit stored cache data and reserved publication bytes. Persisted on the node.
         #[arg(long)]
         cache_limit_mib: Option<u64>,
@@ -355,6 +361,12 @@ pub(super) enum Commands {
         /// Guest asset bundle whose static agent runs as each container's PID 1.
         #[arg(long)]
         guest_assets: Option<PathBuf>,
+        /// Run gVisor instances with this Docker runtime, once it passes a probe.
+        #[arg(long, requires = "docker_socket")]
+        gvisor_runtime: Option<String>,
+        /// Refuse Docker instances with weaker isolation, such as plain runc.
+        #[arg(long, requires = "docker_socket", default_value = "standard")]
+        require_isolation: cell::domain::Isolation,
     },
     /// Enroll and run a traffic proxy on the invoking machine.
     Proxy {
@@ -383,6 +395,9 @@ pub(super) enum Commands {
         /// Also check the Docker Engine API behind this socket.
         #[arg(long)]
         docker_socket: Option<PathBuf>,
+        /// Also check this Docker runtime's arguments for gVisor instances.
+        #[arg(long, requires = "docker_socket")]
+        gvisor_runtime: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -745,6 +760,9 @@ pub(super) struct RunArgs {
     /// What executes the instance.
     #[arg(long, default_value = "firecracker")]
     pub(super) runtime: cell::domain::Runtime,
+    /// What stands between the application and the host kernel.
+    #[arg(long, default_value = "standard")]
+    pub(super) isolation: cell::domain::Isolation,
     #[arg(last = true)]
     pub(super) argv: Vec<String>,
 }

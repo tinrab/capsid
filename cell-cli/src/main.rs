@@ -90,8 +90,17 @@ fn main() -> ExitCode {
             Commands::Doctor {
                 storage_path,
                 docker_socket,
+                gvisor_runtime,
                 json,
-            } => doctor(storage_path.clone(), docker_socket.clone(), *json),
+            } => doctor(
+                DoctorOptions {
+                    storage_path: storage_path.clone(),
+                    minimum_free_bytes: 3 * 1024 * 1024 * 1024,
+                    docker_socket: docker_socket.clone(),
+                    gvisor_runtime: gvisor_runtime.clone(),
+                },
+                *json,
+            ),
             _ => tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -130,11 +139,15 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             egress_deny,
             docker_socket,
             guest_assets,
+            gvisor_runtime,
+            require_isolation,
         } => {
             let docker = match (docker_socket, guest_assets) {
                 (Some(socket), Some(assets)) => Some(Docker {
                     socket,
                     agent: cell::preparation::guest_agent(&assets)?,
+                    gvisor: gvisor_runtime,
+                    minimum_isolation: require_isolation,
                 }),
                 _ => None,
             };
@@ -622,16 +635,8 @@ fn firecracker_paths(docker: bool) -> io::Result<Option<Firecracker>> {
     }
 }
 
-fn doctor(
-    storage_path: PathBuf,
-    docker_socket: Option<PathBuf>,
-    json: bool,
-) -> io::Result<ExitCode> {
-    let report = doctor::inspect(&DoctorOptions {
-        storage_path,
-        minimum_free_bytes: 3 * 1024 * 1024 * 1024,
-        docker_socket,
-    });
+fn doctor(options: DoctorOptions, json: bool) -> io::Result<ExitCode> {
+    let report = doctor::inspect(&options);
     let mut stdout = output::stdout().lock();
     if json {
         output::json(&mut stdout, &report, true)?;

@@ -45,6 +45,7 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
     let mut pulls = PullJobs::open(&root, Default::default())?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
@@ -128,6 +129,7 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
 
     let request_id = RequestId::new();
     let run = RunSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         template: None,
         workspaces: Vec::new(),
@@ -159,6 +161,7 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
             manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
         },
         InstanceSpec {
+            isolation: Default::default(),
             runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,

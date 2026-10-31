@@ -2,7 +2,9 @@
 
 use super::Worker;
 use crate::{
-    domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Runtime},
+    domain::{
+        self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime,
+    },
     egress::{
         self, EgressPolicy,
         gateway::{self, Proxied},
@@ -46,6 +48,21 @@ impl Worker {
     /// Validate a resolved specification at the API boundary before durable creation.
     pub fn validate(&self, spec: &InstanceSpec) -> io::Result<()> {
         self.validate_image(spec)?;
+        if spec.isolation == Isolation::Gvisor && !self.paths.gvisor() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this worker has no working gvisor runtime",
+            ));
+        }
+        if spec.runtime == Runtime::Docker && spec.isolation < self.paths.minimum_isolation() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "this worker runs docker instances only with {} isolation",
+                    self.paths.minimum_isolation()
+                ),
+            ));
+        }
         for mount in &spec.mounts {
             if spec.runtime == Runtime::Docker {
                 if !docker::volume_exists(&self.paths.docker()?.socket, mount.volume)? {

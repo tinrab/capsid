@@ -28,6 +28,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         .create(
             RequestId::new(),
             InstanceSpec {
+                isolation: Default::default(),
                 runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
                 name: "storage".into(),

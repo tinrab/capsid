@@ -15,8 +15,8 @@ use crate::{
     admission::{Reservations, UploadBudget},
     cluster,
     domain::{
-        AttemptId, Instance, InstanceId, NetworkId, PendingReason, Runtime as InstanceRuntime,
-        SUPERVISOR_MEMORY_MIB,
+        AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
+        Runtime as InstanceRuntime, SUPERVISOR_MEMORY_MIB,
     },
     egress::{self, Budget, NetworkOptions, protection},
     error::Category,
@@ -86,6 +86,20 @@ impl DriverPaths {
                 "this worker is not configured for the docker runtime",
             )
         })
+    }
+
+    /// The weakest isolation this worker accepts for Docker instances.
+    pub(crate) fn minimum_isolation(&self) -> Isolation {
+        self.docker
+            .as_ref()
+            .map_or(Isolation::Standard, |docker| docker.minimum_isolation)
+    }
+
+    /// Whether Docker instances can run under gVisor here.
+    pub(crate) fn gvisor(&self) -> bool {
+        self.docker
+            .as_ref()
+            .is_some_and(|docker| docker.gvisor.is_some())
     }
 
     /// The runtimes this worker can execute.
@@ -171,6 +185,9 @@ impl Worker {
         if self.egress_authority && egress::preflight().is_ok() {
             capabilities.insert(Capability::RestrictedEgress);
         }
+        if self.paths.gvisor() {
+            capabilities.insert(Capability::Gvisor);
+        }
         capabilities
     }
 
@@ -195,6 +212,7 @@ impl Worker {
             operating_system: OS.to_owned(),
             runtimes: self.paths.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
+            minimum_isolation: self.paths.minimum_isolation(),
             capacity: Capacity {
                 logical_cpus: thread::available_parallelism()?.get(),
                 memory_total_mib,
@@ -211,7 +229,7 @@ impl Worker {
             .map_err(io::Error::other)
     }
     /// Initialize owned directories. Requires an explicitly selected diagnostic mode without root.
-    pub fn open(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> io::Result<Self> {
+    pub fn open(root: PathBuf, mode: RuntimeMode, mut paths: DriverPaths) -> io::Result<Self> {
         if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
             return Err(io::Error::other(
                 "jailed worker requires privileged host setup; no automatic fallback to unjailed execution",
@@ -236,6 +254,13 @@ impl Worker {
             "jails",
         ] {
             supervisor::private_directory(&root.join(name))?;
+        }
+        if let Some(docker) = &mut paths.docker
+            && let Some(runtime) = docker.gvisor.clone()
+            && let Err(error) = docker::probe(&root.join("gvisor-probe"), docker, &runtime)
+        {
+            eprintln!("gvisor runtime {runtime} is unavailable: {error}");
+            docker.gvisor = None;
         }
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
         let peer_network = cluster::peer_memory_reservation(&root)?;

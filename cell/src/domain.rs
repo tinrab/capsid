@@ -424,15 +424,28 @@ impl fmt::Display for Runtime {
 
 impl Runtime {
     /// Host memory an attempt needs beyond its configured memory.
-    pub(crate) fn supervisor_memory_mib(self) -> u64 {
-        match self {
-            Self::Firecracker => SUPERVISOR_MEMORY_MIB,
-            Self::Docker => CONTAINER_SUPERVISOR_MEMORY_MIB,
+    pub(crate) fn supervisor_memory_mib(self, isolation: Isolation) -> u64 {
+        match (self, isolation) {
+            (Self::Firecracker, _) => SUPERVISOR_MEMORY_MIB,
+            (Self::Docker, Isolation::Standard) => CONTAINER_SUPERVISOR_MEMORY_MIB,
+            (Self::Docker, Isolation::Gvisor) => GVISOR_SUPERVISOR_MEMORY_MIB,
+        }
+    }
+
+    /// Refuse an isolation this runtime cannot provide.
+    pub(crate) fn validate_isolation(self, isolation: Isolation) -> io::Result<()> {
+        match (self, isolation) {
+            (Self::Firecracker, Isolation::Gvisor) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "gvisor isolation requires the docker runtime",
+            )),
+            _ => Ok(()),
         }
     }
 
     /// Refuse a specification that asks for something this runtime lacks.
     pub(crate) fn validate(self, spec: &InstanceSpec) -> io::Result<()> {
+        self.validate_isolation(spec.isolation)?;
         let missing = match self {
             Self::Firecracker => None,
             Self::Docker if matches!(spec.egress, EgressPolicy::Brokered(_)) => {
@@ -459,6 +472,46 @@ impl FromStr for Runtime {
             "firecracker" => Ok(Self::Firecracker),
             "docker" => Ok(Self::Docker),
             _ => Err("runtime requires firecracker or docker"),
+        }
+    }
+}
+
+/// What stands between an instance's application and the host kernel.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Isolation {
+    /// What the runtime provides: a microVM for Firecracker, a `runc`
+    /// container sharing the host kernel for Docker.
+    #[default]
+    Standard,
+    /// gVisor's user-space kernel, for Docker instances.
+    Gvisor,
+}
+
+impl Isolation {
+    pub(crate) fn is_standard(&self) -> bool {
+        *self == Self::Standard
+    }
+}
+
+impl fmt::Display for Isolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Standard => "standard",
+            Self::Gvisor => "gvisor",
+        })
+    }
+}
+
+impl FromStr for Isolation {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "standard" => Ok(Self::Standard),
+            "gvisor" => Ok(Self::Gvisor),
+            _ => Err("isolation requires standard or gvisor"),
         }
     }
 }
@@ -535,6 +588,9 @@ pub struct InstanceSpec {
     /// What executes the instance.
     #[serde(default)]
     pub runtime: Runtime,
+    /// What stands between the application and the host kernel.
+    #[serde(default, skip_serializing_if = "Isolation::is_standard")]
+    pub isolation: Isolation,
 }
 
 impl InstanceSpec {
@@ -571,6 +627,7 @@ impl InstanceSpec {
             self.egress,
             self.private_network.is_some(),
             self.runtime,
+            self.isolation,
         )
     }
 }
@@ -579,6 +636,8 @@ impl InstanceSpec {
 pub(crate) const SUPERVISOR_MEMORY_MIB: u64 = 128;
 /// Supervisor overhead of a container, whose application memory is its limit.
 const CONTAINER_SUPERVISOR_MEMORY_MIB: u64 = 32;
+/// A gVisor container also runs its sentry and gofer outside its memory limit.
+const GVISOR_SUPERVISOR_MEMORY_MIB: u64 = 96;
 
 /// Per-execution host memory: guest, supervisor, and attempt-owned network helpers.
 /// Node-shared peer runtime and authority overhead is charged once by the worker.
@@ -587,12 +646,13 @@ pub(crate) fn reserved_memory_mib(
     egress: EgressPolicy,
     private_network: bool,
     runtime: Runtime,
+    isolation: Isolation,
 ) -> io::Result<u64> {
     Ok(execution_memory_mib(
         resources,
         egress,
         private_network,
-        runtime.supervisor_memory_mib(),
+        runtime.supervisor_memory_mib(isolation),
         crate::egress::Budget::load()?.memory_mib(),
     ))
 }
@@ -688,6 +748,9 @@ pub struct RunSpec {
     /// What executes the instance.
     #[serde(default)]
     pub runtime: Runtime,
+    /// What stands between the application and the host kernel.
+    #[serde(default, skip_serializing_if = "Isolation::is_standard")]
+    pub isolation: Isolation,
 }
 
 /// Registry access permitted for a new logical creation.
@@ -810,6 +873,7 @@ pub struct RunIntent {
 impl RunSpec {
     /// Validate overrides before admitting acquisition or reserving a name.
     pub fn validate(&self) -> io::Result<()> {
+        self.runtime.validate_isolation(self.isolation)?;
         if let Some(template) = &self.template {
             validate_instance_selector(template)?;
             if self.runtime != Runtime::Firecracker {

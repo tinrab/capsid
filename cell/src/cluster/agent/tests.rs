@@ -68,6 +68,7 @@ async fn fixture(
         operating_system: "linux".into(),
         runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
         diagnostic_unjailed: true,
+        minimum_isolation: Default::default(),
         capacity: Capacity {
             logical_cpus: 2,
             memory_total_mib: 1024,

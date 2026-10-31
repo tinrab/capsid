@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{
-        AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, ProcessIdentity, PullPolicy,
-        ReplicaId, RequestId, ResourceLimits, RevisionId, RunSource, RunSpec, RunStage, Runtime,
-        SecretBindings, WorkloadId,
+        AttemptId, Instance, InstanceId, InstanceSpec, Isolation, JobRunId, ProcessIdentity,
+        PullPolicy, ReplicaId, RequestId, ResourceLimits, RevisionId, RunSource, RunSpec, RunStage,
+        Runtime, SecretBindings, WorkloadId,
     },
     drain::Migration,
     egress::EgressPolicy,
@@ -452,6 +452,9 @@ pub struct Template {
     /// What executes each replica.
     #[serde(default)]
     pub runtime: Runtime,
+    /// What stands between each replica and the host kernel.
+    #[serde(default)]
+    pub isolation: Isolation,
 }
 
 impl Spec {
@@ -620,6 +623,7 @@ impl Template {
                 writable_mib: self.resources.writable,
             },
             runtime: self.runtime,
+            isolation: self.isolation,
         }
     }
 }

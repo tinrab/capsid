@@ -34,6 +34,7 @@ mod forwarding;
 mod guest;
 mod identity;
 mod platform;
+mod probe;
 mod readiness;
 mod sessions;
 mod transport;
@@ -1076,6 +1077,13 @@ fn main() {
                 eprintln!("boot network failed: {error}");
                 std::process::exit(1);
             }
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "container-probe") {
+        if let Err(error) = probe::run() {
+            eprintln!("container probe failed: {error}");
+            std::process::exit(1);
         }
         return;
     }

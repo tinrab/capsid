@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run instances in Docker containers through the Cell CLI and daemon."""
+"""Run instances in Docker containers through the Cell CLI and daemon.
+
+With `--isolation gvisor`, every instance runs under the daemon's gVisor
+runtime, which must pass its startup probe.
+"""
 
 import argparse
 import fcntl
@@ -51,11 +55,42 @@ def volumes():
     return set(output.split())
 
 
-def run(session, *argv, expected=0, timeout=300):
+def container_volumes(root):
+    """Volumes mounted by the containers of the Cell node at `root`.
+
+    Other software on the Docker host may create volumes at any time, so the
+    leak check follows only these.
+    """
+    ids = subprocess.run(
+        ["docker", "ps", "--all", "--quiet", "--filter", f"label=cell.root={root}"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    if not ids:
+        return set()
+    output = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{range .Mounts}}{{if .Name}}{{.Name}} {{end}}{{end}}",
+            *ids,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return set(output.split())
+
+
+def launch(session, *argv, expected=0, timeout=300, isolation="standard"):
     return session.execute(
         "run",
         "--runtime",
         "docker",
+        "--isolation",
+        isolation,
         "--egress",
         "none",
         *argv,
@@ -140,11 +175,19 @@ def main():
         "--assets", type=Path, default=REPO / "fixtures/builder/builder.json"
     )
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
+    parser.add_argument(
+        "--isolation", choices=["standard", "gvisor"], default="standard"
+    )
+    parser.add_argument(
+        "--gvisor-runtime",
+        default="runsc",
+        help="the Docker runtime for gVisor; runc checks only Cell's plumbing",
+    )
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
+    gvisor = args.isolation == "gvisor"
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     before = containers()
-    volumes_before = volumes()
     # Docker bind-mounts state below this root, so the daemon must see it.
     base = Path(scratch.mkdtemp(prefix="cell-docker-", default_dir="/var/tmp"))
     root = base / "state"
@@ -156,7 +199,13 @@ def main():
         args.report_dir,
         diagnostic_unjailed=True,
         guest_assets=args.assets,
-        daemon_args=["--docker-socket", args.docker_socket, "--secret-key-file", key],
+        daemon_args=[
+            "--docker-socket",
+            args.docker_socket,
+            "--secret-key-file",
+            key,
+            *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
+        ],
     )
     subprocess.run(
         [session.cell, "secret", "keygen", "--output", key],
@@ -170,8 +219,31 @@ def main():
         checks.append(name)
         print(f"PASS: {name}", flush=True)
 
+    def run(session, *argv, **options):
+        return launch(session, *argv, isolation=args.isolation, **options)
+
     try:
         session.start()
+        if gvisor:
+            node = json.loads(session.command("node", "inspect"))
+            assert "gvisor" in node["capabilities"], node
+            check("gvisor_runtime_passes_its_probe")
+        refused = session.execute(
+            "run",
+            "--runtime",
+            "firecracker",
+            "--isolation",
+            "gvisor",
+            "--rm",
+            IMAGE,
+            "--",
+            "true",
+            expected=None,
+        )
+        assert refused.returncode != 0, refused
+        assert "gvisor isolation requires the docker runtime" in refused.stderr, refused
+        check("firecracker_refuses_gvisor_isolation")
+
         session.command("pull", "--runtime", "docker", IMAGE, timeout=600)
         check("image_pulls_and_loads_into_docker")
 
@@ -267,6 +339,16 @@ def main():
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
         check("published_port_reaches_the_container")
 
+        listed = session.command("ps")
+        runtime = "docker+gvisor" if gvisor else "docker"
+        assert any(
+            line.split("\t")[:3] == ["web", "running", runtime]
+            for line in listed.splitlines()
+        ), listed
+        if gvisor and args.gvisor_runtime != "runc":
+            kernel = session.command("exec", "web", "--", "uname", "-r")
+            assert "gvisor" in kernel, kernel
+            check("instances_run_on_the_gvisor_kernel")
         assert "starting web" in session.command("logs", "web")
         assert (
             session.command("exec", "web", "--", "cat", "/served").strip() == "served"
@@ -336,11 +418,13 @@ def main():
         session.wait(lambda: session.inspect("flaky")["attempt"] != first, timeout=120)
         check("failed_containers_restart_by_policy")
 
+        owned = container_volumes(root.resolve())
+        assert owned, "the containers mount no docker volumes"
         for name in ("web", "flaky"):
             session.command("stop", name, timeout=120)
             session.command("rm", name, timeout=120)
         session.wait(lambda: not (containers() - before), timeout=60)
-        session.wait(lambda: not (volumes() - volumes_before), timeout=60)
+        session.wait(lambda: not (owned & volumes()), timeout=60)
         check("removal_deletes_the_container_and_its_volumes")
 
         manifest = json.loads(session.command("image", "inspect", IMAGE))

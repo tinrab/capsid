@@ -54,6 +54,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         name: name.into(),

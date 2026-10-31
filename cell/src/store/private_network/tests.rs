@@ -411,6 +411,7 @@ fn invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_r
     let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let mut instance = InstanceSpec {
+        isolation: Default::default(),
         runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: Some(Attachment {

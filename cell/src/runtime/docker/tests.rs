@@ -1,10 +1,10 @@
-use std::{error::Error, path::Path};
+use std::{error::Error, io, path::Path};
 
 use bollard::models::MountType;
 
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, spec};
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, ResourceLimits, Runtime},
+    domain::{AttemptId, InstanceId, InstanceSpec, Isolation, ResourceLimits, Runtime},
     runtime::RuntimeConfig,
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
 };
@@ -23,6 +23,7 @@ fn config(docker: &Docker) -> SupervisorConfig {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
         spec: InstanceSpec {
+            isolation: Default::default(),
             runtime: Runtime::Docker,
             workspaces: Vec::new(),
             private_network: None,
@@ -56,6 +57,8 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
     let docker = Docker {
         socket: "/run/docker.sock".into(),
         agent: "/assets/cell-agent".into(),
+        gvisor: None,
+        minimum_isolation: Isolation::Standard,
     };
     let config = config(&docker);
     let body = spec(
@@ -64,7 +67,7 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
         &docker,
         "sha256:abc",
         Path::new("/state/channel"),
-    );
+    )?;
     assert_eq!(body.entrypoint, Some(vec!["/.cell/agent".to_owned()]));
     assert_eq!(body.cmd, Some(Vec::new()));
     assert_eq!(body.user.as_deref(), Some("0:0"));
@@ -82,6 +85,7 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
     assert_eq!(host.memory, Some(256 * 1024 * 1024));
     assert_eq!(host.memory_swap, host.memory);
     assert_eq!(host.init, Some(false));
+    assert_eq!(host.runtime, None);
     let mounts = host.mounts.ok_or("missing mounts")?;
     let sources: Vec<_> = mounts
         .iter()
@@ -112,5 +116,38 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
             (Some(MountType::VOLUME), None, "/.cell/data".into(), false),
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
+-> Result<(), Box<dyn Error>> {
+    let mut docker = Docker {
+        socket: "/run/docker.sock".into(),
+        agent: "/assets/cell-agent".into(),
+        gvisor: Some("runsc-kvm".into()),
+        minimum_isolation: Isolation::Standard,
+    };
+    let mut config = config(&docker);
+    config.spec.isolation = Isolation::Gvisor;
+    let create = |docker: &Docker, config: &SupervisorConfig| {
+        spec(
+            Path::new("/state"),
+            config,
+            docker,
+            "sha256:abc",
+            Path::new("/state/channel"),
+        )
+    };
+    let host = create(&docker, &config)?
+        .host_config
+        .ok_or("missing host configuration")?;
+    assert_eq!(host.runtime.as_deref(), Some("runsc-kvm"));
+    assert_eq!(host.network_mode.as_deref(), Some("none"));
+    docker.gvisor = None;
+    let error = create(&docker, &config)
+        .err()
+        .ok_or("gvisor without a runtime")?;
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     Ok(())
 }
