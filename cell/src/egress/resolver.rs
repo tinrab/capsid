@@ -137,7 +137,7 @@ impl Resolver {
         Ok(self)
     }
 
-    fn build(upstream: SocketAddrV4, protected: BTreeSet<Ipv4Addr>) -> io::Result<Self> {
+    pub(super) fn build(upstream: SocketAddrV4, protected: BTreeSet<Ipv4Addr>) -> io::Result<Self> {
         let mut server = NameServerConfig::udp_and_tcp(IpAddr::V4(*upstream.ip()));
         for connection in &mut server.connections {
             connection.port = upstream.port();

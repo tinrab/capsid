@@ -27,6 +27,9 @@ use tokio_util::sync::CancellationToken;
 use super::{Body, Listeners, MAX_CONNECTIONS, body, lock, rejection, relay, request, response};
 use crate::egress::resolver::Resolver;
 
+#[cfg(test)]
+mod tests;
+
 type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;
 
 /// Serve public egress until `stop`. Destinations are checked only by the

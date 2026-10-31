@@ -233,7 +233,12 @@ def swarm(args):
                 execution,
                 args.report_dir,
                 worker_args=(
-                    ["--docker-socket", args.docker_socket, "--guest-assets", args.assets]
+                    [
+                        "--docker-socket",
+                        args.docker_socket,
+                        "--guest-assets",
+                        args.assets,
+                    ]
                     if docker
                     else ()
                 ),
