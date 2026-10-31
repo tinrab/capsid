@@ -32,7 +32,7 @@ use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_
 use crate::{
     client::Client,
     cluster::{guest, sessions::Session},
-    domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity},
+    domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime},
     error::{BoundaryError, Category},
     host,
     ledger::MAX_ENTRY_BYTES,
@@ -111,7 +111,9 @@ struct Context {
     session: watch::Receiver<Option<Session>>,
     instance: Instance,
     process: ProcessIdentity,
-    uid: u32,
+    /// The peer user a VMM connects as. A container's agent connects as the
+    /// container's root, so only its process identity is checked.
+    peer_uid: Option<u32>,
 }
 
 impl Service {
@@ -166,9 +168,12 @@ impl Service {
                         root: root.clone(),
                         endpoint: endpoint.clone(),
                         session: current.clone(),
+                        peer_uid: match instance.spec.runtime {
+                            Runtime::Firecracker => Some(uid),
+                            Runtime::Docker => None,
+                        },
                         instance,
                         process,
-                        uid,
                     });
                     let task = tokio::spawn(accept(
                         listener,
@@ -263,7 +268,7 @@ async fn accept(
 
 async fn serve(context: Arc<Context>, stream: UnixStream) -> io::Result<()> {
     let peer = stream.peer_cred()?;
-    if peer.uid() != context.uid
+    if context.peer_uid.is_some_and(|uid| peer.uid() != uid)
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
         || !host::process_is_live(&context.process)?
     {

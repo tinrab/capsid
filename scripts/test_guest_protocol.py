@@ -31,6 +31,10 @@ def main():
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--enrolled", action="store_true")
+    parser.add_argument(
+        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+    )
+    parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
@@ -41,7 +45,14 @@ def main():
     shutil.copyfile(__file__, args.report_dir / "driver.py")
     root = Path(scratch.mkdtemp(prefix="cell-ledgers-", default_dir="/var/tmp"))
     session = CliSession(
-        args.cell, root, args.report_dir, args.diagnostic_unjailed, args.assets
+        args.cell,
+        root,
+        args.report_dir,
+        args.diagnostic_unjailed,
+        args.assets,
+        daemon_args=(
+            ["--docker-socket", args.docker_socket] if args.runtime == "docker" else []
+        ),
     )
     execution = root / "worker" if args.enrolled else root
     worker = None
@@ -51,6 +62,7 @@ def main():
         "result": "failed",
         "checks": checks,
         "execution": "enrolled_tcp" if args.enrolled else "local",
+        "runtime": args.runtime,
         "cell_sha256": digest(session.cell),
         "image_sha256": digest(args.image),
         "driver_sha256": digest(Path(__file__)),
@@ -74,7 +86,7 @@ def main():
                 identities[(record["pid"], record["start_ticks"])] = record
 
     def definition(source, name, *, events=False):
-        text = (EXAMPLES / source).read_text()
+        text = f'runtime = "{args.runtime}"\n' + (EXAMPLES / source).read_text()
         if events:
             text = text.replace("\nkind = ", "\nevents = true\nkind = ", 1)
         if args.enrolled:
@@ -100,7 +112,16 @@ def main():
         session.start()
         if args.enrolled:
             worker = enroll(session, root, execution, args.report_dir)
-        session.command("image", "import", "--name", "ledger-examples", args.image)
+        session.command(
+            "image",
+            "import",
+            "--runtime",
+            args.runtime,
+            "--name",
+            "ledger-examples",
+            args.image,
+            timeout=600,
+        )
         for name in ("tasks", "claims", "results", "session"):
             session.command("ledger", "create", name)
 
@@ -131,6 +152,7 @@ def main():
         # A sandbox makes many calls over its lifetime; each connection must end.
         chatty = root / "chatty.toml"
         chatty.write_text(
+            f'runtime = "{args.runtime}"\n'
             'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'command = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
             "import cell\\nfor _ in range(150): cell.identity()\\nprint('done')\"]\n"
@@ -148,6 +170,7 @@ def main():
         # on the child's worker when enrolled.
         supervisor = root / "supervisor.toml"
         supervisor.write_text(
+            f'runtime = "{args.runtime}"\n'
             'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'command = ["python", "/app/supervise.py", "ledger-examples"]\n'
             'children = { max = 1, cpu = 1, memory = "256MiB", images = ["ledger-examples"] }\n'
