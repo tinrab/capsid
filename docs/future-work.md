@@ -29,9 +29,27 @@ Passing in the VM (2026-10-31):
 - `just vm run test-docker --isolation gvisor`: all 17 checks on real gVisor
 - `just vm run test-gvisor`: all 14 containment checks on real gVisor
 - `just vm run test-guest-protocol` without `--diagnostic-unjailed`: 8 of 8
-  with jailed Firecracker (systemd `cell-vm-*` units, nested KVM). Cleanup
-  logs "systemd could not stop the VM unit" for units that already exited;
-  harmless, but noisy.
+  with jailed Firecracker (systemd `cell-vm-*` units, nested KVM), locally and
+  with `--enrolled`. Cleanup logs "systemd could not stop the VM unit" for
+  units that already exited; harmless, but noisy.
+- `just vm run test-restricted-network --vm --broker --jailed`: all 15 checks
+- `just vm run test-crawler-swarm --jailed --kill-worker`: 24 of 24 pages
+
+Jailed runs found and fixed three bugs: jailed supervisors started outside
+the worker's network namespace and without its `PATH` and TLS trust (units
+now join the worker's namespace and get `PATH`, `SSL_CERT_*`, and `CELL_*`);
+the jailed image preparation unit capped memory at 384 MiB though the builder
+VM has 1024 MiB (large images were OOM-killed); and the guest channel length
+check missed the per-port listeners. Jailed nodes need a state directory of
+at most 30 bytes, because VM sockets live in
+`<state>/jails/firecracker/<attempt>/root`; the error now says how much
+shorter.
+
+The VM has 8 cores and 16 GiB: the swarm scenarios need four CPUs on the
+worker. Its 40 GB disk fills with state that failed runs retain in
+`/var/tmp`; clear it with `just vm ssh -- 'rm -rf /var/tmp/cell-*'`. A full
+disk shows up as registry pulls stuck in `queued`, with no reason given: an
+acquisition reserves 16 GiB of disk.
 
 ## gVisor with the required runtime flags
 
@@ -127,11 +145,26 @@ state directory.
 
 ## Jailed Firecracker
 
-Needs root: the jailer runs as root. In the test VM, `cell doctor` passes and
-the guest protocol suite passes jailed. Still to run jailed there: the
-restricted network and private network suites (they assume a rootless
-network namespace today), the crawler swarm, failover, and the cluster
-suites, and then the same on a real (not nested) host.
+Needs root: the jailer runs as root. In the test VM, `cell doctor`, the guest
+protocol suite (local and enrolled), the restricted network broker suite, and
+the crawler swarm pass jailed (see above). Still to do:
+
+- **Controller failover** (`just vm run test-ha --cell
+  /work/target/fault/debug/cell`, with a `--features fault-injection` build in
+  `target/fault`). In the VM it fails the same way jailed and unjailed: the
+  first registry image conversion fails with "Resource temporarily
+  unavailable (os error 11)" while three controllers share one nested host.
+  It passes on the development machine. A raw EAGAIN from some nonblocking
+  operation on a slow host; find it before calling failover jailed-qualified.
+  Guest channel connects now retry EAGAIN from a full listener backlog, which
+  did not fix this one.
+- **Private networks** (`scripts/test_private_network.py`): needs its
+  Postgres and API OCI fixtures built first.
+- The other cluster suites (`test_remote_ingress.py`, autoscale, jobs) with a
+  jailed worker.
+- The same on a real, not nested, host.
+- Placement waits that hang a `deploy` without saying why: the enrolled swarm
+  waited silently for CPUs on a 4-core worker.
 
 ## A private Docker Hub pull
 

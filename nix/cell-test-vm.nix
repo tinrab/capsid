@@ -26,7 +26,7 @@ in
   networking.hostName = "cell-test";
 
   virtualisation = {
-    memorySize = 8192;
+    memorySize = 16384;
     cores = 8;
     diskSize = 40960;
     graphics = false;

@@ -247,7 +247,13 @@ def main():
         assert json.loads(current.command("workload", "ls", "--json")) == []
         checked("follower_reads_warn_and_writes_name_the_leader")
 
-        worker, node = enroll(first, root, execution, args.report_dir)
+        worker, node = enroll(
+            first,
+            root,
+            execution,
+            args.report_dir,
+            diagnostic_unjailed=args.diagnostic_unjailed,
+        )
         first.wait(lambda: node_epoch(first), 60)
 
         current = leader()
@@ -412,7 +418,7 @@ def main():
     return 0 if clean else 1
 
 
-def enroll(controller, root, execution, report_dir):
+def enroll(controller, root, execution, report_dir, diagnostic_unjailed=True):
     """Run one enrolled worker and return it with its node identity."""
     execution.mkdir(mode=0o700)
     enrollment = root / "worker.json"
@@ -440,7 +446,7 @@ def enroll(controller, root, execution, report_dir):
                 "worker",
                 "--state-dir",
                 execution,
-                "--diagnostic-unjailed",
+                *(["--diagnostic-unjailed"] if diagnostic_unjailed else []),
                 "--ingress-endpoint",
                 free_endpoint(),
             ],
