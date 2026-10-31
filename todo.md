@@ -349,17 +349,7 @@ restricted network broker and `--brokered` runs.
       checks broker requests against the address its guests use. The test
       runs without a PID namespace for Docker, because a container's init
       lives in the host's.
-- [ ] Deferred: **public egress.** Direct public access needs firewall rules
-      on Docker's bridge in the host's network namespace, which a non-root
-      worker can neither install nor own. Without them, metadata and private
-      addresses could not be blocked. Options:
-      - a root-owned helper that manages a Cell bridge network and its
-        nftables table
-      - attaching containers to the attempt's lease namespace (needs a Docker
-        network plugin or a runtime that accepts a namespace path)
-      - an explicit "public through the proxy" policy
-
-      Docker specs with public or brokered egress are refused until then.
+- Moved to "Later": **public egress** for Docker (see there).
 - [x] **Volumes.** Docker volumes are Docker named volumes, not host
       directories: a container's root writes files the worker could not
       delete. `cell volume create --runtime docker` creates one through the
@@ -391,13 +381,37 @@ restricted network broker and `--brokered` runs.
       Per-runtime capability sets were not needed: `Runtime::validate`
       refuses Docker specs with features Docker lacks before placement, and
       every capability placement checks applies to both runtimes.
-      `test_crawler_swarm.py --runtime docker` waits for public egress,
-      because the crawler fetches real websites.
+      `test_crawler_swarm.py --runtime docker` moves to "Later" with public
+      egress, because the crawler fetches real websites.
 - [x] **Resource accounting.** Docker containers count `cpu` and `memory`
       in admission like VMs, with their own supervisor overhead (done in
       phase 2). `writable_mib` is not enforced for Docker for now.
 
 ## Later (designed for, not built in this batch)
+
+- **Public egress for Docker, needs your design decision and a privileged
+  host to test.** Direct public access needs firewall rules for the
+  container's traffic that block metadata, private, and node addresses. On
+  Docker's bridge those rules live in the host's network namespace, which a
+  non-root worker cannot change, and this development account has no root.
+  Options:
+  - **A root-owned helper**, matching what Firecracker public egress already
+    needs in production (namespaces, nftables, forwarding): it owns a Cell
+    bridge network and its nftables table. My recommendation.
+  - **A per-instance network holder container** with `NET_ADMIN` that loads
+    the blocking rules into its own namespace, which the application
+    container joins (`container:` network mode) without `NET_ADMIN`. It works
+    unprivileged, but needs an `nft` binary inside the holder.
+  - **Public through the proxy**: an explicit policy where the restricted
+    gateway allows any public destination. It is safe and unprivileged, but
+    only proxy-aware traffic gets out.
+
+  Then run `test_crawler_swarm.py --runtime docker --kill-worker`, local and
+  enrolled. Until then, Docker specs with public or brokered egress are
+  refused at the API.
+- **A private Docker Hub pull.** Registry logins are built and tested against
+  a local registry that requires a login (`just test-registry-login`).
+  Running them against Docker Hub needs an account and a private repository.
 
 - **gVisor.** `Runtime::Gvisor` maps to Docker's `runsc` (and `runsc-kvm`
   where KVM is present). It is the containment option for containers. Gate it
@@ -427,13 +441,13 @@ restricted network broker and `--brokered` runs.
       acceptance runs passing.
 - [x] `just test-docker` passes, and the guest protocol suite passes with
       `--runtime docker`, local and enrolled.
-- [x] The restricted network suite passes with `--runtime docker` (local).
-- [ ] The crawler swarm with `--runtime docker`: waits for public egress
-      (deferred above).
-- [ ] An image from a private Docker Hub repository with credentials stored
-      in Cell: implemented and tested against a local registry that requires
-      a login (`just test-registry-login`); needs a Docker Hub account to run
-      for real.
-- [x] A spec that asks a runtime for an unsupported feature is refused at the
-      API with a clear error, and placement never sends a spec to a worker
-      without its runtime.
+- [x] The restricted network suite passes with `--runtime docker`.
+- [x] Registry logins work for both runtimes against a registry that
+      requires a login.
+- [x] A spec that asks a runtime for an unsupported feature, including public
+      egress on Docker, is refused at the API with a clear error, and
+      placement never sends a spec to a worker without its runtime.
+
+Public egress for Docker, the crawler swarm on Docker, and a real Docker Hub
+private pull are in "Later" above, each with the decision or resource it
+needs.
