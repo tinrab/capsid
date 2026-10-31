@@ -205,14 +205,14 @@ private branch of the guest network is covered by a unit test
       spec. A `ps` column, per-runtime capability sets, isolation in the
       report, and `Runtime::validate` come with Docker, the first runtime
       whose support differs.
-- [ ] Moved to phase 2: **image source and preparation.** The preparation
+- [x] Moved to phase 2 and done there: **image source and preparation.** The preparation
       recipe (`ConversionKey`) already hashes everything that defines a
       preparation. The Docker variant adds the runtime to the recipe and keys
       the name catalog by runtime. `InstanceSpec::image` can stay the pinned
       prepared identity, which then names a runtime-specific preparation,
       so remote image transfer keeps working by content. Build it with Docker
       image loading, which is the first thing that can test it.
-- [ ] Moved to phase 2: **storage seam.** Firecracker disk preparation and
+- [x] Moved to phase 2 and done there: **storage seam.** Firecracker disk preparation and
       flushing are behind the runtime match already. Directory volumes and
       `volume::Backing` need the Docker backend to create and test them.
 
@@ -231,76 +231,100 @@ passes alone. It does not touch code changed here.
 
 ## Phase 2: Docker runtime, minimum
 
-- [ ] **Image source and preparation** and the **storage seam**, moved from
-      phase 1 (see there).
-- [ ] **Worker runtimes.** `DriverPaths::docker: Option<Docker>` from worker
-      flags, per-runtime supervisor overhead in admission and in the
-      scheduling report, per-runtime capability sets and isolation in the
-      node report, `Runtime::validate(spec)` at the API, and a runtime column
-      in `ps`.
-- [ ] **Engine client.** Add `runtime/docker/engine.rs`: ping and version
-      check, image load and inspect, and container create, start, wait, kill,
-      stop, inspect, remove, and list by label. Keep it as a thin typed layer
-      with no Cell policy in it.
-- [ ] **Image preparation.** Load the cached OCI layout into Docker (the
-      containerd snapshotter accepts OCI archives), check the digest, and
-      record the prepared image. Pruning removes Cell-loaded images that no
-      retained instance or cache entry references, and only images Cell
-      labelled.
-- [ ] **Registry credentials.** Pulls are anonymous today, so private
-      repositories fail, and workers behind one NAT hit Docker Hub's
-      anonymous rate limit. Add per-registry credentials stored as Cell
-      secrets (`cell registry login HOST` or similar). The pulling worker
-      exchanges them for registry tokens during the pull. Nothing is written
-      to Docker's config, and credentials never appear in specs or logs. This
-      applies to both runtimes. Test against a local registry fixture with
-      authentication, and against a private Docker Hub repository.
-- [ ] **Image `VOLUME` declarations.** On Docker the daemon would create
-      anonymous volumes for them that Cell does not track, so the container
-      spec cancels them and those paths stay in the container's writable
-      layer, as they stay on the instance disk on Firecracker. Test with an
-      image that declares `VOLUME` (for example `postgres`): data survives
-      stop and start, and no Docker volumes are left after `rm`.
-- [ ] **Container spec.** Add a pure function from `SupervisorConfig` to the
-      container create request, unit-tested without a daemon. It sets:
-      - entrypoint: the agent at `/.cell/agent`
-      - bind mounts: the agent (read-only) and the channel directory
-      - `--network none`
-      - `NanoCpus`, `Memory` = `MemorySwap`, and `PidsLimit`
-      - no `--init`
-      - default capabilities minus `NET_RAW`, and `no-new-privileges`
-      - labels
-      - no host paths from the request
-- [ ] **Docker backend.** Implement the runtime enum's Docker arm:
-      - prepare: create the container if the instance has none, and write
-        `boot.json` and the channel directory
-      - start, then wait for the agent's `Hello` over the channel
-      - stop through the agent, then a Docker kill at the deadline
-      - wait for exit and record the exit code
-      - release: nothing to flush; the container is kept for the next attempt
-- [ ] **Recovery and garbage collection.** A container outlives its
-      supervisor. Worker recovery finds containers by `cell.attempt`. One
-      whose supervisor is gone becomes `Unknown`, then is stopped. Garbage
-      collection removes Cell-labelled containers on this node that have no
-      retained instance. Fault-injection checkpoints mirror the Firecracker
-      ones (`supervisor_vmm_starting`).
-- [ ] **Published ports.** Use the existing `Publications` over the Docker
-      channel. Nothing binds inside Docker's network.
-- [ ] **Lifecycle.** Support run, `--rm`, stop, start, restart policy,
-      `auto_remove`, `logs`, `exec` (including `-it` sessions), and `rm`, with
-      ordinary services and jobs.
-- [ ] **Doctor.** `cell doctor` checks the daemon, API version, cgroup v2,
-      the agent binary, and the bridge network, per configured runtime.
-- [ ] **Acceptance.** Add `scripts/test_docker.py` (`just test-docker`). It
-      covers:
-      - `run --rm` output and exit code
-      - a detached nginx with `-p`
-      - logs, exec, and an interactive session
-      - stop and start keeping written files
+Done. `just lint` and `just test` pass. Acceptance passes:
+
+- `just test-docker` (12 checks)
+- `just test-registry-login` (5 checks)
+- the Firecracker guest protocol (8 of 8) and restricted network broker runs
+  after these changes
+
+A daemon started with `--docker-socket` runs `runtime = "docker"` instances.
+
+- [x] **Runtime and worker configuration.** `Runtime::Docker`,
+      `RuntimeConfig::Docker(Docker { socket, agent })`, and
+      `DriverPaths::docker`. The agent is the static `cell-agent` from the
+      guest asset bundle (bundle schema 10). The worker pings the engine at
+      startup, reports `docker` in its node report, and reserves 32 MiB of
+      supervisor overhead per container instead of the VMM's 128 MiB.
+      `Runtime::validate` refuses Docker specs with egress, private networks,
+      volumes, or workspaces, and templates require Firecracker. `ps` and
+      `image ls` show the runtime.
+- [x] **Engine client.** `runtime/docker.rs` is a thin `bollard` layer. Each
+      exchange runs on its own thread and current-thread runtime, so the
+      synchronous supervisor and async callers share it. It covers
+      ping and version, image load, inspect, and remove, and container create,
+      start, inspect, kill, remove, and list by label.
+- [x] **Image source and preparation.** The catalog is keyed by name and
+      runtime (`images.db` version 3); imports and pulls take `--runtime`.
+      The executor's Docker branch validates and resolves the OCI archive with
+      the builder's own library code (`unpack_transport`, `VerifiedImage`) on
+      the host, loads the archive through the Engine API, checks that Docker
+      reports the selected manifest, and records `images/<id>/container.json`.
+      `InstanceSpec::image` stays the prepared identity.
+- [x] **Container spec.** Built by a pure, unit-tested function from the
+      supervisor configuration:
+      - the agent as entrypoint and user `0:0`, with image `CMD` and `ENV`
+        cleared (the agent launches the application with the spec's argv,
+        environment, and user)
+      - read-only bind of the agent, a bind of the instance's channel
+        directory, and an anonymous volume for the agent's own state
+      - no network, CPU and memory limits with swap equal to memory, a pids
+        limit, `NET_RAW` dropped, `no-new-privileges`, and a tmpfs for the
+        local Cell socket
+      - labels for the instance and the owning Cell state directory
+- [x] **Docker backend.** One container per instance. The supervisor writes
+      `boot.json`, creates the container on the first attempt (refusing to
+      replace a missing one for a retained instance), starts it, and watches
+      it through a `Process` enum shared with the VMM child. A container
+      needs no disk claims, TAP lease, or serial capture.
+- [x] **Storage.** The container's writable layer is the instance's storage;
+      stop and start keep files. Image `VOLUME` paths and the agent's state
+      are anonymous volumes, removed with the container.
+- [x] **Recovery and garbage collection.** A restarted daemon adopts a
+      running container. A container whose supervisor died is killed through
+      the Engine API. Instance removal removes the container. Every 60 seconds
+      the worker removes containers labelled with its state directory whose
+      instance is gone, and removes images whose records the cache collector
+      deleted (tombstones in `docker-images/`, kept while a container uses
+      the image).
+- [x] **Published ports, logs, exec, sessions.** These are unchanged host
+      code over the Unix channel.
+- [x] **Doctor.** `cell doctor --docker-socket` checks Engine API 1.44 or
+      newer and cgroup v2.
+- [x] **Registry credentials.** `cell registry login HOST --username U
+      --secret NAME` names a managed secret. Pulls resolve it in memory and
+      send HTTP Basic only to the token realm. This works for both runtimes.
+      Not tested against a private Docker Hub repository (no account here).
+- [x] **Acceptance.** `scripts/test_docker.py` covers:
+      - pull and load
+      - run output and exit code
+      - a published port
+      - logs and exec
+      - an interactive session
+      - stop and start keeping files
+      - daemon restart adoption
+      - a killed supervisor
       - restart on failure
-      - `rm` removing the container
-      - a killed supervisor and worker recovering cleanly
-      - no Cell containers left after the run
+      - removal leaving no containers or volumes
+      - pruning removing the image from Docker
+
+      `scripts/test_registry_login.py` covers logins with a token realm that
+      requires Basic credentials.
+
+Decided along the way:
+
+- Agent sockets in the channel directory are mode 0666 inside a host
+  directory that only the worker's user can enter. As in a VM, a root
+  application can reach its own agent's ports. That gives it nothing beyond
+  its own container, and `runc` is trusted-code isolation anyway (decision 9).
+- Docker bind-mounts state paths, so the Cell state directory must be
+  visible to the Docker daemon (not a private `/tmp`).
+- Isolation is a property of the runtime value for now. Explicit isolation
+  reporting comes with gVisor, where one engine can provide two isolation
+  levels.
+
+Moved to phase 3: per-runtime capability sets in the node report and
+cluster placement (they matter only for enrolled Docker workers).
 
 ## Phase 3: Docker parity
 
@@ -327,13 +351,14 @@ passes alone. It does not touch code changed here.
 - [ ] **Workloads, jobs, job groups, pools, autoscale, restart.** Make every
       controller path that builds a spec carry the runtime. Pools keep warm
       containers.
-- [ ] **Cluster.** An enrolled worker with only Docker, and a mixed cluster
-      where placement sends each spec to a worker with its runtime. Run
+- [ ] **Cluster.** Per-runtime capability sets in the node report, and the
+      enrolled worker's `--docker-socket`. An enrolled worker with only
+      Docker, and a mixed cluster where placement sends each spec to a worker with its runtime. Run
       `test_guest_protocol.py --runtime docker` (local and `--enrolled`) and
       `test_crawler_swarm.py --runtime docker --kill-worker`.
-- [ ] **Resource accounting.** Docker containers count `cpu` and `memory`
-      in admission like VMs. `writable_mib` is not enforced for Docker for
-      now.
+- [x] **Resource accounting.** Docker containers count `cpu` and `memory`
+      in admission like VMs, with their own supervisor overhead (done in
+      phase 2). `writable_mib` is not enforced for Docker for now.
 
 ## Later (designed for, not built in this batch)
 
