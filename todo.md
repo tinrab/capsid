@@ -407,8 +407,11 @@ restricted network broker and `--brokered` runs.
   `NET_ADMIN` that the application container joins. Brokered egress on
   Docker can follow, as public mode plus broker routes.
 - **A private Docker Hub pull.** Registry logins are built and tested against
-  a local registry that requires a login (`just test-registry-login`).
-  Running them against Docker Hub needs an account and a private repository.
+  a local registry that requires a login (`just test-registry-login`). An
+  anonymous pull from Docker Hub works: `docker.io/library/busybox:latest`
+  pulls through Docker Hub's token service, resolves its multi-platform
+  index, loads into Docker, and runs. A private pull with a login needs a
+  Docker Hub account and a private repository.
 
 - **gVisor.** `Runtime::Gvisor` maps to Docker's `runsc` (and `runsc-kvm`
   where KVM is present). It is the containment option for containers. Gate it
