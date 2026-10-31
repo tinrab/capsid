@@ -3,6 +3,7 @@
 use crate::{
     client::Client,
     domain::{RequestId, Runtime},
+    egress::EgressPolicy,
     error::{BoundaryError, Category},
     secrets::Value,
     versions,
@@ -18,7 +19,10 @@ mod credit;
 pub use credit::Metered;
 mod request;
 mod server;
-pub use server::{Listeners, serve};
+pub use server::{Listeners, serve, serve_public};
+
+#[cfg(test)]
+mod tests;
 
 /// Time bound applied to every authority round trip, including controller outage.
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
@@ -34,6 +38,29 @@ pub fn proxy_address(runtime: Runtime) -> &'static str {
     match runtime {
         Runtime::Firecracker => PROXY_ADDRESS,
         Runtime::Docker => CONTAINER_PROXY_ADDRESS,
+    }
+}
+
+/// What an instance's application sends through the gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proxied {
+    /// Nothing: the guest has no egress, or reaches the internet directly.
+    Nothing,
+    /// All HTTP traffic, through the proxy variables.
+    Everything,
+    /// Only requests to its broker routes.
+    Brokers,
+}
+
+/// A container has no network of its own, so it reaches public destinations
+/// through the gateway too.
+pub fn proxied(runtime: Runtime, egress: EgressPolicy) -> Proxied {
+    match (egress, runtime) {
+        (EgressPolicy::Restricted(_), _) | (EgressPolicy::Public, Runtime::Docker) => {
+            Proxied::Everything
+        }
+        (EgressPolicy::Brokered(_), _) => Proxied::Brokers,
+        (EgressPolicy::None, _) | (EgressPolicy::Public, Runtime::Firecracker) => Proxied::Nothing,
     }
 }
 

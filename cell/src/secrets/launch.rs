@@ -96,7 +96,7 @@ impl LaunchEnvironment {
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
             self.values.insert(key.into(), format!("http://{endpoint}"));
         }
-        let mut bypass = BTreeSet::from(["172.30.0.1"]);
+        let mut bypass = BTreeSet::from(["127.0.0.1", "172.30.0.1", "localhost"]);
         for permission in private.into_iter().flat_map(|attachment| &attachment.allow) {
             bypass.insert(permission.service.as_str());
         }

@@ -137,7 +137,7 @@ impl NetworkOptions {
 struct Lease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restricted: Option<super::gateway::Context>,
-    /// A container's channel socket where the restricted proxy also listens.
+    /// A container's channel socket where the egress proxy also listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proxy_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -182,6 +182,11 @@ impl Lease {
     }
     fn peer_ip(&self) -> Ipv4Addr {
         address(self.slot, 2)
+    }
+    /// A restricted guest, or a container that reaches public destinations
+    /// through the proxy because it has no network of its own.
+    fn proxied(&self) -> bool {
+        self.restricted.is_some() || (self.public_egress && self.proxy_socket.is_some())
     }
 }
 
@@ -292,8 +297,9 @@ pub struct NetworkPlan {
     pub private: Option<Context>,
     /// The host gateway of a restricted or brokered egress policy.
     pub restricted: Option<super::gateway::Context>,
-    /// Also serve the restricted proxy on this socket, for a container that
-    /// reaches it over its channel instead of a TAP device.
+    /// Also serve the egress proxy on this socket, for a container that
+    /// reaches it over its channel instead of a TAP device. With `public`, the
+    /// proxy then serves public destinations.
     pub proxy_socket: Option<PathBuf>,
 }
 
@@ -787,7 +793,7 @@ impl NetworkLease {
             }
             self.checkpoint("network_gateway_ready")?;
         }
-        if self.lease.restricted.is_some() {
+        if self.lease.proxied() {
             self.start_proxy()?;
         }
         Ok(())
@@ -1158,16 +1164,20 @@ fn helper_lease(root: &Path, attempt: AttemptId) -> io::Result<Lease> {
     Ok(lease)
 }
 
-/// Run the restricted HTTP helper in the already installed attempt namespace.
+/// Run the egress HTTP helper in the already installed attempt namespace.
 /// The synchronous CLI entry point establishes ownership before creating a runtime.
 pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
     use super::gateway::Authority as _;
 
     let lease = helper_lease(root, attempt)?;
-    let context = lease
+    if !lease.proxied() {
+        return Err(io::Error::other("proxy has no restricted context"));
+    }
+    if lease
         .restricted
-        .ok_or_else(|| io::Error::other("proxy has no restricted context"))?;
-    if context.handle.scope.attempt != attempt {
+        .as_ref()
+        .is_some_and(|context| context.handle.scope.attempt != attempt)
+    {
         return Err(io::Error::other("invalid restricted proxy owner"));
     }
     for (resource, limit) in [
@@ -1192,18 +1202,24 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let authority = Arc::new(super::gateway::LocalAuthority::new(
-                context.api_socket,
-                context.handle,
-            ));
-            // Disk preparation can outlive initial authority. Renew the same grant,
-            // preserving cumulative charges, before binding the guest listener.
-            authority
-                .request(super::grants::Action::Renew {
-                    request_id: RequestId::new(),
-                })
-                .await?;
-            authority.request(super::grants::Action::Snapshot).await?;
+            let authority = match lease.restricted {
+                Some(context) => {
+                    let authority = Arc::new(super::gateway::LocalAuthority::new(
+                        context.api_socket,
+                        context.handle,
+                    ));
+                    // Disk preparation can outlive initial authority. Renew the same
+                    // grant, preserving cumulative charges, before binding the guest listener.
+                    authority
+                        .request(super::grants::Action::Renew {
+                            request_id: RequestId::new(),
+                        })
+                        .await?;
+                    authority.request(super::grants::Action::Snapshot).await?;
+                    Some(authority)
+                }
+                None => None,
+            };
             let resolver =
                 super::resolver::Resolver::create(&lease.options, &lease.node_addresses)?
                     .with_node_protection(root)?;
@@ -1232,7 +1248,14 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
                 proxy: proxy.to_owned(),
             };
             let stop = tokio_util::sync::CancellationToken::new();
-            let serving = super::gateway::serve(listeners, resolver, authority, stop.clone());
+            let serving = async {
+                match authority {
+                    Some(authority) => {
+                        super::gateway::serve(listeners, resolver, authority, stop.clone()).await
+                    }
+                    None => super::gateway::serve_public(listeners, resolver, stop.clone()).await,
+                }
+            };
             tokio::pin!(serving);
             let stopping = async {
                 loop {

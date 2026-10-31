@@ -3,7 +3,10 @@
 use super::Worker;
 use crate::{
     domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Runtime},
-    egress::{self, EgressPolicy, gateway},
+    egress::{
+        self, EgressPolicy,
+        gateway::{self, Proxied},
+    },
     fault, host, image, ports,
     private_network::{GatewayKind, Network},
     runtime::{Channel, docker},
@@ -123,15 +126,13 @@ impl Worker {
                 .as_ref()
                 .map_or(&instance.spec.env, |environment| environment.expose()),
         );
-        match instance.spec.egress {
-            EgressPolicy::Restricted(_) => validation.configure_proxy(
-                gateway::proxy_address(instance.spec.runtime),
-                instance.spec.private_network.as_ref(),
-            ),
-            EgressPolicy::Brokered(_) => {
-                validation.configure_broker(gateway::proxy_address(instance.spec.runtime));
+        let address = gateway::proxy_address(instance.spec.runtime);
+        match gateway::proxied(instance.spec.runtime, instance.spec.egress) {
+            Proxied::Everything => {
+                validation.configure_proxy(address, instance.spec.private_network.as_ref());
             }
-            EgressPolicy::None | EgressPolicy::Public => {}
+            Proxied::Brokers => validation.configure_broker(address),
+            Proxied::Nothing => {}
         }
         validation.validate_launch(
             &instance.spec.argv,

@@ -31,6 +31,8 @@ TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
 def render(url, timeout):
+    # A container sandbox reaches websites only through Cell's egress proxy.
+    proxy = os.environ.get("HTTPS_PROXY")
     page = subprocess.run(
         [
             "chromium-browser",
@@ -39,6 +41,7 @@ def render(url, timeout):
             "--disable-gpu",
             "--disable-dev-shm-usage",
             "--user-data-dir=/tmp/chromium",
+            *([f"--proxy-server={proxy}"] if proxy else []),
             "--dump-dom",
             url,
         ],

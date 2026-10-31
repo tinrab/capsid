@@ -7,7 +7,10 @@ use crate::{
         AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, StartupStage,
         WorkloadId,
     },
-    egress::{EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan, gateway},
+    egress::{
+        EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan,
+        gateway::{self, Proxied},
+    },
     fault, host, image,
     network::Publications,
     preparation::assets::Asset,
@@ -288,16 +291,15 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     } else {
         None
     };
-    if config.restricted_context.is_some() {
+    let proxied = gateway::proxied(config.spec.runtime, config.spec.egress);
+    if proxied != Proxied::Nothing {
         let environment =
             launch_environment.get_or_insert_with(|| LaunchEnvironment::new(&config.spec.env));
-        if config.spec.egress.public() {
-            environment.configure_broker(gateway::proxy_address(config.spec.runtime));
+        let address = gateway::proxy_address(config.spec.runtime);
+        if proxied == Proxied::Brokers {
+            environment.configure_broker(address);
         } else {
-            environment.configure_proxy(
-                gateway::proxy_address(config.spec.runtime),
-                config.spec.private_network.as_ref(),
-            );
+            environment.configure_proxy(address, config.spec.private_network.as_ref());
         }
         environment.validate_launch(
             &config.spec.argv,

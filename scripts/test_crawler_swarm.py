@@ -7,6 +7,8 @@ in a disposable user and network namespace, where it may manage guest public
 egress; slirp4netns gives that namespace the host's internet access.
 
 Build the image first with `just build-crawler-image .artifacts/crawler.oci.tar`.
+With `--runtime docker`, sandboxes are containers that reach websites through
+the egress proxy on their loopback.
 """
 
 import argparse
@@ -66,6 +68,12 @@ def main():
         action="store_true",
         help="run the swarm on an enrolled worker instead of the controller",
     )
+    parser.add_argument(
+        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+    )
+    parser.add_argument(
+        "--docker-socket", type=Path, default=Path("/var/run/docker.sock")
+    )
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -101,6 +109,10 @@ def main():
             str(args.leads),
             *(["--kill-worker"] if args.kill_worker else []),
             *(["--enrolled"] if args.enrolled else []),
+            "--runtime",
+            args.runtime,
+            "--docker-socket",
+            str(args.docker_socket),
             "--report-dir",
             str(args.report_dir.resolve()),
         ],
@@ -137,6 +149,7 @@ def swarm(args):
         time.sleep(0.2)
     Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
     root = Path(scratch.mkdtemp(prefix="cell-swarm-", default_dir="/var/tmp"))
+    docker = args.runtime == "docker"
     session = CliSession(
         args.cell,
         root,
@@ -144,6 +157,7 @@ def swarm(args):
         True,
         args.assets,
         default_egress=None,
+        daemon_args=["--docker-socket", args.docker_socket] if docker else (),
     )
     # VMs run where the worker keeps its state.
     execution = root / "worker" if args.enrolled else root
@@ -163,6 +177,7 @@ def swarm(args):
         "urls": urls,
         "workers": args.workers,
         "execution": "enrolled" if args.enrolled else "local",
+        "runtime": args.runtime,
         "leads": args.leads,
         "timings": timings,
         "cell_sha256": digest(session.cell),
@@ -212,11 +227,24 @@ def swarm(args):
     try:
         session.start()
         if args.enrolled:
-            worker = enroll(session, root, execution, args.report_dir)
+            worker = enroll(
+                session,
+                root,
+                execution,
+                args.report_dir,
+                worker_args=["--docker-socket", args.docker_socket] if docker else (),
+            )
         timed(
             "image_import",
             lambda: session.command(
-                "image", "import", "--name", "crawler", args.image, timeout=900
+                "image",
+                "import",
+                "--runtime",
+                args.runtime,
+                "--name",
+                "crawler",
+                args.image,
+                timeout=900,
             ),
         )
         for name in ("tasks", "claims", "reports"):
@@ -232,6 +260,7 @@ def swarm(args):
         definition = root / "coordinator.toml"
         definition.write_text(
             'name = "coordinator"\nkind = "job"\nimage = "crawler"\n'
+            f'runtime = "{args.runtime}"\n'
             f"command = {json.dumps(['python', '/app/crawler.py', *command, *urls])}\n"
             'egress = "public"\nevents = true\n'
             'ledgers = [{ name = "tasks", access = "append" }, '
@@ -254,7 +283,7 @@ def swarm(args):
                 pending = [w for t, w in winners.items() if t not in reported]
                 return pending[0] if pending else None
 
-            killed = kill_crawler(execution, session.wait(busy, 300))
+            killed = kill_crawler(execution, session.wait(busy, 300), docker)
             report["killed"] = killed
             print(f"killed {killed['name']}", flush=True)
 
@@ -362,8 +391,8 @@ def startup(timelines, logs, reports):
     return stages
 
 
-def kill_crawler(root, replica):
-    """SIGKILL the VMM of the running crawler `replica`."""
+def kill_crawler(root, replica, docker):
+    """SIGKILL the VMM or container of the running crawler `replica`."""
     for path in sorted((root / "attempts").glob("*/status.json")):
         status = json.loads(path.read_bytes())
         config = json.loads((path.parent / "supervisor.json").read_bytes())
@@ -372,9 +401,17 @@ def kill_crawler(root, replica):
             environment.get("CELL_REPLICA") == replica
             and status.get("runtime", {}).get("kind") == "running"
         ):
-            os.kill(status["runtime"]["process"]["pid"], signal.SIGKILL)
+            if docker:
+                subprocess.run(
+                    ["docker", "kill", f"cell-{config['instance']}"],
+                    capture_output=True,
+                    check=True,
+                    timeout=30,
+                )
+            else:
+                os.kill(status["runtime"]["process"]["pid"], signal.SIGKILL)
             return {"name": replica, "attempt": path.parent.name}
-    raise RuntimeError(f"crawler {replica} has no running VM")
+    raise RuntimeError(f"crawler {replica} is not running")
 
 
 if __name__ == "__main__":

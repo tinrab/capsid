@@ -66,6 +66,9 @@ pub struct Listeners {
     pub proxy: String,
 }
 
+mod public;
+pub use public::serve_public;
+
 #[cfg(test)]
 mod tests;
 
