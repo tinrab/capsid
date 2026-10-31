@@ -84,7 +84,9 @@ fn the_length_check_covers_the_longest_vmm_port_listener() {
     let over = Channel::in_directory(Path::new(&format!("/{}", "s".repeat(90))));
     let error = over.check().err().map(|error| error.to_string());
     assert!(
-        error.as_deref().is_some_and(|message| message.contains("1 bytes shorter")),
+        error
+            .as_deref()
+            .is_some_and(|message| message.contains("1 bytes shorter")),
         "{error:?}"
     );
 }
