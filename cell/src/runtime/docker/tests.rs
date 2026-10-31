@@ -2,7 +2,7 @@ use std::{error::Error, io, path::Path};
 
 use bollard::models::MountType;
 
-use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, spec};
+use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, Isolation, ResourceLimits, Runtime},
     runtime::RuntimeConfig,
@@ -155,4 +155,12 @@ fn gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
         .ok_or("gvisor without a runtime")?;
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     Ok(())
+}
+
+#[test]
+fn the_host_nvidia_driver_version_comes_from_the_kernel_module_banner() {
+    let banner = "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  615.78.08  \
+                  Release Build  (nixbld@)\nGCC version:  gcc version 15.3.0 (GCC)\n";
+    assert_eq!(driver_version(banner).as_deref(), Some("615.78.08"));
+    assert_eq!(driver_version("no version here\n"), None);
 }

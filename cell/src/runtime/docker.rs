@@ -429,9 +429,12 @@ async fn load_archive(client: &Client, archive: &Path, manifest: &ContentDigest)
 
 /// Check that a gVisor runtime is registered with the arguments Cell needs:
 /// Unix sockets in bind mounts for the channel, and no root filesystem
-/// overlay, so stop and start keep files. The startup probe is the proof.
-pub(crate) fn gvisor_arguments(socket: &Path, runtime: &str) -> io::Result<String> {
+/// overlay, so stop and start keep files. A GPU runtime also needs `nvproxy`,
+/// and a pinned driver version must be the host's. The startup probe is the
+/// proof.
+pub(crate) fn gvisor_arguments(socket: &Path, runtime: &str, gpu: bool) -> io::Result<String> {
     let runtime = runtime.to_owned();
+    let host_driver = if gpu { Some(nvidia_driver()?) } else { None };
     call(socket, move |client| async move {
         let info = client.info().await.map_err(io::Error::other)?;
         let registered = info
@@ -442,17 +445,47 @@ pub(crate) fn gvisor_arguments(socket: &Path, runtime: &str) -> io::Result<Strin
         let arguments = registered.runtime_args.unwrap_or_default();
         let missing: Vec<_> = ["--host-uds=all", "--overlay2=none"]
             .into_iter()
+            .chain(host_driver.as_ref().map(|_| "--nvproxy"))
             .filter(|wanted| !arguments.iter().any(|argument| argument == wanted))
             .collect();
-        if missing.is_empty() {
-            Ok(format!("{runtime} runs with {}", arguments.join(" ")))
-        } else {
-            Err(io::Error::other(format!(
+        if !missing.is_empty() {
+            return Err(io::Error::other(format!(
                 "{runtime} lacks {}",
                 missing.join(" and ")
-            )))
+            )));
         }
+        let pinned = arguments
+            .iter()
+            .find_map(|argument| argument.strip_prefix("--nvproxy-driver-version="));
+        if let (Some(host), Some(pinned)) = (&host_driver, pinned)
+            && host != pinned
+        {
+            return Err(io::Error::other(format!(
+                "{runtime} pins NVIDIA driver {pinned}, but the host runs {host}"
+            )));
+        }
+        Ok(format!("{runtime} runs with {}", arguments.join(" ")))
     })
+}
+
+/// The host's NVIDIA kernel driver version, such as `615.78.08`.
+fn nvidia_driver() -> io::Result<String> {
+    let version = fs::read_to_string("/proc/driver/nvidia/version")
+        .map_err(|error| io::Error::other(format!("no NVIDIA driver: {error}")))?;
+    driver_version(&version).ok_or_else(|| io::Error::other("unreadable NVIDIA driver version"))
+}
+
+/// The first dotted number in the first line of `/proc/driver/nvidia/version`.
+fn driver_version(text: &str) -> Option<String> {
+    let line = text.lines().next()?;
+    line.split_whitespace()
+        .find(|word| {
+            word.split('.').count() >= 2
+                && word
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+        .map(str::to_owned)
 }
 
 /// Describe the Docker engine, or say why Cell cannot use it.

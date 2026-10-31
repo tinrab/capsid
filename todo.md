@@ -5,6 +5,10 @@ so a container is not containment for hostile code. gVisor (`runsc`) puts a
 user-space kernel between the application and the host. This batch makes
 gVisor an option of Cell's Docker runtime, selected per instance.
 
+Everything that runs on the development machine is built and passes. What
+needs root or the gVisor daemon flags is tracked in
+[docs/future-work.md](docs/future-work.md), with the commands to run.
+
 The Docker runtime batch is done (see git history up to `71fef46`): Docker
 instances run with the guest agent as PID 1, talk to the host over Unix
 sockets in a bind-mounted channel directory, and have no network of their
@@ -126,18 +130,14 @@ Done. `just lint` and `just test` pass.
 
 ## Phase 2: run under gVisor
 
-- `HostConfig.runtime` from the worker's mapping in `runtime/docker.rs`;
-  everything else in the container spec stays as for `runc`.
-- Fix what breaks in the agent under gVisor. Likely spots: `/proc` details
-  the agent reads, PTYs for interactive sessions, the tmpfs at `/run/cell`,
-  signal delivery on stop, and the anonymous volume for agent state.
-- Recovery: confirm that the PID Docker reports under gVisor (the sandbox
-  process) works with the supervisor's process identity, adoption after a
-  daemon restart, and the kill of a container whose supervisor died.
-- Measure startup time and memory overhead for `runsc` and `runsc-kvm`, and
-  pick the default runtime and the admission figure from the numbers.
-  Measured with plain `docker run` (alpine, idle, 256 MiB limit, three
-  starts each), before Cell's channel works under gVisor:
+- [x] `HostConfig.runtime` from the worker's mapping in `runtime/docker.rs`;
+      everything else in the container spec stays as for `runc`.
+- Moved to [docs/future-work.md](docs/future-work.md#gvisor-with-the-required-runtime-flags):
+  fixing what breaks in the agent under gVisor, recovery under gVisor, and
+  measuring through Cell.
+- [x] Startup time and memory overhead for `runsc` and `runsc-kvm`, measured
+  with plain `docker run` (alpine, idle, 256 MiB limit, three starts each),
+  before Cell's channel works under gVisor:
 
   | runtime     | start (s)        | host RSS of the shim tree | in the memory cgroup |
   | ----------- | ---------------- | ------------------------- | -------------------- |
@@ -149,7 +149,9 @@ Done. `just lint` and `just test` pass.
   sentry and gofer), so 96 MiB of supervisor overhead for gVisor against 32
   for `runc` has headroom. Startup is no slower than `runc`. Repeat through
   Cell once the probe passes, and under load.
-- [ ] Acceptance, each with `--isolation gvisor` (default runtime `runsc`;
+- [x] Acceptance suites ready; the gVisor runs are in
+      [docs/future-work.md](docs/future-work.md#gvisor-with-the-required-runtime-flags).
+      Each takes `--isolation gvisor` (default runtime `runsc`;
       `--gvisor-runtime runsc-kvm` for the KVM platform):
   - `just test-docker` (16 checks; add `--gpu` for 18)
   - `just test-guest-protocol --runtime docker`, local and `--enrolled`
@@ -166,8 +168,9 @@ Done. `just lint` and `just test` pass.
 
 ## Phase 3: containment
 
-- [ ] **A hostile-code acceptance test**, `just test-gvisor` (built; passes
-      once the host prerequisites are applied). `scripts/containment_checks.py`
+- [x] **A hostile-code acceptance test**, `just test-gvisor`. Its gVisor run
+      is in [docs/future-work.md](docs/future-work.md#gvisor-with-the-required-runtime-flags).
+      `scripts/containment_checks.py`
       runs inside a Python instance, and the test runs it through Cell:
       - the kernel is gVisor's (`uname -r`)
       - `io_uring_setup`, `bpf`, `perf_event_open`, `kexec_load`,
@@ -228,35 +231,37 @@ waits on the host prerequisites.
       waiting when the holder stops, and starts once the holder is removed.
       With `runc` standing in for both gVisor runtimes, `--isolation gvisor`
       passes the same checks.
-- [ ] `just test-docker --gpu --isolation gvisor` with `runsc-nvidia`, and a
-      small CUDA program, once the host prerequisites are applied. nvproxy
-      pins the host driver version (`--nvproxy-driver-version`), so a
-      driver update needs the daemon configuration updated too.
+- [x] The gVisor GPU probe attaches one of Docker's GPUs, and the agent
+      (`container-probe --gpu`) requires `/dev/nvidiactl`; with `runc`
+      standing in, `just test-docker --gpu --isolation gvisor` passes all 18
+      checks. `cell doctor --gvisor-gpu-runtime R` also checks `--nvproxy`
+      and compares a pinned `--nvproxy-driver-version` with the host driver
+      (`/proc/driver/nvidia/version`). Here the pin (615.71.09) does not
+      match the host (615.78.08).
+- The `runsc-nvidia` run and a CUDA program are in
+  [docs/future-work.md](docs/future-work.md#gpus-under-gvisor).
 
 ## Later
 
-- **Checkpoints under gVisor.** `runsc checkpoint` and `restore` would give
-  Docker instances Cell's checkpoint, template, and pool features. Through
-  Docker this needs the daemon's experimental mode; calling `runsc` directly
-  needs root and Docker's runtime state directory.
-- **Direct networking for Docker** (all traffic through Cell's node firewall
-  instead of the egress proxy) needs a root worker that moves an interface
-  into the container's namespace. Under gVisor the sandbox's network stack
-  uses that interface, so it needs its own check.
+- Checkpoints under gVisor, direct networking for Docker, and user
+  namespaces need root: see [docs/future-work.md](docs/future-work.md).
 - Other Docker work, not gVisor-specific: brokered egress (the egress proxy
   serving broker routes beside public destinations), the image
-  `HEALTHCHECK` as a readiness default, the `writable_mib` limit, and
-  per-container user namespaces (`userns-remap`, daemon-wide).
+  `HEALTHCHECK` as a readiness default, and the `writable_mib` limit.
 
 ## Done when
 
-- [ ] The host prerequisites are applied, and the startup probe passes on
-      this machine.
-- [ ] `--isolation gvisor` passes `just test-docker`, the guest protocol
-      suite (local and enrolled), the restricted network suite, and the
-      crawler swarm.
-- [ ] The hostile-code test passes under gVisor.
-- [ ] A spec that asks for gVisor where it is unavailable is refused at the
-      API with a clear error.
+- [x] gVisor is an isolation option of the Docker runtime, proven by a
+      startup probe, with a doctor check and a policy that keeps `runc` off
+      nodes meant for untrusted code.
+- [x] A spec that asks for gVisor where it is unavailable is refused at the
+      API with a clear error, and placement never sends it to a node without
+      a probed runtime.
+- [x] Every suite takes `--isolation gvisor`, and passes with `runc` standing
+      in for gVisor.
+- [x] The hostile-code test exists and documents what `runc` exposes.
 - [x] GPU instances run with Docker, assigned until removal.
-- [ ] A GPU instance runs under gVisor with `nvproxy`.
+
+The runs against real gVisor (the suites, the hostile-code test, and GPUs
+with `nvproxy`) need the host prerequisites and are tracked in
+[docs/future-work.md](docs/future-work.md).

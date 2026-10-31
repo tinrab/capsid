@@ -1081,7 +1081,7 @@ fn main() {
         return;
     }
     if args.get(1).is_some_and(|arg| arg == "container-probe") {
-        if let Err(error) = probe::run() {
+        if let Err(error) = probe::run(args.get(2).is_some_and(|arg| arg == "--gpu")) {
             eprintln!("container probe failed: {error}");
             std::process::exit(1);
         }

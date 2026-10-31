@@ -13,11 +13,19 @@ use crate::transport::Transport;
 use cell_protocol::boot::{PROBE_PORT, Platform};
 
 const MARKER: &str = "/.cell-probe";
+const GPU_CONTROL: &str = "/dev/nvidiactl";
 const DEADLINE: Duration = Duration::from_secs(20);
 
 /// Report `fresh` on the first start and `kept` once the marker survived a
-/// restart, then answer one host connection.
-pub(crate) fn run() -> io::Result<()> {
+/// restart, then answer one host connection. With `gpu`, a missing NVIDIA
+/// control device fails the probe first.
+pub(crate) fn run(gpu: bool) -> io::Result<()> {
+    if gpu && !Path::new(GPU_CONTROL).exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the container has no NVIDIA control device",
+        ));
+    }
     let transport = Transport::for_platform(Platform::Container);
     let listener = transport.listen(PROBE_PORT)?;
     let kept = Path::new(MARKER).exists();

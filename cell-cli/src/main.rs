@@ -91,6 +91,7 @@ fn main() -> ExitCode {
                 storage_path,
                 docker_socket,
                 gvisor_runtime,
+                gvisor_gpu_runtime,
                 json,
             } => doctor(
                 DoctorOptions {
@@ -98,6 +99,7 @@ fn main() -> ExitCode {
                     minimum_free_bytes: 3 * 1024 * 1024 * 1024,
                     docker_socket: docker_socket.clone(),
                     gvisor_runtime: gvisor_runtime.clone(),
+                    gvisor_gpu_runtime: gvisor_gpu_runtime.clone(),
                 },
                 *json,
             ),

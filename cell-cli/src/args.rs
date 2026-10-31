@@ -404,6 +404,9 @@ pub(super) enum Commands {
         /// Also check this Docker runtime's arguments for gVisor instances.
         #[arg(long, requires = "docker_socket")]
         gvisor_runtime: Option<String>,
+        /// Also check this Docker runtime's arguments for gVisor GPU instances.
+        #[arg(long, requires = "docker_socket")]
+        gvisor_gpu_runtime: Option<String>,
         #[arg(long)]
         json: bool,
     },

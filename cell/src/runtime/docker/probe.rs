@@ -16,7 +16,7 @@ use std::{
 use axum::body::Bytes;
 use bollard::{
     body_full,
-    models::{ContainerCreateBody, HostConfig, Mount, MountType},
+    models::{ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType},
     query_parameters::{
         CreateContainerOptions, CreateImageOptions, ListContainersOptions, RemoveContainerOptions,
     },
@@ -38,8 +38,14 @@ const IMAGE: &str = "cell-probe:1";
 const LABEL: &str = "cell.probe";
 const DEADLINE: Duration = Duration::from_secs(30);
 
-/// Check `runtime` with a container whose channel lives in `directory`.
-pub(crate) fn probe(directory: &Path, docker: &Docker, runtime: &str) -> io::Result<()> {
+/// Check `runtime` with a container whose channel lives in `directory`. With
+/// `gpu`, the container also gets one of Docker's GPUs and must see it.
+pub(crate) fn probe(
+    directory: &Path,
+    docker: &Docker,
+    runtime: &str,
+    gpu: Option<&str>,
+) -> io::Result<()> {
     private_directory(directory)?;
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
@@ -50,6 +56,7 @@ pub(crate) fn probe(directory: &Path, docker: &Docker, runtime: &str) -> io::Res
     let directory = directory.to_owned();
     let agent = docker.agent.clone();
     let runtime = runtime.to_owned();
+    let gpu = gpu.map(str::to_owned);
     call(&docker.socket, move |client| async move {
         let info = client.info().await.map_err(io::Error::other)?;
         if !info.runtimes.unwrap_or_default().contains_key(&runtime) {
@@ -93,7 +100,13 @@ pub(crate) fn probe(directory: &Path, docker: &Docker, runtime: &str) -> io::Res
                 }),
                 ContainerCreateBody {
                     image: Some(IMAGE.to_owned()),
-                    entrypoint: Some(vec![AGENT.to_owned(), "container-probe".to_owned()]),
+                    entrypoint: Some(
+                        [AGENT, "container-probe"]
+                            .into_iter()
+                            .chain(gpu.as_ref().map(|_| "--gpu"))
+                            .map(str::to_owned)
+                            .collect(),
+                    ),
                     cmd: Some(Vec::new()),
                     user: Some("0:0".to_owned()),
                     labels: Some(HashMap::from([(LABEL.to_owned(), owner)])),
@@ -105,6 +118,13 @@ pub(crate) fn probe(directory: &Path, docker: &Docker, runtime: &str) -> io::Res
                         ]),
                         network_mode: Some("none".to_owned()),
                         runtime: Some(runtime),
+                        device_requests: gpu.map(|device| {
+                            vec![DeviceRequest {
+                                driver: Some("cdi".to_owned()),
+                                device_ids: Some(vec![device]),
+                                ..Default::default()
+                            }]
+                        }),
                         ..Default::default()
                     }),
                     ..Default::default()

@@ -18,6 +18,8 @@ pub struct DoctorOptions {
     pub docker_socket: Option<PathBuf>,
     /// The Docker runtime meant for gVisor instances.
     pub gvisor_runtime: Option<String>,
+    /// The Docker runtime meant for gVisor instances with GPUs.
+    pub gvisor_gpu_runtime: Option<String>,
 }
 
 /// Outcome of an individual prerequisite check.
@@ -135,8 +137,17 @@ mod linux {
             if let Some(runtime) = &options.gvisor_runtime {
                 report.checks.push(Check::from_result(
                     "gvisor",
-                    docker::gvisor_arguments(socket, runtime).map_err(|error| error.to_string()),
+                    docker::gvisor_arguments(socket, runtime, false)
+                        .map_err(|error| error.to_string()),
                     "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
+                ));
+            }
+            if let Some(runtime) = &options.gvisor_gpu_runtime {
+                report.checks.push(Check::from_result(
+                    "gvisor_gpu",
+                    docker::gvisor_arguments(socket, runtime, true)
+                        .map_err(|error| error.to_string()),
+                    "Register the runtime with --nvproxy, --host-uds=all, and --overlay2=none, and pin --nvproxy-driver-version to the host's NVIDIA driver or leave it out to detect it.",
                 ));
             }
         }
