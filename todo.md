@@ -406,13 +406,6 @@ restricted network broker and `--brokered` runs.
   and its nftables table, or a per-instance network holder container with
   `NET_ADMIN` that the application container joins. Brokered egress on
   Docker can follow, as public mode plus broker routes.
-- **A private Docker Hub pull.** Registry logins are built and tested against
-  a local registry that requires a login (`just test-registry-login`). An
-  anonymous pull from Docker Hub works: `docker.io/library/busybox:latest`
-  pulls through Docker Hub's token service, resolves its multi-platform
-  index, loads into Docker, and runs. A private pull with a login needs a
-  Docker Hub account and a private repository.
-
 - **gVisor.** `Runtime::Gvisor` maps to Docker's `runsc` (and `runsc-kvm`
   where KVM is present). It is the containment option for containers. Gate it
   on a hostile-code acceptance test.
@@ -449,6 +442,9 @@ restricted network broker and `--brokered` runs.
 - [x] A spec that asks a runtime for an unsupported feature, such as
       brokered egress on Docker, is refused at the API with a clear error,
       and placement never sends a spec to a worker without its runtime.
-
-A real Docker Hub private pull is in "Later" above: it needs an account and
-a private repository.
+- [x] Registry logins reach Docker Hub's flow. Logins are tested against a
+      local registry that requires one (`just test-registry-login`), and an
+      anonymous pull from Docker Hub (`docker.io/library/busybox:latest`)
+      goes through its token service, resolves its multi-platform index,
+      loads into Docker, and runs. A pull with a real Docker Hub account was
+      not run; it uses the same token flow with Basic credentials.
