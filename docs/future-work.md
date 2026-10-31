@@ -2,13 +2,44 @@
 
 Work that cannot be done or verified on the development machine, because it
 needs root, a different host configuration, or an outside account. Each item
-says what is already built, what to run, and what is still missing. The code
-paths exist where noted and were written on the assumption that the host side
-works; they have not run against it.
+says what is already built, what to run, and what is still missing.
+
+## The test VM
+
+Most root-only work now runs in a disposable NixOS VM with nested KVM
+(`nix/cell-test-vm.nix`), as root, without touching the development machine:
+
+```sh
+just vm-build                 # build the VM (once, and after changing it)
+just vm up                    # boot it and wait for SSH
+just vm run test-docker --isolation gvisor --report-dir /results/docker
+just vm ssh -- cell doctor    # any command, as root
+just vm down
+```
+
+It shares the repository read-only at `/work`, `.artifacts/vm/results` at
+`/results`, and the host's Nix store, so binaries built on the host run in it
+unchanged; build on the host first. Its Docker registers `runsc` and
+`runsc-kvm` with `--host-uds=all` and `--overlay2=none`. Delete
+`.artifacts/vm/cell-test.qcow2` for a clean disk.
+
+Passing in the VM (2026-10-31):
+
+- `cell doctor` as root, including the jailer and gVisor checks
+- `just vm run test-docker --isolation gvisor`: all 17 checks on real gVisor
+- `just vm run test-gvisor`: all 14 containment checks on real gVisor
+- `just vm run test-guest-protocol` without `--diagnostic-unjailed`: 8 of 8
+  with jailed Firecracker (systemd `cell-vm-*` units, nested KVM). Cleanup
+  logs "systemd could not stop the VM unit" for units that already exited;
+  harmless, but noisy.
 
 ## gVisor with the required runtime flags
 
-Needs root: the flags live in the Docker daemon configuration.
+Needs root: the flags live in the Docker daemon configuration. The test VM has
+them; the Docker suite and the containment test pass there (see above). Running
+gVisor on real gVisor found and fixed four problems: `NetworkDisabled` leaves a
+gVisor sandbox without loopback, gVisor lacks `openat2` and `TIOCGPTPEER`, and
+it reports kernel `4.4.0` (tests recognize it by its kernel log instead).
 
 Add `--host-uds=all` and `--overlay2=none` to the `runtimeArgs` of `runsc`,
 `runsc-kvm`, and `runsc-nvidia` (see the NixOS snippet in
@@ -24,14 +55,14 @@ Then:
 2. A daemon or worker started with `--gvisor-runtime runsc` reports the
    `gvisor` capability: its startup probe passed.
 3. The acceptance runs pass with `--isolation gvisor`:
-   - `just test-docker --isolation gvisor` (16 checks)
+   - `just test-docker --isolation gvisor` (17 checks; passes in the VM)
    - `just test-guest-protocol --runtime docker --isolation gvisor`, local and
      `--enrolled`
    - `just test-restricted-network --vm --broker --runtime docker --isolation
      gvisor`
    - `just test-crawler-swarm --runtime docker --isolation gvisor
      --kill-worker`, local and `--enrolled`
-   - `just test-gvisor` (the containment checks)
+   - `just test-gvisor` (the containment checks; passes in the VM)
 4. Each again with `--gvisor-runtime runsc-kvm`, and pick the default platform
    from startup time and throughput.
 
@@ -94,14 +125,13 @@ checkpoint, filesystem template, and pool features. Docker exposes them only
 in experimental mode; calling `runsc` directly needs root and Docker's runtime
 state directory.
 
-## Jailed Firecracker on the development machine
+## Jailed Firecracker
 
-Needs root: the jailer runs as root.
-
-Every acceptance run on the development machine uses
-`--diagnostic-unjailed`. Jailed qualification (`cell doctor` without
-NoNewPrivs, then the suites without `--diagnostic-unjailed`) needs a host
-where Cell's service identity can run the jailer.
+Needs root: the jailer runs as root. In the test VM, `cell doctor` passes and
+the guest protocol suite passes jailed. Still to run jailed there: the
+restricted network and private network suites (they assume a rootless
+network namespace today), the crawler swarm, failover, and the cluster
+suites, and then the same on a real (not nested) host.
 
 ## A private Docker Hub pull
 

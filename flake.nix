@@ -280,7 +280,15 @@
       # Root-capable test VM: `just vm-build`, then `just vm-up`.
       nixosConfigurations.cell-test = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
-        specialArgs.firecracker = self.packages.x86_64-linux.firecracker;
+        specialArgs = {
+          firecracker = self.packages.x86_64-linux.firecracker;
+          guest = with self.packages.x86_64-linux; {
+            kernel = "${guest-kernel}";
+            busybox = "${guest-busybox}/bin/busybox";
+            umoci = "${guest-umoci}/bin/umoci";
+            mke2fs = "${guest-e2fsprogs}/bin/mke2fs";
+          };
+        };
         modules = [ ./nix/cell-test-vm.nix ];
       };
     };

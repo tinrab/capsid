@@ -10,6 +10,7 @@
   lib,
   modulesPath,
   firecracker,
+  guest,
   ...
 }:
 let
@@ -106,5 +107,12 @@ in
     uv
   ];
 
-  environment.variables.UV_CACHE_DIR = "/var/cache/uv";
+  environment.variables = {
+    UV_CACHE_DIR = "/var/cache/uv";
+    # The same pinned guest inputs as the development shell.
+    CELL_GUEST_KERNEL = guest.kernel;
+    CELL_GUEST_BUSYBOX = guest.busybox;
+    CELL_GUEST_UMOCI = guest.umoci;
+    CELL_GUEST_MKE2FS = guest.mke2fs;
+  };
 }
