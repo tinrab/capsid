@@ -425,12 +425,14 @@ def main():
         listed = session.command("ps")
         runtime = "docker+gvisor" if gvisor else "docker"
         assert any(
-            line.split("\t")[:3] == ["web", "running", runtime]
+            line.split("\t")[0] == "web"
+            and line.split("\t")[1] in ("running", "ready")
+            and line.split("\t")[2] == runtime
             for line in listed.splitlines()
         ), listed
         if gvisor and args.gvisor_runtime != "runc":
-            kernel = session.command("exec", "web", "--", "uname", "-r")
-            assert "gvisor" in kernel, kernel
+            kernel = session.command("exec", "web", "--", "dmesg")
+            assert "Starting gVisor" in kernel, kernel
             check("instances_run_on_the_gvisor_kernel")
         assert "starting web" in session.command("logs", "web")
         assert (

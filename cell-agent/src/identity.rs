@@ -6,10 +6,12 @@ use std::{
 };
 
 use crate::platform;
+use cell_protocol::boot::Platform;
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
     fs::{Mode, OFlags, ResolveFlags},
+    io::Errno,
 };
 
 #[derive(Clone)]
@@ -34,7 +36,7 @@ fn owner_directory() -> io::Result<OwnedFd> {
         Mode::empty(),
     )?;
     match rustix::fs::mkdirat(&data, ".cell-identity", Mode::from_raw_mode(0o700)) {
-        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
     }
     let root = rustix::fs::openat(
@@ -92,7 +94,7 @@ pub(super) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
         Mode::empty(),
     ) {
         Ok(file) => file,
-        Err(rustix::io::Errno::NOENT) => {
+        Err(Errno::NOENT) => {
             // Runtimes predating retained identity can still be managed. Read
             // immutable image accounts, never the host or management accounts.
             let identity = ApplicationRoot::open(Path::new("/run/lower"))?.resolve(user)?;
@@ -126,16 +128,11 @@ impl ApplicationRoot {
     pub fn initialize_clone(&self, attempt: &str) -> io::Result<()> {
         use std::io::Write as _;
         match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Ok(()) | Err(Errno::EXIST) => {}
             Err(error) => return Err(error.into()),
         }
-        let directory = rustix::fs::openat2(
-            &self.0,
-            "/etc",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
-        )?;
+        let directory =
+            self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
         let temporary = format!(".cell-machine-id-{attempt}");
         let mut file = File::from(rustix::fs::openat(
             &directory,
@@ -152,16 +149,11 @@ impl ApplicationRoot {
     pub fn configure_dns(&self, attempt: &str) -> io::Result<()> {
         use std::io::Write;
         match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
-            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Ok(()) | Err(Errno::EXIST) => {}
             Err(error) => return Err(error.into()),
         }
-        let directory = rustix::fs::openat2(
-            &self.0,
-            "/etc",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
-        )?;
+        let directory =
+            self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
         let temporary = format!(".cell-resolv-{attempt}");
         let mut file = File::from(rustix::fs::openat(
             &directory,
@@ -177,6 +169,33 @@ impl ApplicationRoot {
         File::from(directory).sync_all()
     }
 
+    /// Open `path` resolved inside the application root.
+    ///
+    /// Workaround: gVisor does not implement `openat2`. A container's
+    /// application root is the container's own root, where ordinary
+    /// resolution cannot climb out either, so plain `openat` keeps the
+    /// guarantee there. Magic links stay inside the same sandbox.
+    fn open_in_root(&self, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
+        match rustix::fs::openat2(
+            &self.0,
+            path,
+            flags,
+            Mode::empty(),
+            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+        ) {
+            Err(Errno::NOSYS) if platform::current() == Platform::Container => {
+                let relative = path.trim_start_matches('/');
+                Ok(rustix::fs::openat(
+                    &self.0,
+                    if relative.is_empty() { "." } else { relative },
+                    flags,
+                    Mode::empty(),
+                )?)
+            }
+            result => Ok(result?),
+        }
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(rustix::fs::open(
             path,
@@ -186,12 +205,9 @@ impl ApplicationRoot {
     }
 
     fn file(&self, path: &str) -> io::Result<File> {
-        let file = File::from(rustix::fs::openat2(
-            &self.0,
+        let file = File::from(self.open_in_root(
             path,
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
-            Mode::empty(),
-            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
         )?);
         if !file.metadata()?.is_file() {
             return Err(io::Error::other(

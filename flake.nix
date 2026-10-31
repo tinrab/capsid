@@ -7,7 +7,12 @@
   };
 
   outputs =
-    { nixpkgs, flake-utils, ... }:
+    {
+      self,
+      nixpkgs,
+      flake-utils,
+      ...
+    }:
     flake-utils.lib.eachSystem [ "x86_64-linux" ] (
       system:
       let
@@ -270,5 +275,13 @@
           meta.description = "Format Nix files";
         };
       }
-    );
+    )
+    // {
+      # Root-capable test VM: `just vm-build`, then `just vm-up`.
+      nixosConfigurations.cell-test = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        specialArgs.firecracker = self.packages.x86_64-linux.firecracker;
+        modules = [ ./nix/cell-test-vm.nix ];
+      };
+    };
 }

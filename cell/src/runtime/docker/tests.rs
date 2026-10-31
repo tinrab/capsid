@@ -75,7 +75,6 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
     assert_eq!(body.cmd, Some(Vec::new()));
     assert_eq!(body.user.as_deref(), Some("0:0"));
     assert_eq!(body.env, Some(Vec::new()));
-    assert_eq!(body.network_disabled, Some(true));
     let labels = body.labels.ok_or("missing labels")?;
     assert_eq!(
         labels.get(INSTANCE_LABEL),

@@ -177,6 +177,15 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
+# Build the root-capable test VM (NixOS with nested KVM, Docker, and gVisor).
+vm-build:
+    nix build .#nixosConfigurations.cell-test.config.system.build.vm -o .artifacts/vm/result
+
+# Drive the test VM: up, down, ssh [-- command], or run <recipe> [args] as root in /work.
+[positional-arguments]
+vm *args:
+    {{ python }} scripts/vm.py "$@"
+
 # Run hostile code under gVisor and check the host stays out of reach; --isolation standard documents runc.
 [positional-arguments]
 test-gvisor *args:

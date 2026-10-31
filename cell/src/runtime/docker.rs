@@ -227,7 +227,6 @@ pub(crate) fn spec(
             (INSTANCE_LABEL.to_owned(), config.instance.to_string()),
             (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
         ])),
-        network_disabled: Some(true),
         host_config: Some(HostConfig {
             mounts: Some(
                 vec![

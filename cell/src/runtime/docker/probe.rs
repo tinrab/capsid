@@ -18,7 +18,8 @@ use bollard::{
     body_full,
     models::{ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType},
     query_parameters::{
-        CreateContainerOptions, CreateImageOptions, ListContainersOptions, RemoveContainerOptions,
+        CreateContainerOptions, CreateImageOptions, ListContainersOptions, LogsOptions,
+        RemoveContainerOptions,
     },
 };
 use cell_protocol::boot::{CONTAINER_CHANNEL, PROBE_PORT, guest_socket, host_socket};
@@ -110,7 +111,6 @@ pub(crate) fn probe(
                     cmd: Some(Vec::new()),
                     user: Some("0:0".to_owned()),
                     labels: Some(HashMap::from([(LABEL.to_owned(), owner)])),
-                    network_disabled: Some(true),
                     host_config: Some(HostConfig {
                         mounts: Some(vec![
                             bind(&agent, AGENT, true),
@@ -163,9 +163,12 @@ async fn exchange(
             _ = time::sleep(POLL) => {
                 let running = inspect(client, name).await?.is_some_and(|state| state.running);
                 if !running || Instant::now() >= deadline {
-                    return Err(io::Error::other(
-                        "the container cannot reach the host over its channel; the runtime needs --host-uds=all",
-                    ));
+                    let output = output(client, name).await;
+                    return Err(io::Error::other(if output.is_empty() {
+                        "the container cannot reach the host over its channel; the runtime needs --host-uds=all".to_owned()
+                    } else {
+                        format!("the probe container failed: {output}")
+                    }));
                 }
             }
         }
@@ -208,6 +211,24 @@ async fn exchange(
         time::sleep(POLL).await;
     }
     Ok(())
+}
+
+/// The probe container's last output line, if Docker kept any.
+async fn output(client: &Client, name: &str) -> String {
+    let mut logs = client.logs(
+        name,
+        Some(LogsOptions {
+            stdout: true,
+            stderr: true,
+            tail: "5".to_owned(),
+            ..Default::default()
+        }),
+    );
+    let mut text = String::new();
+    while let Some(Ok(chunk)) = logs.next().await {
+        text.push_str(&String::from_utf8_lossy(&chunk.into_bytes()));
+    }
+    text.lines().last().unwrap_or_default().trim().to_owned()
 }
 
 async fn create_image(client: &Client) -> io::Result<()> {

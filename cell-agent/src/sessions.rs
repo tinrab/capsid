@@ -27,7 +27,8 @@ use nix::{
     unistd::{Pid, chdir, chroot, setgid, setgroups, setsid, setuid},
 };
 use rustix::{
-    fs::{OFlags, fcntl_getfl, fcntl_setfl},
+    fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl},
+    io::Errno,
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
@@ -305,10 +306,23 @@ pub(crate) fn spawn(
         )?);
         pty::grantpt(&master)?;
         pty::unlockpt(&master)?;
-        let slave = File::from(pty::ioctl_tiocgptpeer(
-            &master,
-            OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
-        )?);
+        let slave = File::from(
+            match pty::ioctl_tiocgptpeer(
+                &master,
+                OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
+            ) {
+                Ok(slave) => slave,
+                // Workaround: gVisor does not implement TIOCGPTPEER. Opening the
+                // peer by name is the older interface; inside the sandbox nothing
+                // can mount over its /dev/pts between the two calls.
+                Err(Errno::NOTTY) => rustix::fs::open(
+                    pty::ptsname(&master, Vec::new())?.as_c_str(),
+                    OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )?,
+                Err(error) => return Err(error.into()),
+            },
+        );
         // Grant the image user access to its terminal without exposing other PTYs.
         rustix::fs::fchown(
             &slave,

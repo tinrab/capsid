@@ -46,7 +46,12 @@ def refused(number):
 
 def static():
     release = platform.release()
-    report("kernel_is_gvisor", "gvisor" in release, release)
+    log = subprocess.run(["dmesg"], capture_output=True, text=True).stdout
+    report(
+        "kernel_is_gvisor",
+        "gvisor" in release or "Starting gVisor" in log,
+        f"{release}; {log.splitlines()[0] if log else 'no kernel log'}",
+    )
     for name, number in SYSCALLS.items():
         ok, detail = refused(number)
         report(f"{name}_is_refused", ok, detail)

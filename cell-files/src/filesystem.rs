@@ -1,6 +1,15 @@
-use std::{ffi::CString, fs::File, io, os::fd::OwnedFd, path::Path};
+use std::{
+    ffi::{CStr, CString},
+    fs::File,
+    io,
+    os::fd::OwnedFd,
+    path::Path,
+};
 
-use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags};
+use rustix::{
+    fs::{self, AtFlags, Mode, OFlags, ResolveFlags},
+    io::Errno,
+};
 
 use crate::{MAX_PATH, component, invalid};
 
@@ -44,12 +53,10 @@ impl Root {
     pub(crate) fn selected_directory(&self, path: &[u8]) -> io::Result<Self> {
         let path = if path.is_empty() { &b"."[..] } else { path };
         Ok(Self {
-            fd: fs::openat2(
+            fd: open_in_root(
                 &self.fd,
-                cstring(path)?,
+                &cstring(path)?,
                 OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                Mode::empty(),
-                ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
             )?,
         })
     }
@@ -57,7 +64,7 @@ impl Root {
     /// The user-selected destination can itself be a mount. Pin its final
     /// directory without following a link; only received descendants reject
     /// mount crossings. Callers pass one already validated leaf component.
-    pub(crate) fn pin_directory(&self, name: &std::ffi::CStr) -> io::Result<Self> {
+    pub(crate) fn pin_directory(&self, name: &CStr) -> io::Result<Self> {
         Ok(Self {
             fd: fs::openat(
                 &self.fd,
@@ -83,12 +90,10 @@ impl Root {
         let (parent, name) = split.map_or((&b"."[..], path.as_slice()), |index| {
             (&path[..index], &path[index + 1..])
         });
-        let fd = fs::openat2(
+        let fd = open_in_root(
             &self.fd,
-            cstring(parent)?,
+            &cstring(parent)?,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::empty(),
-            ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
         )?;
         Ok((Self { fd }, cstring(name)?))
     }
@@ -97,25 +102,28 @@ impl Root {
     /// mount. The selected destination itself may be a separately pinned mount.
     pub(crate) fn directory(&self, path: &[u8]) -> io::Result<Self> {
         let path = if path.is_empty() { &b"."[..] } else { path };
-        Ok(Self {
-            fd: fs::openat2(
-                &self.fd,
-                cstring(path)?,
-                OFlags::RDONLY
-                    | OFlags::DIRECTORY
-                    | OFlags::CLOEXEC
-                    | OFlags::NONBLOCK
-                    | OFlags::NOFOLLOW,
-                Mode::empty(),
-                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
-            )?,
-        })
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::CLOEXEC
+            | OFlags::NONBLOCK
+            | OFlags::NOFOLLOW;
+        let fd = match fs::openat2(
+            &self.fd,
+            cstring(path)?,
+            flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        ) {
+            Err(Errno::NOSYS) => walk_beneath(&self.fd, path, flags)?,
+            result => result?,
+        };
+        Ok(Self { fd })
     }
 
     pub(crate) fn stat(&self, name: &CString) -> io::Result<Option<fs::Stat>> {
         match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(stat)),
-            Err(rustix::io::Errno::NOENT) => Ok(None),
+            Err(Errno::NOENT) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -157,6 +165,54 @@ impl Owner {
         )?;
         Ok(())
     }
+}
+
+/// Open `path` resolved inside `root`, as `openat2` with `RESOLVE_IN_ROOT`.
+///
+/// Workaround: gVisor does not implement `openat2`. When `root` is the
+/// process's own root, ordinary resolution cannot leave it either, so plain
+/// `openat` keeps the guarantee there; any other root keeps the error.
+fn open_in_root(root: &OwnedFd, path: &CStr, flags: OFlags) -> io::Result<OwnedFd> {
+    match fs::openat2(
+        root,
+        path,
+        flags,
+        Mode::empty(),
+        ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
+    ) {
+        Err(Errno::NOSYS) if is_process_root(root)? => {
+            Ok(fs::openat(root, path, flags, Mode::empty())?)
+        }
+        result => Ok(result?),
+    }
+}
+
+fn is_process_root(directory: &OwnedFd) -> io::Result<bool> {
+    let directory = fs::fstat(directory)?;
+    let root = fs::stat("/")?;
+    Ok(directory.st_dev == root.st_dev && directory.st_ino == root.st_ino)
+}
+
+/// The `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV` lookup, one
+/// component at a time, for kernels without `openat2` (gVisor): no `..`, no
+/// symlink, and no change of device on the way.
+fn walk_beneath(base: &OwnedFd, path: &[u8], flags: OFlags) -> io::Result<OwnedFd> {
+    let device = fs::fstat(base)?.st_dev;
+    let mut current = base.try_clone()?;
+    for name in path
+        .split(|byte| *byte == b'/')
+        .filter(|name| !name.is_empty() && *name != b".")
+    {
+        if name == b".." {
+            return Err(Errno::XDEV.into());
+        }
+        let next = fs::openat(&current, cstring(name)?, flags, Mode::empty())?;
+        if fs::fstat(&next)?.st_dev != device {
+            return Err(Errno::XDEV.into());
+        }
+        current = next;
+    }
+    Ok(current)
 }
 
 pub(crate) fn cstring(bytes: &[u8]) -> io::Result<CString> {
@@ -284,7 +340,23 @@ impl Drop for AtomicEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::{io::Read, os::unix::fs::symlink};
+
+    #[test]
+    fn the_component_walk_refuses_symlinks_and_parent_components() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        std::fs::create_dir_all(temporary.path().join("base/a/b"))?;
+        std::fs::create_dir(temporary.path().join("outside"))?;
+        symlink("../../outside", temporary.path().join("base/a/link"))?;
+        let base = Root::open(&temporary.path().join("base"))?;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let opened = walk_beneath(&base.fd, b"a//./b", flags)?;
+        let expected = fs::stat(temporary.path().join("base/a/b"))?;
+        assert_eq!(fs::fstat(&opened)?.st_ino, expected.st_ino);
+        assert!(walk_beneath(&base.fd, b"a/link", flags).is_err());
+        assert!(walk_beneath(&base.fd, b"a/../../outside", flags).is_err());
+        Ok(())
+    }
 
     #[test]
     fn source_read_uses_the_pinned_inode_after_the_name_becomes_a_fifo() -> io::Result<()> {

@@ -1,9 +1,11 @@
 //! A throwaway container's check that its runtime carries the channel in both
-//! directions and keeps root filesystem writes across a restart.
+//! directions, gives the container a loopback interface, and keeps root
+//! filesystem writes across a restart.
 
 use std::{
     fs,
     io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
     path::Path,
     thread,
     time::{Duration, Instant},
@@ -26,6 +28,7 @@ pub(crate) fn run(gpu: bool) -> io::Result<()> {
             "the container has no NVIDIA control device",
         ));
     }
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let transport = Transport::for_platform(Platform::Container);
     let listener = transport.listen(PROBE_PORT)?;
     let kept = Path::new(MARKER).exists();
