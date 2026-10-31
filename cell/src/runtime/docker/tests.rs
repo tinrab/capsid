@@ -44,6 +44,7 @@ fn config(docker: &Docker) -> SupervisorConfig {
                 vcpus: 2,
                 memory_mib: 256,
                 writable_mib: 64,
+                gpus: 0,
             },
         },
         mode: RuntimeMode::DiagnosticUnjailed,
@@ -59,6 +60,8 @@ fn containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts
         agent: "/assets/cell-agent".into(),
         gvisor: None,
         minimum_isolation: Isolation::Standard,
+        gvisor_gpu: None,
+        gpus: Vec::new(),
     };
     let config = config(&docker);
     let body = spec(
@@ -127,6 +130,8 @@ fn gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
         agent: "/assets/cell-agent".into(),
         gvisor: Some("runsc-kvm".into()),
         minimum_isolation: Isolation::Standard,
+        gvisor_gpu: None,
+        gpus: Vec::new(),
     };
     let mut config = config(&docker);
     config.spec.isolation = Isolation::Gvisor;

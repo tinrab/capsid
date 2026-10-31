@@ -136,10 +136,15 @@ fn select_for<'a>(
         } else if !candidate.report.runtimes.contains(&spec.runtime) {
             Some(Rejection::Runtime)
         } else if (spec.isolation == Isolation::Gvisor && !candidate.report.has(Capability::Gvisor))
+            || (spec.isolation == Isolation::Gvisor
+                && spec.resources.gpus > 0
+                && !candidate.report.has(Capability::GvisorGpus))
             || (spec.runtime == Runtime::Docker
                 && spec.isolation < candidate.report.minimum_isolation)
         {
             Some(Rejection::Isolation)
+        } else if usize::from(spec.resources.gpus) > candidate.report.capacity.gpus {
+            Some(Rejection::Gpus)
         } else if !spec.workspaces.is_empty() && !candidate.report.has(Capability::WorkspaceData) {
             Some(Rejection::Workspaces)
         } else if spec.private_network.is_some()
@@ -180,6 +185,7 @@ fn select_for<'a>(
             crate::store::management_reservations(connection, candidate.node, &candidate.report)?;
         let volumes = crate::store::volumes::reservations(connection, candidate.node)?;
         let mut cpu = u64::from(spec.resources.vcpus);
+        let mut gpus = usize::from(spec.resources.gpus);
         let mut ram = memory(spec)
             .saturating_add(if candidate.report.has(Capability::RestrictedEgress) {
                 crate::cluster::egress::MEMORY_MIB
@@ -206,6 +212,9 @@ fn select_for<'a>(
             }
             active += 1;
             siblings += usize::from(workload.is_some() && instance.publisher == workload);
+            if Some(instance.id) != restarting {
+                gpus += usize::from(instance.spec.resources.gpus);
+            }
             if Some(instance.id) != restarting && !job_groups::dormant(connection, instance)? {
                 cpu = cpu.saturating_add(u64::from(instance.spec.resources.vcpus));
                 ram = ram.saturating_add(memory(&instance.spec));
@@ -221,6 +230,7 @@ fn select_for<'a>(
         };
         if active + i64::from(restarting.is_none()) > ACTIVE_CAPACITY
             || cpu > capacity.logical_cpus as u64
+            || gpus > capacity.gpus
             || !reservations.fits_memory(capacity.memory_total_mib, 0)
             || !crate::admission::Reservations::default()
                 .fits_memory(capacity.memory_available_mib, memory(spec))
@@ -252,6 +262,7 @@ enum Rejection {
     Execution,
     Runtime,
     Isolation,
+    Gpus,
     Unavailable,
 }
 
@@ -287,6 +298,7 @@ impl Rejection {
             Some(Self::Isolation) => {
                 "placement blocked: no online worker provides the instance's isolation"
             }
+            Some(Self::Gpus) => "placement blocked: no online worker has enough GPUs",
             Some(Self::Unavailable) => {
                 "placement blocked: every matching worker is draining or unavailable"
             }

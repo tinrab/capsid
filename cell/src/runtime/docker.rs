@@ -2,7 +2,8 @@
 
 use std::{
     collections::HashMap,
-    fmt, fs,
+    fmt,
+    fs::{self, OpenOptions},
     future::Future,
     io,
     os::unix::fs::FileTypeExt,
@@ -15,8 +16,8 @@ use bollard::{
     API_DEFAULT_VERSION, Docker as Client,
     errors::Error as DockerError,
     models::{
-        ContainerCreateBody, HostConfig, Mount, MountType, SystemInfoCgroupVersionEnum,
-        VolumeCreateRequest,
+        ContainerCreateBody, DeviceRequest, HostConfig, Mount, MountType,
+        SystemInfoCgroupVersionEnum, VolumeCreateRequest,
     },
     query_parameters::{
         CreateContainerOptions, ImportImageOptions, KillContainerOptions, ListContainersOptions,
@@ -30,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    domain::{InstanceId, Isolation, VolumeId},
+    domain::{InstanceId, Isolation, PendingReason, VolumeId},
     host,
     image::ContainerImage,
     runtime::{self, Exit},
@@ -42,6 +43,7 @@ const AGENT: &str = "/.cell/agent";
 const LOCAL_SOCKET_DIRECTORY: &str = "/run/cell";
 const PIDS_LIMIT: i64 = 4096;
 const POLL: Duration = Duration::from_millis(50);
+const GPU_KIND: &str = "nvidia.com/gpu";
 const MINIMUM_API: (u32, u32) = (1, 44);
 /// Label naming the instance a container belongs to.
 pub(crate) const INSTANCE_LABEL: &str = "cell.instance";
@@ -66,6 +68,12 @@ pub struct Docker {
     /// cannot run plain `runc` containers by mistake.
     #[serde(default)]
     pub minimum_isolation: Isolation,
+    /// The Docker runtime that runs gVisor instances with GPUs, once probed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gvisor_gpu: Option<String>,
+    /// GPUs Docker discovered, as CDI device names such as `nvidia.com/gpu=0`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<String>,
 }
 
 /// The host directory shared with an instance's container for agent sockets.
@@ -108,8 +116,12 @@ pub(crate) fn prepare(
     let name = container_name(config.instance);
     let archive = image.archive.clone();
     let manifest = image.manifest.clone();
-    let body = spec(state, config, docker, &reference, &channel)?;
+    let mut body = spec(state, config, docker, &reference, &channel)?;
     let require_existing = config.require_existing_disk;
+    let gpus = usize::from(config.spec.resources.gpus);
+    let available = docker.gpus.clone();
+    let lock = state.join("docker-gpus.lock");
+    let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
     call(&docker.socket, move |client| async move {
         if let Some(existing) = inspect(&client, &name).await? {
             if existing.running {
@@ -127,6 +139,34 @@ pub(crate) fn prepare(
         if client.inspect_image(&reference).await.is_err() {
             load_archive(&client, &archive, &manifest).await?;
         }
+        // Concurrent supervisors must not hand one GPU to two containers.
+        let _assignment = if gpus > 0 {
+            let lock = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock)?;
+            lock.lock()?;
+            let assigned = assigned_gpus(&client, &owner).await?;
+            let free: Vec<_> = available
+                .into_iter()
+                .filter(|device| !assigned.contains(device))
+                .take(gpus)
+                .collect();
+            if free.len() < gpus {
+                return Err(PendingReason::GpuCapacity.into_io());
+            }
+            if let Some(host) = &mut body.host_config {
+                host.device_requests = Some(vec![DeviceRequest {
+                    driver: Some("cdi".to_owned()),
+                    device_ids: Some(free),
+                    ..Default::default()
+                }]);
+            }
+            Some(lock)
+        } else {
+            None
+        };
         client
             .create_container(
                 Some(CreateContainerOptions {
@@ -160,14 +200,21 @@ pub(crate) fn spec(
     };
     let resources = &config.spec.resources;
     let memory = i64::from(resources.memory_mib) * 1024 * 1024;
-    let runtime = match config.spec.isolation {
-        Isolation::Standard => None,
-        Isolation::Gvisor => Some(docker.gvisor.clone().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this worker has no working gvisor runtime",
-            )
-        })?),
+    let unsupported = |message| io::Error::new(io::ErrorKind::Unsupported, message);
+    let runtime = match (config.spec.isolation, resources.gpus) {
+        (Isolation::Standard, _) => None,
+        (Isolation::Gvisor, 0) => Some(
+            docker
+                .gvisor
+                .clone()
+                .ok_or_else(|| unsupported("this worker has no working gvisor runtime"))?,
+        ),
+        (Isolation::Gvisor, _) => Some(
+            docker
+                .gvisor_gpu
+                .clone()
+                .ok_or_else(|| unsupported("this worker has no working gvisor GPU runtime"))?,
+        ),
     };
     Ok(ContainerCreateBody {
         image: Some(image.to_owned()),
@@ -279,6 +326,61 @@ pub(crate) fn remove(socket: &Path, instance: InstanceId) -> io::Result<()> {
             Err(error) => Err(io::Error::other(error)),
         }
     })
+}
+
+/// GPUs Docker can attach, as CDI device names, without the `all` alias.
+pub(crate) fn gpus(socket: &Path) -> io::Result<Vec<String>> {
+    call(socket, |client| async move {
+        let info = client.info().await.map_err(io::Error::other)?;
+        let mut gpus: Vec<_> = info
+            .discovered_devices
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|device| device.source.as_deref() == Some("cdi"))
+            .filter_map(|device| device.id)
+            .filter(|id| {
+                id.split_once('=')
+                    .is_some_and(|(kind, name)| kind == GPU_KIND && name != "all")
+            })
+            .collect();
+        gpus.sort();
+        Ok(gpus)
+    })
+}
+
+/// GPUs held by the containers of one Cell node, stopped ones included:
+/// a container keeps its devices until it is removed.
+async fn assigned_gpus(client: &Client, owner: &str) -> io::Result<Vec<String>> {
+    let containers = client
+        .list_containers(Some(ListContainersOptions {
+            all: true,
+            filters: Some(HashMap::from([(
+                "label".to_owned(),
+                vec![owner.to_owned()],
+            )])),
+            ..Default::default()
+        }))
+        .await
+        .map_err(io::Error::other)?;
+    let mut assigned = Vec::new();
+    for container in containers {
+        let Some(id) = container.id else { continue };
+        let details = match client.inspect_container(&id, None).await {
+            Ok(details) => details,
+            Err(error) if not_found(&error) => continue,
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        assigned.extend(
+            details
+                .host_config
+                .and_then(|host| host.device_requests)
+                .into_iter()
+                .flatten()
+                .filter(|request| request.driver.as_deref() == Some("cdi"))
+                .flat_map(|request| request.device_ids.unwrap_or_default()),
+        );
+    }
+    Ok(assigned)
 }
 
 /// Instances that have a container owned by the Cell state directory `state`.

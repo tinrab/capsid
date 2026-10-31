@@ -24,6 +24,8 @@ from cluster_fixture import free_endpoint
 
 REPO = Path(__file__).resolve().parent.parent
 IMAGE = "docker.io/library/alpine:3.22"
+# CDI injects the host's glibc nvidia-smi, so GPU checks need a glibc image.
+GPU_IMAGE = "docker.io/library/debian:13-slim"
 
 
 def containers():
@@ -183,6 +185,12 @@ def main():
         default="runsc",
         help="the Docker runtime for gVisor; runc checks only Cell's plumbing",
     )
+    parser.add_argument("--gvisor-gpu-runtime", default="runsc-nvidia")
+    parser.add_argument(
+        "--gpu",
+        action="store_true",
+        help="also check GPU assignment; needs a GPU and a CDI spec",
+    )
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
     gvisor = args.isolation == "gvisor"
@@ -205,6 +213,11 @@ def main():
             "--secret-key-file",
             key,
             *(["--gvisor-runtime", args.gvisor_runtime] if gvisor else []),
+            *(
+                ["--gvisor-gpu-runtime", args.gvisor_gpu_runtime]
+                if gvisor and args.gpu
+                else []
+            ),
         ],
     )
     subprocess.run(
@@ -246,6 +259,76 @@ def main():
 
         session.command("pull", "--runtime", "docker", IMAGE, timeout=600)
         check("image_pulls_and_loads_into_docker")
+
+        if args.gpu:
+            session.command("pull", "--runtime", "docker", GPU_IMAGE, timeout=600)
+            listed = run(
+                session, "--rm", "--gpus", "1", GPU_IMAGE, "--", "nvidia-smi", "-L"
+            )
+            assert listed.stdout.startswith("GPU 0:"), listed
+            check("a_gpu_reaches_the_container")
+
+            node = json.loads(session.command("node", "inspect"))
+            gpus = node["capacity"]["gpus"]
+            for index in range(gpus):
+                run(
+                    session,
+                    "-d",
+                    "--name",
+                    f"gpu-{index}",
+                    "--gpus",
+                    "1",
+                    GPU_IMAGE,
+                    "--",
+                    "sleep",
+                    "600",
+                )
+            waiter = subprocess.Popen(
+                [
+                    session.cell,
+                    "--socket",
+                    session.socket_path,
+                    "run",
+                    "--runtime",
+                    "docker",
+                    "--isolation",
+                    args.isolation,
+                    "--egress",
+                    "none",
+                    "-d",
+                    "--name",
+                    "gpu-waiter",
+                    "--gpus",
+                    "1",
+                    GPU_IMAGE,
+                    "--",
+                    "sleep",
+                    "600",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=session.environment,
+            )
+            try:
+                waiter.wait(timeout=10)
+                raise AssertionError("a run got a GPU that another instance holds")
+            except subprocess.TimeoutExpired:
+                pass
+            session.command("stop", "gpu-0", timeout=120)
+            try:
+                waiter.wait(timeout=10)
+                raise AssertionError("a stopped instance released its GPU")
+            except subprocess.TimeoutExpired:
+                pass
+            session.command("rm", "gpu-0", timeout=120)
+            assert waiter.wait(timeout=180) == 0, waiter.communicate()
+            session.wait(
+                lambda: observed(session, "gpu-waiter") == "running", timeout=60
+            )
+            for name in [f"gpu-{index}" for index in range(1, gpus)] + ["gpu-waiter"]:
+                session.command("stop", name, timeout=120)
+                session.command("rm", name, timeout=120)
+            check("gpus_stay_assigned_until_removal")
 
         result = run(
             session,

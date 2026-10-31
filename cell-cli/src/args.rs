@@ -296,6 +296,9 @@ pub(super) enum Commands {
         /// Refuse Docker instances with weaker isolation, such as plain runc.
         #[arg(long, requires = "docker_socket", default_value = "standard")]
         require_isolation: cell::domain::Isolation,
+        /// Run gVisor instances with GPUs with this Docker runtime (nvproxy).
+        #[arg(long, requires = "docker_socket")]
+        gvisor_gpu_runtime: Option<String>,
         /// Limit stored cache data and reserved publication bytes. Persisted on the node.
         #[arg(long)]
         cache_limit_mib: Option<u64>,
@@ -367,6 +370,9 @@ pub(super) enum Commands {
         /// Refuse Docker instances with weaker isolation, such as plain runc.
         #[arg(long, requires = "docker_socket", default_value = "standard")]
         require_isolation: cell::domain::Isolation,
+        /// Run gVisor instances with GPUs with this Docker runtime (nvproxy).
+        #[arg(long, requires = "docker_socket")]
+        gvisor_gpu_runtime: Option<String>,
     },
     /// Enroll and run a traffic proxy on the invoking machine.
     Proxy {
@@ -757,6 +763,9 @@ pub(super) struct RunArgs {
     pub(super) writable_mib: u32,
     #[arg(long, default_value_t = 1)]
     pub(super) cpus: u8,
+    /// Whole GPUs, assigned to the instance until it is removed (docker only).
+    #[arg(long, default_value_t = 0)]
+    pub(super) gpus: u8,
     /// What executes the instance.
     #[arg(long, default_value = "firecracker")]
     pub(super) runtime: cell::domain::Runtime,

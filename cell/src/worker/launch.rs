@@ -54,6 +54,28 @@ impl Worker {
                 "this worker has no working gvisor runtime",
             ));
         }
+        if usize::from(spec.resources.gpus) > self.paths.gpus().len() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "this worker has {} GPUs for docker instances",
+                    self.paths.gpus().len()
+                ),
+            ));
+        }
+        if spec.isolation == Isolation::Gvisor
+            && spec.resources.gpus > 0
+            && self
+                .paths
+                .docker
+                .as_ref()
+                .is_none_or(|docker| docker.gvisor_gpu.is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this worker has no working gvisor GPU runtime",
+            ));
+        }
         if spec.runtime == Runtime::Docker && spec.isolation < self.paths.minimum_isolation() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

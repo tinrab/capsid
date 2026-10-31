@@ -135,6 +135,7 @@ impl Worker {
     ) -> io::Result<()> {
         retention::admit_metadata(&self.root)?;
         self.admit_cpus(resources, all, None)?;
+        self.admit_gpus(resources, all, None)?;
         self.admit_capacity(
             domain::reserved_memory_mib(resources, egress, private_network, runtime, isolation)?,
             self.reservations(all, None)?,
@@ -328,8 +329,36 @@ impl Worker {
         Ok(())
     }
 
+    /// GPUs stay with an instance until it is removed, as its container's
+    /// devices do, so every retained local instance holds its GPUs.
+    pub(super) fn admit_gpus(
+        &self,
+        resources: &ResourceLimits,
+        all: &[Instance],
+        exclude: Option<InstanceId>,
+    ) -> io::Result<()> {
+        if resources.gpus == 0 {
+            return Ok(());
+        }
+        let local = self.journal.node_id().map_err(io::Error::other)?;
+        let held: usize = all
+            .iter()
+            .filter(|instance| {
+                instance.worker.is_none_or(|node| node == local)
+                    && Some(instance.id) != exclude
+                    && instance.observed != ObservedState::Removed
+            })
+            .map(|instance| usize::from(instance.spec.resources.gpus))
+            .sum();
+        if held + usize::from(resources.gpus) > self.paths.gpus().len() {
+            return Err(PendingReason::GpuCapacity.into_io());
+        }
+        Ok(())
+    }
+
     pub(super) fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
+        self.admit_gpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
         self.admit_resources(
             &instance.spec,

@@ -75,6 +75,7 @@ async fn fixture(
             memory_available_mib: 512,
             storage_total_bytes: 4096,
             storage_available_bytes: 2048,
+            gpus: Default::default(),
         },
     };
     Ok((root, service, worker, report))

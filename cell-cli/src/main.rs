@@ -141,6 +141,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             guest_assets,
             gvisor_runtime,
             require_isolation,
+            gvisor_gpu_runtime,
         } => {
             let docker = match (docker_socket, guest_assets) {
                 (Some(socket), Some(assets)) => Some(Docker {
@@ -148,6 +149,8 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                     agent: cell::preparation::guest_agent(&assets)?,
                     gvisor: gvisor_runtime,
                     minimum_isolation: require_isolation,
+                    gvisor_gpu: gvisor_gpu_runtime,
+                    gpus: Vec::new(),
                 }),
                 _ => None,
             };

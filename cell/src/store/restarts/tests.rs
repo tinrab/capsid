@@ -174,6 +174,7 @@ fn worker(node: crate::domain::NodeId) -> Candidate {
                 memory_available_mib: 4096,
                 storage_total_bytes: 8 << 30,
                 storage_available_bytes: 8 << 30,
+                gpus: Default::default(),
             },
         },
     }

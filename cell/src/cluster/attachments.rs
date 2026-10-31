@@ -724,6 +724,7 @@ pub(super) fn reporting(capabilities: &[Capability]) -> Inspection {
             memory_available_mib: 1024,
             storage_total_bytes: 1 << 30,
             storage_available_bytes: 1 << 30,
+            gpus: Default::default(),
         },
     }
 }

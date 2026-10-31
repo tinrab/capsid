@@ -95,6 +95,13 @@ impl DriverPaths {
             .map_or(Isolation::Standard, |docker| docker.minimum_isolation)
     }
 
+    /// GPUs Docker can attach to containers here, as CDI device names.
+    pub(crate) fn gpus(&self) -> &[String] {
+        self.docker
+            .as_ref()
+            .map_or(&[][..], |docker| docker.gpus.as_slice())
+    }
+
     /// Whether Docker instances can run under gVisor here.
     pub(crate) fn gvisor(&self) -> bool {
         self.docker
@@ -188,6 +195,14 @@ impl Worker {
         if self.paths.gvisor() {
             capabilities.insert(Capability::Gvisor);
         }
+        if self
+            .paths
+            .docker
+            .as_ref()
+            .is_some_and(|docker| docker.gvisor_gpu.is_some())
+        {
+            capabilities.insert(Capability::GvisorGpus);
+        }
         capabilities
     }
 
@@ -219,6 +234,7 @@ impl Worker {
                 memory_available_mib,
                 storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
                 storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
+                gpus: self.paths.gpus().len(),
             },
         })
     }
@@ -255,12 +271,23 @@ impl Worker {
         ] {
             supervisor::private_directory(&root.join(name))?;
         }
-        if let Some(docker) = &mut paths.docker
-            && let Some(runtime) = docker.gvisor.clone()
-            && let Err(error) = docker::probe(&root.join("gvisor-probe"), docker, &runtime)
-        {
-            eprintln!("gvisor runtime {runtime} is unavailable: {error}");
-            docker.gvisor = None;
+        if let Some(docker) = &mut paths.docker {
+            if let Some(runtime) = docker.gvisor.clone()
+                && let Err(error) = docker::probe(&root.join("gvisor-probe"), docker, &runtime)
+            {
+                eprintln!("gvisor runtime {runtime} is unavailable: {error}");
+                docker.gvisor = None;
+            }
+            if let Some(runtime) = docker.gvisor_gpu.clone()
+                && let Err(error) = docker::probe(&root.join("gvisor-probe"), docker, &runtime)
+            {
+                eprintln!("gvisor GPU runtime {runtime} is unavailable: {error}");
+                docker.gvisor_gpu = None;
+            }
+            docker.gpus = docker::gpus(&docker.socket).unwrap_or_else(|error| {
+                eprintln!("docker GPUs are unavailable: {error}");
+                Vec::new()
+            });
         }
         let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
         let peer_network = cluster::peer_memory_reservation(&root)?;

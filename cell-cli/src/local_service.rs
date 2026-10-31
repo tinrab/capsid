@@ -24,6 +24,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
             docker_socket,
             gvisor_runtime,
             require_isolation,
+            gvisor_gpu_runtime,
             cache_limit_mib,
             builder_concurrency,
             registry_http_loopback,
@@ -58,6 +59,8 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                         agent: preparation::guest_agent(assets)?,
                         gvisor: gvisor_runtime,
                         minimum_isolation: require_isolation,
+                        gvisor_gpu: gvisor_gpu_runtime,
+                        gpus: Vec::new(),
                     })
                 })
                 .transpose()?;

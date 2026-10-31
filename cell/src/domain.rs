@@ -269,6 +269,9 @@ pub enum PendingReason {
     /// Guest and helper memory cannot currently be reserved.
     #[error("worker memory capacity is unavailable")]
     MemoryCapacity,
+    /// Every GPU of the worker is assigned to another instance.
+    #[error("worker GPU capacity is unavailable")]
+    GpuCapacity,
     /// Writable storage and cleanup headroom cannot currently be reserved.
     #[error("worker writable disk capacity is unavailable")]
     DiskCapacity,
@@ -447,6 +450,7 @@ impl Runtime {
     pub(crate) fn validate(self, spec: &InstanceSpec) -> io::Result<()> {
         self.validate_isolation(spec.isolation)?;
         let missing = match self {
+            Self::Firecracker if spec.resources.gpus > 0 => Some("gpus"),
             Self::Firecracker => None,
             Self::Docker if matches!(spec.egress, EgressPolicy::Brokered(_)) => {
                 Some("brokered egress")
@@ -526,6 +530,13 @@ pub struct ResourceLimits {
     pub memory_mib: u32,
     /// Preallocated private writable disk capacity in MiB.
     pub writable_mib: u32,
+    /// Whole GPUs, assigned to the instance until it is removed.
+    #[serde(default, skip_serializing_if = "no_gpus")]
+    pub gpus: u8,
+}
+
+fn no_gpus(gpus: &u8) -> bool {
+    *gpus == 0
 }
 
 impl Default for ResourceLimits {
@@ -534,6 +545,7 @@ impl Default for ResourceLimits {
             vcpus: 1,
             memory_mib: 512,
             writable_mib: 2048,
+            gpus: 0,
         }
     }
 }

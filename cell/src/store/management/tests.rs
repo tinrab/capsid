@@ -93,6 +93,7 @@ impl Fixture {
                 memory_total_mib: 4096,
                 memory_available_mib: 4096,
                 storage_available_bytes: 8 * 1024 * 1024 * 1024,
+                gpus: Default::default(),
             },
         };
         let mut fixture = Self {

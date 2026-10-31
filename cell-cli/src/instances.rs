@@ -56,6 +56,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 memory_mib,
                 writable_mib,
                 cpus,
+                gpus,
                 runtime,
                 isolation,
                 argv,
@@ -90,6 +91,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 vcpus: cpus,
                 memory_mib,
                 writable_mib,
+                gpus,
             };
             let creation: Creation = match (prepared, image, template) {
                 (Some(path), None, None) => {

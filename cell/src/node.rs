@@ -38,6 +38,8 @@ pub enum Capability {
     RestrictedEgress,
     /// Docker instances under gVisor, with a runtime that passed its probe.
     Gvisor,
+    /// GPUs for Docker instances under gVisor, through `nvproxy`.
+    GvisorGpus,
 }
 
 /// The selected standalone node. Capacity is an observation, not a reservation.
@@ -228,4 +230,7 @@ pub struct Capacity {
     pub storage_total_bytes: u64,
     /// Free bytes available to the worker identity on that filesystem.
     pub storage_available_bytes: u64,
+    /// GPUs Docker can attach to containers.
+    #[serde(default)]
+    pub gpus: usize,
 }

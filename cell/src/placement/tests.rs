@@ -574,6 +574,7 @@ fn candidate(cpu: usize) -> Candidate {
                 memory_available_mib: 4096,
                 storage_total_bytes: 8 << 30,
                 storage_available_bytes: 8 << 30,
+                gpus: Default::default(),
             },
         },
     }
@@ -773,6 +774,18 @@ fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Res
     strict.report.runtimes.insert(Runtime::Docker);
     strict.report.minimum_isolation = Isolation::Gvisor;
     assert!(blocked(&docker, &[strict])?.contains("instance's isolation"));
+    let mut gpu = docker.clone();
+    gpu.resources.gpus = 1;
+    let docker_worker = || {
+        let mut worker = candidate(1);
+        worker.report.runtimes.insert(Runtime::Docker);
+        worker
+    };
+    assert!(blocked(&gpu, &[docker_worker()])?.contains("enough GPUs"));
+    let mut with_gpu = docker_worker();
+    with_gpu.report.capacity.gpus = 1;
+    with_gpu.report.capacity.logical_cpus = 0;
+    assert!(blocked(&gpu, &[with_gpu])?.contains("waiting for capacity"));
     let mut capable = full();
     capable.report.capabilities.insert(Capability::Gvisor);
     assert!(blocked(&gvisor, &[capable])?.contains("waiting for capacity"));

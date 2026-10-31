@@ -189,18 +189,38 @@ Done. `just lint` and `just test` pass.
 
 ## Phase 4: GPUs under gVisor
 
-Comes with GPU support for Docker in general, which this batch does not
-otherwise include.
+GPU support for Docker in general is built and passes here; the gVisor part
+waits on the host prerequisites.
 
-- `ResourceLimits::gpus`, a GPU inventory in the node report, and GPU
-  admission, shared with `runc` containers (CDI devices from `/run/cdi`).
-- Under gVisor: the worker maps GPU instances to its `--gvisor-gpu-runtime`
-  (`runsc-nvidia`, with `nvproxy`), and passes devices as Docker
-  `DeviceRequests`. nvproxy pins the host driver version, so the probe
-  checks it against `nvidia-smi`.
-- Acceptance: `nvidia-smi` and a small CUDA program in a gVisor container,
-  and a second GPU instance waiting for admission while the only GPU is
-  taken.
+- [x] `ResourceLimits::gpus` (`cell run --gpus N`, `gpus =` in manifest
+      resources). Firecracker refuses GPUs.
+- [x] The worker asks Docker for its CDI devices (`DiscoveredDevices`, kind
+      `nvidia.com/gpu`, without the `all` alias) at startup and reports
+      their count in the node's capacity. Placement answers `Rejection::Gpus`
+      when no worker has enough, and waits for capacity when they are taken.
+- [x] **A GPU stays assigned to its instance until the instance is removed.**
+      Docker fixes a container's devices at creation, and Cell keeps the
+      container across stop and start, so stopped instances hold their GPUs
+      the way they hold their writable storage. Admission and placement
+      count GPUs over every retained instance. The supervisor picks free
+      device names under a lock (`docker-gpus.lock`), from the devices that
+      no container of the node holds, and passes them as a CDI
+      `DeviceRequest`. Docker's `--gpus` path is not used: on this host it
+      fails with "AMD CDI spec not found".
+- [x] Under gVisor, GPU instances use the worker's `--gvisor-gpu-runtime`
+      (`runsc-nvidia`, with `nvproxy`), probed like `--gvisor-runtime`, and
+      reported as `Capability::GvisorGpus`. Plain `docker run --runtime
+      runsc-nvidia --device nvidia.com/gpu=0` already shows the GPU with
+      `nvidia-smi -L`, as `runc` does.
+- [x] `just test-docker --gpu` passes (17 checks): `nvidia-smi -L` in a
+      Debian container, and a run that waits while every GPU is held, keeps
+      waiting when the holder stops, and starts once the holder is removed.
+      With `runc` standing in for both gVisor runtimes, `--isolation gvisor`
+      passes the same checks.
+- [ ] `just test-docker --gpu --isolation gvisor` with `runsc-nvidia`, and a
+      small CUDA program, once the host prerequisites are applied. nvproxy
+      pins the host driver version (`--nvproxy-driver-version`), so a
+      driver update needs the daemon configuration updated too.
 
 ## Later
 
@@ -227,4 +247,5 @@ otherwise include.
 - [ ] The hostile-code test passes under gVisor.
 - [ ] A spec that asks for gVisor where it is unavailable is refused at the
       API with a clear error.
+- [x] GPU instances run with Docker, assigned until removal.
 - [ ] A GPU instance runs under gVisor with `nvproxy`.

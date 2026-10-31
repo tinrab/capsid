@@ -224,6 +224,9 @@ pub struct Resources {
     /// Private writable disk in integral MiB or GiB.
     #[serde(with = "mib")]
     pub writable: u32,
+    /// Whole GPUs for each replica.
+    #[serde(default)]
+    pub gpus: u8,
 }
 
 impl Default for Resources {
@@ -233,6 +236,7 @@ impl Default for Resources {
             cpu: limits.vcpus,
             memory: limits.memory_mib,
             writable: limits.writable_mib,
+            gpus: limits.gpus,
         }
     }
 }
@@ -621,6 +625,7 @@ impl Template {
                 vcpus: self.resources.cpu,
                 memory_mib: self.resources.memory,
                 writable_mib: self.resources.writable,
+                gpus: self.resources.gpus,
             },
             runtime: self.runtime,
             isolation: self.isolation,
