@@ -12,6 +12,10 @@ Use host Rust inside `nix develop` and run Python tools through `uv`.
 
 Avoid code comments. Write one only to document a workaround or something very complicated, and then explain why.
 
+Occasionally run `cargo sweep --maxsize 30GiB` (e.g. every third time you run tests) to clean up large target directory.
+This dev machine has limited disk space.
+Keep running compilation, tests, lints, etc. to a minimum by doing work in larger batches to speed up the development.
+
 # File structure
 
 ## Thirdparty
