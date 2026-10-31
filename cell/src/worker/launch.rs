@@ -3,7 +3,7 @@
 use super::Worker;
 use crate::{
     domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec},
-    egress::{self, EgressPolicy, gateway::PROXY_ADDRESS},
+    egress::{self, EgressPolicy, gateway},
     fault, host, image, ports,
     private_network::{GatewayKind, Network},
     runtime::Channel,
@@ -116,11 +116,12 @@ impl Worker {
                 .map_or(&instance.spec.env, |environment| environment.expose()),
         );
         match instance.spec.egress {
-            EgressPolicy::Restricted(_) => {
-                validation.configure_proxy(PROXY_ADDRESS, instance.spec.private_network.as_ref())
-            }
+            EgressPolicy::Restricted(_) => validation.configure_proxy(
+                gateway::proxy_address(instance.spec.runtime),
+                instance.spec.private_network.as_ref(),
+            ),
             EgressPolicy::Brokered(_) => {
-                validation.configure_broker(PROXY_ADDRESS);
+                validation.configure_broker(gateway::proxy_address(instance.spec.runtime));
             }
             EgressPolicy::None | EgressPolicy::Public => {}
         }
@@ -163,7 +164,7 @@ impl Worker {
             .transpose()?;
         let config = SupervisorConfig {
             restricted_context: if instance.spec.egress.policy().is_some() {
-                Some(egress::gateway::Context {
+                Some(gateway::Context {
                     api_socket: store
                         .restricted_authority()
                         .or_else(|| self.private_api.clone())

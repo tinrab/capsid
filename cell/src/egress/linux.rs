@@ -137,6 +137,9 @@ impl NetworkOptions {
 struct Lease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restricted: Option<super::gateway::Context>,
+    /// A container's channel socket where the restricted proxy also listens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     node_addresses: Vec<Ipv4Addr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +292,9 @@ pub struct NetworkPlan {
     pub private: Option<Context>,
     /// The host gateway of a restricted or brokered egress policy.
     pub restricted: Option<super::gateway::Context>,
+    /// Also serve the restricted proxy on this socket, for a container that
+    /// reaches it over its channel instead of a TAP device.
+    pub proxy_socket: Option<PathBuf>,
 }
 
 impl NetworkLease {
@@ -306,6 +312,7 @@ impl NetworkLease {
             public,
             private: private_context,
             restricted,
+            proxy_socket,
         } = plan;
         if private_context
             .as_ref()
@@ -401,6 +408,7 @@ impl NetworkLease {
         let lease = Lease {
             schema_version: versions::STATE,
             restricted,
+            proxy_socket,
             node_addresses: Vec::new(),
             proxy: None,
             private_context,
@@ -1199,9 +1207,32 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
             let resolver =
                 super::resolver::Resolver::create(&lease.options, &lease.node_addresses)?
                     .with_node_protection(root)?;
-            let listener = tokio::net::TcpListener::bind(super::gateway::PROXY_ADDRESS).await?;
+            let tcp = tokio::net::TcpListener::bind(super::gateway::PROXY_ADDRESS).await?;
+            let unix = lease
+                .proxy_socket
+                .as_deref()
+                .map(|path| {
+                    match fs::remove_file(path) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                            return Err(error);
+                        }
+                        _ => {}
+                    }
+                    tokio::net::UnixListener::bind(path)
+                })
+                .transpose()?;
+            let proxy = if unix.is_some() {
+                super::gateway::CONTAINER_PROXY_ADDRESS
+            } else {
+                super::gateway::PROXY_ADDRESS
+            };
+            let listeners = super::gateway::Listeners {
+                tcp,
+                unix,
+                proxy: proxy.to_owned(),
+            };
             let stop = tokio_util::sync::CancellationToken::new();
-            let serving = super::gateway::serve(listener, resolver, authority, stop.clone());
+            let serving = super::gateway::serve(listeners, resolver, authority, stop.clone());
             tokio::pin!(serving);
             let stopping = async {
                 loop {

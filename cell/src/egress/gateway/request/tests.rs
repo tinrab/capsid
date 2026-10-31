@@ -1,4 +1,5 @@
 use super::*;
+use crate::egress::gateway::PROXY_ADDRESS;
 use std::{collections::BTreeMap, error::Error};
 
 fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
@@ -15,10 +16,7 @@ fn routes() -> Result<BTreeMap<String, BrokerRoute>> {
 #[test]
 fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Result {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::HOST,
-        HeaderValue::from_static(super::super::PROXY_ADDRESS),
-    );
+    headers.insert(header::HOST, HeaderValue::from_static(PROXY_ADDRESS));
     for (name, value) in [
         ("authorization", "caller"),
         ("x-api-key", "caller"),
@@ -39,6 +37,7 @@ fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Resu
         &"/broker/api/v1/messages?stream=true".parse()?,
         &headers,
         &routes()?,
+        PROXY_ADDRESS,
     )?;
     assert_eq!(prepared.destination.host.as_str(), "api.example.com");
     assert_eq!(prepared.origin, "/v1/messages?stream=true");
@@ -70,10 +69,7 @@ fn broker_rewrites_only_the_granted_route_and_removes_caller_authority() -> Resu
 #[test]
 fn broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() -> Result {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::HOST,
-        HeaderValue::from_static(super::super::PROXY_ADDRESS),
-    );
+    headers.insert(header::HOST, HeaderValue::from_static(PROXY_ADDRESS));
     let routes = routes()?;
     for path in [
         "/broker/other/v1/messages",
@@ -82,14 +78,24 @@ fn broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() 
         "/broker/api//v1/messages",
         "http://172.30.0.1:3128/broker/api/v1/messages",
     ] {
-        assert!(prepare_broker(&Method::POST, &path.parse()?, &headers, &routes).is_err());
+        assert!(
+            prepare_broker(
+                &Method::POST,
+                &path.parse()?,
+                &headers,
+                &routes,
+                PROXY_ADDRESS
+            )
+            .is_err()
+        );
     }
     assert!(
         prepare_broker(
             &Method::DELETE,
             &"/broker/api/v1/messages".parse()?,
             &headers,
-            &routes
+            &routes,
+            PROXY_ADDRESS
         )
         .is_err()
     );
@@ -99,7 +105,8 @@ fn broker_denies_encoded_paths_unknown_routes_methods_and_authority_overrides() 
             &Method::POST,
             &"/broker/api/v1/messages".parse()?,
             &headers,
-            &routes
+            &routes,
+            PROXY_ADDRESS
         )
         .is_err()
     );

@@ -2,7 +2,7 @@
 
 use crate::{
     client::Client,
-    domain::RequestId,
+    domain::{RequestId, Runtime},
     error::{BoundaryError, Category},
     secrets::Value,
     versions,
@@ -18,13 +18,24 @@ mod credit;
 pub use credit::Metered;
 mod request;
 mod server;
-pub use server::serve;
+pub use server::{Listeners, serve};
 
 /// Time bound applied to every authority round trip, including controller outage.
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Address exposed only on the attempt's guest link.
 pub const PROXY_ADDRESS: &str = "172.30.0.1:3128";
+/// The gateway address inside a container, which has only loopback; the
+/// guest agent forwards it over the container's channel.
+pub const CONTAINER_PROXY_ADDRESS: &str = cell_protocol::boot::CONTAINER_PROXY;
+
+/// The gateway address an instance's application uses.
+pub fn proxy_address(runtime: Runtime) -> &'static str {
+    match runtime {
+        Runtime::Firecracker => PROXY_ADDRESS,
+        Runtime::Docker => CONTAINER_PROXY_ADDRESS,
+    }
+}
 
 /// Classify transport loss at the authority boundary without changing a typed
 /// controller rejection, such as a missing grant or an exhausted allowance.

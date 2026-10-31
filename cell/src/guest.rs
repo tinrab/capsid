@@ -15,7 +15,7 @@ use crate::{
     domain::DesiredState,
     domain::Instance,
     domain::NodeId,
-    egress::gateway::PROXY_ADDRESS,
+    egress::gateway::proxy_address,
     runs::RunError,
     store::{ControllerStore, StoreError},
 };
@@ -289,7 +289,10 @@ fn brokers(
         .map(|(name, broker)| {
             json!({
                 "name": name,
-                "url": format!("http://{PROXY_ADDRESS}/broker/{name}"),
+                "url": format!(
+                    "http://{}/broker/{name}",
+                    proxy_address(instance.spec.runtime)
+                ),
                 "upstream": broker.route.upstream,
                 "methods": broker.route.methods,
                 "paths": broker.route.paths,

@@ -52,6 +52,7 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
             public: false,
             private: None,
             restricted: Some(config.context),
+            proxy_socket: None,
         },
     )?;
     serde_json::to_writer(
@@ -260,9 +261,13 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                 .await
         })
     } else {
-        let listener = tokio::net::TcpListener::bind(config.listen).await?;
+        let listeners = gateway::Listeners {
+            tcp: tokio::net::TcpListener::bind(config.listen).await?,
+            unix: None,
+            proxy: gateway::PROXY_ADDRESS.to_owned(),
+        };
         Box::pin(gateway::serve(
-            listener,
+            listeners,
             resolver,
             Arc::clone(&authority),
             stop.clone(),

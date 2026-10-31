@@ -20,7 +20,7 @@ use std::{
 
 use crate::{platform, transport::Transport};
 use cell_protocol::{
-    boot::Platform,
+    boot::{CONTAINER_PROXY, EGRESS_PORT, Platform},
     guest::{LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET},
 };
 use nix::mount::{MsFlags, mount};
@@ -49,9 +49,19 @@ pub(crate) fn start(transport: &Transport) -> io::Result<()> {
     let active = Arc::new(AtomicUsize::new(0));
     let shared = Arc::clone(&active);
     let host = transport.clone();
-    thread::spawn(move || serve(unix.incoming(), &shared, &host));
+    thread::spawn(move || serve(unix.incoming(), &shared, &host, PORT));
     let host = transport.clone();
-    thread::spawn(move || serve(tcp.incoming(), &active, &host));
+    thread::spawn(move || serve(tcp.incoming(), &active, &host, PORT));
+    Ok(())
+}
+
+/// Serve the restricted egress proxy on container loopback, where an
+/// application without a network expects it.
+pub(crate) fn start_proxy(transport: &Transport) -> io::Result<()> {
+    let tcp = TcpListener::bind(CONTAINER_PROXY)?;
+    let active = Arc::new(AtomicUsize::new(0));
+    let host = transport.clone();
+    thread::spawn(move || serve(tcp.incoming(), &active, &host, EGRESS_PORT));
     Ok(())
 }
 
@@ -59,6 +69,7 @@ fn serve<S: Local>(
     incoming: impl Iterator<Item = io::Result<S>>,
     active: &Arc<AtomicUsize>,
     transport: &Transport,
+    port: u32,
 ) {
     for local in incoming {
         let Ok(local) = local else { continue };
@@ -69,7 +80,7 @@ fn serve<S: Local>(
         let active = Arc::clone(active);
         let transport = transport.clone();
         thread::spawn(move || {
-            if let Err(error) = splice(local, &transport) {
+            if let Err(error) = splice(local, &transport, port) {
                 eprintln!("local socket: {error}");
             }
             active.fetch_sub(1, Ordering::AcqRel);
@@ -101,8 +112,8 @@ impl Local for TcpStream {
     }
 }
 
-fn splice<S: Local>(local: S, transport: &Transport) -> io::Result<()> {
-    let host = transport.connect(PORT)?;
+fn splice<S: Local>(local: S, transport: &Transport, port: u32) -> io::Result<()> {
+    let host = transport.connect(port)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
     let upload = thread::spawn(move || {

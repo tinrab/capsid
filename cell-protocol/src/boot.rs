@@ -16,6 +16,10 @@ pub const KERNEL_ARGUMENT: &str = "cell.boot";
 pub const CONTAINER_CHANNEL: &str = "/.cell/channel";
 /// Agent state directory inside a container, kept across the instance's attempts.
 pub const CONTAINER_DATA: &str = "/.cell/data";
+/// Guest-to-host channel port of a container's restricted egress proxy.
+pub const EGRESS_PORT: u32 = 1035;
+/// Where a container's application reaches the restricted egress proxy.
+pub const CONTAINER_PROXY: &str = "127.0.0.1:3128";
 /// Boot file name inside the channel directory.
 pub const BOOT_FILE: &str = "boot.json";
 /// Longest accepted attempt identity.

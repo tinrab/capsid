@@ -16,7 +16,7 @@ use cell_protocol::{
     ExecOverrides, ExecState, ExitOutcome, GUEST_PORT, GuestAction, GuestRequest, GuestResponse,
     GuestResult, GuestState, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK, ProcessSettings, ReadinessProbe,
     VERSION,
-    boot::{BootConfig, Network, Purpose},
+    boot::{BootConfig, Network, Platform, Purpose},
     read_frame, write_frame,
 };
 use nix::{
@@ -945,10 +945,14 @@ fn run() -> io::Result<()> {
         }
         root.initialize_clone(&attempt)?;
     }
-    if boot.network != Network::Isolated {
+    // A container runtime provides the resolver configuration.
+    if boot.network != Network::Isolated && boot.platform == Platform::Vm {
         root.configure_dns(&attempt)?;
     }
     guest::start(&transport)?;
+    if boot.platform == Platform::Container && boot.network == Network::Egress {
+        guest::start_proxy(&transport)?;
+    }
     let listener = transport.listen(GUEST_PORT)?;
     let session_registry = sessions::Registry::default();
     listener.set_nonblocking(true)?;

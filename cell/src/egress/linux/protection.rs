@@ -220,6 +220,7 @@ mod tests {
         let lease = Lease {
             schema_version: versions::STATE,
             restricted: None,
+            proxy_socket: None,
             node_addresses: Vec::new(),
             proxy: None,
             private_context: None,

@@ -7,7 +7,7 @@ use crate::{
         AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, StartupStage,
         WorkloadId,
     },
-    egress::{EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan, gateway::PROXY_ADDRESS},
+    egress::{EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan, gateway},
     fault, host, image,
     network::Publications,
     preparation::assets::Asset,
@@ -15,6 +15,7 @@ use crate::{
     secrets::{self, LaunchEnvironment},
     versions,
 };
+use cell_protocol::boot;
 use std::{
     fs::{self, File},
     io,
@@ -81,7 +82,7 @@ pub(crate) struct ManagementRuntime {
 pub struct SupervisorConfig {
     /// Fixed host-only restricted-network authority for this attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub restricted_context: Option<crate::egress::gateway::Context>,
+    pub restricted_context: Option<gateway::Context>,
     /// Pinned filesystem source for a new cold-boot instance.
     #[serde(default)]
     pub(crate) template: Option<uuid::Uuid>,
@@ -291,9 +292,12 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         let environment =
             launch_environment.get_or_insert_with(|| LaunchEnvironment::new(&config.spec.env));
         if config.spec.egress.public() {
-            environment.configure_broker(PROXY_ADDRESS);
+            environment.configure_broker(gateway::proxy_address(config.spec.runtime));
         } else {
-            environment.configure_proxy(PROXY_ADDRESS, config.spec.private_network.as_ref());
+            environment.configure_proxy(
+                gateway::proxy_address(config.spec.runtime),
+                config.spec.private_network.as_ref(),
+            );
         }
         environment.validate_launch(
             &config.spec.argv,
@@ -396,43 +400,44 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     host::atomic_json(&status_path, &snapshot)?;
     let root = runtime_dir(state, &config);
     let public_egress = config.spec.egress.public();
-    let mut network = if matches!(config.runtime, RuntimeConfig::Firecracker(_))
-        && (public_egress
-            || config.private_context.is_some()
-            || config.restricted_context.is_some())
-    {
-        let tap_uid = if config.mode == RuntimeMode::Jailed {
-            65534
-        } else {
-            rustix::process::geteuid().as_raw()
-        };
-        let setup = NetworkLease::start(
-            &directory,
-            attempt,
-            tap_uid,
-            NetworkPlan {
-                options: config.network.clone(),
-                public: public_egress,
-                private: config.private_context.clone(),
-                restricted: config.restricted_context.clone(),
-            },
-        );
-        match setup {
-            Ok(network) => Some(network),
-            Err(error) => {
-                drop(publications);
-                snapshot.observed = ObservedState::Failed {
-                    code: None,
-                    stage: StartupStage::Preparation,
-                    reason: error.to_string(),
-                };
-                snapshot.runtime = ProcessState::Exited { code: None };
-                return host::atomic_json(&status_path, &snapshot);
+    let container = matches!(config.runtime, RuntimeConfig::Docker(_));
+    let mut network =
+        if public_egress || config.private_context.is_some() || config.restricted_context.is_some()
+        {
+            let tap_uid = if config.mode == RuntimeMode::Jailed {
+                65534
+            } else {
+                rustix::process::geteuid().as_raw()
+            };
+            let setup = NetworkLease::start(
+                &directory,
+                attempt,
+                tap_uid,
+                NetworkPlan {
+                    options: config.network.clone(),
+                    public: public_egress,
+                    private: config.private_context.clone(),
+                    restricted: config.restricted_context.clone(),
+                    proxy_socket: container
+                        .then(|| Channel::of(state, &config).listener(boot::EGRESS_PORT)),
+                },
+            );
+            match setup {
+                Ok(network) => Some(network),
+                Err(error) => {
+                    drop(publications);
+                    snapshot.observed = ObservedState::Failed {
+                        code: None,
+                        stage: StartupStage::Preparation,
+                        reason: error.to_string(),
+                    };
+                    snapshot.runtime = ProcessState::Exited { code: None };
+                    return host::atomic_json(&status_path, &snapshot);
+                }
             }
-        }
-    } else {
-        None
-    };
+        } else {
+            None
+        };
     if directory.join("stop.json").exists() {
         drop(publications);
         if let Some(network) = &mut network {

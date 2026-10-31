@@ -110,6 +110,7 @@ async fn lost_admission_reply_is_fenced_even_when_the_adapter_reports_unavailabl
         resolver: Resolver::create(&Default::default(), &[])?,
         brokers: Default::default(),
         tls: None,
+        proxy: crate::egress::gateway::PROXY_ADDRESS.to_owned(),
     });
     let (available, alive) = watch::channel(true);
     let pending = Arc::new(Mutex::new(Vec::new()));

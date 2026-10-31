@@ -30,8 +30,8 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 @contextlib.contextmanager
-def state_directory():
-    root = Path(tempfile.mkdtemp(prefix="cell-rn-", dir="/tmp"))
+def state_directory(directory="/tmp"):
+    root = Path(tempfile.mkdtemp(prefix="cell-rn-", dir=directory))
     try:
         yield root
     except BaseException:
@@ -208,10 +208,15 @@ def native_guest(root, report, options):
     pressure = options.pressure
     brokered = options.brokered
     prepared = prepared or REPO / "fixtures/hello/prepared.json"
+    docker = options.runtime == "docker"
+    # The proxy address an application uses, by runtime.
+    proxy = "127.0.0.1:3128" if docker else "172.30.0.1:3128"
     state = root / "cell"
     state.mkdir(mode=0o700)
     key_path = root / "authority.key"
     daemon_args = ["--dns-upstream", "1.2.3.53"]
+    if docker:
+        daemon_args += ["--docker-socket", "/var/run/docker.sock"]
     if broker:
         daemon_args += ["--secret-key-file", str(key_path)]
     session = CliSession(
@@ -241,7 +246,20 @@ def native_guest(root, report, options):
                 check=True,
                 timeout=10,
             )
+        if docker:
+            session.guest_assets = REPO / "fixtures/builder/builder.json"
         session.start()
+        if docker:
+            session.command(
+                "image",
+                "import",
+                "--runtime",
+                "docker",
+                "--name",
+                "hello",
+                REPO / "fixtures/oci/hello.oci.tar",
+                timeout=300,
+            )
         placement = []
         if enrolled:
             execution_state = root / "worker"
@@ -577,8 +595,11 @@ def native_guest(root, report, options):
                 request_id,
                 "--name",
                 "agent",
-                "--prepared",
-                prepared,
+                *(
+                    ["--runtime", "docker", "--entrypoint", ""]
+                    if docker
+                    else ["--prepared", prepared]
+                ),
                 "--egress-policy",
                 "brokered:native" if brokered else "native",
                 "--detach",
@@ -587,6 +608,7 @@ def native_guest(root, report, options):
                 "512",
                 "--writable-mib",
                 "128",
+                *(["hello"] if docker else []),
                 "--",
                 *argv,
             ],
@@ -620,7 +642,16 @@ def native_guest(root, report, options):
                 raise AssertionError(instance)
             return instance if instance["observed"]["kind"] == "running" else None
 
-        instance = session.wait(running, timeout=120)
+        try:
+            instance = session.wait(running, timeout=120)
+        except (TimeoutError, AssertionError):
+            stuck = session.inspect("agent")
+            (report / "stuck-instance.json").write_text(json.dumps(stuck, indent=2))
+            attempt = execution_state / "attempts" / stuck["attempt"]
+            for name in ("status.json", "application-log.json", "proxy-log.json"):
+                if (attempt / name).exists():
+                    shutil.copyfile(attempt / name, report / f"stuck-{name}")
+            raise
         result = root / "result"
 
         def fetched():
@@ -729,7 +760,7 @@ def native_guest(root, report, options):
                 ]
                 if post:
                     arguments += ["--post-data=fixture"]
-                arguments += ["http://172.30.0.1:3128/broker/" + path]
+                arguments += [f"http://{proxy}/broker/" + path]
                 rejected = subprocess.run(arguments, capture_output=True, timeout=6)
                 if status != "302":
                     assert rejected.returncode != 0, (
@@ -752,7 +783,7 @@ def native_guest(root, report, options):
                                 "-c",
                                 "import json, urllib.request, urllib.error\n"
                                 "try:\n"
-                                "    response = urllib.request.urlopen(urllib.request.Request('http://172.30.0.1:3128/broker/api/v1/stream', data=b'fixture'), timeout=3)\n"
+                                f"    response = urllib.request.urlopen(urllib.request.Request('http://{proxy}/broker/api/v1/stream', data=b'fixture'), timeout=3)\n"
                                 "    print(json.dumps({'status': response.status, 'error': response.headers.get('x-cell-egress-error')}))\n"
                                 "except urllib.error.HTTPError as response:\n"
                                 "    print(json.dumps({'status': response.code, 'error': response.headers.get('x-cell-egress-error')}))\n",
@@ -858,7 +889,7 @@ def native_guest(root, report, options):
                     "-O",
                     "/state/stalled",
                     "--post-data=fixture",
-                    "http://172.30.0.1:3128/broker/live/v1/stall",
+                    f"http://{proxy}/broker/live/v1/stall",
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -974,7 +1005,7 @@ def native_guest(root, report, options):
                 "3",
                 "/bin/busybox",
                 "env",
-                "http_proxy=http://172.30.0.1:3128",
+                f"http_proxy=http://{proxy}",
                 "/bin/busybox",
                 "wget",
                 "-Y",
@@ -1086,9 +1117,10 @@ def native_guest(root, report, options):
             ]:
                 assert token not in path.read_bytes(), path
         return {
-            "scope": "diagnostic_firecracker_credential_broker"
+            "scope": f"diagnostic_{options.runtime}_credential_broker"
             if broker
-            else "diagnostic_firecracker_restricted_http",
+            else f"diagnostic_{options.runtime}_restricted_http",
+            "runtime": options.runtime,
             "vms_started": 1,
             "jailed_qualified": False,
             "execution": "enrolled_libp2p"
@@ -1166,7 +1198,10 @@ def inside(report, options):
     processes = []
     owner = client = None
     checks = []
-    with state_directory() as temporary:
+    # Docker bind-mounts state paths, so its daemon must see the state directory.
+    with state_directory(
+        "/var/tmp" if options.runtime == "docker" else "/tmp"
+    ) as temporary:
         root = Path(temporary)
         root.chmod(0o700)
         certificate, key = root / "fixture.pem", root / "fixture.key"
@@ -1540,6 +1575,9 @@ def main():
     parser.add_argument("--vm", action="store_true")
     parser.add_argument("--broker", action="store_true")
     parser.add_argument(
+        "--runtime", choices=["firecracker", "docker"], default="firecracker"
+    )
+    parser.add_argument(
         "--agents",
         type=Path,
         help="run the brokered agent tree from this ledger-examples OCI archive",
@@ -1695,9 +1733,11 @@ def main():
                 "--map-root-user",
                 "--mount",
                 "--net",
-                "--pid",
+                # A container's init lives in the host PID namespace, where
+                # the supervisor must see it.
+                *([] if args.runtime == "docker" else ["--pid"]),
                 "--fork",
-                "--mount-proc",
+                *([] if args.runtime == "docker" else ["--mount-proc"]),
                 "--kill-child=SIGKILL",
                 sys.executable,
                 __file__,
@@ -1706,6 +1746,8 @@ def main():
                 str(args.report_dir.resolve()),
                 *(["--vm"] if args.vm else []),
                 *(["--broker"] if args.broker else []),
+                "--runtime",
+                args.runtime,
                 *(["--brokered"] if args.brokered else []),
                 *(["--agents", str(args.agents)] if args.agents else []),
                 *(["--enrolled"] if args.enrolled else []),

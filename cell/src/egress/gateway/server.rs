@@ -26,7 +26,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, ReadBuf},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UnixListener},
     sync::watch,
     task::JoinSet,
     time::Instant,
@@ -52,6 +52,18 @@ struct Upstreams {
     resolver: Resolver,
     brokers: BTreeMap<String, BrokerRoute>,
     tls: Option<tokio_rustls::TlsConnector>,
+    /// The proxy address the guest uses, which broker requests name as host.
+    proxy: String,
+}
+
+/// Where guests reach the gateway.
+pub struct Listeners {
+    /// The gateway address inside the attempt's network namespace.
+    pub tcp: TcpListener,
+    /// A container's channel socket, for guests without a network.
+    pub unix: Option<UnixListener>,
+    /// The proxy address the guest uses.
+    pub proxy: String,
 }
 
 #[cfg(test)]
@@ -103,7 +115,7 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> io::Result<(
 /// the protected resolver, enforces guest routing, and observes helper termination.
 /// Shutdown collects all HTTP drivers and tunnels before acknowledging cleanup.
 pub async fn serve<A: Authority>(
-    listener: TcpListener,
+    listeners: Listeners,
     resolver: Resolver,
     authority: Arc<A>,
     stop: CancellationToken,
@@ -130,7 +142,13 @@ pub async fn serve<A: Authority>(
             Some(broker::connector()?)
         },
         brokers: snapshot.brokers.clone(),
+        proxy: listeners.proxy,
     });
+    let Listeners { tcp, unix, .. } = listeners;
+    let accept_unix = async || match &unix {
+        Some(listener) => listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    };
     let (available, alive) = watch::channel(true);
     let monitor = monitor(Arc::clone(&authority), grant, deadline, available);
     let collecting = collect_cleanup(Arc::clone(&authority), Arc::clone(&pending));
@@ -145,10 +163,16 @@ pub async fn serve<A: Authority>(
             result = &mut monitor => { result?; break; },
             result = &mut collecting => { result?; break; },
             Some(result) = tasks.join_next(), if !tasks.is_empty() => { result.map_err(io::Error::other)??; },
-            accepted = listener.accept() => {
+            accepted = tcp.accept() => {
                 let (stream, _) = accepted?;
                 // Reaping happens before admission even if accept and completion
                 // became ready together. Pending cleanup also retains capacity.
+                while let Some(result) = tasks.try_join_next() { result.map_err(io::Error::other)??; }
+                if tasks.len() >= MAX_CONNECTIONS || !lock(&pending)?.is_empty() { drop(stream); continue; }
+                tasks.spawn(connection(stream, Arc::clone(&upstreams), Arc::clone(&authority), alive.clone(), ending.clone(), Arc::clone(&pending)));
+            }
+            accepted = accept_unix() => {
+                let stream = accepted?;
                 while let Some(result) = tasks.try_join_next() { result.map_err(io::Error::other)??; }
                 if tasks.len() >= MAX_CONNECTIONS || !lock(&pending)?.is_empty() { drop(stream); continue; }
                 tasks.spawn(connection(stream, Arc::clone(&upstreams), Arc::clone(&authority), alive.clone(), ending.clone(), Arc::clone(&pending)));
@@ -159,7 +183,7 @@ pub async fn serve<A: Authority>(
     }.await
     };
     ending.cancel();
-    drop(listener);
+    drop((tcp, unix));
     while let Some(joined) = tasks.join_next().await {
         let finished = joined.map_err(io::Error::other).and_then(|value| value);
         if finished.is_err() && result.is_ok() {
@@ -358,6 +382,7 @@ impl<A: Authority> Owner<A> {
                 request.uri(),
                 request.headers(),
                 &self.upstreams.brokers,
+                &self.upstreams.proxy,
             )?
         } else {
             request::prepare(request.method(), request.uri(), request.headers())?
@@ -530,8 +555,8 @@ async fn guard(
     }
 }
 
-async fn connection<A: Authority>(
-    stream: TcpStream,
+async fn connection<A: Authority, S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    stream: S,
     upstreams: Arc<Upstreams>,
     authority: Arc<A>,
     alive: watch::Receiver<bool>,

@@ -160,9 +160,10 @@ pub(super) fn prepare_broker(
     uri: &Uri,
     headers: &HeaderMap,
     routes: &BTreeMap<String, BrokerRoute>,
+    proxy: &str,
 ) -> io::Result<Prepared> {
     let host = validate(uri, headers)?;
-    if host != super::PROXY_ADDRESS
+    if host != proxy
         || uri.scheme().is_some()
         || uri.authority().is_some()
         || method == Method::CONNECT

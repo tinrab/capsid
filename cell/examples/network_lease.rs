@@ -26,6 +26,7 @@ fn main() -> io::Result<()> {
                     public: true,
                     private: None,
                     restricted: None,
+                    proxy_socket: None,
                 },
             )?;
             println!("READY");

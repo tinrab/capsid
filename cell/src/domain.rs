@@ -435,7 +435,7 @@ impl Runtime {
     pub(crate) fn validate(self, spec: &InstanceSpec) -> io::Result<()> {
         let missing = match self {
             Self::Firecracker => None,
-            Self::Docker if spec.egress != EgressPolicy::None => Some("egress"),
+            Self::Docker if spec.egress.public() => Some("public egress"),
             Self::Docker if spec.private_network.is_some() => Some("private networks"),
             Self::Docker if !spec.mounts.is_empty() => Some("volumes"),
             Self::Docker if !spec.workspaces.is_empty() => Some("workspaces"),
