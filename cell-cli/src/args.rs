@@ -416,6 +416,9 @@ pub(super) enum VolumeCommands {
         /// Use ext4-quota for the workspace storage service's backing disk.
         #[arg(long, default_value = "ext4")]
         filesystem: cell::volume::Filesystem,
+        /// The runtime whose instances mount the volume.
+        #[arg(long, default_value = "firecracker")]
+        runtime: cell::domain::Runtime,
         #[arg(long)]
         request_id: Option<RequestId>,
         #[arg(long)]

@@ -19,6 +19,7 @@ fn volume_location_binds_replays_and_partitions_provisioning_capacity() -> Resul
     let node = NodeId::new();
     let request = RequestId::new();
     let spec = VolumeSpec {
+        runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
         name: "remote".into(),
         size_mib: 32,
@@ -94,6 +95,7 @@ fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn E
     let volume = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
+            runtime: Default::default(),
             filesystem: crate::volume::Filesystem::Ext4,
             name: "data".into(),
             size_mib: 32,
@@ -118,6 +120,7 @@ fn mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn E
     let local = store.create_volume(
         RequestId::new(),
         VolumeSpec {
+            runtime: Default::default(),
             filesystem: crate::volume::Filesystem::Ext4,
             name: "local".into(),
             size_mib: 32,
@@ -586,6 +589,7 @@ fn volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reu
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
     let spec = VolumeSpec {
+        runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,
@@ -662,6 +666,7 @@ fn pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
     let allocation = VolumeSpec {
+        runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,

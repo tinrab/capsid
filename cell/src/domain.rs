@@ -437,7 +437,6 @@ impl Runtime {
             Self::Firecracker => None,
             Self::Docker if spec.egress.public() => Some("public egress"),
             Self::Docker if spec.private_network.is_some() => Some("private networks"),
-            Self::Docker if !spec.mounts.is_empty() => Some("volumes"),
             Self::Docker if !spec.workspaces.is_empty() => Some("workspaces"),
             Self::Docker => None,
         };

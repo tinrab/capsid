@@ -4,7 +4,9 @@ use std::{collections::BTreeSet, fmt, io, slice, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, WorkloadId, WorkspaceId};
+use crate::domain::{
+    AttemptId, InstanceId, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+};
 
 /// Idempotent named-volume provisioning request.
 #[derive(Debug, Serialize, Deserialize)]
@@ -127,6 +129,10 @@ pub struct VolumeSpec {
     /// Initial filesystem features. Quota storage remains exclusively attached.
     #[serde(default)]
     pub filesystem: Filesystem,
+    /// The runtime whose instances mount the volume: an ext4 disk for
+    /// Firecracker, a Docker named volume for Docker.
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 /// Filesystem features fixed when the initially empty disk is formatted.
@@ -215,6 +221,13 @@ impl VolumeSpec {
     /// Validate allocation limits and numeric ownership before side effects.
     pub fn validate(&self) -> io::Result<()> {
         validate_name(&self.name)?;
+        if self.runtime == Runtime::Docker
+            && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)
+        {
+            return Err(io::Error::other(
+                "docker volumes start root-owned and support no filesystem options",
+            ));
+        }
         if self.filesystem == Filesystem::Ext4Quota
             && (self.uid != 0 || self.gid != 0 || self.size_mib < 128)
         {

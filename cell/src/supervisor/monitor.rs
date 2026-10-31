@@ -9,7 +9,7 @@ use crate::{
     logs::RetainedLog,
     network::Publications,
     pool::{Deadline, runtime::DEADLINE_FILE},
-    runtime::{Channel, Process},
+    runtime::{Channel, Process, RuntimeConfig},
     secrets::LaunchEnvironment,
     versions,
 };
@@ -615,7 +615,8 @@ pub(super) fn pipe(
 }
 
 fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> io::Result<()> {
-    if config.spec.mounts.is_empty() {
+    // Docker mounts a container's volumes itself.
+    if config.spec.mounts.is_empty() || matches!(config.runtime, RuntimeConfig::Docker(_)) {
         return Ok(());
     }
     let mounts = config

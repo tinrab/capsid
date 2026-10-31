@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     admission::Reservations,
     disk::{Disk, DiskClaims, DiskLease},
-    domain::{AttemptId, ObservedState, ProcessIdentity, VolumeId},
+    domain::{AttemptId, ObservedState, ProcessIdentity, Runtime, VolumeId},
     fault, host,
+    runtime::{Docker, docker},
     store::{ControllerStore, WorkerJournal},
     supervisor::{self, RuntimeMode},
     volume::{Filesystem, Volume, VolumeSpec, VolumeState},
@@ -102,6 +103,9 @@ pub(crate) fn check_backend(path: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn reserves_resources(root: &Path, volume: &Volume) -> io::Result<bool> {
+    if volume.spec.runtime == Runtime::Docker {
+        return Ok(false);
+    }
     match volume.state {
         VolumeState::Creating => Ok(true),
         VolumeState::Ready | VolumeState::Removed => Ok(false),
@@ -194,17 +198,24 @@ pub(crate) struct Jobs {
     root: PathBuf,
     cell: PathBuf,
     mode: RuntimeMode,
+    docker: Option<Docker>,
     children: Vec<Child>,
     launches: HashMap<VolumeId, Instant>,
 }
 
 impl Jobs {
-    pub fn open(root: &Path, cell: PathBuf, mode: RuntimeMode) -> io::Result<Self> {
+    pub fn open(
+        root: &Path,
+        cell: PathBuf,
+        mode: RuntimeMode,
+        docker: Option<Docker>,
+    ) -> io::Result<Self> {
         supervisor::private_directory(&root.join("volumes"))?;
         Ok(Self {
             root: root.to_owned(),
             cell,
             mode,
+            docker,
             children: Vec::new(),
             launches: HashMap::new(),
         })
@@ -223,6 +234,10 @@ impl Jobs {
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let volumes = store.volumes()?;
         for volume in &volumes {
+            if volume.spec.runtime == Runtime::Docker {
+                self.poll_docker(store, volume)?;
+                continue;
+            }
             let path = directory(&self.root, volume.id);
             match &volume.state {
                 VolumeState::Deleting => {
@@ -332,6 +347,46 @@ impl Jobs {
             }
         }
         Ok(())
+    }
+}
+
+impl Jobs {
+    /// Docker volumes are created and removed through the Engine API, with no
+    /// formatter process or host backing file.
+    fn poll_docker(&mut self, store: &mut impl Catalogue, volume: &Volume) -> io::Result<()> {
+        let state = match &volume.state {
+            VolumeState::Creating => {
+                let socket = &self.docker()?.socket;
+                match docker::create_volume(socket, &self.root, volume.id) {
+                    Ok(()) => VolumeState::Ready,
+                    Err(error) => VolumeState::Failed {
+                        reason: error.to_string().chars().take(256).collect(),
+                    },
+                }
+            }
+            VolumeState::Deleting => {
+                if !store.removable(volume.id)?
+                    || !docker::remove_volume(&self.docker()?.socket, volume.id)?
+                {
+                    return Ok(());
+                }
+                VolumeState::Removed
+            }
+            VolumeState::Ready | VolumeState::Failed { .. } | VolumeState::Removed => {
+                return Ok(());
+            }
+        };
+        store.observe(volume.id, state).map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    fn docker(&self) -> io::Result<&Docker> {
+        self.docker.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this worker is not configured for the docker runtime",
+            )
+        })
     }
 }
 
@@ -529,6 +584,7 @@ mod tests {
         let volume = store.create_volume_on(
             crate::domain::RequestId::new(),
             VolumeSpec {
+                runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
                 name: "remote".into(),
                 size_mib: 32,
@@ -568,6 +624,7 @@ mod tests {
             attempt: AttemptId::new(),
             request_id: crate::domain::RequestId::new(),
             spec: VolumeSpec {
+                runtime: Default::default(),
                 filesystem: Filesystem::Ext4,
                 name: "reservation".into(),
                 size_mib: 32,

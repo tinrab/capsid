@@ -30,6 +30,7 @@ impl Fixture {
         let volume = source.create_volume_on(
             RequestId::new(),
             VolumeSpec {
+                runtime: Default::default(),
                 filesystem: crate::volume::Filesystem::Ext4,
                 name: "data".into(),
                 size_mib: 32,

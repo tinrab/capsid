@@ -17,6 +17,7 @@ fn declaration_mounts_match_local_or_cluster_storage_before_acceptance()
     let local = store.create_volume(
         RequestId::new(),
         crate::volume::VolumeSpec {
+            runtime: Default::default(),
             filesystem: crate::volume::Filesystem::Ext4,
             name: "local".into(),
             size_mib: 32,

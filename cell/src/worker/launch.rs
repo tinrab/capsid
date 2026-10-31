@@ -2,11 +2,11 @@
 
 use super::Worker;
 use crate::{
-    domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec},
+    domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Runtime},
     egress::{self, EgressPolicy, gateway},
     fault, host, image, ports,
     private_network::{GatewayKind, Network},
-    runtime::Channel,
+    runtime::{Channel, docker},
     secrets::{self, LaunchEnvironment},
     supervisor::{self, RuntimeMode, SupervisorConfig},
     volume_jobs,
@@ -44,6 +44,14 @@ impl Worker {
     pub fn validate(&self, spec: &InstanceSpec) -> io::Result<()> {
         self.validate_image(spec)?;
         for mount in &spec.mounts {
+            if spec.runtime == Runtime::Docker {
+                if !docker::volume_exists(&self.paths.docker()?.socket, mount.volume)? {
+                    return Err(io::Error::other(
+                        "volume is missing or is not a docker volume",
+                    ));
+                }
+                continue;
+            }
             let backing = volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
             volume_jobs::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {

@@ -14,10 +14,13 @@ use std::{
 use bollard::{
     API_DEFAULT_VERSION,
     errors::Error as DockerError,
-    models::{ContainerCreateBody, HostConfig, Mount, MountType, SystemInfoCgroupVersionEnum},
+    models::{
+        ContainerCreateBody, HostConfig, Mount, MountType, SystemInfoCgroupVersionEnum,
+        VolumeCreateRequest,
+    },
     query_parameters::{
         CreateContainerOptions, ImportImageOptions, KillContainerOptions, ListContainersOptions,
-        RemoveContainerOptions, RemoveImageOptions,
+        RemoveContainerOptions, RemoveImageOptions, RemoveVolumeOptions,
     },
 };
 use cell_image::ContentDigest;
@@ -27,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    domain::{InstanceId, Runtime},
+    domain::{InstanceId, Runtime, VolumeId},
     host,
     image::{self, ContainerImage},
     runtime::{self, Exit},
@@ -45,6 +48,8 @@ pub(crate) const INSTANCE_LABEL: &str = "cell.instance";
 /// Label naming the Cell state directory that owns a container, so several
 /// Cell nodes can share one Docker host.
 pub(crate) const ROOT_LABEL: &str = "cell.root";
+/// Label naming the Cell volume a Docker volume backs.
+const VOLUME_LABEL: &str = "cell.volume";
 
 /// Host-selected Docker settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,15 +164,26 @@ pub(crate) fn spec(
         ])),
         network_disabled: Some(true),
         host_config: Some(HostConfig {
-            mounts: Some(vec![
-                bind(&docker.agent, AGENT, true),
-                bind(channel, CONTAINER_CHANNEL, false),
-                Mount {
-                    target: Some(CONTAINER_DATA.to_owned()),
+            mounts: Some(
+                vec![
+                    bind(&docker.agent, AGENT, true),
+                    bind(channel, CONTAINER_CHANNEL, false),
+                    Mount {
+                        target: Some(CONTAINER_DATA.to_owned()),
+                        typ: Some(MountType::VOLUME),
+                        ..Default::default()
+                    },
+                ]
+                .into_iter()
+                .chain(config.spec.mounts.iter().map(|mount| Mount {
+                    target: Some(mount.target.clone()),
+                    source: Some(volume_name(mount.volume)),
                     typ: Some(MountType::VOLUME),
+                    read_only: Some(mount.read_only),
                     ..Default::default()
-                },
-            ]),
+                }))
+                .collect(),
+            ),
             tmpfs: Some(HashMap::from([(
                 LOCAL_SOCKET_DIRECTORY.to_owned(),
                 "mode=0755,size=64k,nodev,nosuid,noexec".to_owned(),
@@ -373,6 +389,58 @@ pub(crate) fn collect_images(socket: &Path, state: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn volume_name(id: VolumeId) -> String {
+    format!("cell-volume-{id}")
+}
+
+/// Create the Docker volume backing a Cell volume, if it does not exist yet.
+pub(crate) fn create_volume(socket: &Path, state: &Path, id: VolumeId) -> io::Result<()> {
+    let options = VolumeCreateRequest {
+        name: Some(volume_name(id)),
+        labels: Some(HashMap::from([
+            (VOLUME_LABEL.to_owned(), id.to_string()),
+            (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
+        ])),
+        ..Default::default()
+    };
+    call(socket, move |client| async move {
+        client
+            .create_volume(options)
+            .await
+            .map_err(io::Error::other)?;
+        Ok(())
+    })
+}
+
+/// Remove a Cell volume's Docker volume. Returns false while a container still
+/// uses it.
+pub(crate) fn remove_volume(socket: &Path, id: VolumeId) -> io::Result<bool> {
+    let name = volume_name(id);
+    call(socket, move |client| async move {
+        match client
+            .remove_volume(&name, None::<RemoveVolumeOptions>)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(error) if not_found(&error) => Ok(true),
+            Err(error) if conflict(&error) => Ok(false),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    })
+}
+
+/// Whether a Cell volume has its Docker volume.
+pub(crate) fn volume_exists(socket: &Path, id: VolumeId) -> io::Result<bool> {
+    let name = volume_name(id);
+    call(socket, move |client| async move {
+        match client.inspect_volume(&name).await {
+            Ok(_) => Ok(true),
+            Err(error) if not_found(&error) => Ok(false),
+            Err(error) => Err(io::Error::other(error)),
+        }
+    })
 }
 
 /// Check that the Engine API answers.

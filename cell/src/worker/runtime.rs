@@ -146,7 +146,12 @@ impl Runtime {
                 }
             }
         }
-        let mut volumes = Jobs::open(&worker.root, worker.paths.cell.clone(), worker.mode)?;
+        let mut volumes = Jobs::open(
+            &worker.root,
+            worker.paths.cell.clone(),
+            worker.mode,
+            worker.paths.docker.clone(),
+        )?;
         worker.reserved_volumes = volume_jobs::reservations(&worker.root, &intents).ok();
         let mut management = management::Coordinator::open(&worker, &intents)?;
         management.poll(&mut worker, &mut intents)?;

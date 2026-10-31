@@ -220,6 +220,29 @@ def main():
         assert "secret-ok" in result.stdout, result
         check("secret_environment_reaches_the_container")
 
+        session.command(
+            "volume", "create", "data", "--size", "64MiB", "--runtime", "docker"
+        )
+        mount = "volume=data,target=/data,mode=rw"
+        run(
+            session,
+            "--rm",
+            "--mount",
+            mount,
+            IMAGE,
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo persisted > /data/value",
+        )
+        result = run(
+            session, "--rm", "--mount", mount, IMAGE, "--", "cat", "/data/value"
+        )
+        assert result.stdout.strip() == "persisted", result
+        session.command("volume", "rm", "data", timeout=120)
+        session.wait(lambda: "data" not in session.command("volume", "ls"), timeout=60)
+        check("docker_volumes_outlive_their_containers")
+
         endpoint = free_endpoint()
         server = (
             "echo served > /served; echo starting web; while true; do "

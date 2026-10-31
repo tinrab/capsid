@@ -434,6 +434,7 @@ fn volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Res
     let mut store = ControllerStore::open(&path)?;
     let workers = [candidate(2), candidate(8)];
     let volume_spec = VolumeSpec {
+        runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,

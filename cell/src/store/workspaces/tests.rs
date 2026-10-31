@@ -89,6 +89,7 @@ impl Fixture {
         let volume = store.create_volume(
             RequestId::new(),
             VolumeSpec {
+                runtime: Default::default(),
                 name: "shared".into(),
                 size_mib: 128,
                 uid: 0,

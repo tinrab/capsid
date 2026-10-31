@@ -90,6 +90,7 @@ fn draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts(
     let first = store.create_on(request, spec.clone(), Some(node))?;
     let volume_request = RequestId::new();
     let volume_spec = VolumeSpec {
+        runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
         name: "data".into(),
         size_mib: 32,

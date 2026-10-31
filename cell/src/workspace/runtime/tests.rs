@@ -15,6 +15,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
     let volume = store.create_volume(
         RequestId::new(),
         VolumeSpec {
+            runtime: Default::default(),
             name: "data".into(),
             size_mib: 128,
             uid: 0,

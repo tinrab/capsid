@@ -136,7 +136,7 @@ pub async fn serve(
         Recovery::Release,
     )?;
     let publishers = crate::publication::Jobs::open(&root, paths.cell.clone())?;
-    let volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode)?;
+    let volumes = crate::volume_jobs::Jobs::open(&root, paths.cell, mode, paths.docker)?;
     let pulls = PullJobs::open(&root, options.registry)?;
     worker.reserve_publications(store.publication_memory_mib().map_err(io::Error::other)?);
     let mut pruner = Pruner::open(&root)?;

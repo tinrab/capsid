@@ -96,6 +96,7 @@ fn remote_deletion_ignores_controller_disk_release_and_retains_storage_dependenc
     let volume = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
+            runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: "data".into(),
             size_mib: 32,
@@ -134,6 +135,7 @@ fn remote_failure_requires_cleanup_even_when_controller_local_claim_is_available
     let volume = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
+            runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: "failed".into(),
             size_mib: 32,
@@ -170,6 +172,7 @@ fn remote_volume_catalogue_cannot_claim_a_controller_local_directory() -> Result
     let volume = store.create_volume_on(
         RequestId::new(),
         VolumeSpec {
+            runtime: Default::default(),
             filesystem: Filesystem::Ext4,
             name: "remote".into(),
             size_mib: 32,
