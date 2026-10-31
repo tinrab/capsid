@@ -6,12 +6,13 @@ use crate::{
     cluster::{self, egress::MEMORY_MIB},
     domain::{
         self, CleanupState, Instance, InstanceId, InstanceSpec, ObservedState, PendingReason,
-        ResourceLimits, StartupStage, WorkerRecord,
+        ResourceLimits, Runtime, StartupStage, WorkerRecord,
     },
     egress::{EgressPolicy, protection},
     fault,
     pull::ACQUISITION_RESERVATION,
     restart, retention,
+    runtime::docker,
 };
 use rustix::fs::MetadataExt;
 use std::{fs, io, net::IpAddr, num::NonZeroU64, thread};
@@ -364,6 +365,18 @@ impl Worker {
     pub(crate) fn restart_ready(&self, instance: &Instance) -> io::Result<bool> {
         if !self.instance_terminated(instance)? {
             return Ok(false);
+        }
+        if instance.spec.runtime == Runtime::Docker {
+            if !docker::exists(&self.paths.docker()?.socket, instance.id)?
+                && !restart::unallocated_admission(instance)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "retained instance container is missing; refusing to create an empty replacement",
+                ));
+            }
+            self.validate(&instance.spec)?;
+            return Ok(true);
         }
         let disk = self
             .root

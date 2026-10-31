@@ -93,6 +93,7 @@ pub(crate) fn prepare(
     let reference = image_reference(image);
     let name = container_name(config.instance);
     let body = spec(state, config, docker, &reference, &channel);
+    let require_existing = config.require_existing_disk;
     call(&docker.socket, move |client| async move {
         if let Some(existing) = inspect(&client, &name).await? {
             if existing.running {
@@ -101,6 +102,11 @@ pub(crate) fn prepare(
                 ));
             }
             return Ok(());
+        }
+        if require_existing {
+            return Err(io::Error::other(
+                "retained instance container is missing; refusing to create an empty replacement",
+            ));
         }
         client.inspect_image(&reference).await.map_err(|error| {
             io::Error::other(format!("docker image {reference} is not loaded: {error}"))
@@ -195,6 +201,14 @@ pub(crate) fn start(config: &SupervisorConfig, docker: &Docker) -> io::Result<Co
         socket: docker.socket.clone(),
         name: container_name(config.instance),
         pid,
+    })
+}
+
+/// Whether an instance's container exists.
+pub(crate) fn exists(socket: &Path, instance: InstanceId) -> io::Result<bool> {
+    let name = container_name(instance);
+    call(socket, move |client| async move {
+        Ok(inspect(&client, &name).await?.is_some())
     })
 }
 

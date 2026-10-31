@@ -5,10 +5,12 @@ import argparse
 import json
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 import scratch
 from cli_session import CliSession
+from cluster_fixture import free_endpoint
 
 REPO = Path(__file__).resolve().parent.parent
 IMAGE = "docker.io/library/alpine:3.22"
@@ -46,8 +48,13 @@ def run(session, *argv, expected=0, timeout=300):
     )
 
 
-def inspect(session, name):
-    return json.loads(session.command("inspect", name))
+def observed(session, name):
+    return session.inspect(name)["observed"]["kind"]
+
+
+def fetch(endpoint):
+    with urllib.request.urlopen(f"http://{endpoint}/", timeout=5) as response:
+        return response.read().decode()
 
 
 def main():
@@ -95,6 +102,78 @@ def main():
         assert result.returncode == 3, result
         assert "hello" in result.stdout, result
         check("run_reports_output_and_exit_code")
+
+        endpoint = free_endpoint()
+        server = (
+            "echo served > /served; echo starting web; while true; do "
+            "{ printf 'HTTP/1.0 200 OK\\r\\n\\r\\n'; cat /served; } | nc -l -p 8080; done"
+        )
+        run(
+            session,
+            "-d",
+            "--name",
+            "web",
+            "-p",
+            f"{endpoint}:8080",
+            "--readiness-http",
+            "8080:/",
+            IMAGE,
+            "--",
+            "/bin/sh",
+            "-c",
+            server,
+        )
+        session.wait(lambda: observed(session, "web") == "running", timeout=60)
+        assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
+        check("published_port_reaches_the_container")
+
+        assert "starting web" in session.command("logs", "web")
+        assert (
+            session.command("exec", "web", "--", "cat", "/served").strip() == "served"
+        )
+        check("logs_and_exec_reach_the_container")
+
+        session.command("exec", "web", "--", "/bin/sh", "-c", "echo kept > /kept.txt")
+        session.command("stop", "web", timeout=120)
+        assert observed(session, "web") == "stopped"
+        session.command("start", "web", timeout=120)
+        session.wait(lambda: observed(session, "web") == "running", timeout=60)
+        assert (
+            session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
+        )
+        assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
+        check("stop_and_start_keep_container_files")
+
+        session.crash_daemon()
+        session.start()
+        session.wait(lambda: observed(session, "web") == "running", timeout=60)
+        assert (
+            session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
+        )
+        check("a_restarted_daemon_adopts_a_running_container")
+
+        run(
+            session,
+            "-d",
+            "--name",
+            "flaky",
+            "--restart",
+            "on-failure",
+            IMAGE,
+            "--",
+            "/bin/sh",
+            "-c",
+            "sleep 1; exit 1",
+        )
+        first = session.inspect("flaky")["attempt"]
+        session.wait(lambda: session.inspect("flaky")["attempt"] != first, timeout=120)
+        check("failed_containers_restart_by_policy")
+
+        for name in ("web", "flaky"):
+            session.command("stop", name, timeout=120)
+            session.command("rm", name, timeout=120)
+        session.wait(lambda: not (containers() - before), timeout=60)
+        check("removal_deletes_the_container")
     finally:
         session.stop_daemon()
         leaked = containers() - before
