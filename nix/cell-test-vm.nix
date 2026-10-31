@@ -27,7 +27,7 @@ in
 
   virtualisation = {
     memorySize = 8192;
-    cores = 4;
+    cores = 8;
     diskSize = 40960;
     graphics = false;
     # Firecracker and runsc-kvm inside the VM need the host's VMX.

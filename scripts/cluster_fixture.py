@@ -20,6 +20,7 @@ def enroll(
     dns_upstream=None,
     capability=None,
     worker_args=(),
+    diagnostic_unjailed=True,
 ):
     """Initialize a controller and run one enrolled worker beside it.
 
@@ -51,7 +52,7 @@ def enroll(
         "worker",
         "--state-dir",
         execution,
-        "--diagnostic-unjailed",
+        *(["--diagnostic-unjailed"] if diagnostic_unjailed else []),
         "--ingress-endpoint",
         free_endpoint(),
     ]

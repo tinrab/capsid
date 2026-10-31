@@ -61,7 +61,7 @@ def main():
         else []
     )
     header = f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
-    root = Path(scratch.mkdtemp(prefix="cell-ledgers-", default_dir="/var/tmp"))
+    root = Path(scratch.mkdtemp(prefix="cell-gp-", default_dir="/var/tmp"))
     session = CliSession(
         args.cell,
         root,
@@ -70,7 +70,8 @@ def main():
         args.assets,
         daemon_args=docker_args,
     )
-    execution = root / "worker" if args.enrolled else root
+    # Jailed VM sockets live below the state directory; keep it short.
+    execution = root / "w" if args.enrolled else root
     worker = None
     checks, identities = [], {}
     clean = False
@@ -138,6 +139,7 @@ def main():
                     if args.runtime == "docker"
                     else []
                 ),
+                diagnostic_unjailed=args.diagnostic_unjailed,
             )
         session.command(
             "image",

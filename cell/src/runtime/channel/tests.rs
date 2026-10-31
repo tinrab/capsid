@@ -1,6 +1,7 @@
 use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -73,4 +74,17 @@ fn full_unix_socket_backlog_cannot_block_guest_rpc_setup() -> io::Result<()> {
     assert!(started.elapsed() < Duration::from_millis(500));
     drop((listener, connections));
     Ok(())
+}
+
+#[test]
+fn the_length_check_covers_the_longest_vmm_port_listener() {
+    let fits = Channel::in_directory(Path::new(&format!("/{}", "s".repeat(89))));
+    assert_eq!(fits.listener(65535).as_os_str().len(), 107);
+    assert!(fits.check().is_ok());
+    let over = Channel::in_directory(Path::new(&format!("/{}", "s".repeat(90))));
+    let error = over.check().err().map(|error| error.to_string());
+    assert!(
+        error.as_deref().is_some_and(|message| message.contains("1 bytes shorter")),
+        "{error:?}"
+    );
 }

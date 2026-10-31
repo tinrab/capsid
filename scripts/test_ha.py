@@ -68,7 +68,7 @@ def main():
         )
         controller.address = free_endpoint()
         controllers.append(controller)
-    execution = root / "worker"
+    execution = root / "w"
     worker = proxy = None
     checks, identities, failovers = [], {}, []
     clean = False

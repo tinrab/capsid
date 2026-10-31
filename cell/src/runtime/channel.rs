@@ -23,7 +23,8 @@ use crate::{
     supervisor::{SupervisorConfig, runtime_dir},
 };
 
-const MAX_SOCKET_PATH: usize = 104;
+/// `sun_path` holds 108 bytes, including the terminating NUL.
+const MAX_SOCKET_PATH: usize = 108;
 const MAX_ACKNOWLEDGEMENT: usize = 64;
 
 /// How the host reaches one attempt's guest agent.
@@ -60,16 +61,21 @@ impl Channel {
         }
     }
 
-    /// Refuse a directory whose socket paths exceed the Unix limit.
+    /// Refuse a directory whose socket paths exceed the Unix limit, including
+    /// the per-port listeners beside a VMM socket.
     pub(crate) fn check(&self) -> io::Result<()> {
         let longest = match self {
-            Self::Vsock { socket } => socket.clone(),
+            Self::Vsock { .. } => self.listener(u32::from(u16::MAX)),
             Self::Unix { directory } => guest_socket(directory, u32::from(u16::MAX)),
         };
-        if longest.as_os_str().len() >= MAX_SOCKET_PATH {
-            return Err(io::Error::other(
-                "state directory makes guest channel socket paths too long",
-            ));
+        let length = longest.as_os_str().len();
+        if length >= MAX_SOCKET_PATH {
+            return Err(io::Error::other(format!(
+                "state directory makes guest channel socket paths too long: {length} bytes, \
+                 limit {}; use a state directory {} bytes shorter",
+                MAX_SOCKET_PATH - 1,
+                length + 1 - MAX_SOCKET_PATH
+            )));
         }
         Ok(())
     }

@@ -177,7 +177,8 @@ def swarm(args):
         daemon_args=docker_args if docker else (),
     )
     # VMs run where the worker keeps its state.
-    execution = root / "worker" if args.enrolled else root
+    # Jailed VM sockets live below the state directory; keep it short.
+    execution = root / "w" if args.enrolled else root
     worker = None
     identities = {}
     timings = {}
