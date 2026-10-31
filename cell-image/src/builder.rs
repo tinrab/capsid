@@ -11,7 +11,7 @@ pub const BUILDER_PORT: u32 = 1025;
 /// Materialization recipe, changed whenever output semantics change.
 pub const PREPARER: &str = "cell-builder-0.1.0/umoci-0.6.0/ext4-9";
 /// Trusted bundle metadata schema, including its materialization recipe identity.
-pub const BUNDLE_SCHEMA_VERSION: u32 = 9;
+pub const BUNDLE_SCHEMA_VERSION: u32 = 10;
 /// Smallest published application filesystem.
 pub const MIN_OUTPUT_MIB: u64 = 32;
 /// Maximum application output allocation. Browser and agent images often

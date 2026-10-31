@@ -60,6 +60,7 @@ fn catalog(root: &Path) -> io::Result<ImageJobs> {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
             },
+            docker: None,
         },
         crate::preparation::BuilderConcurrency::default(),
     )

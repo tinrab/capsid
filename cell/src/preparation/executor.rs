@@ -9,7 +9,7 @@ use std::{
 };
 
 use cell_image::{
-    ContentDigest,
+    ContentDigest, ImageLimits, VerifiedImage,
     builder::{
         BLOCK_SIZE, BUILDER_PORT, BUILDER_PROTOCOL_VERSION, BuildOutcome, BuilderAction,
         BuilderDecision, BuilderFailure, BuilderResolution, BuilderResult, MAX_OUTPUT_MIB,
@@ -26,11 +26,11 @@ use super::{
     cache::{Conversion, ConversionKey},
 };
 use crate::{
-    domain::{AttemptId, PreparationId, ProcessIdentity, TransferId},
+    domain::{AttemptId, PreparationId, ProcessIdentity, Runtime, TransferId},
     fault, host,
-    image::{self, Content},
+    image::{self, ContainerImage, Content},
     logs::RetainedLog,
-    runtime::Channel,
+    runtime::{Channel, docker},
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState, RuntimeMode},
     worker::DriverPaths,
@@ -105,7 +105,7 @@ pub(crate) enum ExecutionState {
 struct Completed {
     image: PreparedRecord,
     cache_hit: bool,
-    conversion: Conversion,
+    conversion: Option<Conversion>,
     publication: Option<Writer>,
 }
 
@@ -159,7 +159,17 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
     };
     host::atomic_json(&directory.join("status.json"), &snapshot)?;
     fault::checkpoint(root, "builder_preparation", config.attempt)?;
-    let result = execute(root, &directory, &config, &mut snapshot);
+    let result = match config.request.runtime {
+        Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
+        Runtime::Docker => {
+            prepare_container(root, &directory, &config, &mut snapshot).map(|image| Completed {
+                image,
+                cache_hit: false,
+                conversion: None,
+                publication: None,
+            })
+        }
+    };
     if matches!(snapshot.runtime, ProcessState::NotStarted)
         && snapshot.formatter.termination_confirmed()
     {
@@ -176,7 +186,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
                 image: Box::new(image),
                 cache_hit,
             };
-            (Some(conversion), publication)
+            (conversion, publication)
         }
         Err(error) => {
             let failure = ImageFailure::from_io(&error, FailureCategory::ConversionFailed);
@@ -433,7 +443,7 @@ fn execute(
             return Ok(Completed {
                 image,
                 cache_hit: true,
-                conversion: selected.conversion,
+                conversion: Some(selected.conversion),
                 publication: None,
             });
         }
@@ -504,8 +514,60 @@ fn execute(
     Ok(Completed {
         image,
         cache_hit: false,
-        conversion: selected.conversion,
+        conversion: Some(selected.conversion),
         publication: Some(publication),
+    })
+}
+
+/// Validate and resolve the archive as the builder would, then load it into Docker.
+fn prepare_container(
+    root: &Path,
+    directory: &Path,
+    config: &Config,
+    snapshot: &mut Snapshot,
+) -> io::Result<PreparedRecord> {
+    let settings = config.paths.docker.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this worker is not configured for the docker runtime",
+        )
+    })?;
+    let limits = ImageLimits::default();
+    let archive = root.join("artifacts").join(config.request.archive.hex());
+    if fs::metadata(&archive)?.len() > limits.source_bytes {
+        return Err(io::Error::other(ImageFailure::new(
+            FailureCategory::ResourceLimit,
+            "source archive exceeds the source byte limit",
+        )));
+    }
+    let layout = directory.join("layout");
+    let resolved = cell_image::unpack_transport(File::open(&archive)?, &layout, &limits)
+        .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
+    fs::remove_dir_all(&layout)?;
+    let resolved = resolved.map_err(|error| {
+        io::Error::other(ImageFailure::new(
+            FailureCategory::InvalidInput,
+            error.to_string(),
+        ))
+    })?;
+    snapshot.state = ExecutionState::Preparing {
+        stage: "loading".to_owned(),
+    };
+    host::atomic_json(&directory.join("status.json"), snapshot)?;
+    docker::load(&settings.socket, &archive, &resolved.manifest)?;
+    let record = ContainerImage {
+        manifest: resolved.manifest.clone(),
+    };
+    let id = image::content_id(&serde_json::to_vec(&record).map_err(io::Error::other)?);
+    let published = root.join("images").join(&id);
+    supervisor::private_directory(&published)?;
+    host::atomic_json(&published.join(image::CONTAINER_IMAGE), &record)?;
+    Ok(PreparedRecord {
+        id,
+        manifest: resolved.manifest,
+        defaults: resolved.defaults,
+        assets: Runtime::Docker.to_string(),
+        conversion: None,
     })
 }
 

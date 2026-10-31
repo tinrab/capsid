@@ -48,6 +48,7 @@ aws-lc-rs = "1.18.2"
 zeroize = "1.9.1"
 yamux = "0.14.1"
 libp2p = { version = "=0.57.1", default-features = false }
+bollard = { version = "0.21", default-features = false, features = ["pipe"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

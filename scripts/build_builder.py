@@ -120,12 +120,14 @@ def main():
         (runtime / "bin/sh").symlink_to("busybox")
         make_disk(staging / "runtime.ext4", runtime, size_mib=64)
         shutil.copyfile(sources["kernel"], staging / "vmlinux")
+        shutil.copyfile(sources["agent"], staging / "cell-agent")
+        (staging / "cell-agent").chmod(0o755)
         artifacts = {}
-        for name in ("vmlinux", "builder.ext4", "runtime.ext4"):
+        for name in ("vmlinux", "builder.ext4", "runtime.ext4", "cell-agent"):
             path = staging / name
             checksum = digest(path)
             immutable = f"{checksum}-{name}"
-            path.chmod(0o444)
+            path.chmod(0o555 if name == "cell-agent" else 0o444)
             with path.open("rb") as source:
                 os.fsync(source.fileno())
             try:

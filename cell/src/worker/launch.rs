@@ -60,6 +60,7 @@ impl Worker {
 
     /// Validate image and process input without assuming execution is on this host.
     pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> io::Result<()> {
+        spec.runtime.validate(spec)?;
         secrets::validate_bindings(&spec.secret_environment, &spec.env)?;
         if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
             return Err(io::Error::new(
@@ -79,14 +80,7 @@ impl Worker {
             return Err(io::Error::other("invalid imported image identity"));
         }
         spec.process.validate()?;
-        image::check_manifest(
-            &self
-                .root
-                .join("images")
-                .join(&spec.image)
-                .join("prepared.json"),
-        )
-        .map_err(io::Error::other)?;
+        image::check_prepared(&self.root, &spec.image, spec.runtime)?;
         let request = cell_protocol::GuestRequest {
             version: cell_protocol::VERSION,
             attempt_id: "00000000-0000-0000-0000-000000000000".to_owned(),
@@ -196,7 +190,7 @@ impl Worker {
             attempt: instance.attempt,
             spec: instance.spec.clone(),
             mode: self.mode,
-            runtime: self.paths.runtime(instance.spec.runtime),
+            runtime: self.paths.runtime(instance.spec.runtime)?,
         };
         Channel::of(&self.root, &config).check()?;
         host::atomic_json(&directory.join("supervisor.json"), &config)?;

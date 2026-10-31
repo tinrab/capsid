@@ -130,6 +130,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
                     firecracker: executable("firecracker")?,
                     jailer: executable("jailer")?,
                 },
+                docker: None,
             };
             let mut node_labels = BTreeMap::new();
             for (key, value) in labels {

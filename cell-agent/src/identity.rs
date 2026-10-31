@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use crate::platform;
 use nix::unistd::{Gid, Uid};
 use rustix::{
     fd::OwnedFd,
@@ -28,7 +29,7 @@ struct SavedOwner {
 
 fn owner_directory() -> io::Result<OwnedFd> {
     let data = rustix::fs::open(
-        "/run/data",
+        platform::data_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;

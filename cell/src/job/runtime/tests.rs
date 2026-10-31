@@ -53,6 +53,7 @@ impl Fixture {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
             },
+            docker: None,
         };
         let mode = RuntimeMode::DiagnosticUnjailed;
         let worker = Worker::open(state.clone(), mode, paths.clone())?;

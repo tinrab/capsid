@@ -51,6 +51,8 @@ pub(crate) struct Assets {
     pub kernel: Asset,
     pub builder: Asset,
     pub runtime: Asset,
+    /// The static guest agent, run as PID 1 of containers.
+    pub agent: Asset,
 }
 
 #[derive(Deserialize)]
@@ -106,6 +108,7 @@ impl Assets {
             kernel: asset("vmlinux")?,
             builder: asset("builder.ext4")?,
             runtime: asset("runtime.ext4")?,
+            agent: asset("cell-agent")?,
         })
     }
 

@@ -7,8 +7,11 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::domain::{InstanceSpec, RunSpec};
-use cell_image::{ARCHITECTURE, FIRECRACKER_VERSION};
+use crate::{
+    domain::{InstanceSpec, RunSpec, Runtime},
+    host,
+};
+use cell_image::{ARCHITECTURE, ContentDigest, FIRECRACKER_VERSION};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -209,6 +212,46 @@ impl PreparedImage {
             process: manifest.process,
         })
     }
+}
+
+/// A prepared image for containers: the OCI manifest loaded into the runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContainerImage {
+    /// The OCI manifest digest, which Docker reports as the loaded image ID.
+    pub manifest: ContentDigest,
+}
+
+/// File name of a container image record inside its prepared image directory.
+pub(crate) const CONTAINER_IMAGE: &str = "container.json";
+
+/// The record of a prepared image, whose shape depends on the runtime.
+pub(crate) fn record_path(state: &Path, id: &str, runtime: Runtime) -> PathBuf {
+    let directory = state.join("images").join(id);
+    match runtime {
+        Runtime::Firecracker => directory.join("prepared.json"),
+        Runtime::Docker => directory.join(CONTAINER_IMAGE),
+    }
+}
+
+/// Check a prepared image record before admitting an instance that uses it.
+pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Result<()> {
+    match runtime {
+        Runtime::Firecracker => {
+            check_manifest(&record_path(state, id, runtime)).map_err(io::Error::other)
+        }
+        Runtime::Docker => container_image(state, id).map(|_| ()),
+    }
+}
+
+/// The manifest of a prepared container image.
+pub(crate) fn container_image(state: &Path, id: &str) -> io::Result<ContentDigest> {
+    if !valid_content_id(id) {
+        return Err(io::Error::other("invalid prepared image identity"));
+    }
+    let record: ContainerImage =
+        host::read_json(&state.join("images").join(id).join(CONTAINER_IMAGE))?;
+    Ok(record.manifest)
 }
 
 /// Read declared CAS identities from bounded metadata without hashing artifact data.
@@ -469,7 +512,7 @@ pub fn import_manifest(
     let manifest = transport_manifest(id, bytes)?;
     let destination = root.join("images").join(id);
     if destination.exists() {
-        if cell_image::ContentDigest::read(
+        if ContentDigest::read(
             File::open(destination.join("prepared.json"))
                 .map_err(|source| ImageError::Io {
                     path: destination.clone(),
@@ -564,7 +607,7 @@ pub(crate) fn manifest_requirements(
     let manifest = transport_manifest(id, bytes)?;
     let digest = |value: &str| {
         format!("sha256:{value}")
-            .parse::<cell_image::ContentDigest>()
+            .parse::<ContentDigest>()
             .map_err(|error| ImageError::Invalid(error.to_string()))
     };
     let objects = [&manifest.kernel, &manifest.runtime, &manifest.application]

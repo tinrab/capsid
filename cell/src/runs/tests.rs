@@ -37,6 +37,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
             },
+            docker: None,
         };
         let mut worker = Worker::open(
             root.to_owned(),
@@ -73,7 +74,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             rusqlite::params![id.to_string(), serde_json::to_string(&preparation)?],
         )?;
         catalog.execute(
-            "INSERT INTO image_names(name,preparation) VALUES('cached',?1)",
+            "INSERT INTO image_names(name,runtime,preparation) VALUES('cached','firecracker',?1)",
             [id.to_string()],
         )?;
         worker.reserve_auxiliary(Some(Reservations {
@@ -182,6 +183,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
         },
+        docker: None,
     };
     let mut worker = Worker::open(
         root.as_path().to_owned(),

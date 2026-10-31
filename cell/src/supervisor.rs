@@ -8,10 +8,10 @@ use crate::{
         WorkloadId,
     },
     egress::{EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan, gateway::PROXY_ADDRESS},
-    fault, host,
+    fault, host, image,
     network::Publications,
     preparation::assets::Asset,
-    runtime::{Channel, RuntimeConfig, firecracker},
+    runtime::{Channel, Process, RuntimeConfig, docker, firecracker},
     secrets::{self, LaunchEnvironment},
     versions,
 };
@@ -176,6 +176,7 @@ pub struct StopIntent {
 pub fn runtime_dir(state: &Path, config: &SupervisorConfig) -> PathBuf {
     match &config.runtime {
         RuntimeConfig::Firecracker(_) => firecracker::directory(state, config),
+        RuntimeConfig::Docker(_) => docker::channel_directory(state, config.instance),
     }
 }
 
@@ -300,16 +301,25 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             &config.startup_workspaces,
         )?;
     }
-    let owned_disks = std::iter::once(Disk::Instance(config.instance))
-        .chain(
-            config
-                .spec
-                .mounts
-                .iter()
-                .map(|mount| Disk::Volume(mount.volume)),
-        )
-        .collect();
-    let mut disk = match DiskClaims::acquire(state, owned_disks, attempt) {
+    let owned_disks = match &config.runtime {
+        RuntimeConfig::Firecracker(_) => Some(
+            std::iter::once(Disk::Instance(config.instance))
+                .chain(
+                    config
+                        .spec
+                        .mounts
+                        .iter()
+                        .map(|mount| Disk::Volume(mount.volume)),
+                )
+                .collect(),
+        ),
+        // A container has no host disk files, and its instance has one container.
+        RuntimeConfig::Docker(_) => None,
+    };
+    let mut disk = match owned_disks
+        .map(|disks| DiskClaims::acquire(state, disks, attempt))
+        .transpose()
+    {
         Ok(disk) => disk,
         Err(error) => {
             snapshot.observed = ObservedState::Failed {
@@ -326,7 +336,9 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     } else {
         &[]
     };
-    snapshot.disk_claims = DiskClaimState::Claimed;
+    if disk.is_some() {
+        snapshot.disk_claims = DiskClaimState::Claimed;
+    }
     host::atomic_json(&status_path, &snapshot)?;
     let mut publications = match Publications::bind(host_ports) {
         Ok(publications) => publications,
@@ -343,11 +355,16 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     fault::checkpoint(state, "supervisor_preparation", attempt)?;
     startup::record(&directory, attempt, startup::Boundary::Preparation)?;
     let prepared = match &config.runtime {
-        RuntimeConfig::Firecracker(_) => firecracker::prepare(state, &config, &mut disk),
+        RuntimeConfig::Firecracker(_) => match &mut disk {
+            Some(disk) => firecracker::prepare(state, &config, disk),
+            None => Err(io::Error::other("firecracker attempts claim their disks")),
+        },
+        RuntimeConfig::Docker(settings) => image::container_image(state, &config.spec.image)
+            .and_then(|image| docker::prepare(state, &config, settings, &image)),
     };
     if let Err(error) = prepared {
         drop(publications);
-        snapshot.observed = if disk.creation_uncertain() {
+        snapshot.observed = if disk.as_ref().is_some_and(DiskClaims::creation_uncertain) {
             ObservedState::Unknown {
                 reason: format!("private disk writer termination is uncertain: {error}"),
             }
@@ -360,7 +377,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 reason: error.to_string(),
             }
         };
-        if !disk.creation_uncertain() {
+        if !disk.as_ref().is_some_and(DiskClaims::creation_uncertain) {
             snapshot.runtime = ProcessState::Exited { code: None };
         }
         return host::atomic_json(&status_path, &snapshot);
@@ -379,41 +396,43 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     host::atomic_json(&status_path, &snapshot)?;
     let root = runtime_dir(state, &config);
     let public_egress = config.spec.egress.public();
-    let mut network =
-        if public_egress || config.private_context.is_some() || config.restricted_context.is_some()
-        {
-            let tap_uid = if config.mode == RuntimeMode::Jailed {
-                65534
-            } else {
-                rustix::process::geteuid().as_raw()
-            };
-            let setup = NetworkLease::start(
-                &directory,
-                attempt,
-                tap_uid,
-                NetworkPlan {
-                    options: config.network.clone(),
-                    public: public_egress,
-                    private: config.private_context.clone(),
-                    restricted: config.restricted_context.clone(),
-                },
-            );
-            match setup {
-                Ok(network) => Some(network),
-                Err(error) => {
-                    drop(publications);
-                    snapshot.observed = ObservedState::Failed {
-                        code: None,
-                        stage: StartupStage::Preparation,
-                        reason: error.to_string(),
-                    };
-                    snapshot.runtime = ProcessState::Exited { code: None };
-                    return host::atomic_json(&status_path, &snapshot);
-                }
-            }
+    let mut network = if matches!(config.runtime, RuntimeConfig::Firecracker(_))
+        && (public_egress
+            || config.private_context.is_some()
+            || config.restricted_context.is_some())
+    {
+        let tap_uid = if config.mode == RuntimeMode::Jailed {
+            65534
         } else {
-            None
+            rustix::process::geteuid().as_raw()
         };
+        let setup = NetworkLease::start(
+            &directory,
+            attempt,
+            tap_uid,
+            NetworkPlan {
+                options: config.network.clone(),
+                public: public_egress,
+                private: config.private_context.clone(),
+                restricted: config.restricted_context.clone(),
+            },
+        );
+        match setup {
+            Ok(network) => Some(network),
+            Err(error) => {
+                drop(publications);
+                snapshot.observed = ObservedState::Failed {
+                    code: None,
+                    stage: StartupStage::Preparation,
+                    reason: error.to_string(),
+                };
+                snapshot.runtime = ProcessState::Exited { code: None };
+                return host::atomic_json(&status_path, &snapshot);
+            }
+        }
+    } else {
+        None
+    };
     if directory.join("stop.json").exists() {
         drop(publications);
         if let Some(network) = &mut network {
@@ -423,51 +442,60 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         snapshot.runtime = ProcessState::Exited { code: None };
         return host::atomic_json(&status_path, &snapshot);
     }
-    let mut command = match &config.runtime {
-        RuntimeConfig::Firecracker(firecracker) => {
-            firecracker::command(state, &config, firecracker, &root)
-        }
-    };
     // No external runtime side effect precedes this durable transition. Readers
     // may collect NotStarted resources after their supervisor dies.
     snapshot.runtime = ProcessState::Starting;
     host::atomic_json(&status_path, &snapshot)?;
     fault::checkpoint(state, "supervisor_vmm_starting", attempt)?;
-    let mut child = match disk.spawn(
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    ) {
-        Ok(child) => child,
+    let started = match &config.runtime {
+        RuntimeConfig::Firecracker(firecracker) => match &mut disk {
+            Some(disk) => disk
+                .spawn(
+                    firecracker::command(state, &config, firecracker, &root)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped()),
+                )
+                .map(Process::Child),
+            None => Err(io::Error::other("firecracker attempts claim their disks")),
+        },
+        RuntimeConfig::Docker(settings) => docker::start(&config, settings).map(Process::Container),
+    };
+    let mut process = match started {
+        Ok(process) => process,
         Err(error) => {
-            snapshot.observed = if disk.creation_uncertain() {
+            snapshot.observed = if disk.as_ref().is_some_and(DiskClaims::creation_uncertain) {
                 ObservedState::Unknown {
-                    reason: format!("VMM launch or termination is uncertain: {error}"),
+                    reason: format!("runtime launch or termination is uncertain: {error}"),
                 }
             } else {
                 ObservedState::Failed {
                     code: None,
                     stage: StartupStage::Boot,
-                    reason: format!("VMM launch: {error}"),
+                    reason: format!("runtime launch: {error}"),
                 }
             };
-            if !disk.creation_uncertain() {
+            if !disk.as_ref().is_some_and(DiskClaims::creation_uncertain) {
                 snapshot.runtime = ProcessState::Exited { code: None };
             }
             drop(publications);
             return host::atomic_json(&status_path, &snapshot);
         }
     };
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("missing VMM stdout"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| io::Error::other("missing VMM stderr"))?;
-    let serial = capture(stdout, stderr, directory.join("serial-log.json"));
+    let serial = match &mut process {
+        Process::Child(child) => {
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("missing VMM stdout"))?;
+            let stderr = child
+                .stderr
+                .take()
+                .ok_or_else(|| io::Error::other("missing VMM stderr"))?;
+            Some(capture(stdout, stderr, directory.join("serial-log.json")))
+        }
+        Process::Container(_) => None,
+    };
     if let Some(network) = &mut network {
         network.vmm_started();
     }
@@ -479,20 +507,19 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     })()
     .and_then(|()| {
         publications
-            .start(Channel::in_directory(&root), attempt)
+            .start(Channel::of(state, &config), attempt)
             .and_then(|()| {
                 if let Purpose::Files { expires_ms, .. } = &config.purpose {
                     return supervise_files(
-                        &mut child,
+                        &mut process,
                         &config,
-                        &root,
                         &directory,
                         &mut snapshot,
                         *expires_ms,
                     );
                 }
                 supervise(
-                    &mut child,
+                    &mut process,
                     &config,
                     &root,
                     &directory,
@@ -503,15 +530,16 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 )
             })
     });
-    if child.try_wait()?.is_none() {
-        child.kill()?;
+    if process.try_wait()?.is_none() {
+        process.kill()?;
     }
-    let status = child.wait()?;
+    let exit = process.wait()?;
     let disk_result = (|| {
         match &config.runtime {
             RuntimeConfig::Firecracker(_) => firecracker::flush(state, &config)?,
+            RuntimeConfig::Docker(_) => {}
         }
-        disk.release()
+        disk.as_mut().map_or(Ok(()), DiskClaims::release)
     })();
     let result = result.and(disk_result);
     let network_result = network.as_mut().map_or(Ok(()), |network| network.close());
@@ -525,16 +553,18 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     }
     drop(publications);
     snapshot.runtime = ProcessState::Exited {
-        code: status.code(),
+        code: exit.exit_code(),
     };
     if let Err(error) = &result {
         snapshot.observed = ObservedState::Unknown {
             reason: format!("supervisor failed: {error}"),
         };
     }
-    serial
-        .join()
-        .map_err(|_| io::Error::other("serial capture thread failed"))??;
+    if let Some(serial) = serial {
+        serial
+            .join()
+            .map_err(|_| io::Error::other("serial capture thread failed"))??;
+    }
     host::atomic_json(&status_path, &snapshot)?;
     // Keep the lock until child termination and final publication are confirmed.
     drop(lock);

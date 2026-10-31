@@ -409,13 +409,37 @@ pub enum Runtime {
     /// A Firecracker microVM.
     #[default]
     Firecracker,
+    /// A Docker container with the guest agent as its init process.
+    Docker,
 }
 
 impl fmt::Display for Runtime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Firecracker => "firecracker",
+            Self::Docker => "docker",
         })
+    }
+}
+
+impl Runtime {
+    /// Refuse a specification that asks for something this runtime lacks.
+    pub(crate) fn validate(self, spec: &InstanceSpec) -> io::Result<()> {
+        let missing = match self {
+            Self::Firecracker => None,
+            Self::Docker if spec.egress != EgressPolicy::None => Some("egress"),
+            Self::Docker if spec.private_network.is_some() => Some("private networks"),
+            Self::Docker if !spec.mounts.is_empty() => Some("volumes"),
+            Self::Docker if !spec.workspaces.is_empty() => Some("workspaces"),
+            Self::Docker => None,
+        };
+        match missing {
+            Some(feature) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("the {self} runtime does not support {feature} yet"),
+            )),
+            None => Ok(()),
+        }
     }
 }
 
@@ -424,7 +448,8 @@ impl FromStr for Runtime {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "firecracker" => Ok(Self::Firecracker),
-            _ => Err("runtime requires firecracker"),
+            "docker" => Ok(Self::Docker),
+            _ => Err("runtime requires firecracker or docker"),
         }
     }
 }
@@ -770,6 +795,12 @@ impl RunSpec {
     pub fn validate(&self) -> io::Result<()> {
         if let Some(template) = &self.template {
             validate_instance_selector(template)?;
+            if self.runtime != Runtime::Firecracker {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "filesystem templates require the firecracker runtime",
+                ));
+            }
             if !self.image.is_empty() {
                 return Err(io::Error::other(
                     "select either an image or a filesystem template",

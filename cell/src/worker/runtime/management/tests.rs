@@ -22,6 +22,7 @@ fn paths() -> DriverPaths {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
         },
+        docker: None,
     }
 }
 

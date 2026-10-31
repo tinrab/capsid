@@ -40,6 +40,7 @@ tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 futures-util.workspace = true
 tar = { workspace = true, default-features = false }
 tempfile.workspace = true
+bollard.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

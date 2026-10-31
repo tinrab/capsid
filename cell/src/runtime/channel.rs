@@ -9,8 +9,9 @@ use std::{
 };
 
 use cell_protocol::{
-    GUEST_PORT, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, read_frame,
-    write_frame,
+    GUEST_PORT, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION,
+    boot::{guest_socket, host_socket},
+    read_frame, write_frame,
 };
 use serde::{Deserialize, Serialize};
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -18,6 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     domain::AttemptId,
+    runtime::{RuntimeConfig, docker},
     supervisor::{SupervisorConfig, runtime_dir},
 };
 
@@ -33,12 +35,22 @@ pub enum Channel {
         /// The VMM's host socket.
         socket: PathBuf,
     },
+    /// A directory of Unix sockets shared with a container.
+    Unix {
+        /// The host side of the container's channel directory.
+        directory: PathBuf,
+    },
 }
 
 impl Channel {
     /// The channel of a configured attempt.
     pub fn of(state: &Path, config: &SupervisorConfig) -> Self {
-        Self::in_directory(&runtime_dir(state, config))
+        match &config.runtime {
+            RuntimeConfig::Firecracker(_) => Self::in_directory(&runtime_dir(state, config)),
+            RuntimeConfig::Docker(_) => Self::Unix {
+                directory: docker::channel_directory(state, config.instance),
+            },
+        }
     }
 
     /// The channel of a runtime directory.
@@ -50,8 +62,11 @@ impl Channel {
 
     /// Refuse a directory whose socket paths exceed the Unix limit.
     pub(crate) fn check(&self) -> io::Result<()> {
-        let Self::Vsock { socket } = self;
-        if socket.as_os_str().len() >= MAX_SOCKET_PATH {
+        let longest = match self {
+            Self::Vsock { socket } => socket.clone(),
+            Self::Unix { directory } => guest_socket(directory, u32::from(u16::MAX)),
+        };
+        if longest.as_os_str().len() >= MAX_SOCKET_PATH {
             return Err(io::Error::other(
                 "state directory makes guest channel socket paths too long",
             ));
@@ -61,15 +76,18 @@ impl Channel {
 
     /// The host socket a guest reaches when it connects to `port`.
     pub(crate) fn listener(&self, port: u32) -> PathBuf {
-        let Self::Vsock { socket } = self;
-        let mut path = socket.clone().into_os_string();
-        path.push(format!("_{port}"));
-        path.into()
+        match self {
+            Self::Vsock { socket } => {
+                let mut path = socket.clone().into_os_string();
+                path.push(format!("_{port}"));
+                path.into()
+            }
+            Self::Unix { directory } => host_socket(directory, port),
+        }
     }
 
     /// Connect to one guest port with an absolute transport deadline.
     pub(crate) fn connect(&self, port: u32, timeout: Duration) -> io::Result<DeadlineStream> {
-        let Self::Vsock { socket } = self;
         if timeout.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -78,11 +96,18 @@ impl Channel {
         }
         let deadline = Instant::now() + timeout;
         let connection = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        connection.connect_timeout(&SockAddr::unix(socket)?, timeout)?;
+        let socket = match self {
+            Self::Vsock { socket } => socket.clone(),
+            Self::Unix { directory } => guest_socket(directory, port),
+        };
+        connection.connect_timeout(&SockAddr::unix(&socket)?, timeout)?;
         let mut stream = DeadlineStream {
             stream: connection.into(),
             deadline,
         };
+        if matches!(self, Self::Unix { .. }) {
+            return Ok(stream);
+        }
         // Firecracker parses this nonblocking socket without retaining a partial
         // command. Formatting directly into the stream can emit separate writes.
         stream.write_all(format!("CONNECT {port}\n").as_bytes())?;
@@ -104,7 +129,12 @@ impl Channel {
 
     /// Connect to one guest port from async code.
     pub(crate) async fn connect_async(&self, port: u32) -> io::Result<tokio::net::UnixStream> {
-        let Self::Vsock { socket } = self;
+        let socket = match self {
+            Self::Vsock { socket } => socket,
+            Self::Unix { directory } => {
+                return tokio::net::UnixStream::connect(guest_socket(directory, port)).await;
+            }
+        };
         let mut stream = tokio::net::UnixStream::connect(socket).await?;
         stream
             .write_all(format!("CONNECT {port}\n").as_bytes())

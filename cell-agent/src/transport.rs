@@ -6,7 +6,10 @@ use std::{
     net::Shutdown,
     os::{
         fd::{AsFd, BorrowedFd},
-        unix::net::{UnixListener, UnixStream},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
     },
     path::{Path, PathBuf},
     time::Duration,
@@ -42,7 +45,11 @@ impl Transport {
             Self::Unix(directory) => {
                 let path = guest_socket(directory, port);
                 remove_stale(&path)?;
-                Ok(Listener::Unix(UnixListener::bind(path)?))
+                let listener = UnixListener::bind(&path)?;
+                // The host connects as its own user; its private channel
+                // directory, not the socket mode, keeps other host users out.
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o666))?;
+                Ok(Listener::Unix(listener))
             }
         }
     }

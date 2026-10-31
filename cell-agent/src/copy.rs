@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsFd, AsRawFd},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -50,7 +50,7 @@ struct Disk {
 
 impl Disk {
     fn open() -> io::Result<Self> {
-        let data = Root::open(Path::new("/run/data"))?;
+        let data = Root::open(platform::data_root())?;
         let private = private_directory(&data, c".cell-copy")?;
         let journal = private_directory(&private, c"journal")?;
         let scratch = private_directory(&private, c"scratch")?;

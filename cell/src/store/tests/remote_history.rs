@@ -36,6 +36,7 @@ impl Fixture {
                     firecracker: "/unused/firecracker".into(),
                     jailer: "/unused/jailer".into(),
                 },
+                docker: None,
             },
         )?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;

@@ -347,7 +347,7 @@ impl Jobs {
                 attempt,
                 spec,
                 mode: self.mode,
-                runtime: self.paths.runtime(instance.spec.runtime),
+                runtime: self.paths.runtime(instance.spec.runtime)?,
             },
             closing: false,
             released: false,

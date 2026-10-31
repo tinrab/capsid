@@ -2,7 +2,11 @@
 
 use super::{Commands, context, executable, installation, output};
 use cell::{
-    api, client::Client, preparation, runtime::Firecracker, supervisor::RuntimeMode,
+    api,
+    client::Client,
+    preparation,
+    runtime::{Docker, Firecracker},
+    supervisor::RuntimeMode,
     worker::DriverPaths,
 };
 use std::{
@@ -22,6 +26,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
             secret_key_file,
             diagnostic_unjailed,
             guest_assets,
+            docker_socket,
             cache_limit_mib,
             builder_concurrency,
             registry_http_loopback,
@@ -39,19 +44,31 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                     "DIAGNOSTIC ONLY: trusted fixtures run without jailer or host cgroup containment"
                 );
             }
-            let paths = DriverPaths {
-                cell: env::current_exe()?,
-                firecracker: Firecracker {
-                    firecracker: executable("firecracker")?,
-                    jailer: executable("jailer")?,
-                },
-            };
             let guest_assets = match guest_assets
                 .or_else(|| env::var_os("CELL_GUEST_ASSETS").map(PathBuf::from))
             {
                 Some(path) => Some(path),
                 None => installation::current()?
                     .map(|installed| installed.release.join("share/cell/guests/builder.json")),
+            };
+            let docker = docker_socket
+                .map(|socket| -> io::Result<Docker> {
+                    let assets = guest_assets.as_deref().ok_or_else(|| {
+                        io::Error::other("--docker-socket needs a guest asset bundle")
+                    })?;
+                    Ok(Docker {
+                        socket,
+                        agent: preparation::guest_agent(assets)?,
+                    })
+                })
+                .transpose()?;
+            let paths = DriverPaths {
+                cell: env::current_exe()?,
+                firecracker: Firecracker {
+                    firecracker: executable("firecracker")?,
+                    jailer: executable("jailer")?,
+                },
+                docker,
             };
             let cache_limit_bytes = cache_limit_mib
                 .map(|mib| {

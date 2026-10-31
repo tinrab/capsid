@@ -9,7 +9,7 @@ use crate::{
     logs::RetainedLog,
     network::Publications,
     pool::{Deadline, runtime::DEADLINE_FILE},
-    runtime::Channel,
+    runtime::{Channel, Process},
     secrets::LaunchEnvironment,
     versions,
 };
@@ -18,16 +18,14 @@ use std::{
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::Child,
     sync::mpsc::{self, RecvTimeoutError, SyncSender},
     thread,
     time::{Duration, Instant},
 };
 
 pub(super) fn supervise_files(
-    child: &mut Child,
+    child: &mut Process,
     config: &SupervisorConfig,
-    root: &Path,
     directory: &Path,
     snapshot: &mut Snapshot,
     expires_ms: u64,
@@ -40,7 +38,7 @@ pub(super) fn supervise_files(
     let startup_deadline = Instant::now() + Duration::from_secs(30);
     let expiry = Instant::now()
         + Duration::from_millis(expires_ms.saturating_sub(host::unix_millis()?).min(300_000));
-    let channel = Channel::in_directory(root);
+    let channel = Channel::of(state_root(directory)?, config);
     let mut ready = false;
     let mut stopping = None;
     loop {
@@ -119,7 +117,7 @@ pub(super) fn supervise_files(
     reason = "Keep boot-owned resources and the nonpersistent launch environment explicit."
 )]
 pub(super) fn supervise(
-    child: &mut Child,
+    child: &mut Process,
     config: &SupervisorConfig,
     root: &Path,
     directory: &Path,
@@ -157,7 +155,7 @@ pub(super) fn supervise(
     let mut workspace_blocked = None;
     let mut terminal_deadline = None;
     let mut logs = RetainedLog::default();
-    let channel = Channel::in_directory(root);
+    let channel = Channel::of(state_root(directory)?, config);
     let mut pool_deadline: Option<Deadline> = None;
     loop {
         if pool_deadline.is_none() {

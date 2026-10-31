@@ -17,12 +17,14 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
     match command {
         Commands::Pull {
             image,
+            runtime,
             request_id,
             json,
         } => {
             let request = cell::pull::PullRequest {
                 request_id: request_id.unwrap_or_default(),
                 reference: image,
+                runtime,
             };
             eprintln!("pull request {}: {}", request.request_id, request.reference);
             let mut job: cell::pull::PullOperation =
@@ -92,6 +94,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 archive,
                 name,
                 reference,
+                runtime,
                 request_id,
             } => {
                 let request_id = request_id.unwrap_or_default();
@@ -105,6 +108,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                             archive,
                             name: name.clone(),
                             reference,
+                            runtime,
                         },
                     )
                     .await?;

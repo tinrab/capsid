@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     admission::Reservations,
     client::transport,
-    domain::{Instance, PreparationId, RequestId, TransferId},
+    domain::{Instance, PreparationId, RequestId, Runtime, TransferId},
     fault,
     preparation::{Availability, ImageJobs, ImportRequest, PreparationState},
     pruning::Roots,
@@ -46,6 +46,9 @@ pub struct PullRequest {
     pub request_id: RequestId,
     /// Validated registry reference, normalized on decoding.
     pub reference: RegistryReference,
+    /// The runtime the pulled image is prepared for.
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 /// Progress is separate from application creation, boot, and exit.
@@ -293,6 +296,7 @@ impl PullJobs {
                             if owner == id.to_string() {
                                 images.publish_registry_name(
                                     &job.request.reference.to_string(),
+                                    job.request.runtime,
                                     preparation,
                                 )?;
                             }
@@ -303,7 +307,11 @@ impl PullJobs {
                                         job.request.reference.registry(),
                                         job.request.reference.repository()
                                     );
-                                    images.publish_registry_name(&name, preparation)?;
+                                    images.publish_registry_name(
+                                        &name,
+                                        job.request.runtime,
+                                        preparation,
+                                    )?;
                                 }
                             }
                             job.state = PullState::Ready;
@@ -375,6 +383,7 @@ impl PullJobs {
                             archive: archive.digest,
                             name: job.request.reference.to_string(),
                             reference: None,
+                            runtime: job.request.runtime,
                         });
                         match result {
                             Ok(prepared) => {
@@ -418,6 +427,7 @@ impl PullJobs {
                     archive: archive.digest,
                     name: job.request.reference.to_string(),
                     reference: None,
+                    runtime: job.request.runtime,
                 })?;
                 job.preparation = Some(prepared.id);
                 job.state = PullState::Preparing;

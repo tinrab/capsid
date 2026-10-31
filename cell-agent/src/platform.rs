@@ -2,7 +2,7 @@
 
 use std::{ffi::CStr, fs, io, path::Path, sync::OnceLock};
 
-use cell_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, Platform};
+use cell_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
 use nix::sys::reboot::{RebootMode, reboot};
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -41,6 +41,14 @@ pub(crate) fn current() -> Platform {
 /// The application's root filesystem as the agent sees it.
 pub(crate) fn application_root() -> &'static Path {
     Path::new(application_root_c().to_str().unwrap_or("/"))
+}
+
+/// Agent state that survives restarts and that the application does not use.
+pub(crate) fn data_root() -> &'static Path {
+    match current() {
+        Platform::Vm => Path::new("/run/data"),
+        Platform::Container => Path::new(CONTAINER_DATA),
+    }
 }
 
 pub(crate) fn application_root_c() -> &'static CStr {

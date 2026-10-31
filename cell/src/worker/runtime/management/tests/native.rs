@@ -270,6 +270,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
             firecracker: find("firecracker")?,
             jailer: find("jailer")?,
         },
+        docker: None,
     };
     drop(Worker::open(
         worker_root.clone(),

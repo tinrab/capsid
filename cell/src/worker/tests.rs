@@ -648,6 +648,7 @@ fn uncreated_attempt(
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
             },
+            docker: None,
         },
     )?;
     let mut store = ControllerStore::open(&root.join("controller.db"))?;
@@ -1056,6 +1057,7 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
             firecracker: PathBuf::from("/unused/firecracker"),
             jailer: PathBuf::from("/unused/jailer"),
         },
+        docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
     let mut store = ControllerStore::open(&root.join("controller.db"))?;
@@ -1138,6 +1140,7 @@ fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_ch
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
         },
+        docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?;
     let mut store = ControllerStore::open(&root.join("controller.db"))?;

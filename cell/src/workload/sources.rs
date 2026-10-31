@@ -127,7 +127,7 @@ fn advance(
                 )
                 .into());
             };
-            let selection = match images.lookup(image) {
+            let selection = match images.lookup(image, Some(revision.spec.runtime)) {
                 Ok(entry) => match entry.preparation.state {
                     PreparationState::Ready { image, .. }
                         if entry.preparation.availability == Availability::Available =>
@@ -198,6 +198,7 @@ fn advance(
                 PullRequest {
                     request_id: *pull_request,
                     reference: reference.clone(),
+                    runtime: revision.spec.runtime,
                 },
                 images,
             )?;

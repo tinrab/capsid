@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub const KERNEL_ARGUMENT: &str = "cell.boot";
 /// Channel directory inside a container: guest sockets and the boot file.
 pub const CONTAINER_CHANNEL: &str = "/.cell/channel";
+/// Agent state directory inside a container, kept across the instance's attempts.
+pub const CONTAINER_DATA: &str = "/.cell/data";
 /// Boot file name inside the channel directory.
 pub const BOOT_FILE: &str = "boot.json";
 /// Longest accepted attempt identity.

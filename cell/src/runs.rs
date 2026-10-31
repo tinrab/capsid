@@ -184,7 +184,7 @@ pub(crate) fn start(
             store.begin_run(request, run, source)?,
         )));
     }
-    let source = match images.lookup(&run.image) {
+    let source = match images.lookup(&run.image, Some(run.runtime)) {
         Ok(entry) => match entry.preparation.state {
             PreparationState::Ready { image, .. }
                 if entry.preparation.availability == Availability::Available =>
@@ -340,6 +340,7 @@ fn advance(
                 PullRequest {
                     request_id: *pull_request,
                     reference: reference.clone(),
+                    runtime: intent.run.runtime,
                 },
                 images,
             )?;

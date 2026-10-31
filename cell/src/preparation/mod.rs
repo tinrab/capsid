@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     admission::Reservations,
-    domain::{AttemptId, CleanupState, PreparationId, RequestId},
+    domain::{AttemptId, CleanupState, PreparationId, RequestId, Runtime},
     host,
     pruning::Roots,
     pull, store,
@@ -51,6 +51,11 @@ const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
 /// Check guest bundle compatibility and artifact identities without modifying it.
 pub fn validate_guest_assets(path: &Path) -> io::Result<()> {
     Assets::load(path).map(|_| ())
+}
+
+/// The verified static guest agent of a guest asset bundle.
+pub fn guest_agent(path: &Path) -> io::Result<PathBuf> {
+    Ok(Assets::load(path)?.agent.path)
 }
 
 /// Maximum admitted builders, including preparations with an uncertain outcome.
@@ -89,6 +94,9 @@ pub struct ImportRequest {
     pub name: String,
     /// Optional OCI layout reference annotation.
     pub reference: Option<String>,
+    /// The runtime the image is prepared for.
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 /// Immutable converted image and its preserved OCI configuration.
@@ -224,7 +232,7 @@ impl ImageJobs {
         supervisor::private_directory(&root.join("preparations"))?;
         supervisor::private_directory(&root.join("conversions"))?;
         let connection =
-            store::open_version(&root.join("images.db"), 2).map_err(io::Error::other)?;
+            store::open_version(&root.join("images.db"), 3).map_err(io::Error::other)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS preparations(id TEXT PRIMARY KEY, cache_key
@@ -232,8 +240,9 @@ impl ImageJobs {
             preparation_cache ON preparations(cache_key); CREATE TABLE IF NOT EXISTS
             imports(request TEXT PRIMARY KEY, spec TEXT NOT NULL, preparation TEXT
             NOT NULL REFERENCES preparations(id)); CREATE TABLE IF NOT EXISTS
-            image_names(name TEXT PRIMARY KEY, preparation TEXT NOT NULL REFERENCES
-            preparations(id)); PRAGMA user_version=2;",
+            image_names(name TEXT NOT NULL, runtime TEXT NOT NULL, preparation TEXT NOT
+            NULL REFERENCES preparations(id), PRIMARY KEY(name, runtime)); PRAGMA
+            user_version=3;",
             )
             .map_err(io::Error::other)?;
         Ok(Self {
@@ -347,6 +356,7 @@ impl ImageJobs {
                 request.archive.clone(),
                 request.reference.clone(),
                 assets.fingerprint(),
+                request.runtime,
             ))
             .map_err(io::Error::other)?
             .as_bytes(),
@@ -384,8 +394,8 @@ impl ImageJobs {
         let transaction = self.connection.transaction().map_err(io::Error::other)?;
         let owner: Option<String> = transaction
             .query_row(
-                "SELECT preparation FROM image_names WHERE name=?1",
-                [&request.name],
+                "SELECT preparation FROM image_names WHERE name=?1 AND runtime=?2",
+                [request.name.clone(), request.runtime.to_string()],
                 |row| row.get(0),
             )
             .optional()
@@ -452,9 +462,13 @@ impl ImageJobs {
         if local_alias {
             transaction
                 .execute(
-                    "INSERT INTO image_names(name,preparation) VALUES(?1,?2) ON
-                CONFLICT(name) DO UPDATE SET preparation=excluded.preparation",
-                    params![request.name, job.id.to_string()],
+                    "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
+                CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
+                    params![
+                        request.name,
+                        request.runtime.to_string(),
+                        job.id.to_string()
+                    ],
                 )
                 .map_err(io::Error::other)?;
         }
@@ -463,12 +477,17 @@ impl ImageJobs {
     }
 
     /// Publish a completed registry revision after the pull generation is checked.
-    pub(crate) fn publish_registry_name(&self, name: &str, id: PreparationId) -> io::Result<()> {
+    pub(crate) fn publish_registry_name(
+        &self,
+        name: &str,
+        runtime: Runtime,
+        id: PreparationId,
+    ) -> io::Result<()> {
         self.connection
             .execute(
-                "INSERT INTO image_names(name,preparation) VALUES(?1,?2) ON
-            CONFLICT(name) DO UPDATE SET preparation=excluded.preparation",
-                params![name, id.to_string()],
+                "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
+            CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
+                params![name, runtime.to_string(), id.to_string()],
             )
             .map_err(io::Error::other)?;
         Ok(())
@@ -498,7 +517,7 @@ impl ImageJobs {
             .prepare(
                 "SELECT image_names.name,preparations.record FROM image_names JOIN
             preparations ON preparations.id=image_names.preparation ORDER BY
-            image_names.name",
+            image_names.name, image_names.runtime",
             )
             .map_err(io::Error::other)?;
         let rows = statement
@@ -516,14 +535,17 @@ impl ImageJobs {
         .collect()
     }
 
-    /// Resolve a local alias without altering its pinned image identity.
-    pub fn inspect(&self, name: &str) -> io::Result<CatalogEntry> {
+    /// Resolve a local alias without altering its pinned image identity. With
+    /// no runtime given, a Firecracker preparation is preferred.
+    pub fn inspect(&self, name: &str, runtime: Option<Runtime>) -> io::Result<CatalogEntry> {
         let record: Option<String> = self
             .connection
             .query_row(
                 "SELECT preparations.record FROM image_names JOIN preparations ON
-                preparations.id=image_names.preparation WHERE image_names.name=?1",
-                [name],
+                preparations.id=image_names.preparation WHERE image_names.name=?1 AND
+                (?2 IS NULL OR image_names.runtime=?2) ORDER BY
+                image_names.runtime!='firecracker' LIMIT 1",
+                params![name, runtime.map(|runtime| runtime.to_string())],
                 |row| row.get(0),
             )
             .optional()
@@ -537,14 +559,14 @@ impl ImageJobs {
     }
 
     /// Prefer an exact local alias, otherwise normalize a registry reference.
-    pub(crate) fn lookup(&self, name: &str) -> io::Result<CatalogEntry> {
-        match self.inspect(name) {
+    pub(crate) fn lookup(&self, name: &str, runtime: Option<Runtime>) -> io::Result<CatalogEntry> {
+        match self.inspect(name, runtime) {
             Ok(entry) => Ok(entry),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let reference = name
                     .parse::<cell_registry::RegistryReference>()
                     .map_err(io::Error::other)?;
-                self.inspect(&reference.to_string())
+                self.inspect(&reference.to_string(), runtime)
             }
             Err(error) => Err(error),
         }
@@ -552,7 +574,7 @@ impl ImageJobs {
 
     /// Inspect one catalog entry and its bounded cache metadata without hashing disks.
     pub(crate) fn inspection(&self, name: &str) -> io::Result<ImageInspection> {
-        let entry = match self.lookup(name) {
+        let entry = match self.lookup(name, None) {
             Ok(entry) => entry,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
@@ -1030,7 +1052,7 @@ mod tests {
         let assets = root.join("bundle");
         supervisor::private_directory(&assets)?;
         let mut artifacts = serde_json::Map::new();
-        for name in ["vmlinux", "builder.ext4", "runtime.ext4"] {
+        for name in ["vmlinux", "builder.ext4", "runtime.ext4", "cell-agent"] {
             let bytes = name.as_bytes();
             fs::write(assets.join(name), bytes)?;
             artifacts.insert(name.to_owned(),serde_json::json!({"path":name,"size_bytes":bytes.len(),"sha256":crate::image::content_id(bytes)}));
@@ -1053,6 +1075,7 @@ mod tests {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
             },
+            docker: None,
         };
         let mut store = ImageJobs::open(
             root.clone(),
@@ -1066,6 +1089,7 @@ mod tests {
             archive,
             name: "first".to_owned(),
             reference: None,
+            runtime: Runtime::Firecracker,
         };
         let first = store.import(request.clone())?;
         let alias = store.import(ImportRequest {

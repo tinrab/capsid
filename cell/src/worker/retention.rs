@@ -173,6 +173,7 @@ mod tests {
                     firecracker: "unused".into(),
                     jailer: "unused".into(),
                 },
+                docker: None,
             },
         )?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({

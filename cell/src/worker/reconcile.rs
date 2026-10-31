@@ -5,13 +5,14 @@ use crate::{
     checkpoint::restore,
     disk::{self, Disk, DiskLease},
     domain::{
-        CleanupState, DesiredState, Instance, ObservedState, PendingReason, StartupStage,
+        CleanupState, DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage,
         WorkerRecord,
     },
     egress::{self, grants::Scope},
     error::Category,
-    fault, host,
+    fault, host, image,
     logs::RetainedLog,
+    runtime::docker,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::IntentStore,
@@ -21,7 +22,10 @@ use std::{
     io,
     path::Path,
     process::Command,
+    time::{Duration, Instant},
 };
+
+const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);
 
 impl Worker {
     /// Reconcile each retained instance. Existing attempts are adopted or stopped, never silently rerun.
@@ -47,6 +51,9 @@ impl Worker {
                 .iter()
                 .any(|instance| instance.attempt == *attempt)
         });
+        if let Err(error) = self.collect_containers(&instances) {
+            eprintln!("docker container collection: {error}");
+        }
         for instance in &instances {
             if store.management_busy(instance.id)?
                 || store.checkpoint_capture_pending(instance.id)?
@@ -55,6 +62,27 @@ impl Worker {
             }
             if let Err(error) = self.reconcile_one(instance, &instances, store) {
                 eprintln!("worker instance {}: {error}", instance.id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove containers whose instance this worker no longer retains, at most
+    /// once per `CONTAINER_COLLECTION`.
+    fn collect_containers(&mut self, instances: &[Instance]) -> io::Result<()> {
+        let Some(settings) = &self.paths.docker else {
+            return Ok(());
+        };
+        if self
+            .containers_collected
+            .is_some_and(|collected| collected.elapsed() < CONTAINER_COLLECTION)
+        {
+            return Ok(());
+        }
+        self.containers_collected = Some(Instant::now());
+        for orphan in docker::instances(&settings.socket, &self.root)? {
+            if !instances.iter().any(|instance| instance.id == orphan) {
+                docker::remove(&settings.socket, orphan)?;
             }
         }
         Ok(())
@@ -193,6 +221,9 @@ impl Worker {
                 }
             }
             fault::checkpoint(&self.root, "worker_deleted_attempt", instance.attempt)?;
+            if instance.spec.runtime == Runtime::Docker {
+                docker::remove(&self.paths.docker()?.socket, instance.id)?;
+            }
             let private = self.root.join("instances").join(instance.id.to_string());
             if private.exists() {
                 fs::remove_dir_all(private)?;
@@ -349,12 +380,11 @@ impl Worker {
             return Ok(());
         }
         if instance.worker.is_some() {
-            match fs::symlink_metadata(
-                self.root
-                    .join("images")
-                    .join(&instance.spec.image)
-                    .join("prepared.json"),
-            ) {
+            match fs::symlink_metadata(image::record_path(
+                &self.root,
+                &instance.spec.image,
+                instance.spec.runtime,
+            )) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(error),
                 Ok(_) => {}
@@ -637,6 +667,15 @@ impl Worker {
                     grace_ms: 1500,
                 },
             )?;
+        }
+        if instance.spec.runtime == Runtime::Docker {
+            if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.join("status.json"))
+                && !host::process_is_live(&snapshot.supervisor)?
+                && matches!(snapshot.runtime, ProcessState::Running { .. })
+            {
+                docker::kill(&self.paths.docker()?.socket, instance.id)?;
+            }
+            return Ok(());
         }
         if self.mode == RuntimeMode::Jailed {
             // The service supervisor handles the normal deadline. systemd remains

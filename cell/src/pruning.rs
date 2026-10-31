@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, PreparationId, RequestId},
+    domain::{AttemptId, PreparationId, RequestId, Runtime},
     fault, host, image,
     preparation::{ImageJobs, PreparedRecord},
     runs,
@@ -465,6 +465,9 @@ fn prepare(
             ));
         }
         let path = root.join("images").join(id).join("prepared.json");
+        if !path.try_exists()? && image::record_path(root, id, Runtime::Docker).try_exists()? {
+            continue;
+        }
         let file = match File::open(&path) {
             Ok(file) => file,
             // A writer's pinned manifest may still be in private staging.

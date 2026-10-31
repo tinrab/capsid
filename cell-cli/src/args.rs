@@ -220,6 +220,9 @@ pub(super) enum Commands {
     /// Fetch a public registry image and prepare it on the selected node.
     Pull {
         image: cell_registry::RegistryReference,
+        /// The runtime to prepare the image for.
+        #[arg(long, default_value = "firecracker")]
+        runtime: cell::domain::Runtime,
         #[arg(long)]
         request_id: Option<RequestId>,
         #[arg(long)]
@@ -279,6 +282,9 @@ pub(super) enum Commands {
         /// Trusted builder and application-runtime bundle selected by the host.
         #[arg(long)]
         guest_assets: Option<PathBuf>,
+        /// Run `docker` instances through this Docker Engine API socket.
+        #[arg(long)]
+        docker_socket: Option<PathBuf>,
         /// Limit stored cache data and reserved publication bytes. Persisted on the node.
         #[arg(long)]
         cache_limit_mib: Option<u64>,
@@ -431,6 +437,9 @@ pub(super) enum ImageCommands {
         name: String,
         #[arg(long)]
         reference: Option<String>,
+        /// The runtime to prepare the image for.
+        #[arg(long, default_value = "firecracker")]
+        runtime: cell::domain::Runtime,
         #[arg(long)]
         request_id: Option<RequestId>,
     },

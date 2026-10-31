@@ -936,8 +936,8 @@ fn run() -> io::Result<()> {
     let attempt = boot.attempt.clone();
     let root = ApplicationRoot::open(platform::application_root())?;
     if boot.fresh_template {
-        for directory in ["/run/data/.cell-copy", "/run/data/.cell-identity"] {
-            match fs::remove_dir_all(directory) {
+        for name in [".cell-copy", ".cell-identity"] {
+            match fs::remove_dir_all(platform::data_root().join(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),

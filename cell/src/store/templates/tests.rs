@@ -413,6 +413,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
         },
+        docker: None,
     };
     let mut worker = crate::worker::Worker::open(
         root.clone(),

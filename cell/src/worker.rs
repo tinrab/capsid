@@ -23,7 +23,7 @@ use crate::{
     host,
     node::{Capability, Capacity, Inspection, Scheduling},
     private_network::{GatewayKind, Network},
-    runtime::{Firecracker, RuntimeConfig},
+    runtime::{Docker, Firecracker, RuntimeConfig, docker},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
     supervisor::{self, RuntimeMode},
@@ -46,14 +46,48 @@ pub struct DriverPaths {
     pub cell: PathBuf,
     /// Firecracker and its matching jailer.
     pub firecracker: Firecracker,
+    /// Docker, when this worker runs containers.
+    pub docker: Option<Docker>,
 }
 
 impl DriverPaths {
     /// Host settings for the runtime that executes `runtime`.
-    pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> RuntimeConfig {
+    pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> io::Result<RuntimeConfig> {
         match runtime {
-            InstanceRuntime::Firecracker => RuntimeConfig::Firecracker(self.firecracker.clone()),
+            InstanceRuntime::Firecracker => {
+                Ok(RuntimeConfig::Firecracker(self.firecracker.clone()))
+            }
+            InstanceRuntime::Docker => {
+                self.docker
+                    .clone()
+                    .map(RuntimeConfig::Docker)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "this worker is not configured for the docker runtime",
+                        )
+                    })
+            }
         }
+    }
+
+    /// Docker settings, for operations on existing containers.
+    pub(crate) fn docker(&self) -> io::Result<&Docker> {
+        self.docker.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this worker is not configured for the docker runtime",
+            )
+        })
+    }
+
+    /// The runtimes this worker can execute.
+    pub(crate) fn runtimes(&self) -> BTreeSet<InstanceRuntime> {
+        let mut runtimes = BTreeSet::from([InstanceRuntime::Firecracker]);
+        if self.docker.is_some() {
+            runtimes.insert(InstanceRuntime::Docker);
+        }
+        runtimes
     }
 }
 
@@ -74,6 +108,7 @@ pub struct Worker {
     boot: String,
     children: Vec<Child>,
     bootstrap_retries: HashMap<AttemptId, Instant>,
+    containers_collected: Option<Instant>,
     history_cursor: Option<InstanceId>,
     reserved_auxiliary: Option<Reservations>,
     reserved_volumes: Option<Reservations>,
@@ -148,7 +183,7 @@ impl Worker {
             boot_id: self.boot.clone(),
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
-            runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
+            runtimes: self.paths.runtimes(),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
             capacity: Capacity {
                 logical_cpus: thread::available_parallelism()?.get(),
@@ -174,6 +209,14 @@ impl Worker {
         }
         supervisor::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
+        if let Some(docker) = &paths.docker {
+            docker::ping(&docker.socket).map_err(|error| {
+                io::Error::other(format!(
+                    "docker engine at {} is unreachable: {error}",
+                    docker.socket.display()
+                ))
+            })?;
+        }
         for name in [
             "artifacts",
             "imports",
@@ -201,6 +244,7 @@ impl Worker {
             boot: host::boot_id()?,
             children: Vec::new(),
             bootstrap_retries: HashMap::new(),
+            containers_collected: None,
             history_cursor: None,
             reserved_auxiliary: Some(Reservations::default()),
             reserved_volumes: Some(Reservations::default()),
