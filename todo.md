@@ -147,12 +147,20 @@ Done. `just lint` and `just test` pass.
   sentry and gofer), so 96 MiB of supervisor overhead for gVisor against 32
   for `runc` has headroom. Startup is no slower than `runc`. Repeat through
   Cell once the probe passes, and under load.
-- Acceptance, each with `--isolation gvisor`:
-  - `just test-docker`: all 14 checks
+- [ ] Acceptance, each with `--isolation gvisor` (default runtime `runsc`;
+      `--gvisor-runtime runsc-kvm` for the KVM platform):
+  - `just test-docker` (16 checks; add `--gpu` for 18)
   - `just test-guest-protocol --runtime docker`, local and `--enrolled`
   - `just test-restricted-network --vm --broker --runtime docker`
   - `just test-crawler-swarm --runtime docker --kill-worker` (Chromium with
     `--no-sandbox` under gVisor)
+  - `just test-gvisor`
+
+  All four suites take `--isolation` and `--gvisor-runtime` now. With `runc`
+  standing in for gVisor they pass: `test-docker` (16, and 18 with `--gpu`),
+  the guest protocol suite locally (8 of 8, children inheriting the
+  isolation), the restricted network broker run, and the crawler swarm
+  locally (8 of 8 sites).
 
 ## Phase 3: containment
 
@@ -184,8 +192,9 @@ Done. `just lint` and `just test` pass.
       by mistake. The node report carries `minimum_isolation`, and placement
       answers `Rejection::Isolation`. Checked with `runc` standing in for
       gVisor: a standard Docker run is refused, a gVisor one runs.
-- `inspect` and the node report state the isolation each instance actually
-  got.
+- [x] `inspect` shows an instance's `isolation` when it is not standard, and
+      the node report carries `gvisor` and `gvisor_gpus` among its
+      capabilities and its `minimum_isolation`.
 
 ## Phase 4: GPUs under gVisor
 

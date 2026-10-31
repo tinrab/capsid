@@ -35,6 +35,10 @@ def main():
         "--runtime", choices=["firecracker", "docker"], default="firecracker"
     )
     parser.add_argument("--docker-socket", type=Path, default="/var/run/docker.sock")
+    parser.add_argument(
+        "--isolation", choices=["standard", "gvisor"], default="standard"
+    )
+    parser.add_argument("--gvisor-runtime", default="runsc")
     parser.add_argument("--diagnostic-unjailed", action="store_true")
     parser.add_argument("--report-dir", type=Path, required=True)
     args = parser.parse_args()
@@ -43,6 +47,20 @@ def main():
         return 77
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(__file__, args.report_dir / "driver.py")
+    docker_args = (
+        [
+            "--docker-socket",
+            args.docker_socket,
+            *(
+                ["--gvisor-runtime", args.gvisor_runtime]
+                if args.isolation == "gvisor"
+                else []
+            ),
+        ]
+        if args.runtime == "docker"
+        else []
+    )
+    header = f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
     root = Path(scratch.mkdtemp(prefix="cell-ledgers-", default_dir="/var/tmp"))
     session = CliSession(
         args.cell,
@@ -50,9 +68,7 @@ def main():
         args.report_dir,
         args.diagnostic_unjailed,
         args.assets,
-        daemon_args=(
-            ["--docker-socket", args.docker_socket] if args.runtime == "docker" else []
-        ),
+        daemon_args=docker_args,
     )
     execution = root / "worker" if args.enrolled else root
     worker = None
@@ -63,6 +79,7 @@ def main():
         "checks": checks,
         "execution": "enrolled_tcp" if args.enrolled else "local",
         "runtime": args.runtime,
+        "isolation": args.isolation,
         "cell_sha256": digest(session.cell),
         "image_sha256": digest(args.image),
         "driver_sha256": digest(Path(__file__)),
@@ -86,7 +103,7 @@ def main():
                 identities[(record["pid"], record["start_ticks"])] = record
 
     def definition(source, name, *, events=False):
-        text = f'runtime = "{args.runtime}"\n' + (EXAMPLES / source).read_text()
+        text = header + (EXAMPLES / source).read_text()
         if events:
             text = text.replace("\nkind = ", "\nevents = true\nkind = ", 1)
         if args.enrolled:
@@ -117,12 +134,7 @@ def main():
                 execution,
                 args.report_dir,
                 worker_args=(
-                    [
-                        "--docker-socket",
-                        args.docker_socket,
-                        "--guest-assets",
-                        args.assets,
-                    ]
+                    [*docker_args, "--guest-assets", args.assets]
                     if args.runtime == "docker"
                     else []
                 ),
@@ -167,8 +179,8 @@ def main():
         # A sandbox makes many calls over its lifetime; each connection must end.
         chatty = root / "chatty.toml"
         chatty.write_text(
-            f'runtime = "{args.runtime}"\n'
-            'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
+            header
+            + 'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'command = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
             "import cell\\nfor _ in range(150): cell.identity()\\nprint('done')\"]\n"
             + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
@@ -185,8 +197,8 @@ def main():
         # on the child's worker when enrolled.
         supervisor = root / "supervisor.toml"
         supervisor.write_text(
-            f'runtime = "{args.runtime}"\n'
-            'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
+            header
+            + 'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
             'command = ["python", "/app/supervise.py", "ledger-examples"]\n'
             'children = { max = 1, cpu = 1, memory = "256MiB", images = ["ledger-examples"] }\n'
             + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")

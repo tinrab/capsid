@@ -74,6 +74,10 @@ def main():
     parser.add_argument(
         "--docker-socket", type=Path, default=Path("/var/run/docker.sock")
     )
+    parser.add_argument(
+        "--isolation", choices=["standard", "gvisor"], default="standard"
+    )
+    parser.add_argument("--gvisor-runtime", default="runsc")
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -113,6 +117,10 @@ def main():
             args.runtime,
             "--docker-socket",
             str(args.docker_socket),
+            "--isolation",
+            args.isolation,
+            "--gvisor-runtime",
+            args.gvisor_runtime,
             "--report-dir",
             str(args.report_dir.resolve()),
         ],
@@ -150,6 +158,15 @@ def swarm(args):
     Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
     root = Path(scratch.mkdtemp(prefix="cell-swarm-", default_dir="/var/tmp"))
     docker = args.runtime == "docker"
+    docker_args = [
+        "--docker-socket",
+        args.docker_socket,
+        *(
+            ["--gvisor-runtime", args.gvisor_runtime]
+            if args.isolation == "gvisor"
+            else []
+        ),
+    ]
     session = CliSession(
         args.cell,
         root,
@@ -157,7 +174,7 @@ def swarm(args):
         True,
         args.assets,
         default_egress=None,
-        daemon_args=["--docker-socket", args.docker_socket] if docker else (),
+        daemon_args=docker_args if docker else (),
     )
     # VMs run where the worker keeps its state.
     execution = root / "worker" if args.enrolled else root
@@ -178,6 +195,7 @@ def swarm(args):
         "workers": args.workers,
         "execution": "enrolled" if args.enrolled else "local",
         "runtime": args.runtime,
+        "isolation": args.isolation,
         "leads": args.leads,
         "timings": timings,
         "cell_sha256": digest(session.cell),
@@ -233,14 +251,7 @@ def swarm(args):
                 execution,
                 args.report_dir,
                 worker_args=(
-                    [
-                        "--docker-socket",
-                        args.docker_socket,
-                        "--guest-assets",
-                        args.assets,
-                    ]
-                    if docker
-                    else ()
+                    [*docker_args, "--guest-assets", args.assets] if docker else ()
                 ),
             )
         timed(
@@ -269,7 +280,7 @@ def swarm(args):
         definition = root / "coordinator.toml"
         definition.write_text(
             'name = "coordinator"\nkind = "job"\nimage = "crawler"\n'
-            f'runtime = "{args.runtime}"\n'
+            f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
             f"command = {json.dumps(['python', '/app/crawler.py', *command, *urls])}\n"
             'egress = "public"\nevents = true\n'
             'ledgers = [{ name = "tasks", access = "append" }, '

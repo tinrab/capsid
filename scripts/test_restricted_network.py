@@ -217,6 +217,8 @@ def native_guest(root, report, options):
     daemon_args = ["--dns-upstream", "1.2.3.53"]
     if docker:
         daemon_args += ["--docker-socket", "/var/run/docker.sock"]
+    if options.isolation == "gvisor":
+        daemon_args += ["--gvisor-runtime", options.gvisor_runtime]
     if broker:
         daemon_args += ["--secret-key-file", str(key_path)]
     session = CliSession(
@@ -596,7 +598,14 @@ def native_guest(root, report, options):
                 "--name",
                 "agent",
                 *(
-                    ["--runtime", "docker", "--entrypoint", ""]
+                    [
+                        "--runtime",
+                        "docker",
+                        "--isolation",
+                        options.isolation,
+                        "--entrypoint",
+                        "",
+                    ]
                     if docker
                     else ["--prepared", prepared]
                 ),
@@ -1121,6 +1130,7 @@ def native_guest(root, report, options):
             if broker
             else f"diagnostic_{options.runtime}_restricted_http",
             "runtime": options.runtime,
+            "isolation": options.isolation,
             "vms_started": 1,
             "jailed_qualified": False,
             "execution": "enrolled_libp2p"
@@ -1578,6 +1588,10 @@ def main():
         "--runtime", choices=["firecracker", "docker"], default="firecracker"
     )
     parser.add_argument(
+        "--isolation", choices=["standard", "gvisor"], default="standard"
+    )
+    parser.add_argument("--gvisor-runtime", default="runsc")
+    parser.add_argument(
         "--agents",
         type=Path,
         help="run the brokered agent tree from this ledger-examples OCI archive",
@@ -1748,6 +1762,10 @@ def main():
                 *(["--broker"] if args.broker else []),
                 "--runtime",
                 args.runtime,
+                "--isolation",
+                args.isolation,
+                "--gvisor-runtime",
+                args.gvisor_runtime,
                 *(["--brokered"] if args.brokered else []),
                 *(["--agents", str(args.agents)] if args.agents else []),
                 *(["--enrolled"] if args.enrolled else []),
