@@ -232,7 +232,11 @@ def swarm(args):
                 root,
                 execution,
                 args.report_dir,
-                worker_args=["--docker-socket", args.docker_socket] if docker else (),
+                worker_args=(
+                    ["--docker-socket", args.docker_socket, "--guest-assets", args.assets]
+                    if docker
+                    else ()
+                ),
             )
         timed(
             "image_import",
