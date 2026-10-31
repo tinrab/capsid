@@ -9,6 +9,7 @@ mod instances;
 mod pools;
 mod server;
 mod templates;
+use crate::runtime::Channel;
 use cache::*;
 use cluster::*;
 use images::*;
@@ -202,7 +203,7 @@ pub struct CopyRequest {
 
 #[derive(Serialize, Deserialize)]
 struct GuestEndpoint {
-    socket: PathBuf,
+    channel: Channel,
     attempt: String,
     request_id: String,
 }

@@ -400,6 +400,35 @@ impl fmt::Display for ObservedState {
     }
 }
 
+/// What executes an instance.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Runtime {
+    /// A Firecracker microVM.
+    #[default]
+    Firecracker,
+}
+
+impl fmt::Display for Runtime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Firecracker => "firecracker",
+        })
+    }
+}
+
+impl FromStr for Runtime {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "firecracker" => Ok(Self::Firecracker),
+            _ => Err("runtime requires firecracker"),
+        }
+    }
+}
+
 /// Host admission limits. These are enforced outside the guest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -469,6 +498,9 @@ pub struct InstanceSpec {
     pub process: cell_protocol::ProcessSettings,
     /// Limits reserved before VM allocation.
     pub resources: ResourceLimits,
+    /// What executes the instance.
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 impl InstanceSpec {
@@ -611,6 +643,9 @@ pub struct RunSpec {
     pub stop_signal: Option<cell_protocol::StopSignal>,
     /// Requested VM and private disk limits.
     pub resources: ResourceLimits,
+    /// What executes the instance.
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 /// Registry access permitted for a new logical creation.

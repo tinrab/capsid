@@ -328,8 +328,8 @@ class Coordinator:
 
     def inspect(self):
         live = sum(
-            value.get("vmm", {}).get("kind") == "running"
-            and process(value["vmm"]["process"])
+            value.get("runtime", {}).get("kind") == "running"
+            and process(value["runtime"]["process"])
             for path in (self.root / "attempts").glob("*/status.json")
             for value in [json.loads(path.read_text())]
         )
@@ -546,8 +546,8 @@ class Coordinator:
 def terminal(root):
     return all(
         (
-            value.get("vmm", {}).get("kind") != "running"
-            or not process(value["vmm"]["process"])
+            value.get("runtime", {}).get("kind") != "running"
+            or not process(value["runtime"]["process"])
         )
         and not process(value.get("supervisor", value.get("process")))
         for category in ["attempts", "publishers", "preparations"]

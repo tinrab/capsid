@@ -11,8 +11,9 @@ use crate::{
     fault, host,
     network::Publications,
     preparation::assets::Asset,
+    runtime::{Channel, RuntimeConfig, firecracker},
     secrets::{self, LaunchEnvironment},
-    versions, volume_jobs,
+    versions,
 };
 use std::{
     fs::{self, File},
@@ -22,18 +23,16 @@ use std::{
         net::UnixStream,
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use serde::{Deserialize, Serialize};
 
 mod monitor;
-mod prepare;
 mod startup;
 
 pub(crate) use monitor::capture;
 use monitor::*;
-use prepare::*;
 
 /// Whether preparation could have authorized a host disk writer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,17 +114,15 @@ pub struct SupervisorConfig {
     pub spec: InstanceSpec,
     /// Explicit isolation mode.
     pub mode: RuntimeMode,
-    /// Validated static Firecracker binary selected by host installation.
-    pub firecracker: PathBuf,
-    /// Matching jailer selected by host installation.
-    pub jailer: PathBuf,
+    /// The runtime that executes this attempt, with host-selected binaries.
+    pub runtime: RuntimeConfig,
 }
 
-/// Host VMM lifecycle, separate from application exit and retained storage.
+/// Host runtime process lifecycle, separate from application exit and retained storage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum VmmState {
-    /// The supervisor has not spawned the VMM.
+pub enum ProcessState {
+    /// The supervisor has not spawned the runtime process.
     NotStarted,
     /// Spawn is durably authorized, but its process identity is not yet known.
     Starting,
@@ -152,8 +149,8 @@ pub struct Snapshot {
     pub host_boot_id: String,
     /// Supervisor identity, independently checked during worker recovery.
     pub supervisor: ProcessIdentity,
-    /// Actual VMM state.
-    pub vmm: VmmState,
+    /// Actual runtime process state.
+    pub runtime: ProcessState,
     /// Durable boundary before host formatting or VMM creation.
     pub disk_claims: DiskClaimState,
     /// Application observation.
@@ -162,7 +159,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn creation_uncertain(&self) -> bool {
-        matches!(self.vmm, VmmState::Starting)
+        matches!(self.runtime, ProcessState::Starting)
     }
 }
 
@@ -175,17 +172,10 @@ pub struct StopIntent {
     pub grace_ms: u64,
 }
 
-/// Derive the VM's owned root directory from a typed identity.
-pub fn vm_root(state: &Path, config: &SupervisorConfig) -> PathBuf {
-    match config.mode {
-        RuntimeMode::Jailed => state
-            .join("jails/firecracker")
-            .join(config.attempt.to_string())
-            .join("root"),
-        RuntimeMode::DiagnosticUnjailed => state
-            .join("attempts")
-            .join(config.attempt.to_string())
-            .join("vm"),
+/// The runtime's private directory for one attempt.
+pub fn runtime_dir(state: &Path, config: &SupervisorConfig) -> PathBuf {
+    match &config.runtime {
+        RuntimeConfig::Firecracker(_) => firecracker::directory(state, config),
     }
 }
 
@@ -243,7 +233,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         attempt,
         host_boot_id: host::boot_id()?,
         supervisor: host::process_identity(std::process::id())?,
-        vmm: VmmState::NotStarted,
+        runtime: ProcessState::NotStarted,
         disk_claims: DiskClaimState::Unclaimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Preparation,
@@ -254,7 +244,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     host::atomic_json(&status_path, &snapshot)?;
     if directory.join("stop.json").exists() {
         snapshot.observed = ObservedState::Stopped { outcome: None };
-        snapshot.vmm = VmmState::Exited { code: None };
+        snapshot.runtime = ProcessState::Exited { code: None };
         return host::atomic_json(&status_path, &snapshot);
     }
     if config.mode == RuntimeMode::DiagnosticUnjailed {
@@ -289,7 +279,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                     stage: StartupStage::Application,
                     reason: error.to_string(),
                 };
-                snapshot.vmm = VmmState::Exited { code: None };
+                snapshot.runtime = ProcessState::Exited { code: None };
                 return host::atomic_json(&status_path, &snapshot);
             }
         }
@@ -327,7 +317,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 stage: StartupStage::Preparation,
                 reason: error.to_string(),
             };
-            snapshot.vmm = VmmState::Exited { code: None };
+            snapshot.runtime = ProcessState::Exited { code: None };
             return host::atomic_json(&status_path, &snapshot);
         }
     };
@@ -346,13 +336,16 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 stage: StartupStage::Preparation,
                 reason: error.to_string(),
             };
-            snapshot.vmm = VmmState::Exited { code: None };
+            snapshot.runtime = ProcessState::Exited { code: None };
             return host::atomic_json(&status_path, &snapshot);
         }
     };
     fault::checkpoint(state, "supervisor_preparation", attempt)?;
     startup::record(&directory, attempt, startup::Boundary::Preparation)?;
-    if let Err(error) = prepare(state, &config, &mut disk) {
+    let prepared = match &config.runtime {
+        RuntimeConfig::Firecracker(_) => firecracker::prepare(state, &config, &mut disk),
+    };
+    if let Err(error) = prepared {
         drop(publications);
         snapshot.observed = if disk.creation_uncertain() {
             ObservedState::Unknown {
@@ -368,13 +361,13 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             }
         };
         if !disk.creation_uncertain() {
-            snapshot.vmm = VmmState::Exited { code: None };
+            snapshot.runtime = ProcessState::Exited { code: None };
         }
         return host::atomic_json(&status_path, &snapshot);
     }
     if directory.join("stop.json").exists() {
         snapshot.observed = ObservedState::Stopped { outcome: None };
-        snapshot.vmm = VmmState::Exited { code: None };
+        snapshot.runtime = ProcessState::Exited { code: None };
         drop(publications);
         return host::atomic_json(&status_path, &snapshot);
     }
@@ -384,7 +377,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     };
     startup::record(&directory, attempt, startup::Boundary::FilesReady)?;
     host::atomic_json(&status_path, &snapshot)?;
-    let root = vm_root(state, &config);
+    let root = runtime_dir(state, &config);
     let public_egress = config.spec.egress.public();
     let mut network =
         if public_egress || config.private_context.is_some() || config.restricted_context.is_some()
@@ -414,7 +407,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                         stage: StartupStage::Preparation,
                         reason: error.to_string(),
                     };
-                    snapshot.vmm = VmmState::Exited { code: None };
+                    snapshot.runtime = ProcessState::Exited { code: None };
                     return host::atomic_json(&status_path, &snapshot);
                 }
             }
@@ -427,48 +420,17 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             network.close()?;
         }
         snapshot.observed = ObservedState::Stopped { outcome: None };
-        snapshot.vmm = VmmState::Exited { code: None };
+        snapshot.runtime = ProcessState::Exited { code: None };
         return host::atomic_json(&status_path, &snapshot);
     }
-    let mut command = match config.mode {
-        RuntimeMode::DiagnosticUnjailed => {
-            let mut command = Command::new(&config.firecracker);
-            command.args(["--api-sock"]).arg(root.join("api.sock"));
-            if config.restore.is_none() {
-                command.arg("--config-file").arg(root.join("config.json"));
-            }
-            command.current_dir(&root);
-            command
-        }
-        RuntimeMode::Jailed => {
-            let mut command = Command::new(&config.jailer);
-            command
-                .arg("--id")
-                .arg(attempt.to_string())
-                .arg("--exec-file")
-                .arg(&config.firecracker)
-                .args([
-                    "--uid",
-                    "65534",
-                    "--gid",
-                    "65534",
-                    "--cgroup-version",
-                    "2",
-                    "--parent-cgroup",
-                ])
-                .arg(format!("system.slice/{}", attempt.unit_name()))
-                .arg("--chroot-base-dir")
-                .arg(state.join("jails"))
-                .args(["--", "--api-sock", "/api.sock"]);
-            if config.restore.is_none() {
-                command.args(["--config-file", "/config.json"]);
-            }
-            command
+    let mut command = match &config.runtime {
+        RuntimeConfig::Firecracker(firecracker) => {
+            firecracker::command(state, &config, firecracker, &root)
         }
     };
-    // No external VMM side effect precedes this durable transition. Snapshot 2
-    // readers may collect NotStarted resources after their supervisor dies.
-    snapshot.vmm = VmmState::Starting;
+    // No external runtime side effect precedes this durable transition. Readers
+    // may collect NotStarted resources after their supervisor dies.
+    snapshot.runtime = ProcessState::Starting;
     host::atomic_json(&status_path, &snapshot)?;
     fault::checkpoint(state, "supervisor_vmm_starting", attempt)?;
     let mut child = match disk.spawn(
@@ -491,7 +453,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 }
             };
             if !disk.creation_uncertain() {
-                snapshot.vmm = VmmState::Exited { code: None };
+                snapshot.runtime = ProcessState::Exited { code: None };
             }
             drop(publications);
             return host::atomic_json(&status_path, &snapshot);
@@ -517,7 +479,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     })()
     .and_then(|()| {
         publications
-            .start(root.join("vsock.sock"), attempt)
+            .start(Channel::in_directory(&root), attempt)
             .and_then(|()| {
                 if let Purpose::Files { expires_ms, .. } = &config.purpose {
                     return supervise_files(
@@ -546,35 +508,8 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     }
     let status = child.wait()?;
     let disk_result = (|| {
-        // Flush the owned backing file after the VMM has ceased writing. This
-        // also makes a completed receipt durable when a new management boot
-        // retrieves it without publishing another file.
-        let backing = File::from(rustix::fs::open(
-            state
-                .join("instances")
-                .join(config.instance.to_string())
-                .join("private.ext4"),
-            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
-            rustix::fs::Mode::empty(),
-        )?);
-        if !backing.metadata()?.is_file() {
-            return Err(io::Error::other(
-                "private disk backing is not a regular file",
-            ));
-        }
-        backing.sync_all()?;
-        for mount in &config.spec.mounts {
-            let file = File::from(rustix::fs::open(
-                volume_jobs::directory(state, mount.volume).join("data.ext4"),
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::CLOEXEC
-                    | rustix::fs::OFlags::NOFOLLOW,
-                rustix::fs::Mode::empty(),
-            )?);
-            if !file.metadata()?.is_file() {
-                return Err(io::Error::other("volume backing is not a regular file"));
-            }
-            file.sync_all()?;
+        match &config.runtime {
+            RuntimeConfig::Firecracker(_) => firecracker::flush(state, &config)?,
         }
         disk.release()
     })();
@@ -589,7 +524,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         )?;
     }
     drop(publications);
-    snapshot.vmm = VmmState::Exited {
+    snapshot.runtime = ProcessState::Exited {
         code: status.code(),
     };
     if let Err(error) = &result {

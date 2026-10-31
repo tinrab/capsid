@@ -176,8 +176,8 @@ def swarm(args):
             except FileNotFoundError:
                 continue
             for record in [value["supervisor"]] + (
-                [value["vmm"]["process"]]
-                if value.get("vmm", {}).get("kind") == "running"
+                [value["runtime"]["process"]]
+                if value.get("runtime", {}).get("kind") == "running"
                 else []
             ):
                 identities[(record["pid"], record["start_ticks"])] = record
@@ -370,9 +370,9 @@ def kill_crawler(root, replica):
         environment = config.get("spec", {}).get("env", {})
         if (
             environment.get("CELL_REPLICA") == replica
-            and status.get("vmm", {}).get("kind") == "running"
+            and status.get("runtime", {}).get("kind") == "running"
         ):
-            os.kill(status["vmm"]["process"]["pid"], signal.SIGKILL)
+            os.kill(status["runtime"]["process"]["pid"], signal.SIGKILL)
             return {"name": replica, "attempt": path.parent.name}
     raise RuntimeError(f"crawler {replica} has no running VM")
 

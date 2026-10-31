@@ -27,7 +27,7 @@ use crate::{
     host,
     pruning::Roots,
     pull, store,
-    supervisor::{self, RuntimeMode, VmmState},
+    supervisor::{self, ProcessState, RuntimeMode},
     worker::DriverPaths,
 };
 use assets::Assets;
@@ -767,7 +767,7 @@ impl ImageJobs {
                                 _ => "publishing".to_owned(),
                             },
                         };
-                    } else if matches!(snapshot.vmm, VmmState::Exited { .. }) {
+                    } else if matches!(snapshot.runtime, ProcessState::Exited { .. }) {
                         job.state = terminal_state(Some(&snapshot));
                         job.cleanup = CleanupState::TerminationConfirmed;
                     } else if !current {
@@ -776,7 +776,7 @@ impl ImageJobs {
                             reason: "host reboot interrupted image preparation".to_owned(),
                         };
                         job.cleanup = CleanupState::TerminationConfirmed;
-                    } else if let VmmState::Running { process } = &snapshot.vmm {
+                    } else if let ProcessState::Running { process } = &snapshot.runtime {
                         host::terminate_process(process)?;
                         if !host::process_is_live(process)? {
                             job.state = PreparationState::Failed {
@@ -787,7 +787,7 @@ impl ImageJobs {
                         };
                             job.cleanup = CleanupState::TerminationConfirmed;
                         }
-                    } else if matches!(snapshot.vmm, VmmState::NotStarted) {
+                    } else if matches!(snapshot.runtime, ProcessState::NotStarted) {
                         job.state = PreparationState::Failed {
                         category: FailureCategory::Interrupted,
                         reason: "builder supervisor disappeared before VMM startup; its formatter has terminated".to_owned(),
@@ -813,7 +813,7 @@ impl ImageJobs {
                         .join("jails/firecracker")
                         .join(config.attempt.to_string())
                 } else {
-                    executor::vm_root(&self.root, &config)
+                    executor::runtime_dir(&self.root, &config)
                 };
                 for path in [vm, directory.join("input")] {
                     if path.exists() {
@@ -1018,6 +1018,7 @@ fn disk_reservation(root: &Path, config: &Config) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::Firecracker;
 
     #[test]
     fn import_retries_and_shared_aliases_keep_one_durable_preparation()
@@ -1048,8 +1049,10 @@ mod tests {
         )?;
         let paths = || DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            firecracker: Firecracker {
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            },
         };
         let mut store = ImageJobs::open(
             root.clone(),

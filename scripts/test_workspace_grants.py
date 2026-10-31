@@ -147,7 +147,7 @@ def main():
     def stop(name):
         value = session.inspect(name)
         path = root / "attempts" / value["attempt"] / "status.json"
-        owned = json.loads(path.read_text())["vmm"]["process"]
+        owned = json.loads(path.read_text())["runtime"]["process"]
         session.command("stop", name)
         session.wait(lambda: not process(owned), timeout=15)
 

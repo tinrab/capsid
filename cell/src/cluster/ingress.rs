@@ -10,6 +10,7 @@ use crate::{
     host,
     node::{Ingress, Inspection},
     ports::PublishedPort,
+    runtime::Channel,
     store::WorkerJournal,
     supervisor::{self, SupervisorConfig},
     versions,
@@ -661,11 +662,8 @@ fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
         ));
     }
     // Reuse the guest's existing declared-port handshake. Payload starts only after acceptance.
-    let mut guest = host::connect_vsock(
-        &supervisor::vm_root(root, &config).join("vsock.sock"),
-        forwarding::PORT,
-        forwarding::CONNECT_TIMEOUT,
-    )?;
+    let mut guest =
+        Channel::of(root, &config).connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
     write_frame(
         &mut guest,
         &forwarding::Request {

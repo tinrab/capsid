@@ -1,9 +1,11 @@
 //! Only operator-selected role destinations become guest-denied addresses.
 
-use std::collections::BTreeSet;
-use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::{
+    collections::BTreeSet,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::Path,
+};
 
 use super::{Identity, connectivity::Connectivity, present, private_read, worker::Membership};
 

@@ -1,10 +1,11 @@
 use super::*;
 use crate::domain::{
-    NamedCreation, PreparationId, PullPolicy, ResourceLimits, RunSource, RunStage,
+    NamedCreation, PreparationId, PullPolicy, ResourceLimits, RunSource, RunStage, Runtime,
 };
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
+        runtime: Runtime::Firecracker,
         template: None,
         workspaces: Vec::new(),
         private_network: None,
@@ -36,6 +37,7 @@ fn source() -> RunSource {
 }
 fn spec(run: &RunSpec) -> InstanceSpec {
     InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),

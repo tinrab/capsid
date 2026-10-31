@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Weak, mpsc},
     thread,
     time::{Duration, Instant},
@@ -16,6 +16,7 @@ use crate::{
     host, image,
     management::{self, Jobs},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
+    runtime::Channel,
     store::WorkerJournal,
     supervisor::ManagementRuntime,
     worker::Worker,
@@ -132,7 +133,7 @@ pub(crate) struct Session {
     _lifetime: Arc<()>,
 }
 impl management::transfer::Control for Session {
-    fn ready(&self) -> io::Result<PathBuf> {
+    fn ready(&self) -> io::Result<Channel> {
         Session::ready(self)
     }
     fn finish(&self, receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
@@ -140,14 +141,14 @@ impl management::transfer::Control for Session {
     }
 }
 impl Session {
-    pub(crate) fn ready(&self) -> io::Result<PathBuf> {
+    pub(crate) fn ready(&self) -> io::Result<Channel> {
         let deadline = Instant::now() + Duration::from_secs(35);
         loop {
             if self.cancel.is_cancelled() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
             match self.handle.call(self.id, Operation::Status)?.guest {
-                management::State::Ready { socket, .. } => return Ok(socket),
+                management::State::Ready { channel, .. } => return Ok(channel),
                 management::State::Terminated { error } => {
                     return Err(io::Error::other(error.unwrap_or_else(|| {
                         "management guest terminated before transfer".into()

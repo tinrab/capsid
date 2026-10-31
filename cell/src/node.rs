@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::NodeId;
+use crate::domain::{NodeId, Runtime};
 
 /// One feature a node supports in its current configuration and runtime mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -64,8 +64,8 @@ pub struct Inspection {
     pub architecture: String,
     /// Worker operating system.
     pub operating_system: String,
-    /// Runtime provided by this worker.
-    pub runtime: String,
+    /// Runtimes this worker can execute.
+    pub runtimes: BTreeSet<Runtime>,
     /// Whether the worker explicitly runs without jailer containment.
     pub diagnostic_unjailed: bool,
     /// Host capacity observed while handling this inspection.

@@ -42,8 +42,8 @@ def answerer_vm(execution, ordinal):
             status = json.loads((path.parent / "status.json").read_bytes())
         except (FileNotFoundError, json.JSONDecodeError):
             continue
-        if status.get("vmm", {}).get("kind") == "running":
-            pid = status["vmm"]["process"]["pid"]
+        if status.get("runtime", {}).get("kind") == "running":
+            pid = status["runtime"]["process"]["pid"]
             return {"pid": pid, "attempt": path.parent.name}
     return None
 
@@ -88,8 +88,8 @@ def run(root, report, image, assets, enrolled):
             except (FileNotFoundError, json.JSONDecodeError):
                 continue
             for record in [value["supervisor"]] + (
-                [value["vmm"]["process"]]
-                if value.get("vmm", {}).get("kind") == "running"
+                [value["runtime"]["process"]]
+                if value.get("runtime", {}).get("kind") == "running"
                 else []
             ):
                 identities[(record["pid"], record["start_ticks"])] = record

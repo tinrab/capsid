@@ -8,6 +8,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
 
+use cell_protocol::boot::BootConfig;
 use nix::sys::signal::SigSet;
 use nix::unistd::{self, Gid, Pid, Uid};
 
@@ -15,13 +16,11 @@ mod journal;
 mod service;
 
 fn guest_attempt() -> io::Result<String> {
-    let cmdline = fs::read_to_string("/proc/cmdline")?;
-    let attempt = cmdline
-        .split_whitespace()
-        .find_map(|part| part.strip_prefix("cell.attempt="))
-        .ok_or_else(|| io::Error::other("workspace runtime requires a Cell guest boot"))?;
-    journal::identity(attempt)?;
-    Ok(attempt.to_owned())
+    let attempt = BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?)
+        .map_err(|_| io::Error::other("workspace runtime requires a Cell guest boot"))?
+        .attempt;
+    journal::identity(&attempt)?;
+    Ok(attempt)
 }
 
 fn session(args: &[String]) -> io::Result<()> {

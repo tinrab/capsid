@@ -122,7 +122,7 @@ def run(session, root, report, instance, execution_state):
         current_status = json.loads((directory / "status.json").read_text())
         for key in ("supervisor", "proxy", "dns", "gateway"):
             assert current_lease.get(key) == original_lease.get(key), (stage, key)
-        assert current_status["vmm"] == original_status["vmm"]
+        assert current_status["runtime"] == original_status["runtime"]
         current = session.inspect(instance["id"])
         assert current["attempt"] == instance["attempt"]
         assert current["observed"]["kind"] == "running"

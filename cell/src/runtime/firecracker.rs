@@ -1,26 +1,60 @@
-//! VM preparation, writable disk formatting, and volume configuration before boot.
+//! Firecracker microVMs, run directly or under the jailer.
 
-use super::{Purpose, RuntimeMode, SupervisorConfig, private_directory, vm_root};
-use crate::{
-    disk::DiskClaims, domain::DiskStagingId, egress::EgressPolicy, host, image::PreparedImage,
-    template::files, volume_jobs,
-};
-use cell_protocol::{GuestAction, GuestResult, GuestState};
-use rustix::fs::MetadataExt;
 use std::{
     fs::{self, File, OpenOptions},
     io,
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     process::{self, Command},
 };
 
-pub(super) fn prepare(
+use rustix::fs::MetadataExt;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    disk::DiskClaims,
+    domain::DiskStagingId,
+    egress::EgressPolicy,
+    host,
+    image::PreparedImage,
+    runtime,
+    supervisor::{Purpose, RuntimeMode, SupervisorConfig, private_directory},
+    template::files,
+    volume_jobs,
+};
+use cell_protocol::boot::Platform;
+
+/// Host-selected Firecracker binaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Firecracker {
+    /// Validated static Firecracker binary.
+    pub firecracker: PathBuf,
+    /// Matching jailer.
+    pub jailer: PathBuf,
+}
+
+/// The VM's private directory: the jail root, or a directory beside the attempt.
+pub(crate) fn directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
+    match config.mode {
+        RuntimeMode::Jailed => state
+            .join("jails/firecracker")
+            .join(config.attempt.to_string())
+            .join("root"),
+        RuntimeMode::DiagnosticUnjailed => state
+            .join("attempts")
+            .join(config.attempt.to_string())
+            .join("vm"),
+    }
+}
+
+/// Write the VM configuration, disks, and boot assets before launch.
+pub(crate) fn prepare(
     state: &Path,
     config: &SupervisorConfig,
     claims: &mut DiskClaims,
 ) -> io::Result<()> {
-    let root = vm_root(state, config);
+    let root = directory(state, config);
     private_directory(&root)?;
     let image = PreparedImage::load(
         &state
@@ -44,7 +78,6 @@ pub(super) fn prepare(
             ));
         }
     }
-    let tcp_ports = config.spec.tcp_ports()?;
     let assets = match &config.purpose {
         Purpose::Files {
             runtime: Some(runtime),
@@ -177,33 +210,9 @@ pub(super) fn prepare(
             name.to_owned()
         }
     };
-    let extra = if matches!(config.purpose, Purpose::Files { .. }) {
-        " cell.management=files"
-    } else if config.spec.egress != EgressPolicy::None {
-        " cell.egress=public"
-    } else {
-        ""
-    };
-    let private_boot = if config.private_context.is_some() {
-        " cell.network=private"
-    } else {
-        ""
-    };
-    let guest_boot = format!(" {}", cell_protocol::guest::BOOT_ARGUMENT);
-    let tcp_boot = if tcp_ports.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " cell.tcp={}",
-            tcp_ports
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    };
+    let boot = runtime::boot_config(config, Platform::Vm)?.kernel_argument()?;
     let mut json = serde_json::json!({
-        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt={}{tcp_boot}{extra}{private_boot}{guest_boot}{}", config.attempt, if config.template.is_some() && !config.require_existing_disk { " cell.template=fresh" } else { "" })},
+        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init {boot}")},
         "machine-config": {"vcpu_count": config.spec.resources.vcpus, "mem_size_mib": config.spec.resources.memory_mib},
         "drives": [
             {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},
@@ -231,35 +240,80 @@ pub(super) fn prepare(
     Ok(())
 }
 
-pub(super) fn configure_volumes(socket: &Path, config: &SupervisorConfig) -> io::Result<()> {
-    if config.spec.mounts.is_empty() {
-        return Ok(());
+/// The VMM command for an attempt whose directory is `root`.
+pub(crate) fn command(
+    state: &Path,
+    config: &SupervisorConfig,
+    firecracker: &Firecracker,
+    root: &Path,
+) -> Command {
+    match config.mode {
+        RuntimeMode::DiagnosticUnjailed => {
+            let mut command = Command::new(&firecracker.firecracker);
+            command.args(["--api-sock"]).arg(root.join("api.sock"));
+            if config.restore.is_none() {
+                command.arg("--config-file").arg(root.join("config.json"));
+            }
+            command.current_dir(root);
+            command
+        }
+        RuntimeMode::Jailed => {
+            let mut command = Command::new(&firecracker.jailer);
+            command
+                .arg("--id")
+                .arg(config.attempt.to_string())
+                .arg("--exec-file")
+                .arg(&firecracker.firecracker)
+                .args([
+                    "--uid",
+                    "65534",
+                    "--gid",
+                    "65534",
+                    "--cgroup-version",
+                    "2",
+                    "--parent-cgroup",
+                ])
+                .arg(format!("system.slice/{}", config.attempt.unit_name()))
+                .arg("--chroot-base-dir")
+                .arg(state.join("jails"))
+                .args(["--", "--api-sock", "/api.sock"]);
+            if config.restore.is_none() {
+                command.args(["--config-file", "/config.json"]);
+            }
+            command
+        }
     }
-    let mounts = config
-        .spec
-        .mounts
-        .iter()
-        .enumerate()
-        .map(|(index, mount)| {
-            Ok(cell_protocol::volume::Mount {
-                device: u8::try_from(index).map_err(io::Error::other)?,
-                target: mount.target.clone(),
-                read_only: mount.read_only,
-            })
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    match host::guest_request(
-        socket,
-        config.attempt,
-        "volume-mounts",
-        GuestAction::MountVolumes { mounts },
-    )? {
-        GuestResult::State {
-            state: GuestState::Ready,
-        } => Ok(()),
-        GuestResult::Error { message } => Err(io::Error::other(message)),
-        _ => Err(io::Error::other(
-            "unexpected guest volume mount acknowledgement",
-        )),
+}
+
+/// Flush disk backings after the VMM has exited.
+pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
+    // Flush the owned backing file after the VMM has ceased writing. This
+    // also makes a completed receipt durable when a new management boot
+    // retrieves it without publishing another file.
+    let backing = File::from(rustix::fs::open(
+        state
+            .join("instances")
+            .join(config.instance.to_string())
+            .join("private.ext4"),
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )?);
+    if !backing.metadata()?.is_file() {
+        return Err(io::Error::other(
+            "private disk backing is not a regular file",
+        ));
     }
+    backing.sync_all()?;
+    for mount in &config.spec.mounts {
+        let file = File::from(rustix::fs::open(
+            volume_jobs::directory(state, mount.volume).join("data.ext4"),
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::empty(),
+        )?);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("volume backing is not a regular file"));
+        }
+        file.sync_all()?;
+    }
+    Ok(())
 }

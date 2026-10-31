@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod process;
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
 
+pub mod boot;
 pub mod checkpoint;
 pub mod copy;
 pub mod digest;
@@ -22,8 +23,8 @@ pub mod volume;
 pub mod workspace;
 
 /// The one guest protocol version. Every guest service and manifest feature follows it.
-pub const VERSION: u32 = 3;
-/// Guest management port. The host uses Firecracker's Unix-to-vsock transport.
+pub const VERSION: u32 = 4;
+/// Guest management port on the host-to-guest channel.
 pub const GUEST_PORT: u32 = 1024;
 /// Maximum encoded JSON payload, checked before allocating a received frame.
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -40,7 +41,7 @@ pub const LOG_RETENTION_BYTES: usize = 64 * 1024;
 pub struct GuestRequest {
     /// Wire protocol version.
     pub version: u32,
-    /// Expected boot identity, provisioned through the kernel command line.
+    /// Expected boot identity, provisioned through the boot configuration.
     pub attempt_id: String,
     /// Idempotency identity for this operation.
     pub request_id: String,

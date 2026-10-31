@@ -1,11 +1,9 @@
 use super::*;
-use crate::domain;
-use crate::domain::NamedCreation;
+use crate::{
+    domain::{self, NamedCreation, Runtime},
+    store::{InstanceSpec, OperationKind, Path, StartupStage},
+};
 
-use crate::store::InstanceSpec;
-use crate::store::OperationKind;
-use crate::store::Path;
-use crate::store::StartupStage;
 #[test]
 fn rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -413,6 +411,7 @@ fn invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_r
     let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let mut instance = InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: Some(Attachment {
             network: network.id,

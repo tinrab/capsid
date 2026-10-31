@@ -251,7 +251,7 @@ def lab(args):
             )
             after = json.loads(status_path.read_bytes())
             assert (
-                before["vmm"] == after["vmm"]
+                before["runtime"] == after["runtime"]
                 and before["supervisor"] == after["supervisor"]
             )
             assert json.loads(lease_path.read_bytes()) == lease
@@ -384,13 +384,13 @@ def lab(args):
                     return False
 
             session.wait(lambda: not alive(orphan_lease["dns"]))
-            assert alive(snapshot["vmm"]["process"])
+            assert alive(snapshot["runtime"]["process"])
             checks.append(
                 "supervisor_loss_kills_dns_preserves_unknown_outcome_and_does_not_replay_vm"
             )
             session.command("stop", "orphan")
             session.command("rm", "orphan")
-            assert not alive(snapshot["vmm"]["process"])
+            assert not alive(snapshot["runtime"]["process"])
             checks.append("worker_collects_orphan_network_only_after_vmm_termination")
             for name in ("isolated", "second", "net"):
                 session.command("stop", name)

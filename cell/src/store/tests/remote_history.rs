@@ -3,6 +3,7 @@ use crate::{
     domain::{AgentTag, CleanupState, ClusterId, NodeId, ResourceLimits, WorkerRecord},
     execution::{Command, Delivery},
     retention::HISTORY_CAPACITY,
+    runtime::Firecracker,
     supervisor::RuntimeMode,
     versions,
     worker::{DriverPaths, Worker},
@@ -31,8 +32,10 @@ impl Fixture {
             RuntimeMode::DiagnosticUnjailed,
             DriverPaths {
                 cell: "/unused/cell".into(),
-                firecracker: "/unused/firecracker".into(),
-                jailer: "/unused/jailer".into(),
+                firecracker: Firecracker {
+                    firecracker: "/unused/firecracker".into(),
+                    jailer: "/unused/jailer".into(),
+                },
             },
         )?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;

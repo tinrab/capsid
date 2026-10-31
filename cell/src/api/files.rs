@@ -1,6 +1,6 @@
 //! Standalone control adapter for the shared staged management transfer.
 use super::{ApiState, CopyRequest};
-use crate::{domain::AttemptId, error::Category, management};
+use crate::{domain::AttemptId, error::Category, management, runtime::Channel};
 use hyper_util::rt::TokioIo;
 use std::{io, path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -53,7 +53,7 @@ struct Local {
     handle: tokio::runtime::Handle,
 }
 impl management::transfer::Control for Local {
-    fn ready(&self) -> io::Result<PathBuf> {
+    fn ready(&self) -> io::Result<Channel> {
         self.handle.block_on(wait_ready(&self.state, self.id))
     }
     fn finish(&self, _receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
@@ -61,13 +61,13 @@ impl management::transfer::Control for Local {
     }
 }
 
-async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<PathBuf> {
+async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<Channel> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
     loop {
         match state.management_state(id).await.map_err(|error| {
             io::Error::new(Category::from_status(error.0.as_u16()).io_kind(), error.1)
         })? {
-            management::State::Ready { socket, .. } => return Ok(socket),
+            management::State::Ready { channel, .. } => return Ok(channel),
             management::State::Terminated { error } => {
                 return Err(io::Error::other(error.unwrap_or_else(|| {
                     "file-management guest exited before transfer".to_owned()

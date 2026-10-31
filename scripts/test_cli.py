@@ -206,7 +206,7 @@ def main():
         crash_snapshot = json.loads(
             (root / "attempts" / crashed["attempt"] / "status.json").read_text()
         )
-        assert crash_snapshot["vmm"]["kind"] == "running"
+        assert crash_snapshot["runtime"]["kind"] == "running"
         subprocess.run(
             [
                 session.cell,

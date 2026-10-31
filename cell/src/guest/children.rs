@@ -11,7 +11,6 @@ use crate::{
     api::{Purpose, Selection, select},
     cluster::attachments::{Broker, Operation, Target, result},
     domain::{AttemptId, Instance, RequestId},
-    host,
     logs::local,
     runs::RunError,
     store::{ControllerStore, StoreError},
@@ -104,7 +103,7 @@ pub(super) fn execute(
                 selection,
                 Selection::Remote { .. }
                     | Selection::Local {
-                        socket: Some(_),
+                        channel: Some(_),
                         running: true,
                         ..
                     }
@@ -159,12 +158,12 @@ pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> io::
                 exec(remote(broker, target, operation).await?, attempt)
             }
             Selection::Local {
-                socket: Some(socket),
+                channel: Some(channel),
                 attempt,
                 ..
             } => {
                 let reply = tokio::task::spawn_blocking(move || {
-                    host::guest_request(&socket, attempt, &request_id, action)
+                    channel.request(attempt, &request_id, action)
                 })
                 .await
                 .map_err(io::Error::other)??;

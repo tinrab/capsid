@@ -1,6 +1,7 @@
 //! Exercise live HTTP sockets, cancellation and exact-attempt accounting without KVM.
 use crate::{
     network::{Backends, Destination},
+    runtime::Channel,
     testing::free_address,
 };
 
@@ -96,7 +97,7 @@ fn test_http_complete_response_is_preserved_when_the_upstream_closes_immediately
     let binding = binding()?;
     let attempt = AttemptId::new();
     let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(path),
+        destination: Destination::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?));
@@ -135,7 +136,7 @@ fn test_http_preserves_chunked_request_and_response_trailers() -> io::Result<()>
     let binding = binding()?;
     let attempt = AttemptId::new();
     let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(path),
+        destination: Destination::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?));
@@ -257,7 +258,7 @@ fn test_http_response_lease_survives_withdrawal_until_the_stream_ends() -> io::R
     let binding = binding()?;
     let attempt = AttemptId::new();
     let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(path),
+        destination: Destination::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?));
@@ -311,7 +312,9 @@ fn test_http_dispatch_queues_at_the_guest_forwarding_limit_until_another_target_
 -> io::Result<()> {
     let binding = binding()?;
     let first = Endpoint {
-        destination: Destination::Local("unused".into()),
+        destination: Destination::Local(Channel::Vsock {
+            socket: "unused".into(),
+        }),
         attempt: AttemptId::new(),
         ports: vec![binding.clone()],
     };
@@ -378,7 +381,7 @@ fn test_http_response_deadline_releases_a_slow_downstream_without_waiting_for_re
     let binding = binding()?;
     let attempt = AttemptId::new();
     let routing = Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-        destination: Destination::Local(path),
+        destination: Destination::Local(Channel::Vsock { socket: path }),
         attempt,
         ports: vec![binding.clone()],
     }])?));

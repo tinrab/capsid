@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::{platform, transport::Transport};
 use cell_files::{Owner, Root, Snapshot};
 use cell_protocol::{
     copy::{self, Ack, Action, Receipt, Request, Response},
@@ -24,7 +25,6 @@ use cell_protocol::{
 };
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
-use vsock::{VMADDR_CID_ANY, VsockListener};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -367,7 +367,7 @@ fn transfer(
         deadline: Instant::now() + Duration::from_secs(copy::DEADLINE_SECS),
         stop,
     };
-    let root = Root::open(Path::new("/run/app"))?;
+    let root = Root::open(platform::application_root())?;
     let scratch = PathBuf::from(format!("/proc/self/fd/{}", disk.scratch.as_raw_fd()));
     match &request.action {
         Action::Download { path } => {
@@ -470,7 +470,7 @@ pub(crate) struct Service {
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 impl Service {
-    pub fn start(attempt: String) -> io::Result<Self> {
+    pub fn start(transport: &Transport, attempt: String) -> io::Result<Self> {
         let disk = Arc::new(Disk::open()?);
         let live = Arc::new(Mutex::new(Live {
             active: BTreeSet::new(),
@@ -480,7 +480,7 @@ impl Service {
         let context = Arc::clone(&owner);
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
-        let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, copy::PORT)?;
+        let listener = transport.listen(copy::PORT)?;
         listener.set_nonblocking(true)?;
         let worker = thread::Builder::new()
             .name("file-copy".into())
@@ -489,7 +489,7 @@ impl Service {
                 let mut connections = Connections::default();
                 while !stopping.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
+                        Ok(stream) => {
                             let disk = Arc::clone(&disk);
                             let live = Arc::clone(&live);
                             let owner = Arc::clone(&context);

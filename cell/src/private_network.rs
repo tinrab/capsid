@@ -3,6 +3,7 @@
 use crate::{
     domain::{AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId},
     ports::PublishedPort,
+    runtime::Channel,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -375,13 +376,13 @@ pub(crate) fn verify_source(
     use crate::{
         domain::{DesiredState, ObservedState, StartupStage},
         host,
-        supervisor::{self, SupervisorConfig, VmmState},
+        supervisor::{self, ProcessState, SupervisorConfig},
     };
     let directory = root.join("attempts").join(request.attempt.to_string());
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let status: supervisor::Snapshot = host::read_json(&directory.join("status.json"))?;
-    let vmm_live = match &status.vmm {
-        VmmState::Running { process } => host::process_is_live(process)?,
+    let vmm_live = match &status.runtime {
+        ProcessState::Running { process } => host::process_is_live(process)?,
         _ => false,
     };
     if instance.id != request.instance
@@ -433,8 +434,8 @@ pub struct Route {
     pub service: ServiceId,
     /// Current destination run attempt.
     pub attempt: AttemptId,
-    /// Controller-derived local Firecracker vsock endpoint.
-    pub socket: PathBuf,
+    /// Controller-derived local guest channel.
+    pub channel: Channel,
     /// Declared private guest port.
     pub port: NonZeroU16,
 }

@@ -130,12 +130,12 @@ def main():
 
     def live_vmms():
         return [
-            value["vmm"]["process"]
+            value["runtime"]["process"]
             for category in ("attempts", "preparations", "management")
             for path in (root / category).glob("*/status.json")
             for value in [json.loads(path.read_text())]
-            if value.get("vmm", {}).get("kind") == "running"
-            and process(value["vmm"]["process"])
+            if value.get("runtime", {}).get("kind") == "running"
+            and process(value["runtime"]["process"])
         ]
 
     def asleep(value):

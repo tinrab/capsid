@@ -1,6 +1,6 @@
 //! One source attachment's TCP gateway. Guest packets never select caller identity.
 use super::{ConnectRequest, Context, Route};
-use crate::{client::Client, host};
+use crate::client::Client;
 use cell_protocol::{forwarding, read_frame, write_frame};
 use std::{
     io,
@@ -86,8 +86,9 @@ fn forward(context: Context, stream: TcpStream, stop: Arc<AtomicBool>) -> io::Re
             "private service returned a different destination port",
         ));
     }
-    let mut guest =
-        host::connect_vsock(&route.socket, forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+    let mut guest = route
+        .channel
+        .connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
     write_frame(
         &mut guest,
         &forwarding::Request {

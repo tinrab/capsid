@@ -30,8 +30,9 @@ use crate::{
     fault, host,
     image::{self, Content},
     logs::RetainedLog,
+    runtime::Channel,
     storage::{ArtifactCache, Writer, WriterKind},
-    supervisor::{self, RuntimeMode, VmmState},
+    supervisor::{self, ProcessState, RuntimeMode},
     worker::DriverPaths,
 };
 
@@ -76,7 +77,7 @@ pub(crate) struct Snapshot {
     pub attempt: AttemptId,
     pub host_boot_id: String,
     pub supervisor: ProcessIdentity,
-    pub vmm: VmmState,
+    pub runtime: ProcessState,
     pub formatter: FormatterState,
     pub state: ExecutionState,
     #[serde(default)]
@@ -119,7 +120,7 @@ pub(crate) fn directory(root: &Path, id: PreparationId) -> PathBuf {
     root.join("preparations").join(id.to_string())
 }
 
-pub(crate) fn vm_root(root: &Path, config: &Config) -> PathBuf {
+pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     match config.mode {
         RuntimeMode::DiagnosticUnjailed => directory(root, config.id).join("vm"),
         RuntimeMode::Jailed => root
@@ -149,7 +150,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
         attempt: config.attempt,
         host_boot_id: config.host_boot_id.clone(),
         supervisor: host::process_identity(std::process::id())?,
-        vmm: VmmState::NotStarted,
+        runtime: ProcessState::NotStarted,
         formatter: FormatterState::NotStarted,
         state: ExecutionState::Preparing {
             stage: "allocating".to_owned(),
@@ -159,8 +160,10 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
     host::atomic_json(&directory.join("status.json"), &snapshot)?;
     fault::checkpoint(root, "builder_preparation", config.attempt)?;
     let result = execute(root, &directory, &config, &mut snapshot);
-    if matches!(snapshot.vmm, VmmState::NotStarted) && snapshot.formatter.termination_confirmed() {
-        snapshot.vmm = VmmState::Exited { code: None };
+    if matches!(snapshot.runtime, ProcessState::NotStarted)
+        && snapshot.formatter.termination_confirmed()
+    {
+        snapshot.runtime = ProcessState::Exited { code: None };
     }
     let (conversion, publication) = match result {
         Ok(Completed {
@@ -202,13 +205,9 @@ fn execute(
     config: &Config,
     snapshot: &mut Snapshot,
 ) -> io::Result<Completed> {
-    let vm = vm_root(root, config);
+    let vm = runtime_dir(root, config);
     supervisor::private_directory(&vm)?;
-    if vm.join("vsock.sock").as_os_str().len() >= 104 {
-        return Err(io::Error::other(
-            "state directory makes builder socket paths too long",
-        ));
-    }
+    Channel::in_directory(&vm).check()?;
     for (asset, name) in [
         (&config.assets.kernel, "vmlinux"),
         (&config.assets.builder, "runtime.ext4"),
@@ -285,7 +284,7 @@ fn execute(
     fs::set_permissions(vm.join("config.json"), fs::Permissions::from_mode(0o444))?;
     let mut command = match config.mode {
         RuntimeMode::DiagnosticUnjailed => {
-            let mut command = Command::new(&config.paths.firecracker);
+            let mut command = Command::new(&config.paths.firecracker.firecracker);
             command
                 .arg("--no-api")
                 .arg("--config-file")
@@ -293,12 +292,12 @@ fn execute(
             command
         }
         RuntimeMode::Jailed => {
-            let mut command = Command::new(&config.paths.jailer);
+            let mut command = Command::new(&config.paths.firecracker.jailer);
             command
                 .arg("--id")
                 .arg(config.attempt.to_string())
                 .arg("--exec-file")
-                .arg(&config.paths.firecracker)
+                .arg(&config.paths.firecracker.firecracker)
                 .args([
                     "--uid",
                     "65534",
@@ -323,7 +322,7 @@ fn execute(
     {
         Ok(child) => child,
         Err(error) => {
-            snapshot.vmm = VmmState::Exited { code: None };
+            snapshot.runtime = ProcessState::Exited { code: None };
             return Err(error);
         }
     };
@@ -331,7 +330,7 @@ fn execute(
     let mut selection = None;
     let deadline = Instant::now() + Duration::from_secs(180);
     let execution = (|| -> io::Result<()> {
-        snapshot.vmm = VmmState::Running {
+        snapshot.runtime = ProcessState::Running {
             process: host::process_identity(child.id())?,
         };
         snapshot.state = ExecutionState::Preparing {
@@ -361,7 +360,7 @@ fn execute(
         child.kill()?;
     }
     let status = child.wait()?;
-    snapshot.vmm = VmmState::Exited {
+    snapshot.runtime = ProcessState::Exited {
         code: status.code(),
     };
     if let Some(capture) = capture {
@@ -518,7 +517,7 @@ fn negotiate(
     child: &mut Child,
     deadline: Instant,
 ) -> io::Result<Option<Selection>> {
-    let socket = vm_root(root, config).join("vsock.sock");
+    let channel = Channel::in_directory(&runtime_dir(root, config));
     let mut stream = loop {
         if child.try_wait()?.is_some() {
             return Ok(None);
@@ -529,8 +528,7 @@ fn negotiate(
                 "builder resolution deadline expired",
             ));
         }
-        match host::connect_vsock(
-            &socket,
+        match channel.connect(
             BUILDER_PORT,
             Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
         ) {

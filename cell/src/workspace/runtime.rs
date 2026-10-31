@@ -4,12 +4,13 @@ use crate::{
     cluster::attachments::{self, Access, Broker, Operation, Target},
     domain::{AttemptId, Instance, NodeId, WorkspaceId},
     node::Capability,
+    runtime::Channel,
     store::ControllerStore,
 };
 use std::{
     collections::BTreeMap,
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -30,7 +31,7 @@ pub(super) use grants::spec as grant_spec;
 
 #[derive(Clone)]
 enum Route {
-    Local(PathBuf),
+    Local(Channel),
     Remote(Target),
 }
 

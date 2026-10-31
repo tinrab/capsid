@@ -1,6 +1,9 @@
-use super::super::{Enrollment, initialize, now, pki};
-use super::*;
-use crate::domain::{AgentId, RequestId};
+use super::{
+    super::{Enrollment, initialize, now, pki},
+    *,
+};
+use crate::domain::{AgentId, RequestId, Runtime};
+use std::collections::BTreeSet;
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 #[test]
@@ -104,7 +107,7 @@ impl Fixture {
                 boot_id: boot.into(),
                 architecture: "x86_64".into(),
                 operating_system: "linux".into(),
-                runtime: "firecracker".into(),
+                runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
                 capacity: crate::node::Capacity {
                     logical_cpus: 2,

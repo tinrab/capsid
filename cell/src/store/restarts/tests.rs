@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    domain::{Instance, InstanceSpec, ObservedState, RequestId},
+    domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime},
     restart::{Policy, delay_ms},
 };
+use std::collections::BTreeSet;
 
 fn instance(
     store: &mut ControllerStore,
@@ -158,7 +159,7 @@ fn worker(node: crate::domain::NodeId) -> Candidate {
             boot_id: "test".into(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
-            runtime: "firecracker".into(),
+            runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
             scheduling: Some(Scheduling {
                 labels: Default::default(),

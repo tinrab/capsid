@@ -39,8 +39,8 @@ class NodeObserver:
                 owned = (
                     [value["process"]] if "process" in value else [value["supervisor"]]
                 )
-                if value.get("vmm", {}).get("kind") == "running":
-                    owned.append(value["vmm"]["process"])
+                if value.get("runtime", {}).get("kind") == "running":
+                    owned.append(value["runtime"]["process"])
                 if value.get("formatter", {}).get("kind") == "running":
                     owned.append(value["formatter"]["process"])
                 for record in owned:

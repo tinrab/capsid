@@ -402,6 +402,7 @@ pub fn resolve_run(
         env: environment,
         process,
         resources: input.resources.clone(),
+        runtime: input.runtime,
     })
 }
 

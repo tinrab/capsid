@@ -819,8 +819,8 @@ def native_guest(root, report, options):
         snapshot = json.loads(
             (execution_state / "attempts" / attempt / "status.json").read_text()
         )
-        assert snapshot["vmm"]["kind"] == "running"
-        helpers.append(snapshot["vmm"]["process"])
+        assert snapshot["runtime"]["kind"] == "running"
+        helpers.append(snapshot["runtime"]["process"])
         grant = json.loads(
             session.command("egress", "grant", context["handle"]["grant"])
         )

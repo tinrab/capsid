@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     domain::{
         DesiredState, NamedCreation, NetworkId, OperationKind, PreparationId, RunSource, RunSpec,
-        SecretReference, VolumeId,
+        Runtime, SecretReference, VolumeId,
     },
     drain::DrainRequest,
     egress::EgressPolicy,
@@ -558,7 +558,7 @@ fn candidate(cpu: usize) -> Candidate {
             boot_id: "test".into(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
-            runtime: "firecracker".into(),
+            runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
             scheduling: Some(Scheduling {
                 labels: BTreeMap::from([("zone".into(), "a".into())]),
@@ -748,11 +748,17 @@ fn blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Res
         worker.report.capabilities.remove(&Capability::Execution);
         worker
     };
+    let without_runtime = || {
+        let mut worker = candidate(1);
+        worker.report.runtimes.clear();
+        worker
+    };
     let (_, spec) = input("blocked")?;
     let mut public = spec.clone();
     public.egress = EgressPolicy::Public;
     assert!(blocked(&spec, &[full()])?.contains("waiting for capacity"));
-    assert!(blocked(&spec, &[incapable()])?.contains("execution runtime"));
+    assert!(blocked(&spec, &[incapable()])?.contains("execution platform"));
+    assert!(blocked(&spec, &[without_runtime()])?.contains("instance's runtime"));
     // One capable but full worker means waiting, even beside an incapable one.
     assert!(blocked(&spec, &[incapable(), full()])?.contains("waiting for capacity"));
     assert!(blocked(&public, &[candidate(1)])?.contains("public egress"));

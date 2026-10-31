@@ -59,6 +59,8 @@ pub mod retention;
 #[cfg(target_os = "linux")]
 pub mod runs;
 #[cfg(target_os = "linux")]
+pub mod runtime;
+#[cfg(target_os = "linux")]
 pub mod secrets;
 #[cfg(target_os = "linux")]
 pub mod storage;

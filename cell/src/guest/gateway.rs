@@ -144,10 +144,10 @@ impl Service {
                     })
                     .await;
                     // The VM may not be live yet; the next reconcile retries.
-                    let Ok(Ok((socket, process))) = located else {
+                    let Ok(Ok((channel, process))) = located else {
                         continue;
                     };
-                    let path = socket.with_file_name(format!("vsock.sock_{PORT}"));
+                    let path = channel.listener(PORT);
                     let uid = if mode == RuntimeMode::Jailed {
                         65534
                     } else {

@@ -1,6 +1,7 @@
 """Image helpers for trusted development fixtures. Never mount images on the host."""
 
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -26,6 +27,19 @@ PROTOCOL_VERSION = int(
         ).read_text(),
     )[1]
 )
+
+
+def boot_argument(attempt, *, network="isolated", tcp_ports=()):
+    """The kernel argument that configures a VM guest agent, as `cell.boot=HEX`."""
+    config = {
+        "attempt": attempt,
+        "platform": "vm",
+        "purpose": "application",
+        "fresh_template": False,
+        "network": network,
+        "tcp_ports": list(tcp_ports),
+    }
+    return "cell.boot=" + json.dumps(config, separators=(",", ":")).encode().hex()
 
 
 BUILDER_PROTOCOL_VERSION = int(

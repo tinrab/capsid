@@ -6,7 +6,6 @@ use std::{
     fs,
     io::{self, Read},
     os::unix::process::CommandExt,
-    path::Path,
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
@@ -16,29 +15,32 @@ use std::{
 use cell_protocol::{
     ExecOverrides, ExecState, ExitOutcome, GUEST_PORT, GuestAction, GuestRequest, GuestResponse,
     GuestResult, GuestState, MAX_EXEC_OUTPUT, MAX_LOG_CHUNK, ProcessSettings, ReadinessProbe,
-    VERSION, read_frame, write_frame,
+    VERSION,
+    boot::{BootConfig, Network, Purpose},
+    read_frame, write_frame,
 };
 use nix::{
     errno::Errno,
     sys::{
-        reboot::{RebootMode, reboot},
         signal::{Signal, kill, killpg},
         wait::{WaitPidFlag, WaitStatus, waitpid},
     },
-    unistd::{Pid, chdir, chroot, setgid, setgroups, setuid},
+    unistd::{Pid, chdir, chroot, setgid, setgroups, setuid, sync},
 };
-use vsock::{VMADDR_CID_ANY, VsockListener};
 
 mod checkpoint;
 mod copy;
 mod forwarding;
 mod guest;
 mod identity;
+mod platform;
 mod readiness;
 mod sessions;
+mod transport;
 mod volumes;
 mod workspaces;
 use identity::{ApplicationRoot, Identity};
+use transport::Transport;
 
 const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
 const MAX_EXECS: usize = 256;
@@ -811,12 +813,13 @@ fn spawn(
     let identity = context.identity.clone();
     let directory =
         CString::new(context.settings.working_directory.as_str()).map_err(io::Error::other)?;
+    let root = platform::application_root_c();
     // SAFETY: credentials, supplementary groups, and C strings are prepared before
     // fork. The closure performs only syscall wrappers without allocation or locks.
     // Directory access is checked after dropping privileges inside the child root.
     unsafe {
         command.pre_exec(move || {
-            chroot(c"/run/app")?;
+            chroot(root)?;
             chdir(c"/")?;
             setgroups(&identity.groups)?;
             setgid(identity.gid)?;
@@ -896,14 +899,19 @@ struct Attachments {
 }
 
 impl Attachments {
-    fn start(cmdline: &str, agent: &Agent) -> io::Result<Self> {
+    fn start(boot: &BootConfig, transport: &Transport, agent: &Agent) -> io::Result<Self> {
         Ok(Self {
-            forwarding: forwarding::Forwarding::start(cmdline, agent.attempt.clone())?,
+            forwarding: forwarding::Forwarding::start(
+                transport,
+                &boot.tcp_ports,
+                agent.attempt.clone(),
+            )?,
             sessions: sessions::Service::start(
+                transport,
                 Arc::clone(&agent.session_registry),
                 agent.attempt.clone(),
             )?,
-            copy: copy::Service::start(agent.attempt.clone())?,
+            copy: copy::Service::start(transport, agent.attempt.clone())?,
         })
     }
     fn update(&mut self, agent: &Agent) -> io::Result<()> {
@@ -923,24 +931,11 @@ fn run() -> io::Result<()> {
             "cell-agent must run as PID 1 inside the guest",
         ));
     }
-    let cmdline = fs::read_to_string("/proc/cmdline")?;
-    let attempt = cmdline
-        .split_whitespace()
-        .find_map(|arg| arg.strip_prefix("cell.attempt="))
-        .filter(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        })
-        .ok_or_else(|| io::Error::other("missing cell.attempt boot identity"))?
-        .to_owned();
-    let root = ApplicationRoot::open(Path::new("/run/app"))?;
-    if cmdline
-        .split_whitespace()
-        .any(|argument| argument == "cell.template=fresh")
-    {
+    let boot = platform::boot()?;
+    let transport = Transport::for_platform(boot.platform);
+    let attempt = boot.attempt.clone();
+    let root = ApplicationRoot::open(platform::application_root())?;
+    if boot.fresh_template {
         for directory in ["/run/data/.cell-copy", "/run/data/.cell-identity"] {
             match fs::remove_dir_all(directory) {
                 Ok(()) => {}
@@ -950,14 +945,11 @@ fn run() -> io::Result<()> {
         }
         root.initialize_clone(&attempt)?;
     }
-    if cmdline
-        .split_whitespace()
-        .any(|arg| arg == "cell.egress=public" || arg == "cell.network=private")
-    {
+    if boot.network != Network::Isolated {
         root.configure_dns(&attempt)?;
     }
-    guest::start(&cmdline)?;
-    let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, GUEST_PORT)?;
+    guest::start(&transport)?;
+    let listener = transport.listen(GUEST_PORT)?;
     let session_registry = sessions::Registry::default();
     listener.set_nonblocking(true)?;
     let mut agent = Agent {
@@ -971,13 +963,9 @@ fn run() -> io::Result<()> {
         readiness: None,
         volumes: None,
         mount_failure: None,
-        boot: if cmdline
-            .split_whitespace()
-            .any(|arg| arg == "cell.management=files")
-        {
-            BootMode::Management { owner: None }
-        } else {
-            BootMode::Application { launch: None }
+        boot: match boot.purpose {
+            Purpose::Files => BootMode::Management { owner: None },
+            Purpose::Application => BootMode::Application { launch: None },
         },
         root,
         attempt,
@@ -990,7 +978,7 @@ fn run() -> io::Result<()> {
         exit_deadline: None,
         exit_acknowledged: false,
     };
-    let mut attachments = Some(Attachments::start(&cmdline, &agent)?);
+    let mut attachments = Some(Attachments::start(&boot, &transport, &agent)?);
     println!("CELL_AGENT_READY version={VERSION}");
     loop {
         if agent.tick()? {
@@ -1000,7 +988,7 @@ fn run() -> io::Result<()> {
             attachments.update(&agent)?;
         }
         match listener.accept() {
-            Ok((mut stream, _)) => {
+            Ok(mut stream) => {
                 stream.set_read_timeout(Some(Duration::from_secs(2)))?;
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
                 let result = (|| -> io::Result<()> {
@@ -1019,7 +1007,7 @@ fn run() -> io::Result<()> {
                                     | cell_protocol::checkpoint::Action::Cancel { .. },
                                 ..
                             } if attachments.is_none() => {
-                                attachments = Some(Attachments::start(&cmdline, &agent)?);
+                                attachments = Some(Attachments::start(&boot, &transport, &agent)?);
                             }
                             _ => {}
                         }
@@ -1028,7 +1016,7 @@ fn run() -> io::Result<()> {
                     if agent.checkpoint.is_some() {
                         attachments.take();
                     } else if attachments.is_none() {
-                        attachments = Some(Attachments::start(&cmdline, &agent)?);
+                        attachments = Some(Attachments::start(&boot, &transport, &agent)?);
                     }
                     if let Some(attachments) = &mut attachments {
                         attachments.update(&agent)?;
@@ -1055,12 +1043,11 @@ fn run() -> io::Result<()> {
     }
     drop(attachments);
     let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
-    let _ = Command::new("/bin/busybox").arg("sync").status();
+    sync();
     if let Some(volumes) = &mut agent.volumes {
         volumes.unmount()?;
     }
-    reboot(RebootMode::RB_AUTOBOOT).map_err(io::Error::from)?;
-    Ok(())
+    platform::shutdown()
 }
 
 fn main() {
@@ -1073,6 +1060,18 @@ fn main() {
             } else {
                 1
             });
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "boot-network") {
+        match fs::read_to_string("/proc/cmdline")
+            .and_then(|cmdline| BootConfig::from_kernel_command_line(&cmdline))
+        {
+            Ok(boot) => println!("{}", boot.network.name()),
+            Err(error) => {
+                eprintln!("boot network failed: {error}");
+                std::process::exit(1);
+            }
         }
         return;
     }

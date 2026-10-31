@@ -1,7 +1,10 @@
 //! CLI operations for local service.
 
 use super::{Commands, context, executable, installation, output};
-use cell::{api, client::Client, preparation, supervisor::RuntimeMode, worker::DriverPaths};
+use cell::{
+    api, client::Client, preparation, runtime::Firecracker, supervisor::RuntimeMode,
+    worker::DriverPaths,
+};
 use std::{
     env,
     fs::File,
@@ -38,8 +41,10 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
             }
             let paths = DriverPaths {
                 cell: env::current_exe()?,
-                firecracker: executable("firecracker")?,
-                jailer: executable("jailer")?,
+                firecracker: Firecracker {
+                    firecracker: executable("firecracker")?,
+                    jailer: executable("jailer")?,
+                },
             };
             let guest_assets = match guest_assets
                 .or_else(|| env::var_os("CELL_GUEST_ASSETS").map(PathBuf::from))

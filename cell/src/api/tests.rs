@@ -1,15 +1,13 @@
 use super::*;
-use crate::api::control::dispatch;
-use crate::domain::ObservedState;
-use crate::preparation::ImageJobs;
-use crate::pruning::Pruner;
-use crate::pull::PullJobs;
-use crate::store::ControllerStore;
-use crate::worker::DriverPaths;
-use crate::worker::Worker;
 use crate::{
-    domain::{NamedCreation, ResourceLimits},
-    store::Creation,
+    api::control::dispatch,
+    domain::{NamedCreation, ObservedState, ResourceLimits, Runtime},
+    preparation::ImageJobs,
+    pruning::Pruner,
+    pull::PullJobs,
+    runtime::Firecracker,
+    store::{ControllerStore, Creation},
+    worker::{DriverPaths, Worker},
 };
 use std::fs;
 
@@ -20,8 +18,10 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
     let root = temporary.path().join("node");
     let paths = DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: "/unused/firecracker".into(),
-        jailer: "/unused/jailer".into(),
+        firecracker: Firecracker {
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        },
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths.clone())?;
     let mut images = ImageJobs::open(
@@ -44,6 +44,7 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
     let mut pulls = PullJobs::open(&root, Default::default())?;
     let request_id = RequestId::new();
     let spec = InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),
@@ -126,6 +127,7 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
 
     let request_id = RequestId::new();
     let run = RunSpec {
+        runtime: Runtime::Firecracker,
         template: None,
         workspaces: Vec::new(),
         private_network: None,
@@ -156,6 +158,7 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
             manifest: cell_image::ContentDigest::read(b"manifest".as_slice())?,
         },
         InstanceSpec {
+            runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),

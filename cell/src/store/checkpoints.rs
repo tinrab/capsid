@@ -576,12 +576,14 @@ impl ControllerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::Runtime;
     use crate::restart::Policy;
     use crate::store::Instance;
     use crate::store::InstanceSpec;
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
         let spec = InstanceSpec {
+            runtime: Runtime::Firecracker,
             name: name.into(),
             image: "image".into(),
             argv: vec!["/app/session".into()],

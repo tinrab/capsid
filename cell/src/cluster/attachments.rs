@@ -2,6 +2,8 @@
 
 use super::sessions::Session;
 #[cfg(test)]
+use crate::domain::Runtime;
+#[cfg(test)]
 use crate::node::Capacity;
 use crate::{
     domain::{
@@ -13,6 +15,8 @@ use crate::{
     store::ControllerStore,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::{
     collections::{BTreeMap, HashSet},
     future::Future,
@@ -711,7 +715,7 @@ pub(super) fn reporting(capabilities: &[Capability]) -> Inspection {
         boot_id: "test".into(),
         architecture: "x86_64".into(),
         operating_system: "linux".into(),
-        runtime: "firecracker".into(),
+        runtimes: BTreeSet::from([Runtime::Firecracker]),
         diagnostic_unjailed: true,
         capacity: Capacity {
             logical_cpus: 1,

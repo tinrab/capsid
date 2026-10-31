@@ -15,7 +15,13 @@ import uuid
 from pathlib import Path
 
 import scratch
-from guest_images import FIXTURE_PROCESS, PROTOCOL_VERSION, digest, make_disk
+from guest_images import (
+    FIXTURE_PROCESS,
+    PROTOCOL_VERSION,
+    boot_argument,
+    digest,
+    make_disk,
+)
 from smoke import UnconfirmedTermination, prerequisites, stop_unit
 
 REPO = Path(__file__).resolve().parent.parent
@@ -68,8 +74,8 @@ class Guest:
         config = {
             "boot-source": {
                 "kernel_image_path": path("vmlinux"),
-                "boot_args": "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.attempt="
-                + self.id,
+                "boot_args": "console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init "
+                + boot_argument(self.id),
             },
             "machine-config": {"vcpu_count": 1, "mem_size_mib": memory_mib},
             "drives": [

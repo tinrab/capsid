@@ -1,5 +1,6 @@
 //! Loopback-only forwarding to ports declared in trusted boot configuration.
 
+use crate::transport::Transport;
 use cell_protocol::{
     forwarding::{self, Connections, Handshake, Request, Response},
     read_frame, write_frame,
@@ -17,7 +18,6 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-use vsock::{VMADDR_CID_ANY, VsockListener};
 
 pub(crate) struct Forwarding {
     enabled: Arc<AtomicBool>,
@@ -27,19 +27,11 @@ pub(crate) struct Forwarding {
 }
 
 impl Forwarding {
-    pub fn start(cmdline: &str, attempt: String) -> io::Result<Self> {
-        let ports = cmdline
-            .split_whitespace()
-            .find_map(|word| word.strip_prefix("cell.tcp="));
+    pub fn start(transport: &Transport, ports: &[u16], attempt: String) -> io::Result<Self> {
         let ports: BTreeSet<NonZeroU16> = ports
-            .map(|ports| {
-                ports
-                    .split(',')
-                    .map(|port| port.parse().map_err(io::Error::other))
-                    .collect::<io::Result<_>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
+            .iter()
+            .map(|&port| NonZeroU16::new(port).ok_or_else(|| io::Error::other("invalid TCP port")))
+            .collect::<io::Result<_>>()?;
         if ports.len() > forwarding::MAX_PORTS {
             return Err(io::Error::other("too many declared TCP ports"));
         }
@@ -55,7 +47,7 @@ impl Forwarding {
         if ports.is_empty() {
             return Ok(service);
         }
-        let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, forwarding::PORT)?;
+        let listener = transport.listen(forwarding::PORT)?;
         listener.set_nonblocking(true)?;
         let ports = Arc::new(ports);
         service.worker = Some(
@@ -66,7 +58,7 @@ impl Forwarding {
                     let mut connections = Connections::default();
                     while !stop.load(Ordering::Acquire) {
                         match listener.accept() {
-                            Ok((stream, _)) => {
+                            Ok(stream) => {
                                 let enabled = Arc::clone(&enabled);
                                 let ready = Arc::clone(&ready);
                                 let ports = Arc::clone(&ports);

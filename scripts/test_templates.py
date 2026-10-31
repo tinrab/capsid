@@ -697,8 +697,8 @@ def terminal(root, categories=None):
 def attempt_terminal(path):
     value = json.loads(path.read_text())
     return (
-        value.get("vmm", {}).get("kind") != "running"
-        or not process(value["vmm"]["process"])
+        value.get("runtime", {}).get("kind") != "running"
+        or not process(value["runtime"]["process"])
     ) and not process(value.get("supervisor", value.get("process")))
 
 

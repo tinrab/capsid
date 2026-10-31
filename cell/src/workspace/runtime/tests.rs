@@ -1,9 +1,11 @@
+use std::{error::Error, path::PathBuf};
+
 use super::*;
 use crate::{
-    domain::{Instance, InstanceSpec, RequestId},
+    domain::{Instance, InstanceSpec, RequestId, Runtime},
+    runtime::Channel,
     volume::{Filesystem, Mount, VolumeSpec, VolumeState},
 };
-use std::error::Error;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
@@ -25,6 +27,7 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
         .create(
             RequestId::new(),
             InstanceSpec {
+                runtime: Runtime::Firecracker,
                 workspaces: Vec::new(),
                 name: "storage".into(),
                 image: "image".into(),
@@ -60,7 +63,9 @@ pub(super) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
     let work = Work {
         workspace,
         attempt: instance.attempt,
-        route: Route::Local(PathBuf::new()),
+        route: Route::Local(Channel::Vsock {
+            socket: PathBuf::new(),
+        }),
     };
     Ok((root, store, work, instance))
 }

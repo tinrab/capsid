@@ -152,7 +152,7 @@ done""",
             "destination_node": self.destination["worker"],
             "instance": self.instance["id"],
             "attempt": self.instance["attempt"],
-            "vmm": self.original["vmm"],
+            "vmm": self.original["runtime"],
         }
 
     def running(self):
@@ -203,7 +203,7 @@ done""",
         )
         after = self.snapshot()
         assert (
-            after["vmm"] == self.original["vmm"]
+            after["runtime"] == self.original["runtime"]
             and after["supervisor"] == self.original["supervisor"]
         )
 

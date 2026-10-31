@@ -107,7 +107,7 @@ def main():
         )
         storage = session.inspect("storage")
         status_path = root / "attempts" / storage["attempt"] / "status.json"
-        original = json.loads(status_path.read_bytes())["vmm"]["process"]
+        original = json.loads(status_path.read_bytes())["runtime"]["process"]
         assert (
             session.command(
                 "exec",
@@ -150,7 +150,7 @@ def main():
         session.crash_daemon()
         session.start()
         assert_pending_replay(json.loads(session.command(*command)), workspace)
-        assert json.loads(status_path.read_bytes())["vmm"][
+        assert json.loads(status_path.read_bytes())["runtime"][
             "process"
         ] == original and process(original)
         checked(

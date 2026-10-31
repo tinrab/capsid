@@ -116,8 +116,8 @@ def main():
             except FileNotFoundError:
                 continue
             records = [value["supervisor"]]
-            if value.get("vmm", {}).get("kind") == "running":
-                records.append(value["vmm"]["process"])
+            if value.get("runtime", {}).get("kind") == "running":
+                records.append(value["runtime"]["process"])
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record
 
@@ -128,8 +128,8 @@ def main():
                 value = json.loads(path.read_bytes())
             except FileNotFoundError:
                 continue
-            if value.get("vmm", {}).get("kind") == "running" and process(
-                value["vmm"]["process"]
+            if value.get("runtime", {}).get("kind") == "running" and process(
+                value["runtime"]["process"]
             ):
                 count += 1
         return count

@@ -65,7 +65,7 @@ def remember_execution(root, identities, categories=("attempts", "publishers")):
             records = (
                 [value["process"]] if "process" in value else [value["supervisor"]]
             )
-            if value.get("vmm", {}).get("kind") == "running":
-                records.append(value["vmm"]["process"])
+            if value.get("runtime", {}).get("kind") == "running":
+                records.append(value["runtime"]["process"])
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record

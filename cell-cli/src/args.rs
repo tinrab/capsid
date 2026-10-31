@@ -716,6 +716,9 @@ pub(super) struct RunArgs {
     pub(super) writable_mib: u32,
     #[arg(long, default_value_t = 1)]
     pub(super) cpus: u8,
+    /// What executes the instance.
+    #[arg(long, default_value = "firecracker")]
+    pub(super) runtime: cell::domain::Runtime,
     #[arg(last = true)]
     pub(super) argv: Vec<String>,
 }

@@ -816,7 +816,7 @@ class WorkspaceFaults:
             (
                 self.root / "attempts" / old_parent["attempt"] / "status.json"
             ).read_bytes()
-        )["vmm"]["process"]
+        )["runtime"]["process"]
         self.execute("parent", "cat", target)
 
         def stop_parent():

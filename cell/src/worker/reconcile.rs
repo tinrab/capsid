@@ -12,7 +12,7 @@ use crate::{
     error::Category,
     fault, host,
     logs::RetainedLog,
-    supervisor::{RuntimeMode, Snapshot, StopIntent, SupervisorConfig, VmmState},
+    supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::IntentStore,
 };
@@ -216,7 +216,7 @@ impl Worker {
             let valid_boot = snapshot.host_boot_id == self.boot;
             if valid_boot {
                 if !host::process_is_live(&snapshot.supervisor)?
-                    && matches!(snapshot.vmm, VmmState::Running { .. })
+                    && matches!(snapshot.runtime, ProcessState::Running { .. })
                 {
                     // A dead supervisor cannot enforce guest/network lifetime.
                     // Stop its owned VMM while keeping the application unknown.
@@ -227,7 +227,7 @@ impl Worker {
                     fault::checkpoint(&self.root, "worker_adopting", instance.attempt)?;
                 }
                 let mut observed = snapshot.observed.clone();
-                if !matches!(snapshot.vmm, VmmState::Exited { .. })
+                if !matches!(snapshot.runtime, ProcessState::Exited { .. })
                     && !matches!(
                         snapshot.observed,
                         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
@@ -442,8 +442,8 @@ impl Worker {
         if host::process_is_live(&snapshot.supervisor)? {
             return Ok(true);
         }
-        match &snapshot.vmm {
-            VmmState::Running { process } => host::process_is_live(process),
+        match &snapshot.runtime {
+            ProcessState::Running { process } => host::process_is_live(process),
             _ => Ok(false),
         }
     }
@@ -453,7 +453,9 @@ impl Worker {
         instance: &Instance,
         snapshot: &Snapshot,
     ) -> io::Result<bool> {
-        if self.mode != RuntimeMode::Jailed || matches!(snapshot.vmm, VmmState::Exited { .. }) {
+        if self.mode != RuntimeMode::Jailed
+            || matches!(snapshot.runtime, ProcessState::Exited { .. })
+        {
             return Ok(true);
         }
         let output = Command::new("systemctl")
@@ -478,7 +480,7 @@ impl Worker {
         {
             return Ok(false);
         }
-        if let VmmState::Running { process } = &snapshot.vmm {
+        if let ProcessState::Running { process } = &snapshot.runtime {
             let membership = match fs::read_to_string(format!("/proc/{}/cgroup", process.pid)) {
                 Ok(value) => value,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -658,7 +660,7 @@ impl Worker {
         } else if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.join("status.json"))
             && snapshot.host_boot_id == self.boot
             && !host::process_is_live(&snapshot.supervisor)?
-            && let VmmState::Running { process } = &snapshot.vmm
+            && let ProcessState::Running { process } = &snapshot.runtime
         {
             host::terminate_process(process)?;
         }

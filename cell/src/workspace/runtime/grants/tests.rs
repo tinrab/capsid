@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     domain::{RequestId, WorkspaceGrantId},
+    runtime::Channel,
     workspace::{Access, AttachRequest},
 };
 use std::error::Error;
@@ -31,7 +32,9 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
         storage: storage.id,
         current_storage_attempt: storage.attempt,
         issued_storage_attempt: storage.attempt,
-        route: Route::Local(Default::default()),
+        route: Route::Local(Channel::Vsock {
+            socket: Default::default(),
+        }),
         action: Action::Grant,
     };
     Ok((root, store, work))

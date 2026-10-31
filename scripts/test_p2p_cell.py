@@ -757,7 +757,7 @@ def main():
         if args.restart_controller:
             snapshot_path = worker / "attempts" / instance["attempt"] / "status.json"
             before = json.loads(snapshot_path.read_bytes())
-            assert before["vmm"]["kind"] == "running"
+            assert before["runtime"]["kind"] == "running"
             request = str(uuid.uuid4())
             execution = [
                 "exec",
@@ -805,7 +805,7 @@ def main():
             )
             after = json.loads(snapshot_path.read_bytes())
             assert (
-                after["vmm"] == before["vmm"]
+                after["runtime"] == before["runtime"]
                 and after["supervisor"] == before["supervisor"]
             )
 
@@ -838,7 +838,7 @@ def main():
                 "peer": identities["controller"],
                 "reservation": controller_reservation,
                 "attempt": instance["attempt"],
-                "vmm": after["vmm"],
+                "vmm": after["runtime"],
                 "deduplicated_exec_request": request,
             }
             checked(
@@ -961,7 +961,7 @@ def main():
                 )
                 after = json.loads(snapshot_path.read_bytes())
                 assert (
-                    after["vmm"] == before["vmm"]
+                    after["runtime"] == before["runtime"]
                     and after["supervisor"] == before["supervisor"]
                 )
                 if files:
@@ -974,7 +974,7 @@ def main():
                     "peer": current["peer"],
                     "reservation": current["memory_reservation"],
                     "attempt": recovered["attempt"],
-                    "vmm": after["vmm"],
+                    "vmm": after["runtime"],
                     "deduplicated_exec_request": request,
                 }
                 checked(
@@ -1019,7 +1019,7 @@ def main():
                 "binding replacement closes the guest-owned private stream and denies another call",
                 timeout=12,
             )
-            assert private.snapshot()["vmm"] == private.original["vmm"]
+            assert private.snapshot()["runtime"] == private.original["runtime"]
             fenced_seconds = time.monotonic() - changed
             child = role.daemon
             if child.poll() is None:
@@ -1178,7 +1178,7 @@ def main():
                 "fenced_seconds": fenced_seconds,
                 "guest_log": private.stream_log().decode(errors="replace")[-512:],
                 "attempt": private.instance["attempt"],
-                "vmm": private.snapshot()["vmm"],
+                "vmm": private.snapshot()["runtime"],
                 "membership_sha256": membership_sha256,
                 "reservation": reservation,
             }

@@ -10,7 +10,7 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn node(id: NodeId, availability: Availability) -> std::result::Result<Node, serde_json::Error> {
     serde_json::from_value(
-        serde_json::json!({"id":id,"role":"worker","availability":availability,"agent":null,"controller_epoch":1,"last_sequence":1,"observation_age_ms":0,"report":{"id":id,"boot_id":"worker-boot","architecture":"x86_64","operating_system":"linux","runtime":"firecracker","diagnostic_unjailed":true,"capacity":{"logical_cpus":8,"memory_total_mib":8192,"memory_available_mib":8192,"storage_total_bytes":10000000000u64,"storage_available_bytes":10000000000u64}}}),
+        serde_json::json!({"id":id,"role":"worker","availability":availability,"agent":null,"controller_epoch":1,"last_sequence":1,"observation_age_ms":0,"report":{"id":id,"boot_id":"worker-boot","architecture":"x86_64","operating_system":"linux","runtimes":["firecracker"],"diagnostic_unjailed":true,"capacity":{"logical_cpus":8,"memory_total_mib":8192,"memory_available_mib":8192,"storage_total_bytes":10000000000u64,"storage_available_bytes":10000000000u64}}}),
     )
 }
 

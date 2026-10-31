@@ -1,10 +1,11 @@
 use super::*;
-use crate::versions;
 use crate::{
     admission::Reservations,
     domain::{InstanceSpec, ObservedState, OperationKind},
+    runtime::Firecracker,
     supervisor::RuntimeMode,
     template::{CreateRequest, Manifest, State},
+    versions,
     worker::DriverPaths,
 };
 
@@ -32,8 +33,10 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         let root = state.as_path();
         let paths = DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            firecracker: Firecracker {
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            },
         };
         let mut worker = Worker::open(
             root.to_owned(),
@@ -175,8 +178,10 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     let root = temporary.path().join("node");
     let paths = DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: "/unused/firecracker".into(),
-        jailer: "/unused/jailer".into(),
+        firecracker: Firecracker {
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        },
     };
     let mut worker = Worker::open(
         root.as_path().to_owned(),

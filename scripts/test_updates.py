@@ -87,8 +87,8 @@ def main():
             records = (
                 [value["process"]] if "process" in value else [value["supervisor"]]
             )
-            if value.get("vmm", {}).get("kind") == "running":
-                records.append(value["vmm"]["process"])
+            if value.get("runtime", {}).get("kind") == "running":
+                records.append(value["runtime"]["process"])
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record
 
@@ -205,7 +205,7 @@ def main():
         session.wait(lambda: fetch(port) == b"v2\n", timeout=40)
         during = session.wait(lambda: phase("web", "draining"))
         assert during["instance"]["id"] != original["id"]
-        assert process(old_snapshot["vmm"]["process"])
+        assert process(old_snapshot["runtime"]["process"])
         assert len(json.loads(session.command("ps", "--json"))) == 2
         assert held[0].read(5) == b"tick\n"
         remember()
@@ -217,7 +217,7 @@ def main():
         changed = session.wait(lambda: phase("web", "succeeded"), timeout=30)
         assert changed["workload"]["revision"] == selected["revision"]
         assert not process(old_snapshot["supervisor"]) and not process(
-            old_snapshot["vmm"]["process"]
+            old_snapshot["runtime"]["process"]
         )
         assert not (root / "instances" / original["id"]).exists()
         checked(
@@ -581,7 +581,7 @@ def main():
             session.wait(lambda: flag.with_suffix(".reached").exists(), timeout=30)
             assert inspect("writer").get("candidate") is None
             assert not process(initial_snapshot["supervisor"]) and not process(
-                initial_snapshot["vmm"]["process"]
+                initial_snapshot["runtime"]["process"]
             )
             session.crash_daemon()
             session.start()
@@ -592,7 +592,7 @@ def main():
         )
         remember()
         assert not process(initial_snapshot["supervisor"]) and not process(
-            initial_snapshot["vmm"]["process"]
+            initial_snapshot["runtime"]["process"]
         )
         assert (
             session.command(

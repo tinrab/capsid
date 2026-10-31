@@ -3,7 +3,7 @@ use crate::{
     admission, cluster,
     domain::{
         CleanupState, DesiredState, InstanceId, InstanceSpec, JobGroupId, NetworkId, ObservedState,
-        OperationState, SecretReference, StartupStage, WorkerRecord,
+        OperationState, Runtime as InstanceRuntime, SecretReference, StartupStage, WorkerRecord,
     },
     egress::EgressPolicy,
     error::Category,
@@ -11,7 +11,8 @@ use crate::{
     job::{self, Outcome},
     private_network::Attachment,
     recovery,
-    supervisor::{Snapshot, VmmState},
+    runtime::Firecracker,
+    supervisor::{ProcessState, Snapshot},
     versions,
 };
 use std::{error::Error, num::NonZeroU64, process::Command, slice, thread, time::Duration};
@@ -643,8 +644,10 @@ fn uncreated_attempt(
         RuntimeMode::DiagnosticUnjailed,
         DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            firecracker: Firecracker {
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            },
         },
     )?;
     let mut store = ControllerStore::open(&root.join("controller.db"))?;
@@ -652,6 +655,7 @@ fn uncreated_attempt(
         .create(
             RequestId::new(),
             InstanceSpec {
+                runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
@@ -682,7 +686,7 @@ fn uncreated_attempt(
             pid: std::process::id(),
             start_ticks: 0,
         },
-        vmm: VmmState::NotStarted,
+        runtime: ProcessState::NotStarted,
         disk_claims: supervisor::DiskClaimState::Unclaimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Boot,
@@ -714,7 +718,7 @@ fn network_memory_is_reserved_until_termination_proof_and_stays_released()
     let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.supervisor = host::process_identity(process.0.id())?;
-    snapshot.vmm = VmmState::Running {
+    snapshot.runtime = ProcessState::Running {
         process: snapshot.supervisor.clone(),
     };
     snapshot.observed = ObservedState::Stopped {
@@ -736,7 +740,7 @@ fn network_memory_is_reserved_until_termination_proof_and_stays_released()
     );
     process.0.kill()?;
     process.0.wait()?;
-    snapshot.vmm = VmmState::Exited { code: Some(0) };
+    snapshot.runtime = ProcessState::Exited { code: Some(0) };
     host::atomic_json(&path, &snapshot)?;
     worker.reconcile(&mut store)?;
     assert_eq!(
@@ -771,14 +775,14 @@ fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
 -> Result<(), Box<dyn Error>> {
     for vmm in [
         None,
-        Some(VmmState::Starting),
-        Some(VmmState::Running {
+        Some(ProcessState::Starting),
+        Some(ProcessState::Running {
             process: host::process_identity(std::process::id())?,
         }),
-        Some(VmmState::Exited { code: None }),
+        Some(ProcessState::Exited { code: None }),
     ] {
         let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
-        let terminated = matches!(vmm, Some(VmmState::Exited { .. }));
+        let terminated = matches!(vmm, Some(ProcessState::Exited { .. }));
         snapshot.observed = ObservedState::Unknown {
             reason: "network owner interrupted application execution".into(),
         };
@@ -789,10 +793,10 @@ fn unknown_outcome_releases_resources_only_after_actual_termination_proof()
             .join("attempts")
             .join(instance.attempt.to_string());
         if let Some(vmm) = vmm {
-            if matches!(vmm, VmmState::Running { .. }) {
+            if matches!(vmm, ProcessState::Running { .. }) {
                 snapshot.supervisor = host::process_identity(std::process::id())?;
             }
-            snapshot.vmm = vmm;
+            snapshot.runtime = vmm;
             host::atomic_json(&directory.join("status.json"), &snapshot)?;
         } else {
             // Missing metadata is not evidence that a previously admitted
@@ -851,7 +855,7 @@ fn dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outcome()
 -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(EgressPolicy::Public)?;
     let mut child = TestProcess(Command::new("sleep").arg("30").spawn()?);
-    snapshot.vmm = VmmState::Running {
+    snapshot.runtime = ProcessState::Running {
         process: host::process_identity(child.0.id())?,
     };
     snapshot.observed = ObservedState::Running {
@@ -941,7 +945,7 @@ fn not_started_snapshot_proves_no_vmm_was_created() -> Result<(), Box<dyn Error>
 #[test]
 fn starting_without_a_child_identity_retains_uncertain_execution() -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
-    snapshot.vmm = VmmState::Starting;
+    snapshot.runtime = ProcessState::Starting;
     assert!(worker.confirm_stopped(&instance, &Some(snapshot)).is_err());
     Ok(())
 }
@@ -950,7 +954,7 @@ fn starting_without_a_child_identity_retains_uncertain_execution() -> Result<(),
 fn lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal()
 -> Result<(), Box<dyn Error>> {
     let (_files, mut worker, instance, mut snapshot) = uncreated_attempt(Default::default())?;
-    snapshot.vmm = VmmState::Running {
+    snapshot.runtime = ProcessState::Running {
         process: snapshot.supervisor.clone(),
     };
     snapshot.observed = ObservedState::Stopped {
@@ -1048,8 +1052,10 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
     let root = temporary.path().join("owned");
     let paths = || DriverPaths {
         cell: PathBuf::from("/unused/cell"),
-        firecracker: PathBuf::from("/unused/firecracker"),
-        jailer: PathBuf::from("/unused/jailer"),
+        firecracker: Firecracker {
+            firecracker: PathBuf::from("/unused/firecracker"),
+            jailer: PathBuf::from("/unused/jailer"),
+        },
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
     let mut store = ControllerStore::open(&root.join("controller.db"))?;
@@ -1057,6 +1063,7 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
         .create(
             RequestId::new(),
             InstanceSpec {
+                runtime: InstanceRuntime::Firecracker,
                 workspaces: Vec::new(),
                 private_network: None,
                 secret_environment: Default::default(),
@@ -1127,8 +1134,10 @@ fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_ch
     let root = temporary.path().join("owned");
     let paths = DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: "/unused/firecracker".into(),
-        jailer: "/unused/jailer".into(),
+        firecracker: Firecracker {
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        },
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?;
     let mut store = ControllerStore::open(&root.join("controller.db"))?;

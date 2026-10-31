@@ -15,30 +15,30 @@ Unlike the [image index](image-index.md), which contains information about a set
 
 ## _Image Manifest_ Property Descriptions
 
-- **`schemaVersion`** _int_
+- **`schemaVersion`** *int*
 
   This REQUIRED property specifies the image manifest schema version.
   For this version of the specification, this MUST be `2` to ensure backward compatibility with older versions of Docker. The value of this field will not change. This field MAY be removed in a future version of the specification.
 
-- **`mediaType`** _string_
+- **`mediaType`** *string*
 
   This property SHOULD be used and [remain compatible](media-types.md#compatibility-matrix) with earlier versions of this specification and with other similar external formats.
   When used, this field MUST contain the media type `application/vnd.oci.image.manifest.v1+json`.
   This field usage differs from the [descriptor](descriptor.md#properties) use of `mediaType`.
 
-- **`artifactType`** _string_
+- **`artifactType`** *string*
 
   This OPTIONAL property contains the type of an artifact when the manifest is used for an artifact.
   This MUST be set when `config.mediaType` is set to the [empty value](#guidance-for-an-empty-descriptor).
   If defined, the value MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
   Implementations storing or copying image manifests MUST NOT error on encountering an `artifactType` that is unknown to the implementation.
 
-- **`config`** _[descriptor](descriptor.md)_
+- **`config`** *[descriptor](descriptor.md)*
 
   This REQUIRED property references a configuration object for a container, by digest.
   Beyond the [descriptor requirements](descriptor.md#properties), the value has the following additional restrictions:
 
-  - **`mediaType`** _string_
+  - **`mediaType`** *string*
 
     This [descriptor property](descriptor.md#properties) has additional restrictions for `config`.
 
@@ -59,7 +59,7 @@ Unlike the [image index](image-index.md), which contains information about a set
 
   If this image manifest will be "runnable" by a runtime of some kind, it is strongly recommended to ensure it includes enough data to be unique (such as the `rootfs` and `diff_ids` included in `application/vnd.oci.image.config.v1+json`) so that it has a unique [`ImageID`](config.md#imageid).
 
-- **`layers`** _array of objects_
+- **`layers`** *array of objects*
 
   Each item in the array MUST be a [descriptor](descriptor.md).
   For portability, `layers` SHOULD have at least one entry.
@@ -74,7 +74,7 @@ Unlike the [image index](image-index.md), which contains information about a set
 
   Beyond the [descriptor requirements](descriptor.md#properties), the value has the following additional restrictions:
 
-  - **`mediaType`** _string_
+  - **`mediaType`** *string*
 
     This [descriptor property](descriptor.md#properties) has additional restrictions for `layers[]`.
     Implementations MUST support at least the following media types:
@@ -97,12 +97,12 @@ Unlike the [image index](image-index.md), which contains information about a set
 
   See [Guidelines for Artifact Usage](#guidelines-for-artifact-usage) for other uses of the `layers`.
 
-- **`subject`** _[descriptor](descriptor.md)_
+- **`subject`** *[descriptor](descriptor.md)*
 
   This OPTIONAL property specifies a [descriptor](descriptor.md) of another manifest.
   This value defines a weak association to a separate [Merkle Directed Acyclic Graph (DAG)][dag] structure, and is used by the [`referrers` API][referrers-api] to include this manifest in the list of responses for the subject digest.
 
-- **`annotations`** _string-string map_
+- **`annotations`** *string-string map*
 
   This OPTIONAL property contains arbitrary metadata for the image manifest.
   This OPTIONAL property MUST use the [annotation rules](annotations.md#rules).
@@ -111,7 +111,7 @@ Unlike the [image index](image-index.md), which contains information about a set
 
 ## Example Image Manifest
 
-_Example showing an image manifest:_
+*Example showing an image manifest:*
 
 ```json,title=Manifest&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
 {
@@ -153,7 +153,7 @@ _Example showing an image manifest:_
 
 ## Guidance for an Empty Descriptor
 
-_Implementers note_: The following is considered GUIDANCE for portability.
+*Implementers note*: The following is considered GUIDANCE for portability.
 
 Parts of the spec necessitate including a descriptor to a blob where some implementations of artifacts do not have associated content.
 While an empty blob (`size` of 0) may be preferable, practice has shown that not to be ubiquitously supported.
@@ -263,8 +263,8 @@ The decision tree below and the associated examples MAY be used to design new ar
 
 _Implementers note:_ artifacts have historically been created without an `artifactType` field, and tooling to work with artifacts should fallback to the `config.mediaType` value.
 
-[dag]: https://en.wikipedia.org/wiki/Merkle_tree
-[iana]: https://www.iana.org/assignments/media-types/media-types.xhtml
+[dag]:           https://en.wikipedia.org/wiki/Merkle_tree
+[iana]:          https://www.iana.org/assignments/media-types/media-types.xhtml
 [referrers-api]: https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#listing-referrers
-[rfc6838]: https://tools.ietf.org/html/rfc6838
-[rfc6838-s4.2]: https://tools.ietf.org/html/rfc6838#section-4.2
+[rfc6838]:       https://tools.ietf.org/html/rfc6838
+[rfc6838-s4.2]:  https://tools.ietf.org/html/rfc6838#section-4.2

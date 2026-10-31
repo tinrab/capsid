@@ -205,7 +205,7 @@ def lab(args):
                 except OSError as error:
                     assert error.errno == errno.EADDRINUSE
             if point in SETUP:
-                assert snapshot["vmm"]["kind"] == "not_started"
+                assert snapshot["runtime"]["kind"] == "not_started"
             else:
                 assert snapshot["observed"]["kind"] == "stopped" and snapshot[
                     "observed"
@@ -290,7 +290,7 @@ def lab(args):
                 instance = session.inspect(name)
                 directory = root / "attempts" / instance["attempt"]
                 snapshot = json.loads((directory / "status.json").read_bytes())
-                assert snapshot["vmm"]["kind"] == "not_started"
+                assert snapshot["runtime"]["kind"] == "not_started"
                 interface = "ce" + instance["attempt"].replace("-", "")[:12]
                 table = "cell_" + instance["attempt"].replace("-", "")
                 case = {"action": action, "snapshot": snapshot}
@@ -308,7 +308,7 @@ def lab(args):
                     case["final_snapshot"] = json.loads(
                         (directory / "status.json").read_bytes()
                     )
-                    assert case["final_snapshot"]["vmm"] == {
+                    assert case["final_snapshot"]["runtime"] == {
                         "kind": "exited",
                         "code": None,
                     }

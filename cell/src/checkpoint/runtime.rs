@@ -5,7 +5,7 @@ use crate::{
     domain::ObservedState,
     host,
     store::ControllerStore,
-    supervisor::{Snapshot, SupervisorConfig, VmmState},
+    supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
     worker::Worker,
 };
@@ -127,11 +127,11 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
     let manifest_file = directory(root, record.id).join("manifest.json");
     let old_boot = snapshot.host_boot_id != host::boot_id()?;
     let terminated = old_boot
-        || match &snapshot.vmm {
-            VmmState::Exited { .. } => true,
-            VmmState::Running { process } => !host::process_is_live(process)?,
-            VmmState::NotStarted => true,
-            VmmState::Starting => false,
+        || match &snapshot.runtime {
+            ProcessState::Exited { .. } => true,
+            ProcessState::Running { process } => !host::process_is_live(process)?,
+            ProcessState::NotStarted => true,
+            ProcessState::Starting => false,
         };
     if terminated {
         let result = (|| {
@@ -148,7 +148,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
                     "checkpoint manifest changed instance configuration",
                 ));
             }
-            manifest.verify(root, &config.firecracker)?;
+            manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
             Ok(manifest)
         })();
         match result {
@@ -173,7 +173,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         if config.instance != record.instance || config.attempt != record.source_attempt {
             return Err(invalid("checkpoint recovery changed the source VMM owner"));
         }
-        if let VmmState::Running { process } = &snapshot.vmm {
+        if let ProcessState::Running { process } = &snapshot.runtime {
             host::terminate_process(process)?;
         }
     } else if !attempt.join("checkpoint.json").try_exists()? {

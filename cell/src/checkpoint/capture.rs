@@ -7,6 +7,7 @@ use super::{
 use crate::{
     host,
     image::PreparedImage,
+    runtime::Channel,
     supervisor::{self, RuntimeMode, SupervisorConfig},
     versions,
 };
@@ -65,7 +66,7 @@ pub(crate) fn capture(
             .join("prepared.json"),
     )
     .map_err(io::Error::other)?;
-    let compatibility = compatibility(&config.firecracker)?;
+    let compatibility = compatibility(&config.runtime.firecracker()?.firecracker)?;
     let kernel = Artifact::inspect(image.kernel.path())?;
     let runtime = Artifact::inspect(image.runtime.path())?;
     let application = Artifact::inspect(image.application.path())?;
@@ -183,8 +184,7 @@ pub(crate) fn guest(
     vm: &Path,
     action: Action,
 ) -> io::Result<cell_protocol::checkpoint::Status> {
-    match host::guest_request_timeout(
-        &vm.join("vsock.sock"),
+    match Channel::in_directory(vm).request_timeout(
         config.attempt,
         "checkpoint-barrier",
         GuestAction::Checkpoint {

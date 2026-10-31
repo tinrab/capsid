@@ -12,9 +12,12 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec},
     fs::OFlags,
 };
-use vsock::{VMADDR_CID_HOST, VsockStream};
 
-use cell_protocol::workspace::{self, ClientRequest, DataResponse};
+use crate::transport::{Stream, Transport};
+use cell_protocol::{
+    boot::BootConfig,
+    workspace::{self, ClientRequest, DataResponse},
+};
 
 const BUFFER_BYTES: usize = 16 * 1024;
 
@@ -24,12 +27,10 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
             "invalid internal workspace client arguments",
         ));
     }
-    let expected_attempt = format!("cell.attempt={}", args[2]);
     if nix::unistd::getppid().as_raw() != 1
         || !super::canonical_id(&args[2])
-        || !fs::read_to_string("/proc/cmdline")?
-            .split_whitespace()
-            .any(|arg| arg == expected_attempt)
+        || BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?)?.attempt
+            != args[2]
     {
         return Err(io::Error::other(
             "workspace client requires its owning guest init",
@@ -41,7 +42,7 @@ pub(super) fn run(args: &[String]) -> io::Result<()> {
         return Err(io::Error::other("invalid workspace client access hint"));
     }
     let target = Path::new("/run/cell-workspaces/sessions").join(&args[0]);
-    let mut stream = VsockStream::connect_with_cid_port(VMADDR_CID_HOST, workspace::CLIENT_PORT)?;
+    let mut stream = Transport::Vsock.connect(workspace::CLIENT_PORT)?;
     stream.set_read_timeout(Some(Duration::from_secs(8)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     cell_protocol::write_frame(
@@ -155,12 +156,7 @@ impl Pending {
     }
 }
 
-fn pump(
-    stream: &VsockStream,
-    input: &fs::File,
-    output: &fs::File,
-    child: &mut Child,
-) -> io::Result<()> {
+fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child) -> io::Result<()> {
     let mut to_client = Pending::default();
     let mut to_storage = Pending::default();
     loop {

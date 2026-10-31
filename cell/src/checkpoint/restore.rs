@@ -20,7 +20,7 @@ pub(crate) use super::RestoreSource as Intent;
 
 /// Called only after the worker proves the attempt and all disk writers terminated.
 pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Result<()> {
-    let vm = crate::supervisor::vm_root(root, config);
+    let vm = crate::supervisor::runtime_dir(root, config);
     let mut files = vec!["checkpoint-stage/memory", "checkpoint-stage/machine"];
     if config.restore.is_some() {
         files.extend([
@@ -65,7 +65,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
             "checkpoint does not authorize this instance, attempt, or configuration",
         ));
     }
-    manifest.verify(root, &config.firecracker)?;
+    manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
     for (source, name, expected) in [
         (directory.join("memory"), "restore-memory", &manifest.memory),
         (

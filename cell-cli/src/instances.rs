@@ -56,6 +56,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 memory_mib,
                 writable_mib,
                 cpus,
+                runtime,
                 argv,
             } = *args;
             cell::volume::MountRequest::validate_all(&mounts)?;
@@ -131,6 +132,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         env,
                         process,
                         resources,
+                        runtime,
                     };
                     client
                         .post(
@@ -167,6 +169,7 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         user,
                         stop_signal,
                         resources,
+                        runtime,
                     };
                     let response: cell::runs::RunResponse = client
                         .post(

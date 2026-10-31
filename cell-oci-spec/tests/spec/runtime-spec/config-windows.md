@@ -27,8 +27,8 @@ The Windows container specification uses APIs provided by the Windows Host Compu
 
 Each entry has the following structure:
 
-- **`id`** _(string, REQUIRED)_ - specifies the device which the runtime MUST make available in the container.
-- **`idType`** _(string, REQUIRED)_ - tells the runtime how to interpret `id`. Today, Windows only supports a value of `class`, which identifies `id` as a [device interface class GUID][interfaceGUID].
+* **`id`** *(string, REQUIRED)* - specifies the device which the runtime MUST make available in the container.
+* **`idType`** *(string, REQUIRED)* - tells the runtime how to interpret `id`. Today, Windows only supports a value of `class`, which identifies `id` as a [device interface class GUID][interfaceGUID].
 
 [interfaceGUID]: https://docs.microsoft.com/en-us/windows-hardware/drivers/install/overview-of-device-interface-classes
 
@@ -59,7 +59,7 @@ You can configure a container's resource limits via the OPTIONAL `resources` fie
 
 The following parameters can be specified:
 
-- **`limit`** _(uint64, OPTIONAL)_ - sets limit of memory usage in bytes.
+* **`limit`** *(uint64, OPTIONAL)* - sets limit of memory usage in bytes.
 
 #### Example
 
@@ -79,17 +79,17 @@ The following parameters can be specified:
 
 The following parameters can be specified (mutually exclusive):
 
-- **`count`** _(uint64, OPTIONAL)_ - specifies the number of CPUs available to the container. It represents the fraction of the configured processor `count` in a container in relation to the processors available in the host. The fraction ultimately determines the portion of processor cycles that the threads in a container can use during each scheduling interval, as the number of cycles per 10,000 cycles.
-- **`shares`** _(uint16, OPTIONAL)_ - limits the share of processor time given to the container relative to other workloads on the processor. The processor `shares` (`weight` at the platform level) is a value between 0 and 10,000.
-- **`maximum`** _(uint16, OPTIONAL)_ - determines the portion of processor cycles that the threads in a container can use during each scheduling interval, as the number of cycles per 10,000 cycles. Set processor `maximum` to a percentage times 100.
-- **`affinity`** _(array of objects, OPTIONAL)_ - specifies the set of CPU to affinitize for this container.
+* **`count`** *(uint64, OPTIONAL)* - specifies the number of CPUs available to the container. It represents the fraction of the configured processor `count` in a container in relation to the processors available in the host. The fraction ultimately determines the portion of processor cycles that the threads in a container can use during each scheduling interval, as the number of cycles per 10,000 cycles.
+* **`shares`** *(uint16, OPTIONAL)* - limits the share of processor time given to the container relative to other workloads on the processor. The processor `shares` (`weight` at the platform level) is a value between 0 and 10,000.
+* **`maximum`** *(uint16, OPTIONAL)* - determines the portion of processor cycles that the threads in a container can use during each scheduling interval, as the number of cycles per 10,000 cycles. Set processor `maximum` to a percentage times 100.
+* **`affinity`** *(array of objects, OPTIONAL)* - specifies the set of CPU to affinitize for this container.
 
   Each entry has the following structure:
 
   Ref: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/miniport/ns-miniport-_group_affinity
 
-  - **`mask`** _(uint64, REQUIRED)_ - specifies the CPU mask relative to this CPU group.
-  - **`group`** _(uint32, REQUIRED)_ - specifies the processor group this mask refers to, as returned by GetLogicalProcessorInformationEx.
+  * **`mask`** *(uint64, REQUIRED)* - specifies the CPU mask relative to this CPU group.
+  * **`group`** *(uint32, REQUIRED)* - specifies the processor group this mask refers to, as returned by GetLogicalProcessorInformationEx.
 
 Ref: https://docs.microsoft.com/en-us/virtualization/api/hcs/schemareference#Container_Processor
 
@@ -111,9 +111,9 @@ Ref: https://docs.microsoft.com/en-us/virtualization/api/hcs/schemareference#Con
 
 The following parameters can be specified:
 
-- **`iops`** _(uint64, OPTIONAL)_ - specifies the maximum IO operations per second for the system drive of the container.
-- **`bps`** _(uint64, OPTIONAL)_ - specifies the maximum bytes per second for the system drive of the container.
-- **`sandboxSize`** _(uint64, OPTIONAL)_ - specifies the minimum size of the system drive in bytes.
+* **`iops`** *(uint64, OPTIONAL)* - specifies the maximum IO operations per second for the system drive of the container.
+* **`bps`** *(uint64, OPTIONAL)* - specifies the maximum bytes per second for the system drive of the container.
+* **`sandboxSize`** *(uint64, OPTIONAL)* - specifies the minimum size of the system drive in bytes.
 
 #### Example
 
@@ -133,11 +133,11 @@ You can configure a container's networking options via the OPTIONAL `network` fi
 
 The following parameters can be specified:
 
-- **`endpointList`** _(array of strings, OPTIONAL)_ - list of HNS (Host Network Service) endpoints that the container should connect to.
-- **`allowUnqualifiedDNSQuery`** _(bool, OPTIONAL)_ - specifies if unqualified DNS name resolution is allowed.
-- **`DNSSearchList`** _(array of strings, OPTIONAL)_ - comma separated list of DNS suffixes to use for name resolution.
-- **`networkSharedContainerName`** _(string, OPTIONAL)_ - name (ID) of the container that we will share with the network stack.
-- **`networkNamespace`** _(string, OPTIONAL)_ - name (ID) of the network namespace that will be used for the container. If a network namespace is specified no other parameter must be specified.
+* **`endpointList`** *(array of strings, OPTIONAL)* - list of HNS (Host Network Service) endpoints that the container should connect to.
+* **`allowUnqualifiedDNSQuery`** *(bool, OPTIONAL)* - specifies if unqualified DNS name resolution is allowed.
+* **`DNSSearchList`** *(array of strings, OPTIONAL)* - comma separated list of DNS suffixes to use for name resolution.
+* **`networkSharedContainerName`** *(string, OPTIONAL)* - name (ID) of the container that we will share with the network stack.
+* **`networkNamespace`** *(string, OPTIONAL)* - name (ID) of the network namespace that will be used for the container. If a network namespace is specified no other parameter must be specified.
 
 ### Example
 
@@ -164,6 +164,7 @@ You can configure a container's group Managed Service Account (gMSA) via the OPT
 The `credentialSpec` is a JSON object whose properties are implementation-defined.
 For more information about gMSAs, see [Active Directory Service Accounts for Windows Containers][gMSAOverview].
 For more information about tooling to generate a gMSA, see [Deployment Overview][gMSATooling].
+
 
 [gMSAOverview]: https://aka.ms/windowscontainers/manage-serviceaccounts
 [gMSATooling]: https://aka.ms/windowscontainers/credentialspec-tools
@@ -201,9 +202,9 @@ If omitted, the container MUST be run as a Windows Server container.
 
 The following parameters can be specified:
 
-- **`utilityVMPath`** _(string, OPTIONAL)_ - specifies the path to the image used for the utility VM.
-  This would be specified if using a base image which does not contain a utility VM image.
-  If not supplied, the runtime will search the container filesystem layers from the bottom-most layer upwards, until it locates "UtilityVM", and default to that path.
+* **`utilityVMPath`** *(string, OPTIONAL)* - specifies the path to the image used for the utility VM.
+    This would be specified if using a base image which does not contain a utility VM image.
+    If not supplied, the runtime will search the container filesystem layers from the bottom-most layer upwards, until it locates "UtilityVM", and default to that path.
 
 ### Example
 

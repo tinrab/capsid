@@ -224,7 +224,7 @@ def main():
         value = session.inspect(name)
         path = root / "attempts" / value["attempt"] / "status.json"
         owned = (
-            json.loads(path.read_text())["vmm"].get("process")
+            json.loads(path.read_text())["runtime"].get("process")
             if path.exists()
             else None
         )

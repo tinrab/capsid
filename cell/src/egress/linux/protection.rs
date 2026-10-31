@@ -3,7 +3,7 @@
 use super::{Lease, NetworkLease, SLOTS, command};
 use crate::{
     cluster, host,
-    supervisor::{Snapshot, VmmState},
+    supervisor::{ProcessState, Snapshot},
     versions,
 };
 use rustix::fs::MetadataExt;
@@ -75,7 +75,10 @@ pub(in crate::egress) fn apply_existing(
             if snapshot.attempt != lease.attempt
                 || snapshot.host_boot_id != boot
                 || snapshot.supervisor != lease.supervisor
-                || !matches!(snapshot.vmm, VmmState::NotStarted | VmmState::Exited { .. })
+                || !matches!(
+                    snapshot.runtime,
+                    ProcessState::NotStarted | ProcessState::Exited { .. }
+                )
             {
                 return Err(io::Error::other(
                     "execution may be live without its node protection table",

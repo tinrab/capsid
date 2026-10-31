@@ -1,28 +1,17 @@
-//! Host identity, durable files, retained output, and the guest transport boundary.
+//! Host identity, durable files, and retained output.
 
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
-    net::Shutdown,
-    os::{
-        fd::OwnedFd,
-        unix::{fs::OpenOptionsExt, net::UnixStream},
-    },
+    os::unix::fs::OpenOptionsExt,
     path::Path,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use cell_protocol::{
-    GUEST_PORT, GuestAction, GuestRequest, GuestResponse, GuestResult, VERSION, read_frame,
-    write_frame,
-};
 use serde::{Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-use crate::{
-    domain::{AttemptId, ProcessIdentity},
-    restart::BootTime,
-};
+use crate::{domain::ProcessIdentity, restart::BootTime};
 
 /// Replace one small owned state file durably. Each file has one logical writer.
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
@@ -147,135 +136,6 @@ pub(crate) fn boot_time() -> io::Result<BootTime> {
         boot_id: boot_id()?,
         millis,
     })
-}
-
-/// Issue one bounded, attempt-scoped request over Firecracker's guest socket.
-pub fn guest_request(
-    socket: &Path,
-    attempt: AttemptId,
-    id: &str,
-    action: GuestAction,
-) -> io::Result<GuestResult> {
-    guest_request_timeout(socket, attempt, id, action, Duration::from_secs(2))
-}
-
-/// Issue a request bounded by a supervisor's remaining lifecycle deadline.
-pub fn guest_request_timeout(
-    socket: &Path,
-    attempt: AttemptId,
-    id: &str,
-    action: GuestAction,
-    timeout: Duration,
-) -> io::Result<GuestResult> {
-    let mut stream = connect_vsock(socket, GUEST_PORT, timeout)?;
-    write_frame(
-        &mut stream,
-        &GuestRequest {
-            version: VERSION,
-            attempt_id: attempt.to_string(),
-            request_id: id.to_owned(),
-            action,
-        },
-    )?;
-    let response: GuestResponse = read_frame(&mut stream)?;
-    if response.version != VERSION || response.attempt_id != attempt.to_string() {
-        return Err(io::Error::other(
-            "guest response has the wrong version or boot identity",
-        ));
-    }
-    response.result.validate_output()?;
-    Ok(response.result)
-}
-
-/// Connect to one guest control port with an absolute transport deadline.
-pub(crate) fn connect_vsock(
-    socket: &Path,
-    port: u32,
-    timeout: Duration,
-) -> io::Result<DeadlineStream> {
-    if timeout.is_zero() {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "guest request deadline expired",
-        ));
-    }
-    let deadline = Instant::now() + timeout;
-    let connection = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-    connection.connect_timeout(&socket2::SockAddr::unix(socket)?, timeout)?;
-    let mut stream = DeadlineStream {
-        stream: connection.into(),
-        deadline,
-    };
-    // Firecracker parses this nonblocking socket without retaining a partial
-    // command. Formatting directly into the stream can emit separate writes.
-    stream.write_all(format!("CONNECT {port}\n").as_bytes())?;
-    let mut acknowledgement = Vec::new();
-    loop {
-        let mut byte = [0];
-        stream.read_exact(&mut byte)?;
-        acknowledgement.push(byte[0]);
-        if byte[0] == b'\n' {
-            break;
-        }
-        if acknowledgement.len() > 64 {
-            return Err(io::Error::other("oversized vsock acknowledgement"));
-        }
-    }
-    if !acknowledgement.starts_with(b"OK ") {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionRefused,
-            "vsock connection was not accepted",
-        ));
-    }
-    Ok(stream)
-}
-
-pub(crate) struct DeadlineStream {
-    stream: UnixStream,
-    deadline: Instant,
-}
-impl DeadlineStream {
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            stream: self.stream.try_clone()?,
-            deadline: self.deadline,
-        })
-    }
-    pub(crate) fn shutdown(&self, direction: Shutdown) -> io::Result<()> {
-        self.stream.shutdown(direction)
-    }
-    pub(crate) fn into_socket(self) -> socket2::Socket {
-        OwnedFd::from(self.stream).into()
-    }
-    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
-        self.deadline = deadline;
-    }
-    fn remaining(&self) -> io::Result<Duration> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "guest operation deadline expired",
-            ))
-        } else {
-            Ok(remaining)
-        }
-    }
-}
-impl Read for DeadlineStream {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.stream.set_read_timeout(Some(self.remaining()?))?;
-        self.stream.read(bytes)
-    }
-}
-impl Write for DeadlineStream {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.stream.set_write_timeout(Some(self.remaining()?))?;
-        self.stream.write(bytes)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
-    }
 }
 
 #[cfg(test)]

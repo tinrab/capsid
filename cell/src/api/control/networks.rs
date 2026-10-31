@@ -5,7 +5,8 @@ use crate::{
     api::{Action, ApiError, encode},
     host,
     private_network::Route,
-    supervisor::{self, SupervisorConfig},
+    runtime::Channel,
+    supervisor::SupervisorConfig,
 };
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -41,7 +42,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 service,
                 attempt: target.attempt,
                 port: request.port,
-                socket: supervisor::vm_root(root, &config).join("vsock.sock"),
+                channel: Channel::of(root, &config),
             })
         }
         Action::NetworkCreate(request) => {

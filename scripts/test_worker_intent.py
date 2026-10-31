@@ -259,11 +259,11 @@ def main():
         first, receipt = deliver(original)
         id, attempt = original["instance"]["id"], original["instance"]["attempt"]
         running = wait(lambda: observation(id, "running"))
-        vmm = snapshot(attempt)["vmm"]["process"]
+        vmm = snapshot(attempt)["runtime"]["process"]
         assert process(vmm) and not (worker / "controller.db").exists()
         assert (
             invoke("apply", first) == receipt
-            and snapshot(attempt)["vmm"]["process"] == vmm
+            and snapshot(attempt)["runtime"]["process"] == vmm
         )
         assert (
             guest(
@@ -300,7 +300,7 @@ def main():
         replay["agent"] = restarted["record"]["agent"]
         replay["controller_epoch"] = restarted["record"]["state"]["controller_epoch"]
         assert invoke("apply", replay) == receipt
-        assert process(vmm) and snapshot(attempt)["vmm"]["process"] == vmm
+        assert process(vmm) and snapshot(attempt)["runtime"]["process"] == vmm
         checked(
             "agent_sigkill_and_reconnect_adopt_the_same_vm_and_fence_the_old_process_envelope"
         )
@@ -412,10 +412,10 @@ def main():
             # supervisors then finish durable shutdown; never erase live state.
             for path in (worker / "attempts").glob("*/status.json"):
                 saved = json.loads(path.read_bytes())
-                if saved.get("vmm", {}).get("kind") == "running" and process(
-                    saved["vmm"]["process"]
+                if saved.get("runtime", {}).get("kind") == "running" and process(
+                    saved["runtime"]["process"]
                 ):
-                    identity = saved["vmm"]["process"]
+                    identity = saved["runtime"]["process"]
                     if process(identity):
                         os.kill(identity["pid"], 15)
             wait(

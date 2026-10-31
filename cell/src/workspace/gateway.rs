@@ -93,11 +93,10 @@ impl Service {
                         super::storage::execution_endpoint(&directory, &value)
                     })
                     .await;
-                    let Ok(Ok((socket, process))) = result else {
+                    let Ok(Ok((channel, process))) = result else {
                         continue;
                     };
-                    let path =
-                        socket.with_file_name(format!("vsock.sock_{}", workspace::CLIENT_PORT));
+                    let path = channel.listener(workspace::CLIENT_PORT);
                     let uid = if mode == RuntimeMode::Jailed {
                         65534
                     } else {

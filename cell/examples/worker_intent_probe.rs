@@ -9,6 +9,7 @@ use std::{
 use cell::{
     domain::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
+    runtime::Channel,
     store::{ControllerStore, WorkerJournal},
 };
 use serde::Deserialize;
@@ -104,8 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if config.attempt != request.attempt {
                 return Err("guest attempt mismatch".into());
             }
-            serde_json::to_value(cell::host::guest_request(
-                &cell::supervisor::vm_root(&root, &config).join("vsock.sock"),
+            serde_json::to_value(Channel::of(&root, &config).request(
                 request.attempt,
                 &request.request,
                 request.action,

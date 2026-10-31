@@ -342,28 +342,11 @@ fn strip_hop_headers(headers: &mut HeaderMap) {
 
 async fn connect(endpoint: &Endpoint, port: NonZeroU16) -> io::Result<tokio::net::UnixStream> {
     use cell_protocol::forwarding;
-    let Destination::Local(path) = &endpoint.destination else {
+    let Destination::Local(channel) = &endpoint.destination else {
         return Err(io::Error::other("HTTP activation is local only"));
     };
     tokio::time::timeout(forwarding::CONNECT_TIMEOUT, async {
-        let mut stream = tokio::net::UnixStream::connect(path).await?;
-        stream
-            .write_all(format!("CONNECT {}\n", forwarding::PORT).as_bytes())
-            .await?;
-        let mut acknowledgement = Vec::new();
-        loop {
-            let byte = stream.read_u8().await?;
-            acknowledgement.push(byte);
-            if byte == b'\n' {
-                break;
-            }
-            if acknowledgement.len() > 64 {
-                return Err(io::Error::other("oversized vsock acknowledgement"));
-            }
-        }
-        if !acknowledgement.starts_with(b"OK ") {
-            return Err(io::Error::other("vsock connection rejected"));
-        }
+        let mut stream = channel.connect_async(forwarding::PORT).await?;
         let mut frame = Vec::new();
         cell_protocol::write_frame(
             &mut frame,

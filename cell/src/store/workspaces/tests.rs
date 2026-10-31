@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::{
-    domain::{InstanceSpec, NodeId, ResourceLimits},
+    domain::{InstanceSpec, NodeId, ResourceLimits, Runtime},
     volume::{Mount, VolumeSpec},
 };
 use std::{error::Error, fs};
@@ -54,6 +54,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         name: name.into(),
         image: "image".into(),

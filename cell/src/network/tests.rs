@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::Channel;
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, Shutdown, TcpStream},
@@ -9,7 +10,9 @@ use std::{
 
 fn endpoint(attempt: AttemptId, ports: Vec<PublishedPort>) -> Endpoint {
     Endpoint {
-        destination: Destination::Local("/unused-vsock.sock".into()),
+        destination: Destination::Local(Channel::Vsock {
+            socket: "/unused-vsock.sock".into(),
+        }),
         attempt,
         ports,
     }
@@ -183,7 +186,7 @@ impl Guest {
         });
         Ok(Self {
             endpoint: Endpoint {
-                destination: Destination::Local(socket),
+                destination: Destination::Local(Channel::Vsock { socket }),
                 attempt,
                 ports: vec![binding],
             },
@@ -315,7 +318,9 @@ fn a_failed_selected_backend_never_replays_the_connection_on_another_target() ->
     let mut publication = publications()?;
     let binding = publication.listeners[0].1.clone();
     let mut unavailable = endpoint(AttemptId::new(), vec![binding.clone()]);
-    unavailable.destination = Destination::Local(root.path().join("missing.sock"));
+    unavailable.destination = Destination::Local(Channel::Vsock {
+        socket: root.path().join("missing.sock"),
+    });
     let healthy = Guest::create(root.path(), b"healthy:", binding, false)?;
     let routing = Arc::new(RwLock::new(Backends::create(vec![
         unavailable,

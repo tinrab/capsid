@@ -55,7 +55,7 @@ impl Fixture {
         )?;
         let workload = store.deploy_workload(RequestId::new(), spec)?.id;
         let route = Route {
-            version: versions::CLUSTER,
+            version: versions::STATE,
             generation: 1,
             targets: Vec::new(),
         };

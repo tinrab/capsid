@@ -10,7 +10,7 @@ use crate::{
     autoscale::queue::Report,
     cluster::attachments::Operation,
     domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId},
-    host, image,
+    image,
     job::RetryRequest,
     network::MAX_ROUTED_ATTEMPTS,
     retention::HISTORY_CAPACITY,
@@ -398,7 +398,7 @@ pub(super) async fn session_attach(
         Box::new(channel)
     } else {
         let Selection::Local {
-            socket: Some(socket),
+            channel: Some(channel),
             attempt,
             running: true,
         } = selection
@@ -409,16 +409,14 @@ pub(super) async fn session_attach(
             ));
         };
         let endpoint = GuestEndpoint {
-            socket,
+            channel,
             attempt: attempt.to_string(),
             request_id: id.to_string(),
         };
         let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
-            let mut wire = host::connect_vsock(
-                &endpoint.socket,
-                cell_protocol::session::PORT,
-                Duration::from_secs(2),
-            )?;
+            let mut wire = endpoint
+                .channel
+                .connect(cell_protocol::session::PORT, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::session::Attach {
@@ -637,7 +635,9 @@ pub(super) async fn copy_files(
         }
     };
     let (response, socket) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-        let mut wire = host::connect_vsock(&endpoint.socket, copy::PORT, Duration::from_secs(2))?;
+        let mut wire = endpoint
+            .channel
+            .connect(copy::PORT, Duration::from_secs(2))?;
         cell_protocol::write_frame(
             &mut wire,
             &copy::Request {
@@ -735,13 +735,13 @@ pub(super) async fn exec_status(
         .await?
     {
         Selection::Local {
-            socket: Some(socket),
+            channel: Some(channel),
             attempt,
             ..
         } => {
             // A status lookup reports an unreachable guest as an unknown outcome.
             let result = tokio::task::spawn_blocking(move || {
-                host::guest_request(&socket, attempt, "exec-status", action)
+                channel.request(attempt, "exec-status", action)
             })
             .await
             .map_err(io::Error::other)?
@@ -750,7 +750,7 @@ pub(super) async fn exec_status(
             });
             Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
         }
-        Selection::Local { socket: None, .. } => Ok(Json(
+        Selection::Local { channel: None, .. } => Ok(Json(
             serde_json::to_value(cell_protocol::GuestResult::Exec {
                 state: cell_protocol::ExecState::Unknown,
             })

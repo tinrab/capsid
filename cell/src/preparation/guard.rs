@@ -22,7 +22,7 @@ use super::{
 use crate::{
     domain::{AttemptId, ProcessIdentity},
     host, recovery,
-    supervisor::{RuntimeMode, VmmState},
+    supervisor::{ProcessState, RuntimeMode},
 };
 
 const PIPELINE_SECONDS: u64 = 300;
@@ -344,7 +344,7 @@ pub(crate) fn observe(
                 if let FormatterState::Running { process } = &latest.formatter {
                     host::terminate_process(process)?;
                 }
-                if let VmmState::Running { process } = &latest.vmm {
+                if let ProcessState::Running { process } = &latest.runtime {
                     host::terminate_process(process)?;
                 }
             }

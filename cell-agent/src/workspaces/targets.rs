@@ -1,14 +1,18 @@
 //! A private writable tree with a read-only application view underneath FUSE.
 
-use std::fs;
-use std::io;
-use std::io::Read as _;
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::{self, Read as _},
+    os::fd::{AsRawFd, OwnedFd},
+    path::{Path, PathBuf},
+};
 
+use crate::platform;
 use nix::mount::MsFlags;
-use rustix::fs::{Mode, OFlags, ResolveFlags};
-use rustix::mount::{MoveMountFlags, OpenTreeFlags};
+use rustix::{
+    fs::{Mode, OFlags, ResolveFlags},
+    mount::{MoveMountFlags, OpenTreeFlags},
+};
 
 const OPEN_DIRECTORY: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
@@ -63,7 +67,7 @@ impl Tree {
         fs::create_dir("/run/cell-workspaces/sessions")?;
         let writable =
             rustix::fs::open("/run/cell-workspaces/tree", OPEN_DIRECTORY, Mode::empty())?;
-        let app = rustix::fs::open("/run/app", OPEN_DIRECTORY, Mode::empty())?;
+        let app = rustix::fs::open(platform::application_root(), OPEN_DIRECTORY, Mode::empty())?;
         let destination = ensure_directory(&app, "workspaces")?;
         let destination_path = pinned(&destination);
         if fs::read_dir(&destination_path)?.next().is_some() {

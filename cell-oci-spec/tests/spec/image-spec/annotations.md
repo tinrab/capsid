@@ -60,24 +60,24 @@ This specification defines the following annotation keys, intended for but not l
 
 While users are encouraged to use the **org.opencontainers.image** keys, tools MAY choose to support compatible annotations using the **org.label-schema** prefix as follows.
 
-| `org.opencontainers.image` prefix | `org.label-schema` prefix | Compatibility notes                                          |
-| --------------------------------- | ------------------------- | ------------------------------------------------------------ |
-| `created`                         | `build-date`              | Compatible                                                   |
-| `url`                             | `url`                     | Compatible                                                   |
-| `source`                          | `vcs-url`                 | Compatible                                                   |
-| `version`                         | `version`                 | Compatible                                                   |
-| `revision`                        | `vcs-ref`                 | Compatible                                                   |
-| `vendor`                          | `vendor`                  | Compatible                                                   |
-| `title`                           | `name`                    | Compatible                                                   |
-| `description`                     | `description`             | Compatible                                                   |
-| `documentation`                   | `usage`                   | Value is compatible if the documentation is located by a URL |
-| `authors`                         |                           | No equivalent in Label Schema                                |
-| `licenses`                        |                           | No equivalent in Label Schema                                |
-| `ref.name`                        |                           | No equivalent in Label Schema                                |
-|                                   | `schema-version`          | No equivalent in the OCI Image Spec                          |
-|                                   | `docker.*`, `rkt.*`       | No equivalent in the OCI Image Spec                          |
+| `org.opencontainers.image` prefix | `org.label-schema` prefix | Compatibility notes |
+|---------------------------|-------------------------|---------------------|
+| `created` | `build-date` | Compatible |
+| `url` | `url` | Compatible |
+| `source` | `vcs-url` | Compatible |
+| `version` | `version` | Compatible |
+| `revision` | `vcs-ref` | Compatible |
+| `vendor` | `vendor` | Compatible |
+| `title` | `name` | Compatible |
+| `description` | `description` | Compatible |
+| `documentation` | `usage` | Value is compatible if the documentation is located by a URL |
+| `authors` |  | No equivalent in Label Schema |
+| `licenses` | | No equivalent in Label Schema |
+| `ref.name` | | No equivalent in Label Schema |
+| | `schema-version`| No equivalent in the OCI Image Spec |
+| | `docker.*`, `rkt.*` | No equivalent in the OCI Image Spec |
 
 [distribution-reference]: https://github.com/distribution/distribution/blob/d0deff9cd6c2b8c82c6f3d1c713af51df099d07b/reference/reference.go
 [label-schema]: https://github.com/label-schema/label-schema.org/blob/gh-pages/rc1.md
-[rfc3339]: https://tools.ietf.org/html/rfc3339#section-5.6
+[rfc3339]:     https://tools.ietf.org/html/rfc3339#section-5.6
 [spdx-license-expression]: https://spdx.github.io/spdx-spec/v2.3/SPDX-license-expressions/

@@ -2,8 +2,8 @@ use super::{
     super::{Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership},
     *,
 };
-use crate::{node::Capacity, testing::free_address};
-use std::net::SocketAddr;
+use crate::{domain::Runtime as InstanceRuntime, node::Capacity, testing::free_address};
+use std::{collections::BTreeSet, net::SocketAddr};
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
 async fn fixture(
@@ -66,7 +66,7 @@ async fn fixture(
         boot_id: host::boot_id()?,
         architecture: "x86_64".into(),
         operating_system: "linux".into(),
-        runtime: "firecracker".into(),
+        runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
         diagnostic_unjailed: true,
         capacity: Capacity {
             logical_cpus: 2,

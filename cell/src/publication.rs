@@ -8,6 +8,7 @@ use crate::{
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
     restart::BootTime,
+    runtime::Channel,
     store::ControllerStore,
     supervisor::{self, SupervisorConfig},
     versions,
@@ -537,7 +538,7 @@ fn endpoint(
     }
     // Verify the immutable launch and current attempt even while the controller is down.
     Ok(Endpoint {
-        destination: Destination::Local(supervisor::vm_root(root, &backend).join("vsock.sock")),
+        destination: Destination::Local(Channel::of(root, &backend)),
         attempt: target.attempt,
         ports: backend.spec.published_ports,
     })

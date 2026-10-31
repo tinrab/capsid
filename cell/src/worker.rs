@@ -14,12 +14,16 @@ use std::{
 use crate::{
     admission::{Reservations, UploadBudget},
     cluster,
-    domain::{AttemptId, Instance, InstanceId, NetworkId, PendingReason, SUPERVISOR_MEMORY_MIB},
+    domain::{
+        AttemptId, Instance, InstanceId, NetworkId, PendingReason, Runtime as InstanceRuntime,
+        SUPERVISOR_MEMORY_MIB,
+    },
     egress::{self, Budget, NetworkOptions, protection},
     error::Category,
     host,
     node::{Capability, Capacity, Inspection, Scheduling},
     private_network::{GatewayKind, Network},
+    runtime::{Firecracker, RuntimeConfig},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
     supervisor::{self, RuntimeMode},
@@ -40,10 +44,17 @@ pub(crate) use runtime::{Authority, Runtime};
 pub struct DriverPaths {
     /// Installed Cell executable, also used for independent supervisors.
     pub cell: PathBuf,
-    /// Matching static VMM binary.
-    pub firecracker: PathBuf,
-    /// Matching jailer binary.
-    pub jailer: PathBuf,
+    /// Firecracker and its matching jailer.
+    pub firecracker: Firecracker,
+}
+
+impl DriverPaths {
+    /// Host settings for the runtime that executes `runtime`.
+    pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> RuntimeConfig {
+        match runtime {
+            InstanceRuntime::Firecracker => RuntimeConfig::Firecracker(self.firecracker.clone()),
+        }
+    }
 }
 
 /// One local worker with an independent durable execution journal.
@@ -137,7 +148,7 @@ impl Worker {
             boot_id: self.boot.clone(),
             architecture: ARCH.to_owned(),
             operating_system: OS.to_owned(),
-            runtime: "firecracker".to_owned(),
+            runtimes: BTreeSet::from([InstanceRuntime::Firecracker]),
             diagnostic_unjailed: self.mode == RuntimeMode::DiagnosticUnjailed,
             capacity: Capacity {
                 logical_cpus: thread::available_parallelism()?.get(),

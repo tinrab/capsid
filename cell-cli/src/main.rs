@@ -13,6 +13,7 @@ use cell::{
     client::Client,
     cluster::connectivity::Connectivity,
     doctor::{self, CheckStatus, DoctorOptions},
+    runtime::Firecracker,
     supervisor::RuntimeMode,
     versions,
     worker::DriverPaths,
@@ -125,8 +126,10 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
         } => {
             let paths = DriverPaths {
                 cell: std::env::current_exe()?,
-                firecracker: executable("firecracker")?,
-                jailer: executable("jailer")?,
+                firecracker: Firecracker {
+                    firecracker: executable("firecracker")?,
+                    jailer: executable("jailer")?,
+                },
             };
             let mut node_labels = BTreeMap::new();
             for (key, value) in labels {

@@ -7,9 +7,9 @@ Applications expecting a z/OS environment will very likely expect these file pat
 
 The following filesystems SHOULD be made available in each container's filesystem:
 
-| Path  | Type     |
-| ----- | -------- |
-| /proc | [proc][] |
+| Path     | Type   |
+| -------- | ------ |
+| /proc    | [proc][] |
 
 ## <a name="configZOSNamespaces" />Namespaces
 
@@ -20,17 +20,17 @@ For more information, see https://www.ibm.com/docs/zos/latest?topic=planning-nam
 Namespaces are specified as an array of entries inside the `namespaces` root field.
 The following parameters can be specified to set up namespaces:
 
-- **`type`** _(string, REQUIRED)_ - namespace type. The following namespace types SHOULD be supported:
-  - **`pid`** processes inside the container will only be able to see other processes inside the same container or inside the same pid namespace.
-  - **`mount`** the container will have an isolated mount table.
-  - **`ipc`** processes inside the container will only be able to communicate to other processes inside the same container via system level IPC.
-  - **`uts`** the container will be able to have its own hostname and domain name.
-- **`path`** _(string, OPTIONAL)_ - namespace file.
-  This value MUST be an absolute path in the [runtime mount namespace](glossary.md#runtime-namespace).
-  The runtime MUST place the container process in the namespace associated with that `path`.
-  The runtime MUST [generate an error](runtime.md#errors) if `path` is not associated with a namespace of type `type`.
+* **`type`** *(string, REQUIRED)* - namespace type. The following namespace types SHOULD be supported:
+    * **`pid`** processes inside the container will only be able to see other processes inside the same container or inside the same pid namespace.
+    * **`mount`** the container will have an isolated mount table.
+    * **`ipc`** processes inside the container will only be able to communicate to other processes inside the same container via system level IPC.
+    * **`uts`** the container will be able to have its own hostname and domain name.
+* **`path`** *(string, OPTIONAL)* - namespace file.
+    This value MUST be an absolute path in the [runtime mount namespace](glossary.md#runtime-namespace).
+    The runtime MUST place the container process in the namespace associated with that `path`.
+    The runtime MUST [generate an error](runtime.md#errors) if `path` is not associated with a namespace of type `type`.
 
-  If `path` is not specified, the runtime MUST create a new [container namespace](glossary.md#container-namespace) of type `type`.
+    If `path` is not specified, the runtime MUST create a new [container namespace](glossary.md#container-namespace) of type `type`.
 
 If a namespace type is not specified in the `namespaces` array, the container MUST inherit the [runtime namespace](glossary.md#runtime-namespace) of that type.
 If a `namespaces` field contains duplicated namespaces with same `type`, the runtime MUST [generate an error](runtime.md#errors).

@@ -84,7 +84,7 @@ fn missing_claimed_receipt_is_not_equivalent_to_never_authorizing_preparation() 
         attempt: owner.attempt,
         host_boot_id: owner.host_boot_id,
         supervisor: owner.supervisor,
-        vmm: supervisor::VmmState::NotStarted,
+        runtime: supervisor::ProcessState::NotStarted,
         disk_claims: supervisor::DiskClaimState::Claimed,
         observed: ObservedState::Pending {
             stage: StartupStage::Preparation,

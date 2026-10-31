@@ -57,7 +57,7 @@ def run(session, root, report, instance, execution_state, failure, replace):
         for key in ("supervisor", "proxy", "dns", "gateway")
         if lease.get(key)
     ]
-    owned.append(snapshot["vmm"]["process"])
+    owned.append(snapshot["runtime"]["process"])
     table = "cell_" + instance["attempt"].replace("-", "")
     for name in ("broker-stall-open", "broker-stall-closed"):
         (root / name).unlink(missing_ok=True)

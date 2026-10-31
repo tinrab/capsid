@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    domain::{InstanceSpec, ObservedState, TransferId},
+    domain::{InstanceSpec, ObservedState, Runtime, TransferId},
+    runtime::{Firecracker, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
     supervisor::{self, RuntimeMode},
     worker::DriverPaths,
@@ -55,8 +56,10 @@ fn catalog(root: &Path) -> io::Result<ImageJobs> {
         RuntimeMode::DiagnosticUnjailed,
         DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            firecracker: Firecracker {
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            },
         },
         crate::preparation::BuilderConcurrency::default(),
     )
@@ -71,6 +74,7 @@ fn retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
     let created = store.create(
         RequestId::new(),
         InstanceSpec {
+            runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
@@ -162,8 +166,10 @@ fn retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
             attempt,
             spec: created.instance.spec,
             mode: RuntimeMode::DiagnosticUnjailed,
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            runtime: RuntimeConfig::Firecracker(Firecracker {
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            }),
         },
     )?;
     let prepared = prepare(

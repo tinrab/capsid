@@ -6,6 +6,7 @@ use crate::{
     egress::{self, EgressPolicy, gateway::PROXY_ADDRESS},
     fault, host, image, ports,
     private_network::{GatewayKind, Network},
+    runtime::Channel,
     secrets::{self, LaunchEnvironment},
     supervisor::{self, RuntimeMode, SupervisorConfig},
     volume_jobs,
@@ -195,15 +196,9 @@ impl Worker {
             attempt: instance.attempt,
             spec: instance.spec.clone(),
             mode: self.mode,
-            firecracker: self.paths.firecracker.clone(),
-            jailer: self.paths.jailer.clone(),
+            runtime: self.paths.runtime(instance.spec.runtime),
         };
-        let root = supervisor::vm_root(&self.root, &config);
-        if root.join("vsock.sock").as_os_str().len() >= 104 {
-            return Err(io::Error::other(
-                "state directory makes guest socket paths too long",
-            ));
-        }
+        Channel::of(&self.root, &config).check()?;
         host::atomic_json(&directory.join("supervisor.json"), &config)?;
         let mut intent = File::options()
             .write(true)

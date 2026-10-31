@@ -84,8 +84,8 @@ def main():
             except FileNotFoundError:
                 continue
             records = [snapshot["supervisor"]]
-            if snapshot["vmm"]["kind"] == "running":
-                records.append(snapshot["vmm"]["process"])
+            if snapshot["runtime"]["kind"] == "running":
+                records.append(snapshot["runtime"]["process"])
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record
 

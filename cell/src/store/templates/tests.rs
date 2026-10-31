@@ -1,8 +1,9 @@
 use super::*;
-use crate::versions;
 use crate::{
     domain::{Instance, InstanceSpec, OperationKind, RunSpec},
+    runtime::Firecracker,
     template::Manifest,
+    versions,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -408,8 +409,10 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
     let root = temporary.path().join("node");
     let paths = crate::worker::DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: "/unused/firecracker".into(),
-        jailer: "/unused/jailer".into(),
+        firecracker: Firecracker {
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        },
     };
     let mut worker = crate::worker::Worker::open(
         root.clone(),

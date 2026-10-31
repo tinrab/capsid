@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    domain::{DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits},
+    domain::{
+        DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits,
+        Runtime,
+    },
     store::{ControllerStore, WorkerJournal, check_controller_binding},
 };
 use cell_raft::APPLIED_TABLE;
@@ -19,6 +22,7 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),

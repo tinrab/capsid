@@ -6,8 +6,9 @@ use crate::{
     domain::{AttemptId, Instance, ObservedState},
     host,
     runs::RunError,
+    runtime::Channel,
     store::{ControllerStore, StoreError},
-    supervisor::{self, SupervisorConfig},
+    supervisor::SupervisorConfig,
 };
 use axum::{
     Json,
@@ -16,21 +17,15 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    os::fd::OwnedFd,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Selection {
-    /// A VM on this host. `socket` is absent before its supervisor exists.
+    /// A VM on this host. `channel` is absent before its supervisor exists.
     Local {
-        socket: Option<PathBuf>,
+        channel: Option<Channel>,
         attempt: AttemptId,
         running: bool,
     },
@@ -122,7 +117,7 @@ fn select_logs(
         });
     }
     Ok(Selection::Local {
-        socket: None,
+        channel: None,
         attempt,
         running: false,
     })
@@ -163,18 +158,18 @@ fn select_command(
         )
         .into());
     }
-    let socket = match host::read_json::<SupervisorConfig>(
+    let channel = match host::read_json::<SupervisorConfig>(
         &root
             .join("attempts")
             .join(instance.attempt.to_string())
             .join("supervisor.json"),
     ) {
-        Ok(config) => Some(supervisor::vm_root(root, &config).join("vsock.sock")),
+        Ok(config) => Some(Channel::of(root, &config)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
     Ok(Selection::Local {
-        socket,
+        channel,
         attempt: instance.attempt,
         running: matches!(instance.observed, ObservedState::Running { .. }),
     })
@@ -253,12 +248,12 @@ impl ApiState {
                 self.remote_control(target, request_id, action, proxy).await
             }
             Selection::Local {
-                socket: Some(socket),
+                channel: Some(channel),
                 attempt,
                 running: true,
             } => {
                 let result = tokio::task::spawn_blocking(move || {
-                    host::guest_request(&socket, attempt, &request_id, action)
+                    channel.request(attempt, &request_id, action)
                 })
                 .await
                 .map_err(io::Error::other)??;

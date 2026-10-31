@@ -14,8 +14,9 @@ use crate::{
     node::Capability,
     remote_management::{Desired, Request},
     retention, runs,
+    runtime::Channel,
     storage::ArtifactCache,
-    supervisor::{self, SupervisorConfig},
+    supervisor::SupervisorConfig,
 };
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -71,7 +72,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
             encode(tcp::Selection::Local {
                 endpoint: GuestEndpoint {
-                    socket: supervisor::vm_root(root, &config).join("vsock.sock"),
+                    channel: Channel::of(root, &config),
                     attempt: instance.attempt.to_string(),
                     request_id: String::new(),
                 },
@@ -350,10 +351,10 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
             let directory = root.join("attempts").join(instance.attempt.to_string());
             remote_attachment_guard(&instance)?;
             let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-            let socket = supervisor::vm_root(root, &config).join("vsock.sock");
+            let channel = Channel::of(root, &config);
             encode(CopyTarget::Running {
                 endpoint: GuestEndpoint {
-                    socket,
+                    channel,
                     attempt: instance.attempt.to_string(),
                     request_id: id.to_string(),
                 },

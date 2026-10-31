@@ -5,7 +5,7 @@ use crate::{
     fault, host,
     runs::RunError,
     store::ControllerStore,
-    supervisor::{Snapshot, SupervisorConfig, VmmState},
+    supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
     worker::Worker,
     workload::updates,
@@ -29,7 +29,7 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    let VmmState::Running { process } = &snapshot.vmm else {
+    let ProcessState::Running { process } = &snapshot.runtime else {
         return Ok(false);
     };
     Ok(snapshot.schema_version == versions::STATE

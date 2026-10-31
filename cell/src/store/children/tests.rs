@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    domain::{AttemptId, InstanceSpec, NamedCreation, OperationKind},
+    domain::{AttemptId, InstanceSpec, NamedCreation, OperationKind, Runtime},
     guest::Budget,
     ledger::Binding,
     workload::AcquisitionState,
@@ -15,6 +15,7 @@ fn parent(
     children: Option<Budget>,
 ) -> std::result::Result<Instance, StoreError> {
     let spec = InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),

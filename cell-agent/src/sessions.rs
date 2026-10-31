@@ -31,9 +31,8 @@ use rustix::{
     pty::{self, OpenptFlags},
     termios::{self, Winsize},
 };
-use vsock::{VMADDR_CID_ANY, VsockListener};
 
-use crate::LaunchContext;
+use crate::{LaunchContext, platform, transport::Transport};
 
 pub(crate) type Registry = Arc<Mutex<BTreeMap<String, Arc<Mutex<State>>>>>;
 
@@ -360,6 +359,7 @@ pub(crate) fn spawn(
     let directory =
         CString::new(context.settings.working_directory.as_str()).map_err(io::Error::other)?;
     let stdin = io::stdin();
+    let root = platform::application_root_c();
     // SAFETY: all memory and handles are prepared before fork. No allocation,
     // locking, or guest-controlled path resolution happens in the parent root.
     unsafe {
@@ -368,7 +368,7 @@ pub(crate) fn spawn(
             if options.tty {
                 rustix::process::ioctl_tiocsctty(&stdin)?;
             }
-            chroot(c"/run/app")?;
+            chroot(root)?;
             chdir(c"/")?;
             setgroups(&identity.groups)?;
             setgid(identity.gid)?;
@@ -586,8 +586,8 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub fn start(registry: Registry, attempt: String) -> io::Result<Self> {
-        let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, session::PORT)?;
+    pub fn start(transport: &Transport, registry: Registry, attempt: String) -> io::Result<Self> {
+        let listener = transport.listen(session::PORT)?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -598,7 +598,7 @@ impl Service {
                 let mut connections = Connections::default();
                 while !stopping.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((stream, _)) => {
+                        Ok(stream) => {
                             let registry = Arc::clone(&registry);
                             let attempt = attempt.clone();
                             connections.spawn(move |stop| {

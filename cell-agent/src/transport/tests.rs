@@ -1,0 +1,41 @@
+use std::{
+    io::{self, Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    thread,
+};
+
+use cell_protocol::boot::{guest_socket, host_socket};
+
+use super::Transport;
+
+#[test]
+fn unix_transport_listens_and_connects_by_port() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let transport = Transport::Unix(directory.path().to_owned());
+    let listener = transport.listen(1024)?;
+    let path = guest_socket(directory.path(), 1024);
+    let client =
+        thread::spawn(move || -> io::Result<()> { UnixStream::connect(path)?.write_all(b"ping") });
+    let mut accepted = listener.accept()?;
+    let mut bytes = [0; 4];
+    accepted.read_exact(&mut bytes)?;
+    assert_eq!(&bytes, b"ping");
+    client
+        .join()
+        .map_err(|_| io::Error::other("client panicked"))??;
+
+    let host = UnixListener::bind(host_socket(directory.path(), 1033))?;
+    transport.connect(1033)?.write_all(b"pong")?;
+    let (mut inbound, _) = host.accept()?;
+    inbound.read_exact(&mut bytes)?;
+    assert_eq!(&bytes, b"pong");
+    Ok(())
+}
+
+#[test]
+fn a_stale_guest_socket_is_replaced() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let transport = Transport::Unix(directory.path().to_owned());
+    drop(transport.listen(1024)?);
+    transport.listen(1024).map(drop)
+}

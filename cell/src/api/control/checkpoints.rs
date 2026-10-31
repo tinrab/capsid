@@ -82,7 +82,7 @@ pub(super) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     .join(checkpoint.source_attempt.to_string())
                     .join("supervisor.json"),
             )?;
-            manifest.verify(root, &config.firecracker)?;
+            manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
             quota::reserve(root, manifest.stored_bytes())?;
             worker.admit_restart(&instance, &store.list()?)?;
             let checkpoint = store.restore_checkpoint(&target, request.request_id)?;

@@ -1,16 +1,22 @@
 //! Init-owned dynamic mounts. Storage authority remains independent of cleanup.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
-use cell_protocol::ExitOutcome;
-use cell_protocol::workspace::{self, Mount, MountState, MountStatus};
-use nix::sys::signal::{self, Signal};
-use nix::unistd::Pid;
+use cell_protocol::{
+    ExitOutcome,
+    boot::BootConfig,
+    workspace::{self, Mount, MountState, MountStatus},
+};
+use nix::{
+    sys::signal::{self, Signal},
+    unistd::Pid,
+};
 
 use crate::identity::Identity;
 
@@ -54,9 +60,7 @@ pub(super) fn run_client(args: &[String]) -> io::Result<()> {
 pub(super) fn run_cleanup(args: &[String]) -> io::Result<()> {
     if args.len() != 2
         || nix::unistd::getppid().as_raw() != 1
-        || !fs::read_to_string("/proc/cmdline")?
-            .split_whitespace()
-            .any(|arg| arg.starts_with("cell.attempt="))
+        || BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?).is_err()
         || !(args[0].starts_with("/proc/1/fd/")
             || args[0].starts_with("/run/cell-workspaces/sessions/"))
         || !matches!(args[1].as_str(), "force" | "graceful")

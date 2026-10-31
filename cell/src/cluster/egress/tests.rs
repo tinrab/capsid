@@ -71,7 +71,7 @@ impl Fixture {
                 sequence: NonZeroU64::MIN,
                 report: serde_json::from_value(serde_json::json!({
                     "id":node, "boot_id":boot_id, "architecture":"x86_64",
-                    "operating_system":"linux", "runtime":"firecracker",
+                    "operating_system":"linux", "runtimes":["firecracker"],
                     "diagnostic_unjailed":true,
                     "capabilities":["execution", "restricted_egress"],
                     "capacity": {

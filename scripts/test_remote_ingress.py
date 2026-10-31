@@ -448,7 +448,7 @@ def main():
             "enrolled_proxy_on_a_distinct_loopback_address_routes_to_both_workers_using_mtls"
         )
         connection, response = new_stream()
-        vmms = [snapshot(i)["vmm"]["process"] for i in current]
+        vmms = [snapshot(i)["runtime"]["process"] for i in current]
         session.crash_daemon()
         assert response.read(5) == b"tick\n"
         assert fetch(port) in {(node + "\n").encode() for node in ids}
@@ -614,10 +614,10 @@ def main():
             for worker in workers:
                 for file in (worker.root / "attempts").glob("*/status.json"):
                     saved = json.loads(file.read_bytes())
-                    if saved.get("vmm", {}).get("kind") == "running" and process(
-                        saved["vmm"]["process"]
+                    if saved.get("runtime", {}).get("kind") == "running" and process(
+                        saved["runtime"]["process"]
                     ):
-                        os.kill(saved["vmm"]["process"]["pid"], 15)
+                        os.kill(saved["runtime"]["process"]["pid"], 15)
             wait(
                 lambda: all(
                     not process(json.loads(file.read_bytes())["supervisor"])

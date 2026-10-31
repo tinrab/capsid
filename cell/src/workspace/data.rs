@@ -1,12 +1,6 @@
 //! Authorize one fixed client-to-storage stream; guest bytes carry no authority.
 
-use std::{
-    io,
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -28,6 +22,7 @@ use crate::{
     },
     error::BoundaryError,
     node::Capability,
+    runtime::Channel,
     store::ControllerStore,
 };
 
@@ -61,7 +56,7 @@ pub(crate) struct Source {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Destination {
-    Local { socket: PathBuf },
+    Local { channel: Channel },
     Remote { target: Target },
 }
 
@@ -145,7 +140,7 @@ pub(crate) fn select(
         Destination::Remote { target }
     } else {
         Destination::Local {
-            socket: super::storage::endpoint(root, &storage)?,
+            channel: super::storage::endpoint(root, &storage)?,
         }
     };
     Ok(Plan {
@@ -184,12 +179,8 @@ pub(crate) fn check_destination(
     Ok(())
 }
 
-pub(crate) fn admit(socket: &Path, authority: &GrantSpec) -> io::Result<UnixStream> {
-    let mut wire = crate::host::connect_vsock(
-        socket,
-        cell_protocol::workspace::DATA_PORT,
-        Duration::from_secs(3),
-    )?;
+pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<UnixStream> {
+    let mut wire = channel.connect(cell_protocol::workspace::DATA_PORT, Duration::from_secs(3))?;
     cell_protocol::write_frame(
         &mut wire,
         &DataRequest {
@@ -212,8 +203,8 @@ pub(crate) fn admit(socket: &Path, authority: &GrantSpec) -> io::Result<UnixStre
 
 pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> io::Result<Attachment> {
     match plan.destination {
-        Destination::Local { socket } => {
-            let socket = tokio::task::spawn_blocking(move || admit(&socket, &plan.authority))
+        Destination::Local { channel } => {
+            let socket = tokio::task::spawn_blocking(move || admit(&channel, &plan.authority))
                 .await
                 .map_err(io::Error::other)??;
             Ok(Box::new(tokio::net::UnixStream::from_std(socket)?))

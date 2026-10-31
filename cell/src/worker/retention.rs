@@ -6,7 +6,7 @@ use crate::{
     domain::{Attempt, CleanupState, WorkerRecord},
     fault, host,
     store::{ControllerStore, WorkerJournal},
-    supervisor::{Snapshot, VmmState},
+    supervisor::{ProcessState, Snapshot},
     versions,
 };
 use std::{
@@ -105,8 +105,8 @@ impl Worker {
                     ));
                 }
                 if snapshot.host_boot_id == self.boot {
-                    let vmm_live = match &snapshot.vmm {
-                        VmmState::Running { process } => host::process_is_live(process)?,
+                    let vmm_live = match &snapshot.runtime {
+                        ProcessState::Running { process } => host::process_is_live(process)?,
                         _ => false,
                     };
                     if host::process_is_live(&snapshot.supervisor)? || vmm_live {
@@ -150,7 +150,7 @@ mod tests {
     use super::*;
     use crate::domain::ObservedState;
     use crate::domain::{InstanceSpec, OperationKind, ProcessIdentity, RequestId};
-    use crate::supervisor;
+    use crate::{runtime::Firecracker, supervisor};
 
     use crate::worker::DriverPaths;
     use crate::worker::RuntimeMode;
@@ -169,8 +169,10 @@ mod tests {
             RuntimeMode::DiagnosticUnjailed,
             DriverPaths {
                 cell: "unused".into(),
-                firecracker: "unused".into(),
-                jailer: "unused".into(),
+                firecracker: Firecracker {
+                    firecracker: "unused".into(),
+                    jailer: "unused".into(),
+                },
             },
         )?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -206,7 +208,7 @@ mod tests {
             attempt: attempt.id,
             host_boot_id: worker.boot.clone(),
             supervisor: host::process_identity(std::process::id())?,
-            vmm: VmmState::NotStarted,
+            runtime: ProcessState::NotStarted,
             disk_claims: supervisor::DiskClaimState::Unclaimed,
             observed: ObservedState::Stopped { outcome: None },
         };
@@ -218,7 +220,7 @@ mod tests {
             start_ticks: 0,
         };
         let mut child = Command::new("sleep").arg("30").spawn()?;
-        snapshot.vmm = VmmState::Running {
+        snapshot.runtime = ProcessState::Running {
             process: host::process_identity(child.id())?,
         };
         host::atomic_json(&path.join("status.json"), &snapshot)?;

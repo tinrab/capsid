@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
-    domain::{CleanupState, ClusterId, OperationKind, RequestId, WorkerRecord},
+    domain::{CleanupState, ClusterId, OperationKind, RequestId, Runtime, WorkerRecord},
     execution::{Command, Delivery},
     node::{Capability, Capacity, Scheduling},
     placement::{self, Candidate},
 };
-use std::{error::Error, fs, slice};
+use std::{collections::BTreeSet, error::Error, fs, slice};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -78,7 +78,7 @@ impl Fixture {
             boot_id: "test".into(),
             architecture: "x86_64".into(),
             operating_system: "linux".into(),
-            runtime: "firecracker".into(),
+            runtimes: BTreeSet::from([Runtime::Firecracker]),
             diagnostic_unjailed: true,
             scheduling: Some(Scheduling {
                 labels: Default::default(),

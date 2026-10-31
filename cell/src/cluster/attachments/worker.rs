@@ -10,6 +10,7 @@ use crate::{
     host,
     logs::RetainedLog,
     remote_management::{self, Desired},
+    runtime::Channel,
     store::WorkerJournal,
     supervisor::{Snapshot, SupervisorConfig},
     worker::ManagementHandle,
@@ -257,12 +258,11 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         ));
     }
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-    let socket = crate::supervisor::vm_root(root, &config).join("vsock.sock");
+    let socket = Channel::of(root, &config);
     match &ticket.operation {
         Operation::WorkspaceClient { request_id, action } => {
-            let (socket, _) = storage::execution_endpoint(root, &instance)?;
-            let result =
-                host::guest_request(&socket, ticket.target.attempt, request_id, action.clone())?;
+            let (channel, _) = storage::execution_endpoint(root, &instance)?;
+            let result = channel.request(ticket.target.attempt, request_id, action.clone())?;
             let mut bytes = Vec::new();
             cell_protocol::write_frame(&mut bytes, &result)?;
             Ok(Prepared::Result(bytes))
@@ -281,9 +281,9 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "workspace data ticket changed authority",
                 ));
             }
-            let socket = storage::endpoint(root, &instance)?;
+            let channel = storage::endpoint(root, &instance)?;
             Ok(Prepared::WorkspaceData(crate::workspace::data::admit(
-                &socket, grant,
+                &channel, grant,
             )?))
         }
         Operation::WorkspaceStorage { request } => {
@@ -293,8 +293,8 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "workspace RPC differs from the authorized storage execution",
                 ));
             }
-            let socket = storage::endpoint(root, &instance)?;
-            let response = storage::exchange(&socket, request)?;
+            let channel = storage::endpoint(root, &instance)?;
+            let response = storage::exchange(&channel, request)?;
             let mut bytes = Vec::new();
             cell_protocol::write_frame(&mut bytes, &response)?;
             Ok(Prepared::Result(bytes))
@@ -317,8 +317,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "TCP attachment requires the current ready attempt and declared port",
                 ));
             }
-            let mut wire =
-                host::connect_vsock(&socket, forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
+            let mut wire = socket.connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
             cell_protocol::write_frame(
                 &mut wire,
                 &forwarding::Request {
@@ -345,8 +344,7 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         )),
         Operation::Copy { request_id, action } => {
             cell_files::validate_copy_action(action)?;
-            let mut wire =
-                host::connect_vsock(&socket, cell_protocol::copy::PORT, Duration::from_secs(2))?;
+            let mut wire = socket.connect(cell_protocol::copy::PORT, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::copy::Request {
@@ -374,18 +372,13 @@ pub(super) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
                     "guest action is not an authorized attachment operation",
                 ));
             }
-            let result =
-                host::guest_request(&socket, ticket.target.attempt, request_id, action.clone())?;
+            let result = socket.request(ticket.target.attempt, request_id, action.clone())?;
             let mut bytes = Vec::new();
             cell_protocol::write_frame(&mut bytes, &result)?;
             Ok(Prepared::Result(bytes))
         }
         Operation::Attach { exec_id, offset } => {
-            let mut wire = host::connect_vsock(
-                &socket,
-                cell_protocol::session::PORT,
-                Duration::from_secs(2),
-            )?;
+            let mut wire = socket.connect(cell_protocol::session::PORT, Duration::from_secs(2))?;
             cell_protocol::write_frame(
                 &mut wire,
                 &cell_protocol::session::Attach {

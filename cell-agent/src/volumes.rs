@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::platform;
 use cell_protocol::volume::Mount;
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use rustix::fs::{Mode, OFlags};
@@ -18,7 +19,7 @@ pub(super) struct Mounted {
 pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
     Mount::validate_all(&bindings)?;
     let root = rustix::fs::open(
-        "/run/app",
+        platform::application_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )?;
@@ -59,7 +60,7 @@ pub(super) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
                 flags,
                 None::<&str>,
             )?;
-            let visible = PathBuf::from(format!("/run/app{}", binding.target));
+            let visible = platform::application_root().join(binding.target.trim_start_matches('/'));
             mounted.push(visible.clone());
             roots.push(fs::File::from(rustix::fs::open(
                 &visible,

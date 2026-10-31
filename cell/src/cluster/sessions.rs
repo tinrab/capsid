@@ -436,7 +436,7 @@ impl Registry<'_> {
         }
         if request.report.operating_system != "linux"
             || request.report.architecture != "x86_64"
-            || request.report.runtime != "firecracker"
+            || request.report.runtimes.is_empty()
             || cap.logical_cpus == 0
             || cap.logical_cpus > 4096
             || cap.memory_total_mib == 0

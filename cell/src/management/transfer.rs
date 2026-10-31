@@ -1,5 +1,5 @@
 //! Staged management copy shared by standalone controllers and enrolled workers.
-use crate::host;
+use crate::runtime::{Channel, DeadlineStream};
 use cell_files::Snapshot;
 use cell_protocol::{
     copy::{self, Ack, Action as CopyAction, Receipt, Response},
@@ -21,7 +21,7 @@ use tokio::{
 use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
 pub(crate) trait Control {
-    fn ready(&self) -> io::Result<PathBuf>;
+    fn ready(&self) -> io::Result<Channel>;
     fn finish(&self, receipt: Option<&Receipt>) -> io::Result<()>;
 }
 
@@ -52,12 +52,8 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             }
             CopyAction::Download { .. } => None,
         };
-        let socket = control.ready()?;
-        let mut guest = host::connect_vsock(
-            &socket,
-            copy::PORT,
-            Duration::from_secs(copy::DEADLINE_SECS),
-        )?;
+        let channel = control.ready()?;
+        let mut guest = channel.connect(copy::PORT, Duration::from_secs(copy::DEADLINE_SECS))?;
         write_frame(&mut guest, &request)?;
         let first: Response = read_frame(&mut guest)?;
         match (&request.action, upload, first) {
@@ -205,7 +201,7 @@ fn verify(receipt: &Receipt, snapshot: &Snapshot, request: &copy::Request) -> io
     Ok(())
 }
 
-fn acknowledge(guest: &mut host::DeadlineStream, receipt: &Receipt) -> io::Result<()> {
+fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> io::Result<()> {
     write_frame(
         guest,
         &Ack {

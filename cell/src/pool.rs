@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     domain::{
         AttemptId, Instance, InstanceId, InstanceSpec, PullPolicy, RequestId, ResourceLimits,
-        RunIntent, RunSpec,
+        RunIntent, RunSpec, Runtime,
     },
     egress::EgressPolicy,
     restart::BootTime,
@@ -110,6 +110,7 @@ impl Spec {
 
     pub(crate) fn run(&self) -> RunSpec {
         RunSpec {
+            runtime: Runtime::Firecracker,
             template: Some(self.template.clone()),
             workspaces: Vec::new(),
             private_network: None,

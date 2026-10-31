@@ -1,10 +1,7 @@
 //! Authorized, bounded TCP attachment to a declared port in a specific VM boot.
 
 use super::{Action, ApiError, ApiState, GuestEndpoint, attachments};
-use crate::{
-    cluster::attachments::{Operation, Target},
-    host,
-};
+use crate::cluster::attachments::{Operation, Target};
 use axum::{
     body::Body,
     extract::{Path, State},
@@ -105,11 +102,9 @@ pub(super) async fn attach(
     };
     let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
         use cell_protocol::{forwarding, read_frame, write_frame};
-        let mut wire = host::connect_vsock(
-            &endpoint.socket,
-            forwarding::PORT,
-            forwarding::CONNECT_TIMEOUT,
-        )?;
+        let mut wire = endpoint
+            .channel
+            .connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
         write_frame(
             &mut wire,
             &forwarding::Request {

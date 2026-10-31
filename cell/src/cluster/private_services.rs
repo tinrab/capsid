@@ -13,6 +13,7 @@ use crate::{
     domain::{AttemptId, DesiredState, InstanceId, NodeId, ServiceId},
     node::{Capability, Ingress, Inspection},
     private_network::ConnectRequest,
+    runtime::Channel,
     store::{ControllerStore, WorkerJournal},
 };
 use axum::http::Method;
@@ -462,11 +463,8 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
             "private destination requires the current ready application VM",
         ));
     }
-    let mut guest = host::connect_vsock(
-        &supervisor::vm_root(root, &config).join("vsock.sock"),
-        forwarding::PORT,
-        forwarding::CONNECT_TIMEOUT,
-    )?;
+    let mut guest =
+        Channel::of(root, &config).connect(forwarding::PORT, forwarding::CONNECT_TIMEOUT)?;
     write_frame(
         &mut guest,
         &forwarding::Request {

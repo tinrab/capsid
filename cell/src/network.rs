@@ -9,7 +9,6 @@ use std::{
     io,
     net::{SocketAddrV4, TcpListener},
     num::NonZeroU16,
-    path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -18,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{domain::AttemptId, host, ports::PublishedPort, workload::MAX_REPLICAS};
+use crate::{domain::AttemptId, ports::PublishedPort, runtime::Channel, workload::MAX_REPLICAS};
 
 /// Listener reservations survive daemon loss and are released by their supervisor.
 pub(crate) struct Publications {
@@ -37,7 +36,7 @@ pub(crate) struct Endpoint {
 
 #[derive(Clone)]
 pub(crate) enum Destination {
-    Local(PathBuf),
+    Local(Channel),
     Remote(crate::cluster::ingress::Remote),
 }
 
@@ -163,14 +162,14 @@ impl Publications {
         })
     }
 
-    pub fn start(&mut self, socket: PathBuf, attempt: AttemptId) -> io::Result<()> {
+    pub(crate) fn start(&mut self, channel: Channel, attempt: AttemptId) -> io::Result<()> {
         let ports = self
             .listeners
             .iter()
             .map(|(_, port)| port.clone())
             .collect();
         self.start_routed(Arc::new(RwLock::new(Backends::create(vec![Endpoint {
-            destination: Destination::Local(socket),
+            destination: Destination::Local(channel),
             attempt,
             ports,
         }])?)))
@@ -224,9 +223,8 @@ impl Publications {
                                             Destination::Remote(remote) => {
                                                 remote.connect(port, Arc::clone(&stop))?.into()
                                             }
-                                            Destination::Local(socket) => {
-                                                let mut guest = host::connect_vsock(
-                                                    &socket,
+                                            Destination::Local(channel) => {
+                                                let mut guest = channel.connect(
                                                     forwarding::PORT,
                                                     forwarding::CONNECT_TIMEOUT,
                                                 )?;

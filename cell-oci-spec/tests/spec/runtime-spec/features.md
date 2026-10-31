@@ -11,16 +11,15 @@ The `null` value MUST NOT be confused with an empty value such as `0`, `false`, 
 
 ## <a name="featuresSpecificationVersion" />Specification version
 
-- **`ociVersionMin`** (string, REQUIRED) The minimum recognized version of the Open Container Initiative Runtime Specification.
+* **`ociVersionMin`** (string, REQUIRED) The minimum recognized version of the Open Container Initiative Runtime Specification.
   The runtime MUST accept this value as the [`ociVersion` property of `config.json`](config.md#specification-version).
 
-- **`ociVersionMax`** (string, REQUIRED) The maximum recognized version of the Open Container Initiative Runtime Specification.
+* **`ociVersionMax`** (string, REQUIRED) The maximum recognized version of the Open Container Initiative Runtime Specification.
   The runtime MUST accept this value as the [`ociVersion` property of `config.json`](config.md#specification-version).
   The value MUST NOT be less than the value of the `ociVersionMin` property.
   The Features structure MUST NOT contain properties that are not defined in this version of the Open Container Initiative Runtime Specification.
 
 ### Example
-
 ```json
 {
   "ociVersionMin": "1.0.0",
@@ -29,12 +28,10 @@ The `null` value MUST NOT be confused with an empty value such as `0`, `false`, 
 ```
 
 ## <a name="featuresHooks" />Hooks
-
-- **`hooks`** (array of strings, OPTIONAL) The recognized names of the [hooks](config.md#posix-platform-hooks).
+* **`hooks`** (array of strings, OPTIONAL) The recognized names of the [hooks](config.md#posix-platform-hooks).
   The runtime MUST support the elements in this array as the [`hooks` property of `config.json`](config.md#posix-platform-hooks).
 
 ### Example
-
 ```json
 "hooks": [
   "prestart",
@@ -48,9 +45,9 @@ The `null` value MUST NOT be confused with an empty value such as `0`, `false`, 
 
 ## <a name="featuresMountOptions" />Mount Options
 
-- **`mountOptions`** (array of strings, OPTIONAL) The recognized names of the mount options, including options that might not be supported by the host operating system.
+* **`mountOptions`** (array of strings, OPTIONAL) The recognized names of the mount options, including options that might not be supported by the host operating system.
   The runtime MUST recognize the elements in this array as the [`options` of `mounts` objects in `config.json`](config.md#mounts).
-  - Linux: this array SHOULD NOT contain filesystem-specific mount options that are passed to the [mount(2)][mount.2] syscall as `const void *data`.
+  * Linux: this array SHOULD NOT contain filesystem-specific mount options that are passed to the [mount(2)][mount.2] syscall as `const void *data`.
 
 ### Example
 
@@ -121,9 +118,10 @@ The `null` value MUST NOT be confused with an empty value such as `0`, `false`, 
 ]
 ```
 
+
 ## <a name="featuresPlatformSpecificFeatures" />Platform-specific features
 
-- **`linux`** (object, OPTIONAL) [Linux-specific features](features-linux.md).
+* **`linux`** (object, OPTIONAL) [Linux-specific features](features-linux.md).
   This MAY be set if the runtime supports `linux` platform.
 
 ## <a name="featuresAnnotations" />Annotations
@@ -135,7 +133,6 @@ However, annotations do not need to contain the possible values of the [`annotat
 The current version of the spec do not provide a way to enumerate the possible values of the [`annotations` property of `config.json`](config.md#annotations).
 
 ### Example
-
 ```json
 "annotations": {
   "org.opencontainers.runc.checkpoint.enabled": "true",
@@ -151,7 +148,6 @@ that may potentially change the behavior of the runtime.
 A value that ends with "." is interpreted as a prefix of annotations.
 
 ### Example
-
 ```json
 "potentiallyUnsafeConfigAnnotations": [
   "com.example.foo.bar",
@@ -241,7 +237,15 @@ Here is a full example for reference.
     "unbindable"
   ],
   "linux": {
-    "namespaces": ["cgroup", "ipc", "mount", "network", "pid", "user", "uts"],
+    "namespaces": [
+      "cgroup",
+      "ipc",
+      "mount",
+      "network",
+      "pid",
+      "user",
+      "uts"
+    ],
     "capabilities": [
       "CAP_CHOWN",
       "CAP_DAC_OVERRIDE",
@@ -360,7 +364,11 @@ Here is a full example for reference.
         "MPOL_PREFERRED_MANY",
         "MPOL_LOCAL"
       ],
-      "flags": ["MPOL_F_NUMA_BALANCING", "MPOL_F_RELATIVE_NODES", "MPOL_F_STATIC_NODES"]
+      "flags": [
+        "MPOL_F_NUMA_BALANCING",
+        "MPOL_F_RELATIVE_NODES",
+        "MPOL_F_STATIC_NODES"
+      ]
     },
     "intelRdt": {
       "enabled": true,

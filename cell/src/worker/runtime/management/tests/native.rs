@@ -1,9 +1,18 @@
 //! Explicit real-KVM exercise; ordinary workspace tests never launch a VM.
 
 use super::{
-    AttemptId, CancellationToken, Coordinator, Duration, Instant, Intent, PathBuf, Result, Worker,
+    AttemptId, CancellationToken, Coordinator, Duration, Instant, Intent, Result, Worker,
     WorkerJournal, host, image, io, management, protocol,
 };
+use std::{
+    error::Error,
+    fs,
+    num::NonZeroU64,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    thread,
+};
+
 use crate::{
     cluster::Role,
     domain::{
@@ -13,12 +22,12 @@ use crate::{
     execution::Delivery,
     image::PreparedImage,
     node::Capability,
+    runtime::{Channel, Firecracker},
     store::{ControllerStore, StoreError},
-    supervisor::{RuntimeMode, Snapshot, SupervisorConfig, VmmState},
+    supervisor::{ProcessState, RuntimeMode, Snapshot, SupervisorConfig},
     versions,
     worker::{DriverPaths, Runtime},
 };
-use std::{error::Error, fs, num::NonZeroU64, os::unix::fs::MetadataExt, path::Path, thread};
 
 struct Owned {
     root: PathBuf,
@@ -39,7 +48,7 @@ impl Owned {
                 .join("status.json"),
         )?;
         self.processes.push(snapshot.supervisor.clone());
-        if let VmmState::Running { process } = &snapshot.vmm {
+        if let ProcessState::Running { process } = &snapshot.runtime {
             self.processes.push(process.clone());
         }
         Ok(snapshot)
@@ -57,7 +66,7 @@ impl Drop for Owned {
                 if let Ok(snapshot) = host::read_json::<Snapshot>(&entry.path().join("status.json"))
                 {
                     self.processes.push(snapshot.supervisor);
-                    if let VmmState::Running { process } = snapshot.vmm {
+                    if let ProcessState::Running { process } = snapshot.runtime {
                         self.processes.push(process);
                     }
                 }
@@ -257,8 +266,10 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     };
     let paths = DriverPaths {
         cell: fs::canonicalize(cell)?,
-        firecracker: find("firecracker")?,
-        jailer: find("jailer")?,
+        firecracker: Firecracker {
+            firecracker: find("firecracker")?,
+            jailer: find("jailer")?,
+        },
     };
     drop(Worker::open(
         worker_root.clone(),
@@ -312,10 +323,10 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
             .join(parent.attempt.to_string())
             .join("supervisor.json"),
     )?;
-    let app_socket = crate::supervisor::vm_root(&worker_root, &app_config).join("vsock.sock");
+    let app_socket = Channel::of(&worker_root, &app_config);
     // A spawned shell is running before it necessarily writes its first file.
     let request_id = RequestId::new().to_string();
-    let mut first=host::guest_request(&app_socket,parent.attempt,&request_id,cell_protocol::GuestAction::Exec {
+    let mut first=app_socket.request(parent.attempt,&request_id,cell_protocol::GuestAction::Exec {
         argv:vec!["/bin/busybox".into(),"sh".into(),"-c".into(),"while ! test -s /tmp/launches; do /bin/busybox sleep 0.02; done; /bin/busybox cat /tmp/launches".into()],overrides:Default::default()})?;
     let deadline = Instant::now() + Duration::from_secs(5);
     while matches!(
@@ -329,8 +340,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
             "initial application marker timed out"
         );
         thread::sleep(Duration::from_millis(30));
-        first = host::guest_request(
-            &app_socket,
+        first = app_socket.request(
             parent.attempt,
             "first-marker-status",
             cell_protocol::GuestAction::ExecStatus {
@@ -381,11 +391,10 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     let session = runtime
         .management()
         .acquire(intent.id, request.clone(), cancel.clone())?;
-    let socket = session.ready()?;
+    let channel = session.ready()?;
     owned.record(&worker_root, intent.id)?;
     assert!(matches!(
-        host::guest_request(
-            &socket,
+        channel.request(
             intent.id,
             "forbidden",
             cell_protocol::GuestAction::Exec {
@@ -459,9 +468,8 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
             .join(restarted.attempt.to_string())
             .join("supervisor.json"),
     )?;
-    let socket = crate::supervisor::vm_root(&worker_root, &config).join("vsock.sock");
-    let mut result = host::guest_request(
-        &crate::supervisor::vm_root(&worker_root, &config).join("vsock.sock"),
+    let socket = Channel::of(&worker_root, &config);
+    let mut result = socket.request(
         restarted.attempt,
         "verify",
         cell_protocol::GuestAction::Exec {
@@ -483,8 +491,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     ) {
         assert!(Instant::now() < deadline, "verification exec timed out");
         thread::sleep(Duration::from_millis(30));
-        result = host::guest_request(
-            &socket,
+        result = socket.request(
             restarted.attempt,
             "verify-status",
             cell_protocol::GuestAction::ExecStatus {
@@ -550,7 +557,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     session.ready()?;
     let snapshot = owned.record(&worker_root, intent.id)?;
     runtime.crash();
-    let VmmState::Running { process } = &snapshot.vmm else {
+    let ProcessState::Running { process } = &snapshot.runtime else {
         return Err("helper did not run".into());
     };
     assert!(host::process_is_live(process)?);
@@ -615,7 +622,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     fs::create_dir_all(obstruction.parent().ok_or("no jail parent")?)?;
     fs::write(&obstruction, b"block collection")?;
     cancel.cancel();
-    let VmmState::Running { process } = &snapshot.vmm else {
+    let ProcessState::Running { process } = &snapshot.runtime else {
         return Err("helper did not run".into());
     };
     wait(|| matches!(host::process_is_live(process), Ok(false)))?;
@@ -665,7 +672,7 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     let snapshot = owned.record(&worker_root, intent.id)?;
     drop(runtime);
     assert!(cancel.is_cancelled());
-    let VmmState::Running { process } = &snapshot.vmm else {
+    let ProcessState::Running { process } = &snapshot.runtime else {
         return Err("helper did not run".into());
     };
     assert!(!host::process_is_live(process)?);

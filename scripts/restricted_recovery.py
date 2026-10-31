@@ -113,7 +113,7 @@ def run(
             )
             assert broker_count() == count + 1
             status = json.loads(status_path.read_text())
-            assert status["vmm"] == original_status["vmm"]
+            assert status["runtime"] == original_status["runtime"]
             healed_at = time.time()
             (report / "partition-before-heal.json").write_text(
                 json.dumps(
@@ -201,7 +201,7 @@ def run(
         assert broker_count() == count + 2
         current_lease = json.loads(grant_path.read_text())
         current_status = json.loads(status_path.read_text())
-        assert current_status["vmm"] == original_status["vmm"]
+        assert current_status["runtime"] == original_status["runtime"]
         for key in ("supervisor", "proxy", "dns", "gateway"):
             assert current_lease.get(key) == original_lease.get(key)
         observations.append(
@@ -332,7 +332,7 @@ def run(
         current_status = json.loads(status_path.read_text())
         for key in ("supervisor", "proxy", "dns", "gateway"):
             assert current_lease.get(key) == original_lease.get(key), (role, key)
-        assert current_status["vmm"] == original_status["vmm"]
+        assert current_status["runtime"] == original_status["runtime"]
         assert current_status["supervisor"] == original_status["supervisor"]
         observations.append(
             {

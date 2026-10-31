@@ -59,7 +59,7 @@ pub(crate) fn used(root: &Path) -> io::Result<u64> {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     Err(error) => return Err(error),
                 };
-            let vm = supervisor::vm_root(root, &config);
+            let vm = supervisor::runtime_dir(root, &config);
             for name in [
                 "checkpoint-stage/memory",
                 "checkpoint-stage/machine",

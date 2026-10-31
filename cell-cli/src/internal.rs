@@ -78,7 +78,7 @@ pub(super) fn run(command: &InternalCommands) -> io::Result<ExitCode> {
                         "VMM identity does not belong to this boot attempt",
                     ));
                 }
-                if let supervisor::VmmState::Running { process } = snapshot.vmm {
+                if let supervisor::ProcessState::Running { process } = snapshot.runtime {
                     host::terminate_process(&process)
                 } else {
                     Err(io::Error::other("attempt has no running VMM"))

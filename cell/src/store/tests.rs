@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    domain::{CleanupState, NamedCreation, NodeId, PreparationId, RunSource, WorkerRecord},
+    domain::{
+        CleanupState, NamedCreation, NodeId, PreparationId, RunSource, Runtime, WorkerRecord,
+    },
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
 };
 use std::error::Error;
@@ -442,6 +444,7 @@ fn bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> Result
 
 fn spec(name: &str) -> InstanceSpec {
     InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),
@@ -464,6 +467,7 @@ fn spec(name: &str) -> InstanceSpec {
 fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
     Ok(NamedCreation {
         run: RunSpec {
+            runtime: Runtime::Firecracker,
             template: None,
             workspaces: Vec::new(),
             private_network: None,

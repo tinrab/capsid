@@ -90,8 +90,8 @@ def main():
             except FileNotFoundError:
                 continue
             records = [value["supervisor"]]
-            if value.get("vmm", {}).get("kind") == "running":
-                records.append(value["vmm"]["process"])
+            if value.get("runtime", {}).get("kind") == "running":
+                records.append(value["runtime"]["process"])
             for record in records:
                 identities[(record["pid"], record["start_ticks"])] = record
 
@@ -352,7 +352,7 @@ def main():
                 root / "attempts" / timed["instance"]["attempt"] / "status.json"
             ).read_bytes()
         )
-        assert snapshot["vmm"]["kind"] != "running"
+        assert snapshot["runtime"]["kind"] != "running"
         remove("timed")
         checked("attempt_timeout_reports_124_only_after_actual_vm_termination")
 
@@ -369,12 +369,12 @@ def main():
                 root / "attempts" / live["instance"]["attempt"] / "status.json"
             ).read_bytes()
         )
-        assert process(snapshot["vmm"]["process"])
+        assert process(snapshot["runtime"]["process"])
         os.kill(snapshot["supervisor"]["pid"], signal.SIGKILL)
         uncertain = session.wait(lambda: state("uncertain", "unknown"))
         # Nothing enforces the network lifetime of a VMM without its supervisor,
         # so the worker stops it while the application result stays unknown.
-        session.wait(lambda: not process(snapshot["vmm"]["process"]))
+        session.wait(lambda: not process(snapshot["runtime"]["process"]))
         session.crash_daemon()
         session.start()
         assert wait("uncertain", expected=125)["id"] == uncertain["job"]["id"]

@@ -1,4 +1,4 @@
-//! The local Cell socket, spliced to the host over vsock.
+//! The local Cell socket, spliced to the host over the agent's transport.
 //!
 //! The agent forwards bytes only. The host attaches this VM's identity and
 //! enforces bindings, so nothing the application sends can change who it is.
@@ -11,7 +11,6 @@ use std::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -19,42 +18,48 @@ use std::{
     thread,
 };
 
-use cell_protocol::guest::{BOOT_ARGUMENT, LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET};
+use crate::{platform, transport::Transport};
+use cell_protocol::{
+    boot::Platform,
+    guest::{LOOPBACK, MAX_CONNECTIONS, PORT, SOCKET},
+};
 use nix::mount::{MsFlags, mount};
-use vsock::{VMADDR_CID_HOST, VsockStream};
 
-/// Serve the local socket when the boot configuration asks for it.
-pub(crate) fn start(cmdline: &str) -> io::Result<()> {
-    if !cmdline
-        .split_whitespace()
-        .any(|argument| argument == BOOT_ARGUMENT)
-    {
-        return Ok(());
-    }
-    let socket = Path::new("/run/app").join(SOCKET.trim_start_matches('/'));
+/// Serve the local socket.
+pub(crate) fn start(transport: &Transport) -> io::Result<()> {
+    let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));
     let directory = socket
         .parent()
         .ok_or_else(|| io::Error::other("local socket has no parent"))?;
     fs::create_dir_all(directory)?;
-    // Keep the socket off the persistent application overlay.
-    mount(
-        Some("tmpfs"),
-        directory,
-        Some("tmpfs"),
-        MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-        Some("mode=0755,size=64k"),
-    )?;
+    // Keep the socket off persistent application storage. A container runtime
+    // mounts this tmpfs itself.
+    if platform::current() == Platform::Vm {
+        mount(
+            Some("tmpfs"),
+            directory,
+            Some("tmpfs"),
+            MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
+            Some("mode=0755,size=64k"),
+        )?;
+    }
     let unix = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o666))?;
     let tcp = TcpListener::bind(LOOPBACK)?;
     let active = Arc::new(AtomicUsize::new(0));
     let shared = Arc::clone(&active);
-    thread::spawn(move || serve(unix.incoming(), &shared));
-    thread::spawn(move || serve(tcp.incoming(), &active));
+    let host = transport.clone();
+    thread::spawn(move || serve(unix.incoming(), &shared, &host));
+    let host = transport.clone();
+    thread::spawn(move || serve(tcp.incoming(), &active, &host));
     Ok(())
 }
 
-fn serve<S: Local>(incoming: impl Iterator<Item = io::Result<S>>, active: &Arc<AtomicUsize>) {
+fn serve<S: Local>(
+    incoming: impl Iterator<Item = io::Result<S>>,
+    active: &Arc<AtomicUsize>,
+    transport: &Transport,
+) {
     for local in incoming {
         let Ok(local) = local else { continue };
         if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
@@ -62,8 +67,9 @@ fn serve<S: Local>(incoming: impl Iterator<Item = io::Result<S>>, active: &Arc<A
             continue;
         }
         let active = Arc::clone(active);
+        let transport = transport.clone();
         thread::spawn(move || {
-            if let Err(error) = splice(local) {
+            if let Err(error) = splice(local, &transport) {
                 eprintln!("local socket: {error}");
             }
             active.fetch_sub(1, Ordering::AcqRel);
@@ -95,8 +101,8 @@ impl Local for TcpStream {
     }
 }
 
-fn splice<S: Local>(local: S) -> io::Result<()> {
-    let host = VsockStream::connect_with_cid_port(VMADDR_CID_HOST, PORT)?;
+fn splice<S: Local>(local: S, transport: &Transport) -> io::Result<()> {
+    let host = transport.connect(PORT)?;
     let mut upload_from = Local::try_clone(&local)?;
     let mut upload_to = host.try_clone()?;
     let upload = thread::spawn(move || {

@@ -127,10 +127,11 @@ fn select_for<'a>(
         };
         let missing = if !candidate.report.has(Capability::Execution)
             || candidate.report.architecture != cell_image::ARCHITECTURE
-            || candidate.report.runtime != "firecracker"
             || candidate.report.operating_system != "linux"
         {
             Some(Rejection::Execution)
+        } else if !candidate.report.runtimes.contains(&spec.runtime) {
+            Some(Rejection::Runtime)
         } else if !spec.workspaces.is_empty() && !candidate.report.has(Capability::WorkspaceData) {
             Some(Rejection::Workspaces)
         } else if spec.private_network.is_some()
@@ -241,6 +242,7 @@ enum Rejection {
     Workspaces,
     Storage,
     Execution,
+    Runtime,
     Unavailable,
 }
 
@@ -268,7 +270,10 @@ impl Rejection {
                 "placement blocked: the worker owning the mounted volumes is not available for storage placement"
             }
             Some(Self::Execution) => {
-                "placement blocked: no online worker advertises a compatible execution runtime; upgrade or reconnect workers"
+                "placement blocked: no online worker advertises a compatible execution platform"
+            }
+            Some(Self::Runtime) => {
+                "placement blocked: no online worker supports the instance's runtime"
             }
             Some(Self::Unavailable) => {
                 "placement blocked: every matching worker is draining or unavailable"

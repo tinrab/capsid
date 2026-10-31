@@ -4,13 +4,13 @@ use crate::{
         self, Enrollment, pki,
         sessions::{Connect, Heartbeat},
     },
-    domain::{AgentId, RequestId},
+    domain::{AgentId, RequestId, Runtime},
     node::{Capability, Capacity, Destination, Ingress, Inspection},
     testing::free_address,
     versions,
 };
 use rcgen::KeyPair;
-use std::error::Error;
+use std::{collections::BTreeSet, error::Error};
 type Result = std::result::Result<(), Box<dyn Error>>;
 struct Fixture {
     root: tempfile::TempDir,
@@ -89,7 +89,7 @@ impl Fixture {
                 boot_id,
                 architecture: "x86_64".into(),
                 operating_system: "linux".into(),
-                runtime: "firecracker".into(),
+                runtimes: BTreeSet::from([Runtime::Firecracker]),
                 diagnostic_unjailed: true,
                 capacity: Capacity {
                     logical_cpus: 2,

@@ -1,9 +1,6 @@
 //! Supervision of a running VMM, its files, and captured output.
 
-use super::{
-    Snapshot, StopIntent, SupervisorConfig, VmmState, configure_volumes, publish_observation,
-    startup,
-};
+use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, publish_observation, startup};
 use crate::{
     checkpoint::{self, CaptureIntent},
     domain::{ObservedState, StartupStage},
@@ -12,6 +9,7 @@ use crate::{
     logs::RetainedLog,
     network::Publications,
     pool::{Deadline, runtime::DEADLINE_FILE},
+    runtime::Channel,
     secrets::LaunchEnvironment,
     versions,
 };
@@ -34,7 +32,7 @@ pub(super) fn supervise_files(
     snapshot: &mut Snapshot,
     expires_ms: u64,
 ) -> io::Result<()> {
-    snapshot.vmm = VmmState::Running {
+    snapshot.runtime = ProcessState::Running {
         process: host::process_identity(child.id())?,
     };
     let status = directory.join("status.json");
@@ -42,7 +40,7 @@ pub(super) fn supervise_files(
     let startup_deadline = Instant::now() + Duration::from_secs(30);
     let expiry = Instant::now()
         + Duration::from_millis(expires_ms.saturating_sub(host::unix_millis()?).min(300_000));
-    let socket = root.join("vsock.sock");
+    let channel = Channel::in_directory(root);
     let mut ready = false;
     let mut stopping = None;
     loop {
@@ -59,8 +57,7 @@ pub(super) fn supervise_files(
         if stopping.is_none()
             && (directory.join("stop.json").try_exists()? || Instant::now() >= expiry)
         {
-            let _ = host::guest_request(
-                &socket,
+            let _ = channel.request(
                 config.attempt,
                 "management-stop",
                 GuestAction::Stop { grace_ms: 0 },
@@ -76,15 +73,10 @@ pub(super) fn supervise_files(
         if stopping.is_none() && !ready {
             if let Ok(GuestResult::State {
                 state: GuestState::Ready,
-            }) = host::guest_request(
-                &socket,
-                config.attempt,
-                "management-hello",
-                GuestAction::Hello,
-            ) {
-                configure_volumes(&socket, config)?;
-                match host::guest_request(
-                    &socket,
+            }) = channel.request(config.attempt, "management-hello", GuestAction::Hello)
+            {
+                configure_volumes(&channel, config)?;
+                match channel.request(
                     config.attempt,
                     "management-enable",
                     GuestAction::ManageFiles {
@@ -150,7 +142,7 @@ pub(super) fn supervise(
             return Err(error);
         }
     };
-    snapshot.vmm = VmmState::Running { process: identity };
+    snapshot.runtime = ProcessState::Running { process: identity };
     startup::record(directory, config.attempt, startup::Boundary::VmmStarted)?;
     let status_path = directory.join("status.json");
     publish_observation(&status_path, snapshot, publications)?;
@@ -165,7 +157,7 @@ pub(super) fn supervise(
     let mut workspace_blocked = None;
     let mut terminal_deadline = None;
     let mut logs = RetainedLog::default();
-    let socket = root.join("vsock.sock");
+    let channel = Channel::in_directory(root);
     let mut pool_deadline: Option<Deadline> = None;
     loop {
         if pool_deadline.is_none() {
@@ -258,7 +250,7 @@ pub(super) fn supervise(
                         &[]
                     };
                     *publications = Publications::bind(ports)?;
-                    publications.start(root.join("vsock.sock"), config.attempt)?;
+                    publications.start(channel.clone(), config.attempt)?;
                 }
             }
         }
@@ -329,7 +321,7 @@ pub(super) fn supervise(
                 .map(|limit| limit.saturating_duration_since(Instant::now()))
                 .unwrap_or(Duration::from_secs(2))
                 .min(Duration::from_secs(2));
-            host::guest_request_timeout(&socket, config.attempt, id, action, timeout)
+            channel.request_timeout(config.attempt, id, action, timeout)
         };
         if stop_deadline.is_some() && !stop_sent {
             stop_sent = request("stop", GuestAction::Stop { grace_ms: 1000 }).is_ok();
@@ -343,7 +335,7 @@ pub(super) fn supervise(
                         config.attempt,
                         startup::Boundary::ManagementReady,
                     )?;
-                    if let Err(error) = configure_volumes(&socket, config) {
+                    if let Err(error) = configure_volumes(&channel, config) {
                         child.kill()?;
                         child.wait()?;
                         snapshot.observed = ObservedState::Failed {
@@ -492,8 +484,7 @@ pub(super) fn supervise(
                     break;
                 }
                 let limit = lifecycle_limit.map_or(log_deadline, |limit| limit.min(log_deadline));
-                match host::guest_request_timeout(
-                    &socket,
+                match channel.request_timeout(
                     config.attempt,
                     "logs",
                     GuestAction::Logs { offset: logs.end },
@@ -623,4 +614,36 @@ pub(super) fn pipe(
             }
         }
     })
+}
+
+fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> io::Result<()> {
+    if config.spec.mounts.is_empty() {
+        return Ok(());
+    }
+    let mounts = config
+        .spec
+        .mounts
+        .iter()
+        .enumerate()
+        .map(|(index, mount)| {
+            Ok(cell_protocol::volume::Mount {
+                device: u8::try_from(index).map_err(io::Error::other)?,
+                target: mount.target.clone(),
+                read_only: mount.read_only,
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    match channel.request(
+        config.attempt,
+        "volume-mounts",
+        GuestAction::MountVolumes { mounts },
+    )? {
+        GuestResult::State {
+            state: GuestState::Ready,
+        } => Ok(()),
+        GuestResult::Error { message } => Err(io::Error::other(message)),
+        _ => Err(io::Error::other(
+            "unexpected guest volume mount acknowledgement",
+        )),
+    }
 }

@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -17,13 +17,14 @@ use tokio::sync::oneshot;
 use crate::{
     cluster::attachments::{self, Broker, Operation, Target},
     domain::{DesiredState, WorkspaceAttachmentId},
+    runtime::Channel,
     store::ControllerStore,
     workspace::{Attachment, DetachMode, Grant, Intent, MountState, data, storage},
 };
 
 #[derive(Clone)]
 enum Route {
-    Local(PathBuf),
+    Local(Channel),
     Remote(Target),
 }
 #[derive(Clone, Copy)]
@@ -282,11 +283,9 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> io::R
         Route::Local(socket) => {
             let socket = socket.clone();
             let attempt = work.attachment.execution.attempt;
-            tokio::task::spawn_blocking(move || {
-                crate::host::guest_request(&socket, attempt, &request_id, action)
-            })
-            .await
-            .map_err(io::Error::other)?
+            tokio::task::spawn_blocking(move || socket.request(attempt, &request_id, action))
+                .await
+                .map_err(io::Error::other)?
         }
         Route::Remote(target) => {
             let mut channel = broker

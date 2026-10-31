@@ -25,7 +25,7 @@ def run(session, root, report, instance, execution_state, peer_path, action, rep
         for key in ("supervisor", "proxy", "dns", "gateway")
         if lease.get(key)
     ]
-    owned.append(snapshot["vmm"]["process"])
+    owned.append(snapshot["runtime"]["process"])
     handle = lease["restricted"]["handle"]
     workload = command("workload", "inspect", "restricted-service")["workload"]["id"]
     request = str(uuid.uuid4())

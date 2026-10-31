@@ -92,7 +92,7 @@ def main():
         )
         storage = session.inspect("storage")
         status_path = root / "attempts" / storage["attempt"] / "status.json"
-        original = json.loads(status_path.read_bytes())["vmm"]["process"]
+        original = json.loads(status_path.read_bytes())["runtime"]["process"]
         request = str(uuid.uuid4())
         command = (
             "workspace",
@@ -122,7 +122,7 @@ def main():
         assert replay == ready
         assert (
             process(original)
-            and json.loads(status_path.read_bytes())["vmm"]["process"] == original
+            and json.loads(status_path.read_bytes())["runtime"]["process"] == original
         )
         assert (
             session.command("exec", "storage", "--", "cat", f"{path}/result")
@@ -163,7 +163,7 @@ def main():
         wait_workspace(second["id"], "removed")
         replacement_process = json.loads(
             (root / "attempts" / replacement["attempt"] / "status.json").read_bytes()
-        )["vmm"]["process"]
+        )["runtime"]["process"]
         session.command("stop", "storage")
         session.wait(lambda: not process(replacement_process), timeout=15)
         session.command("rm", "storage")

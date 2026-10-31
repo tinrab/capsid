@@ -96,11 +96,11 @@ def main():
             (root / "attempts" / instance["attempt"] / "status.json").read_bytes()
         )
         if expected == 0:
-            identities.extend([snapshot["supervisor"], snapshot["vmm"]["process"]])
+            identities.extend([snapshot["supervisor"], snapshot["runtime"]["process"]])
             private = root / "instances" / instance["id"] / "private.ext4"
             assert private.stat().st_blocks * 512 >= 64 * 1024 * 1024
         else:
-            assert snapshot["vmm"] == {"kind": "exited", "code": None}, (
+            assert snapshot["runtime"] == {"kind": "exited", "code": None}, (
                 result.stderr,
                 snapshot,
             )

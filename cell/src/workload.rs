@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{
         AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, ProcessIdentity, PullPolicy,
-        ReplicaId, RequestId, ResourceLimits, RevisionId, RunSource, RunSpec, RunStage,
+        ReplicaId, RequestId, ResourceLimits, RevisionId, RunSource, RunSpec, RunStage, Runtime,
         SecretBindings, WorkloadId,
     },
     drain::Migration,
@@ -449,6 +449,9 @@ pub struct Template {
     /// VM and private disk limits.
     #[serde(default)]
     pub resources: Resources,
+    /// What executes each replica.
+    #[serde(default)]
+    pub runtime: Runtime,
 }
 
 impl Spec {
@@ -616,6 +619,7 @@ impl Template {
                 memory_mib: self.resources.memory,
                 writable_mib: self.resources.writable,
             },
+            runtime: self.runtime,
         }
     }
 }

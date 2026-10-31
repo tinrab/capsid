@@ -6,6 +6,7 @@ use crate::{
         RequestId, WorkerRecord,
     },
     execution::Delivery,
+    runtime::Firecracker,
     store::ControllerStore,
     supervisor::RuntimeMode,
     worker::{DriverPaths, Runtime},
@@ -17,8 +18,10 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 fn paths() -> DriverPaths {
     DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: "/unused/firecracker".into(),
-        jailer: "/unused/jailer".into(),
+        firecracker: Firecracker {
+            firecracker: "/unused/firecracker".into(),
+            jailer: "/unused/jailer".into(),
+        },
     }
 }
 

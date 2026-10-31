@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    domain::Runtime,
+    runtime::{Firecracker, RuntimeConfig},
+};
 
 #[test]
 fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
@@ -19,6 +23,7 @@ fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
         instance: InstanceId::new(),
         attempt,
         spec: InstanceSpec {
+            runtime: Runtime::Firecracker,
             workspaces: Vec::new(),
             private_network: None,
             secret_environment: Default::default(),
@@ -37,8 +42,10 @@ fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
             resources: Default::default(),
         },
         mode: RuntimeMode::DiagnosticUnjailed,
-        firecracker: "/does/not/exist/firecracker".into(),
-        jailer: "/does/not/exist/jailer".into(),
+        runtime: RuntimeConfig::Firecracker(Firecracker {
+            firecracker: "/does/not/exist/firecracker".into(),
+            jailer: "/does/not/exist/jailer".into(),
+        }),
     };
     host::atomic_json(&directory.join("supervisor.json"), &config)?;
     host::atomic_json(
@@ -50,7 +57,10 @@ fn cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
     )?;
     run(temporary.path(), attempt)?;
     let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
-    assert!(matches!(snapshot.vmm, VmmState::Exited { code: None }));
+    assert!(matches!(
+        snapshot.runtime,
+        ProcessState::Exited { code: None }
+    ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
     assert!(run(temporary.path(), attempt).is_err());
     Ok(())

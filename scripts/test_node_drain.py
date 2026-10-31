@@ -262,7 +262,7 @@ def main():
             / original["instance"]["attempt"]
             / "status.json"
         )
-        original_vmm = json.loads(original_status.read_bytes())["vmm"]["process"]
+        original_vmm = json.loads(original_status.read_bytes())["runtime"]["process"]
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         connection.request("GET", "/cgi-bin/stream")
         response = connection.getresponse()
@@ -407,10 +407,10 @@ def main():
             for node in [session, *workers]:
                 for path in (node.root / "attempts").glob("*/status.json"):
                     saved = json.loads(path.read_bytes())
-                    if saved.get("vmm", {}).get("kind") == "running" and process(
-                        saved["vmm"]["process"]
+                    if saved.get("runtime", {}).get("kind") == "running" and process(
+                        saved["runtime"]["process"]
                     ):
-                        os.kill(saved["vmm"]["process"]["pid"], signal.SIGTERM)
+                        os.kill(saved["runtime"]["process"]["pid"], signal.SIGTERM)
                 for path in (node.root / "publishers").glob("*/status.json"):
                     saved = json.loads(path.read_bytes())
                     if process(saved["process"]):

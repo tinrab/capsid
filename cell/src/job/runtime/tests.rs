@@ -1,7 +1,4 @@
 use super::*;
-
-#[cfg(feature = "fault-injection")]
-use crate::domain::PendingReason;
 use crate::{
     cluster::{Availability, Node},
     domain::{Instance, InstanceSpec, NamedCreation, NodeId, OperationKind},
@@ -12,9 +9,13 @@ use crate::{
     },
     error::Category,
     restart::BootTime,
+    runtime::Firecracker,
     supervisor::RuntimeMode,
     worker::DriverPaths,
 };
+
+#[cfg(feature = "fault-injection")]
+use crate::domain::PendingReason;
 #[cfg(feature = "fault-injection")]
 use std::fs;
 use std::{error::Error, path::PathBuf, slice};
@@ -48,8 +49,10 @@ impl Fixture {
         let state = root.path().join("node");
         let paths = DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: "/unused/firecracker".into(),
-            jailer: "/unused/jailer".into(),
+            firecracker: Firecracker {
+                firecracker: "/unused/firecracker".into(),
+                jailer: "/unused/jailer".into(),
+            },
         };
         let mode = RuntimeMode::DiagnosticUnjailed;
         let worker = Worker::open(state.clone(), mode, paths.clone())?;
@@ -327,7 +330,7 @@ fn lost_worker_during_preparation_retains_uncertainty_after_reconnection() -> Re
         "id":node,"role":"worker","availability":"offline","agent":null,
         "controller_epoch":1,"last_sequence":1,"observation_age_ms":0,
         "report":{"id":node,"boot_id":"worker-boot","architecture":"x86_64",
-            "operating_system":"linux","runtime":"firecracker","diagnostic_unjailed":true,
+            "operating_system":"linux","runtimes":["firecracker"],"diagnostic_unjailed":true,
             "capacity":{"logical_cpus":8,"memory_total_mib":8192,"memory_available_mib":8192,
                 "storage_total_bytes":10000000000u64,"storage_available_bytes":10000000000u64}}
     }))?;

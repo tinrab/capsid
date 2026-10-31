@@ -316,7 +316,7 @@ pub(in crate::cluster) fn execute(
     let stop = matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed);
     let route = if stop {
         Route {
-            version: versions::CLUSTER,
+            version: versions::STATE,
             generation: 0,
             targets: Vec::new(),
         }
@@ -328,7 +328,7 @@ pub(in crate::cluster) fn execute(
                 .join("route.json"),
         )?
     };
-    if !route.valid() || route.version != versions::CLUSTER {
+    if !route.valid() {
         return Err(io::Error::other(
             "service route-set publication is not ready",
         ));

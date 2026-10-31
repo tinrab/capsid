@@ -1,6 +1,6 @@
 //! Temporary file-management VM jobs, independent of application lifecycle.
 
-use crate::versions;
+use crate::{runtime::Channel, versions};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -29,7 +29,9 @@ use crate::{
     fault, host,
     remote_management::Desired,
     remote_management::Intent,
-    supervisor::{self, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig, VmmState},
+    supervisor::{
+        self, ProcessState, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig,
+    },
     worker::{DriverPaths, Worker},
 };
 
@@ -68,8 +70,13 @@ struct Job {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum State {
     Pending,
-    Ready { socket: PathBuf, attempt: AttemptId },
-    Terminated { error: Option<String> },
+    Ready {
+        channel: Channel,
+        attempt: AttemptId,
+    },
+    Terminated {
+        error: Option<String>,
+    },
 }
 
 pub(crate) struct Jobs {
@@ -340,8 +347,7 @@ impl Jobs {
                 attempt,
                 spec,
                 mode: self.mode,
-                firecracker: self.paths.firecracker.clone(),
-                jailer: self.paths.jailer.clone(),
+                runtime: self.paths.runtime(instance.spec.runtime),
             },
             closing: false,
             released: false,
@@ -393,7 +399,7 @@ impl Jobs {
                 .is_some_and(|snapshot| matches!(snapshot.observed, ObservedState::Running { .. }))
         {
             return Ok(State::Ready {
-                socket: supervisor::vm_root(&self.root, &job.config).join("vsock.sock"),
+                channel: Channel::of(&self.root, &job.config),
                 attempt: id,
             });
         }
@@ -506,9 +512,9 @@ impl Jobs {
                     || !host::process_is_live(&snapshot.supervisor)?
                 {
                     let dead = snapshot.host_boot_id != host::boot_id()?
-                        || match &snapshot.vmm {
-                            VmmState::NotStarted | VmmState::Exited { .. } => true,
-                            VmmState::Running { process } => {
+                        || match &snapshot.runtime {
+                            ProcessState::NotStarted | ProcessState::Exited { .. } => true,
+                            ProcessState::Running { process } => {
                                 if host::process_is_live(process)? {
                                     host::terminate_process(process)?;
                                     false
@@ -516,7 +522,7 @@ impl Jobs {
                                     true
                                 }
                             }
-                            VmmState::Starting => DiskLease::owner_terminated(
+                            ProcessState::Starting => DiskLease::owner_terminated(
                                 &self.root,
                                 Disk::Instance(job.instance),
                                 id,
@@ -524,7 +530,7 @@ impl Jobs {
                         };
                     if dead && service_stopped(job.config.mode, id)? {
                         job.terminated = true;
-                        let clean_result = matches!(snapshot.vmm, VmmState::Exited { .. })
+                        let clean_result = matches!(snapshot.runtime, ProcessState::Exited { .. })
                             && matches!(snapshot.observed, ObservedState::Stopped { .. });
                         if !job.closing || !clean_result {
                             job.error.get_or_insert_with(|| {

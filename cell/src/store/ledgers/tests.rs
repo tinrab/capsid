@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId},
+    domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId, Runtime},
     guest::{GuestCall, GuestOperation, GuestReply},
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
     runs::RunError,
@@ -194,6 +194,7 @@ fn reads_are_bounded_and_resume_without_gaps() -> Result {
 
 fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
     InstanceSpec {
+        runtime: Runtime::Firecracker,
         workspaces: Vec::new(),
         private_network: None,
         secret_environment: Default::default(),

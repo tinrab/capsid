@@ -1,17 +1,14 @@
 //! Fixed, execution-scoped RPCs to a trusted storage application.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{io, path::Path, time::Duration};
 
 use cell_protocol::workspace::{CONTROL_PORT, StorageRequest, StorageResponse, VERSION};
 
 use crate::{
     domain::{DesiredState, Instance, ObservedState, ProcessIdentity},
     host,
-    supervisor::{Snapshot, SupervisorConfig, VmmState},
+    runtime::Channel,
+    supervisor::{ProcessState, Snapshot, SupervisorConfig},
 };
 
 pub(crate) fn check_instance(instance: &Instance) -> io::Result<()> {
@@ -31,20 +28,20 @@ pub(crate) fn check_instance(instance: &Instance) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn endpoint(root: &Path, instance: &Instance) -> io::Result<PathBuf> {
+pub(crate) fn endpoint(root: &Path, instance: &Instance) -> io::Result<Channel> {
     check_instance(instance)?;
-    execution_endpoint(root, instance).map(|(socket, _)| socket)
+    execution_endpoint(root, instance).map(|(channel, _)| channel)
 }
 
 pub(crate) fn execution_endpoint(
     root: &Path,
     instance: &Instance,
-) -> io::Result<(PathBuf, ProcessIdentity)> {
+) -> io::Result<(Channel, ProcessIdentity)> {
     let directory = root.join("attempts").join(instance.attempt.to_string());
     let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
     let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
-    let live = match &snapshot.vmm {
-        VmmState::Running { process } => host::process_is_live(process)?,
+    let live = match &snapshot.runtime {
+        ProcessState::Running { process } => host::process_is_live(process)?,
         _ => false,
     };
     if config.instance != instance.id
@@ -61,22 +58,19 @@ pub(crate) fn execution_endpoint(
             "workspace storage execution does not have a matching live supervisor and VM",
         ));
     }
-    let VmmState::Running { process } = snapshot.vmm else {
+    let ProcessState::Running { process } = snapshot.runtime else {
         return Err(io::Error::other("workspace endpoint VM is not running"));
     };
-    Ok((
-        crate::supervisor::vm_root(root, &config).join("vsock.sock"),
-        process,
-    ))
+    Ok((Channel::of(root, &config), process))
 }
 
-pub(crate) fn exchange(socket: &Path, request: &StorageRequest) -> io::Result<StorageResponse> {
+pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> io::Result<StorageResponse> {
     if request.version != VERSION {
         return Err(io::Error::other(
             "unsupported workspace storage request version",
         ));
     }
-    let mut wire = host::connect_vsock(socket, CONTROL_PORT, Duration::from_secs(3))?;
+    let mut wire = channel.connect(CONTROL_PORT, Duration::from_secs(3))?;
     cell_protocol::write_frame(&mut wire, request)?;
     let response: StorageResponse = cell_protocol::read_frame(&mut wire)?;
     validate_response(request, &response)?;

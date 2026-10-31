@@ -89,7 +89,7 @@ def lab(args):
         instance = ready(name)
         directory = root / "attempts" / instance["attempt"]
         status = json.loads((directory / "status.json").read_bytes())
-        identities.extend([status["supervisor"], status["vmm"]["process"]])
+        identities.extend([status["supervisor"], status["runtime"]["process"]])
         if (directory / "network.json").exists():
             lease = json.loads((directory / "network.json").read_bytes())
             identities.extend(p for key in ("dns", "gateway") if (p := lease.get(key)))
@@ -218,7 +218,7 @@ def lab(args):
                             *[p for key in ("dns", "gateway") if (p := lease.get(key))],
                         ]
                         snapshot = json.loads((directory / "status.json").read_bytes())
-                        assert snapshot["vmm"]["kind"] == "not_started"
+                        assert snapshot["runtime"]["kind"] == "not_started"
                         kill(reached["process"])
                         flag.unlink()
                         session.command("stop", name)
@@ -543,7 +543,7 @@ def lab(args):
         identities.extend(
             [
                 new_status["supervisor"],
-                new_status["vmm"]["process"],
+                new_status["runtime"]["process"],
                 new_lease["dns"],
                 new_lease["gateway"],
             ]
