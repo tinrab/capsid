@@ -931,10 +931,10 @@ impl ImageJobs {
                     "--service-type=exec",
                     "--property=Restart=no",
                     "--property=KillMode=control-group",
-                    "--property=MemoryMax=384M",
-                    "--property=CPUQuota=100%",
                     "--property=TasksMax=64",
                 ])
+                .arg(format!("--property=MemoryMax={BUILDER_MEMORY_MIB}M"))
+                .arg(format!("--property=CPUQuota={}%", BUILDER_VCPUS * 100))
                 .arg(format!("--unit={}", job.attempt.unit_name()))
                 .args(supervisor::unit_environment())
                 .arg(&self.paths.cell);

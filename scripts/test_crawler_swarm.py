@@ -77,13 +77,20 @@ def main():
     parser.add_argument(
         "--isolation", choices=["standard", "gvisor"], default="standard"
     )
+    parser.add_argument(
+        "--jailed",
+        action="store_true",
+        help="run as real root with the jailer; only the network is private",
+    )
     parser.add_argument("--gvisor-runtime", default="runsc")
     parser.add_argument("--report-dir", type=Path, required=True)
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
         return swarm(args)
-    if reason := prerequisites(True):
+    if args.jailed and os.geteuid() != 0:
+        parser.error("--jailed needs real root, as in the test VM")
+    if reason := prerequisites(not args.jailed):
         print(f"BLOCKED: {reason}", file=sys.stderr)
         return 77
     if shutil.which("slirp4netns") is None:
@@ -93,8 +100,7 @@ def main():
     inside = subprocess.Popen(
         [
             "unshare",
-            "--user",
-            "--map-root-user",
+            *([] if args.jailed else ["--user", "--map-root-user"]),
             "--net",
             sys.executable,
             str(Path(__file__).resolve()),
@@ -113,6 +119,7 @@ def main():
             str(args.leads),
             *(["--kill-worker"] if args.kill_worker else []),
             *(["--enrolled"] if args.enrolled else []),
+            *(["--jailed"] if args.jailed else []),
             "--runtime",
             args.runtime,
             "--docker-socket",
@@ -171,7 +178,7 @@ def swarm(args):
         args.cell,
         root,
         args.report_dir,
-        True,
+        not args.jailed,
         args.assets,
         default_egress=None,
         daemon_args=docker_args if docker else (),
@@ -254,6 +261,7 @@ def swarm(args):
                 worker_args=(
                     [*docker_args, "--guest-assets", args.assets] if docker else ()
                 ),
+                diagnostic_unjailed=not args.jailed,
             )
         timed(
             "image_import",
