@@ -145,26 +145,30 @@ state directory.
 
 ## Jailed Firecracker
 
-Needs root: the jailer runs as root. In the test VM, `cell doctor`, the guest
-protocol suite (local and enrolled), the restricted network broker suite, and
-the crawler swarm pass jailed (see above). Still to do:
+Needs root: the jailer runs as root. Passing jailed in the test VM: `cell
+doctor`, the guest protocol suite (local and enrolled), the restricted network
+broker suite, and the crawler swarm. Still to finish, best on a real host:
 
 - **Controller failover** (`just vm run test-ha --cell
   /work/target/fault/debug/cell`, with a `--features fault-injection` build in
-  `target/fault`). In the VM it fails the same way jailed and unjailed: the
-  first registry image conversion fails with "Resource temporarily
-  unavailable (os error 11)" while three controllers share one nested host.
-  It passes on the development machine. A raw EAGAIN from some nonblocking
-  operation on a slow host; find it before calling failover jailed-qualified.
-  Guest channel connects now retry EAGAIN from a full listener backlog, which
-  did not fix this one.
-- **Private networks** (`scripts/test_private_network.py`): needs its
-  Postgres and API OCI fixtures built first.
+  `target/fault`) reaches 7 of 9 checks jailed in the VM. The remaining
+  failures are timing on an overloaded nested host: builder VMs whose kernel
+  stops advancing about a second into boot (starved vCPUs; the host's load
+  average was about 20 on 20 threads), and a leader election between the
+  test finding the leader and deploying to it.
+- **Private networks** (`scripts/test_private_network.py --jailed`, with
+  `.artifacts/private-network/api-oci` from `build_oci_fixture.py --mode
+  private-network` and `postgres-oci` copied with `skopeo` at the pinned
+  digest) gets as far as the Postgres image import, which exceeds the
+  builder's 180-second deadline in the loaded VM.
 - The other cluster suites (`test_remote_ingress.py`, autoscale, jobs) with a
   jailed worker.
-- The same on a real, not nested, host.
-- Placement waits that hang a `deploy` without saying why: the enrolled swarm
-  waited silently for CPUs on a 4-core worker.
+
+Fixed on the way: guest stream timeouts surfaced as "Resource temporarily
+unavailable" (EAGAIN) and now report an expired deadline, and the builder's
+first message was read under the 2-second connect timeout instead of the
+preparation's deadline, which failed every registry pull on a slow host. A
+pull that waits for capacity now says what it waits for.
 
 ## A private Docker Hub pull
 

@@ -28,7 +28,11 @@ fn partial_progress_does_not_extend_a_guest_operation_deadline() -> io::Result<(
         stream,
         deadline: started + Duration::from_millis(80),
     };
-    assert!(stream.read_exact(&mut [0; 10]).is_err());
+    let error = stream
+        .read_exact(&mut [0; 10])
+        .err()
+        .ok_or_else(|| io::Error::other("read outlived its deadline"))?;
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_millis(250));
     drop(stream);
     writer

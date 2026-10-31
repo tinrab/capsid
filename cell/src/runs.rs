@@ -347,7 +347,7 @@ fn advance(
                 images,
             )?;
             match pull.state {
-                PullState::Queued => return Ok(Some(RunStage::Queued)),
+                PullState::Queued { .. } => return Ok(Some(RunStage::Queued)),
                 PullState::Resolving => return Ok(Some(RunStage::Resolving)),
                 PullState::Transferring => return Ok(Some(RunStage::Transferring)),
                 PullState::Preparing => return Ok(Some(RunStage::Preparing)),

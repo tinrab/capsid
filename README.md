@@ -5,8 +5,11 @@ It accepts OCI images and supports interactive instances, services, jobs, local
 volumes, and SSH control of owned servers. Cluster workers are an experimental
 extension.
 
-The current installation path uses explicit diagnostic execution for trusted
-applications. Hostile-code containment remains unqualified.
+The installation path below uses explicit diagnostic execution for trusted
+applications. Jailed execution (Firecracker's jailer, run as root) and gVisor
+for Docker instances pass Cell's acceptance suites in a nested test VM, but
+are not yet qualified on a production host: see
+[docs/future-work.md](docs/future-work.md).
 
 ## Install and start
 

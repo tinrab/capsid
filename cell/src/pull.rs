@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use crate::{
     admission::Reservations,
     client::transport,
-    domain::{Instance, PreparationId, RequestId, Runtime, TransferId},
+    domain::{Instance, PendingReason, PreparationId, RequestId, Runtime, TransferId},
     fault,
     preparation::{Availability, ImageJobs, ImportRequest, PreparationState},
     pruning::Roots,
@@ -60,7 +60,11 @@ pub struct PullRequest {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PullState {
     /// Waiting for shared node capacity or one of two acquisition slots.
-    Queued,
+    Queued {
+        /// The capacity it waits for, when that is what holds it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<PendingReason>,
+    },
     /// Reading bounded manifests and configuration.
     Resolving,
     /// The immutable selection is committed; acquiring its exact blobs.
@@ -243,7 +247,7 @@ impl PullJobs {
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
         let operation = PullOperation {
             request,
-            state: PullState::Queued,
+            state: PullState::Queued { reason: None },
             selection: None,
             archive: None,
             preparation: None,
@@ -457,12 +461,16 @@ impl PullJobs {
                 self.save(&job)?;
             } else if self.work.len() < MAX_ACQUISITIONS {
                 worker.reserve_acquisitions(self.reservations());
-                if !match instances {
-                    Some(all) => worker.acquisition_fits(all)?,
-                    None => false,
-                } {
-                    if !matches!(job.state, PullState::Queued) {
-                        job.state = PullState::Queued;
+                let waiting = match instances {
+                    Some(all) => worker.acquisition_wait(all)?,
+                    None => Some(PendingReason::ReservationsUnavailable),
+                };
+                if let Some(reason) = waiting {
+                    if !matches!(job.state, PullState::Queued { reason: Some(current) } if current == reason)
+                    {
+                        job.state = PullState::Queued {
+                            reason: Some(reason),
+                        };
                         self.save(&job)?;
                     }
                     continue;

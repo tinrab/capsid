@@ -34,7 +34,10 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             loop {
                 use cell::pull::PullState;
                 let stage = match &job.state {
-                    PullState::Queued => "queued",
+                    PullState::Queued {
+                        reason: Some(reason),
+                    } => &format!("queued: {reason}"),
+                    PullState::Queued { reason: None } => "queued",
                     PullState::Resolving => "resolving",
                     PullState::Transferring => "transferring",
                     PullState::Preparing => "preparing",

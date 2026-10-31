@@ -5,7 +5,6 @@ use std::{
     net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -27,9 +26,6 @@ use crate::{
 /// `sun_path` holds 108 bytes, including the terminating NUL.
 const MAX_SOCKET_PATH: usize = 108;
 const MAX_ACKNOWLEDGEMENT: usize = 64;
-const BACKLOG_RETRY: Duration = Duration::from_millis(10);
-/// About three seconds of retries for async callers without their own deadline.
-const BACKLOG_RETRIES: u32 = 300;
 
 /// How the host reaches one attempt's guest agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,13 +41,6 @@ pub enum Channel {
         /// The host side of the container's channel directory.
         directory: PathBuf,
     },
-}
-
-/// A Unix socket listener with a full backlog refuses a nonblocking connect
-/// with EAGAIN instead of queueing it. A slow VMM can fall behind on accepts,
-/// so callers retry within their own deadline.
-fn busy(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock
 }
 
 impl Channel {
@@ -112,22 +101,12 @@ impl Channel {
             ));
         }
         let deadline = Instant::now() + timeout;
+        let connection = Socket::new(Domain::UNIX, Type::STREAM, None)?;
         let socket = match self {
             Self::Vsock { socket } => socket.clone(),
             Self::Unix { directory } => guest_socket(directory, port),
         };
-        let address = SockAddr::unix(&socket)?;
-        let connection = loop {
-            let connection = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match connection.connect_timeout(&address, remaining) {
-                Ok(()) => break connection,
-                Err(error) if busy(&error) && remaining > BACKLOG_RETRY => {
-                    thread::sleep(BACKLOG_RETRY);
-                }
-                Err(error) => return Err(error),
-            }
-        };
+        connection.connect_timeout(&SockAddr::unix(&socket)?, timeout)?;
         let mut stream = DeadlineStream {
             stream: connection.into(),
             deadline,
@@ -162,16 +141,7 @@ impl Channel {
                 return tokio::net::UnixStream::connect(guest_socket(directory, port)).await;
             }
         };
-        let mut retries = BACKLOG_RETRIES;
-        let mut stream = loop {
-            match tokio::net::UnixStream::connect(socket).await {
-                Err(error) if busy(&error) && retries > 0 => {
-                    retries -= 1;
-                    tokio::time::sleep(BACKLOG_RETRY).await;
-                }
-                result => break result?,
-            }
-        };
+        let mut stream = tokio::net::UnixStream::connect(socket).await?;
         stream
             .write_all(format!("CONNECT {port}\n").as_bytes())
             .await?;
@@ -279,17 +249,27 @@ impl DeadlineStream {
     }
 }
 
+/// A socket timeout surfaces as EAGAIN, which reads as a resource shortage;
+/// report it as the expired deadline it is.
+fn expired(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::WouldBlock {
+        io::Error::new(io::ErrorKind::TimedOut, "guest operation deadline expired")
+    } else {
+        error
+    }
+}
+
 impl Read for DeadlineStream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         self.stream.set_read_timeout(Some(self.remaining()?))?;
-        self.stream.read(bytes)
+        self.stream.read(bytes).map_err(expired)
     }
 }
 
 impl Write for DeadlineStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.stream.set_write_timeout(Some(self.remaining()?))?;
-        self.stream.write(bytes)
+        self.stream.write(bytes).map_err(expired)
     }
 
     fn flush(&mut self) -> io::Result<()> {

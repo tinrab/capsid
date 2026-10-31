@@ -30,7 +30,7 @@ def lab(args):
         raise RuntimeError("private-network acceptance requires a disposable namespace")
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     root = Path(scratch.mkdtemp(prefix="cell-pn-", default_dir="/var/tmp"))
-    session = CliSession(args.cell, root, args.report_dir, True, args.assets)
+    session = CliSession(args.cell, root, args.report_dir, not args.jailed, args.assets)
     report = {
         "schema_version": 1,
         "result": "failed",
@@ -40,6 +40,7 @@ def lab(args):
         "probe_sha256": digest(REPO / "guest/private-network.rs"),
         "guest_assets": json.loads(args.assets.read_bytes()),
         "postgres_manifest": POSTGRES,
+        "jailed": args.jailed,
         "state_root": str(root),
     }
     identities, clean = [], False
@@ -239,7 +240,13 @@ def lab(args):
                         client.wait(timeout=10)
         isolated = run("isolated", "api", "--entrypoint", "/bin/sleep", argv=("3600",))
         config = json.loads(
-            (root / "attempts" / isolated["attempt"] / "vm/config.json").read_bytes()
+            (
+                root / "jails/firecracker" / isolated["attempt"] / "root"
+                if args.jailed
+                else root / "attempts" / isolated["attempt"] / "vm"
+            )
+            .joinpath("config.json")
+            .read_bytes()
         )
         assert "network-interfaces" not in config
         checked("isolated_vm_has_no_nic")
@@ -722,7 +729,8 @@ def lab(args):
                     session.command("rm", instance["id"])
         finally:
             session.stop_daemon()
-            report["result"] = "diagnostic_pass" if clean else "failed"
+            mode = "jailed" if args.jailed else "diagnostic"
+            report["result"] = f"{mode}_pass" if clean else "failed"
             (args.report_dir / "report.json").write_text(
                 json.dumps(report, indent=2) + "\n"
             )
@@ -753,15 +761,21 @@ def main():
         action="store_true",
         help="require a fault-injection binary and exercise setup crashes",
     )
+    parser.add_argument(
+        "--jailed",
+        action="store_true",
+        help="run as real root with the jailer; only the network is private",
+    )
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.report_dir = args.report_dir.resolve()
+    if args.jailed and os.geteuid() != 0:
+        parser.error("--jailed needs real root, as in the test VM")
     if not args.inside:
         return subprocess.run(
             [
                 "unshare",
-                "--user",
-                "--map-root-user",
+                *([] if args.jailed else ["--user", "--map-root-user"]),
                 "--net",
                 sys.executable,
                 str(Path(__file__).resolve()),
@@ -777,6 +791,7 @@ def main():
                 "--report-dir",
                 str(args.report_dir),
                 *(["--fault-injection"] if args.fault_injection else []),
+                *(["--jailed"] if args.jailed else []),
             ],
             env=dict(
                 os.environ, CELL_PRIVATE_HOST_NETNS=os.readlink("/proc/self/ns/net")

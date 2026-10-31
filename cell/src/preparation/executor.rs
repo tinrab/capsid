@@ -623,8 +623,10 @@ fn negotiate(
             Err(error) => return Err(error),
         }
     };
+    // Resolving a source can take longer than connecting did; the
+    // preparation's own deadline bounds it.
+    stream.set_deadline(deadline);
     let resolution: BuilderResolution = read_frame(&mut stream)?;
-    stream.set_deadline(deadline.min(Instant::now() + Duration::from_secs(60)));
     if resolution.schema_version != BUILDER_PROTOCOL_VERSION
         || resolution.attempt != config.attempt.to_string()
     {

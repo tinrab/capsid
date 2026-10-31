@@ -31,7 +31,7 @@ in
     diskSize = 40960;
     graphics = false;
     # Firecracker and runsc-kvm inside the VM need the host's VMX.
-    qemu.options = [ "-cpu host" ];
+    qemu.options = [ "-cpu host,+invtsc,migratable=off" ];
     forwardPorts = [
       {
         from = "host";

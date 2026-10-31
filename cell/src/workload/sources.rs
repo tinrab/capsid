@@ -203,7 +203,7 @@ fn advance(
                 images,
             )?;
             let stage = match pull.state {
-                PullState::Queued => Some(RunStage::Queued),
+                PullState::Queued { .. } => Some(RunStage::Queued),
                 PullState::Resolving => Some(RunStage::Resolving),
                 PullState::Transferring => Some(RunStage::Transferring),
                 PullState::Preparing => Some(RunStage::Preparing),

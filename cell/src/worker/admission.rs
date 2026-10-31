@@ -99,9 +99,10 @@ impl Worker {
         self.reserved_acquisitions = resources;
     }
 
-    pub(crate) fn acquisition_fits(&self, all: &[Instance]) -> io::Result<bool> {
+    /// What a registry acquisition waits for, or `None` when it fits now.
+    pub(crate) fn acquisition_wait(&self, all: &[Instance]) -> io::Result<Option<PendingReason>> {
         let Some(auxiliary) = self.auxiliary() else {
-            return Ok(false);
+            return Ok(Some(PendingReason::ReservationsUnavailable));
         };
         let shared = self.reservations(all, None)?
             + auxiliary
@@ -112,12 +113,20 @@ impl Worker {
         let needed = ACQUISITION_RESERVATION;
         let (total, available) = admission::host_memory()?;
         let disk = rustix::fs::statvfs(&self.root)?;
-        Ok(shared.fits_memory(total, needed.memory_mib)
-            && Reservations::default().fits_memory(available, needed.memory_mib)
-            && shared.fits_disk(
+        Ok(
+            if !shared.fits_memory(total, needed.memory_mib)
+                || !Reservations::default().fits_memory(available, needed.memory_mib)
+            {
+                Some(PendingReason::MemoryCapacity)
+            } else if !shared.fits_disk(
                 disk.f_bavail.saturating_mul(disk.f_frsize),
                 needed.disk_bytes,
-            ))
+            ) {
+                Some(PendingReason::DiskCapacity)
+            } else {
+                None
+            },
+        )
     }
 
     pub(crate) fn reserve_publications(&mut self, memory_mib: u64) {
