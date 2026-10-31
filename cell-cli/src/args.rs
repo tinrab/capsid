@@ -369,6 +369,9 @@ pub(super) enum Commands {
     Doctor {
         #[arg(long, default_value = ".")]
         storage_path: PathBuf,
+        /// Also check the Docker Engine API behind this socket.
+        #[arg(long)]
+        docker_socket: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },

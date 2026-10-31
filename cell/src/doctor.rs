@@ -14,6 +14,8 @@ pub struct DoctorOptions {
     pub storage_path: PathBuf,
     /// Minimum available bytes, including headroom for the first VM.
     pub minimum_free_bytes: u64,
+    /// The Docker Engine API socket, when this host runs `docker` instances.
+    pub docker_socket: Option<PathBuf>,
 }
 
 /// Outcome of an individual prerequisite check.
@@ -119,8 +121,16 @@ mod linux {
     use cell_image::FIRECRACKER_VERSION;
 
     use super::{Check, DoctorOptions, DoctorReport};
+    use crate::runtime::docker;
 
     pub(super) fn inspect(options: &DoctorOptions, report: &mut DoctorReport) {
+        if let Some(socket) = &options.docker_socket {
+            report.checks.push(Check::from_result(
+                "docker",
+                docker::engine(socket).map_err(|error| error.to_string()),
+                "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.",
+            ));
+        }
         report.checks.push(Check::from_result(
             "kvm",
             probe_kvm(),

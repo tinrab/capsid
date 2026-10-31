@@ -17,6 +17,7 @@ use crate::{
     fault, host, image,
     preparation::{ImageJobs, PreparedRecord},
     runs,
+    runtime::docker,
     storage::{ArtifactCache, CacheLock, CacheUsage},
     store::{self, ControllerStore},
     supervisor::SupervisorConfig,
@@ -536,6 +537,9 @@ fn delete(root: &Path, prepared: Prepared) -> io::Result<PruneState> {
         // Never unlink owner.lock: a waiting builder must retain the same inode.
     }
     for id in &prepared.plan.images {
+        if let Ok(manifest) = image::container_image(root, id) {
+            docker::forget_image(root, &manifest)?;
+        }
         match fs::remove_dir_all(root.join("images").join(id)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

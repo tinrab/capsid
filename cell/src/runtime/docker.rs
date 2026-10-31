@@ -14,10 +14,10 @@ use std::{
 use bollard::{
     API_DEFAULT_VERSION,
     errors::Error as DockerError,
-    models::{ContainerCreateBody, HostConfig, Mount, MountType},
+    models::{ContainerCreateBody, HostConfig, Mount, MountType, SystemInfoCgroupVersionEnum},
     query_parameters::{
         CreateContainerOptions, ImportImageOptions, KillContainerOptions, ListContainersOptions,
-        RemoveContainerOptions,
+        RemoveContainerOptions, RemoveImageOptions,
     },
 };
 use cell_image::ContentDigest;
@@ -27,8 +27,9 @@ use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    domain::InstanceId,
+    domain::{InstanceId, Runtime},
     host,
+    image::{self, ContainerImage},
     runtime::{self, Exit},
     supervisor::{SupervisorConfig, private_directory},
 };
@@ -38,6 +39,7 @@ const AGENT: &str = "/.cell/agent";
 const LOCAL_SOCKET_DIRECTORY: &str = "/run/cell";
 const PIDS_LIMIT: i64 = 4096;
 const POLL: Duration = Duration::from_millis(50);
+const MINIMUM_API: (u32, u32) = (1, 44);
 /// Label naming the instance a container belongs to.
 pub(crate) const INSTANCE_LABEL: &str = "cell.instance";
 /// Label naming the Cell state directory that owns a container, so several
@@ -294,6 +296,85 @@ pub(crate) fn load(socket: &Path, archive: &Path, manifest: &ContentDigest) -> i
     })
 }
 
+/// Describe the Docker engine, or say why Cell cannot use it.
+pub(crate) fn engine(socket: &Path) -> io::Result<String> {
+    call(socket, |client| async move {
+        let version = client.version().await.map_err(io::Error::other)?;
+        let info = client.info().await.map_err(io::Error::other)?;
+        let api = version.api_version.unwrap_or_default();
+        let supported = api
+            .split_once('.')
+            .and_then(|(major, minor)| {
+                Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?))
+            })
+            .is_some_and(|version| version >= MINIMUM_API);
+        if !supported {
+            return Err(io::Error::other(format!(
+                "docker engine API {api} is older than {}.{}",
+                MINIMUM_API.0, MINIMUM_API.1
+            )));
+        }
+        if info.cgroup_version != Some(SystemInfoCgroupVersionEnum::_2) {
+            return Err(io::Error::other("docker engine does not use cgroup v2"));
+        }
+        Ok(format!(
+            "docker {} with API {api} and cgroup v2",
+            version.version.unwrap_or_default()
+        ))
+    })
+}
+
+fn forgotten_images(state: &Path) -> PathBuf {
+    state.join("docker-images")
+}
+
+/// Record that Cell no longer needs a loaded image; the worker removes it
+/// from Docker once no container uses it.
+pub(crate) fn forget_image(state: &Path, manifest: &ContentDigest) -> io::Result<()> {
+    let directory = forgotten_images(state);
+    private_directory(&directory)?;
+    fs::write(directory.join(manifest.hex()), [])
+}
+
+/// Remove forgotten images that no container uses and Cell has not prepared again.
+pub(crate) fn collect_images(socket: &Path, state: &Path) -> io::Result<()> {
+    let directory = forgotten_images(state);
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let manifest: ContentDigest = format!("sha256:{}", entry.file_name().to_string_lossy())
+            .parse()
+            .map_err(io::Error::other)?;
+        let record = ContainerImage {
+            manifest: manifest.clone(),
+        };
+        let id = image::content_id(&serde_json::to_vec(&record).map_err(io::Error::other)?);
+        let prepared = image::record_path(state, &id, Runtime::Docker).try_exists()?;
+        let removed = prepared || {
+            let reference = image_reference(&manifest);
+            call(socket, move |client| async move {
+                match client
+                    .remove_image(&reference, None::<RemoveImageOptions>, None)
+                    .await
+                {
+                    Ok(_) => Ok(true),
+                    Err(error) if not_found(&error) => Ok(true),
+                    Err(error) if conflict(&error) => Ok(false),
+                    Err(error) => Err(io::Error::other(error)),
+                }
+            })?
+        };
+        if removed {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Check that the Engine API answers.
 pub(crate) fn ping(socket: &Path) -> io::Result<()> {
     call(socket, |client| async move {
@@ -340,7 +421,7 @@ impl Container {
                 .await
             {
                 Ok(()) => Ok(()),
-                Err(error) if not_found(&error) || not_running(&error) => Ok(()),
+                Err(error) if not_found(&error) || conflict(&error) => Ok(()),
                 Err(error) => Err(io::Error::other(error)),
             }
         })
@@ -406,7 +487,9 @@ fn not_found(error: &DockerError) -> bool {
     )
 }
 
-fn not_running(error: &DockerError) -> bool {
+/// The request conflicts with the object's state, such as an image still in use
+/// or a container that is not running.
+fn conflict(error: &DockerError) -> bool {
     matches!(
         error,
         DockerError::DockerResponseServerError {

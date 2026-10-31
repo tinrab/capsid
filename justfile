@@ -177,6 +177,11 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
+# Run instances as Docker containers through the CLI and a Docker-enabled daemon.
+[positional-arguments]
+test-docker *args:
+    {{ python }} scripts/test_docker.py "$@"
+
 # Build trusted guest assets with the current checkpoint-capable agent.
 [positional-arguments]
 build-checkpoint-fixture output:

@@ -86,7 +86,11 @@ fn main() -> ExitCode {
                 }
             }
             Commands::Internal { command } => internal::run(command),
-            Commands::Doctor { storage_path, json } => doctor(storage_path.clone(), *json),
+            Commands::Doctor {
+                storage_path,
+                docker_socket,
+                json,
+            } => doctor(storage_path.clone(), docker_socket.clone(), *json),
             _ => tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
@@ -598,10 +602,15 @@ fn executable(name: &str) -> io::Result<PathBuf> {
     ))
 }
 
-fn doctor(storage_path: PathBuf, json: bool) -> io::Result<ExitCode> {
+fn doctor(
+    storage_path: PathBuf,
+    docker_socket: Option<PathBuf>,
+    json: bool,
+) -> io::Result<ExitCode> {
     let report = doctor::inspect(&DoctorOptions {
         storage_path,
         minimum_free_bytes: 3 * 1024 * 1024 * 1024,
+        docker_socket,
     });
     let mut stdout = output::stdout().lock();
     if json {

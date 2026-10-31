@@ -2,9 +2,15 @@
 """Run instances in Docker containers through the Cell CLI and daemon."""
 
 import argparse
+import fcntl
 import json
+import os
+import pty
+import signal
+import struct
 import subprocess
 import sys
+import termios
 import urllib.request
 from pathlib import Path
 
@@ -45,6 +51,66 @@ def run(session, *argv, expected=0, timeout=300):
         *argv,
         expected=expected,
         timeout=timeout,
+    )
+
+
+def running(name, session):
+    """Whether the instance's container is running."""
+    container = f"cell-{session.inspect(name)['id']}"
+    output = subprocess.run(
+        ["docker", "inspect", "--format", "{{.State.Running}}", container],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return output.strip() == "true"
+
+
+def interactive(session, name, command):
+    """Run `exec -it` on a pseudo-terminal and return what the terminal showed."""
+    primary, secondary = pty.openpty()
+    fcntl.ioctl(secondary, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    process = subprocess.Popen(
+        [
+            str(session.cell),
+            "--socket",
+            str(session.socket_path),
+            "exec",
+            "-it",
+            name,
+            "--",
+            "/bin/sh",
+            "-c",
+            command,
+        ],
+        stdin=secondary,
+        stdout=secondary,
+        stderr=secondary,
+        env=session.environment,
+    )
+    os.close(secondary)
+    output = b""
+    try:
+        while True:
+            try:
+                chunk = os.read(primary, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+    finally:
+        os.close(primary)
+        process.wait(timeout=30)
+    return process.returncode, output.decode(errors="replace")
+
+
+def image_loaded(manifest):
+    return (
+        subprocess.run(
+            ["docker", "image", "inspect", manifest], capture_output=True, check=False
+        ).returncode
+        == 0
     )
 
 
@@ -133,6 +199,13 @@ def main():
         )
         check("logs_and_exec_reach_the_container")
 
+        code, screen = interactive(session, "web", "tty; echo interactive done")
+        assert code == 0 and "/dev/pts/" in screen and "interactive done" in screen, (
+            code,
+            screen,
+        )
+        check("interactive_sessions_get_a_terminal")
+
         session.command("exec", "web", "--", "/bin/sh", "-c", "echo kept > /kept.txt")
         session.command("stop", "web", timeout=120)
         assert observed(session, "web") == "stopped"
@@ -151,6 +224,15 @@ def main():
             session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
         )
         check("a_restarted_daemon_adopts_a_running_container")
+
+        attempt = session.inspect("web")["attempt"]
+        status = json.loads((root / "attempts" / attempt / "status.json").read_text())
+        os.kill(status["supervisor"]["pid"], signal.SIGKILL)
+        session.wait(lambda: not running("web", session), timeout=60)
+        session.wait(
+            lambda: observed(session, "web") not in ("running", "pending"), timeout=60
+        )
+        check("a_container_without_its_supervisor_is_stopped")
 
         run(
             session,
@@ -174,6 +256,14 @@ def main():
             session.command("rm", name, timeout=120)
         session.wait(lambda: not (containers() - before), timeout=60)
         check("removal_deletes_the_container")
+
+        manifest = json.loads(session.command("image", "inspect", IMAGE))
+        manifest = manifest["preparation"]["state"]["image"]["manifest"]
+        session.command("image", "prune", "--all", timeout=120)
+        session.stop_daemon()
+        session.start()
+        session.wait(lambda: not image_loaded(manifest), timeout=60)
+        check("pruned_images_leave_docker")
     finally:
         session.stop_daemon()
         leaked = containers() - before

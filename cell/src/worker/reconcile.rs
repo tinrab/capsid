@@ -85,7 +85,7 @@ impl Worker {
                 docker::remove(&settings.socket, orphan)?;
             }
         }
-        Ok(())
+        docker::collect_images(&settings.socket, &self.root)
     }
 
     pub(super) fn reconcile_one(
