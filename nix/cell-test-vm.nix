@@ -103,6 +103,7 @@ in
     git
     just
     openssh
+    openssl
     python3
     uv
   ];

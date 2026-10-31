@@ -335,6 +335,7 @@ impl Worker {
                     "--property=CPUQuota={}%",
                     u32::from(spec.resources.vcpus) * 100
                 ))
+                .args(supervisor::unit_environment())
                 .arg(&self.paths.cell);
         } else {
             command = Command::new(&self.paths.cell);

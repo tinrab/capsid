@@ -209,6 +209,7 @@ def native_guest(root, report, options):
     brokered = options.brokered
     prepared = prepared or REPO / "fixtures/hello/prepared.json"
     docker = options.runtime == "docker"
+    mode = "jailed" if options.jailed else "diagnostic"
     # The proxy address an application uses, by runtime.
     proxy = "127.0.0.1:3128" if docker else "172.30.0.1:3128"
     state = root / "cell"
@@ -225,7 +226,7 @@ def native_guest(root, report, options):
         REPO / "target/debug/cell",
         state,
         report,
-        True,
+        not options.jailed,
         daemon_args=daemon_args,
         default_egress=None,
         environment={"SSL_CERT_FILE": str(root / "ca.pem")} if broker else None,
@@ -334,7 +335,7 @@ def native_guest(root, report, options):
                         "worker",
                         "--state-dir",
                         execution_state,
-                        "--diagnostic-unjailed",
+                        *([] if options.jailed else ["--diagnostic-unjailed"]),
                         *(
                             ["--libp2p-ingress"]
                             if libp2p
@@ -523,7 +524,7 @@ def native_guest(root, report, options):
             ]:
                 assert all(token not in path.read_bytes() for token in tokens), path
             return {
-                "scope": "diagnostic_firecracker_restricted_workload_lifecycle",
+                "scope": f"{mode}_firecracker_restricted_workload_lifecycle",
                 "application_vms_started": 5
                 + (not enrolled)
                 + bool(owner_failure)
@@ -548,7 +549,7 @@ def native_guest(root, report, options):
                 "owner_failure": owner_failure,
                 "cleanup_outage": cleanup_outage,
                 "management_pressure": pressure,
-                "jailed_qualified": False,
+                "jailed_qualified": options.jailed,
                 "execution": "enrolled_libp2p"
                 if libp2p
                 else "enrolled_tcp"
@@ -651,15 +652,21 @@ def native_guest(root, report, options):
                 raise AssertionError(instance)
             return instance if instance["observed"]["kind"] == "running" else None
 
-        try:
-            instance = session.wait(running, timeout=120)
-        except (TimeoutError, AssertionError):
+        def retain_attempt():
             stuck = session.inspect("agent")
             (report / "stuck-instance.json").write_text(json.dumps(stuck, indent=2))
             attempt = execution_state / "attempts" / stuck["attempt"]
-            for name in ("status.json", "application-log.json", "proxy-log.json"):
-                if (attempt / name).exists():
-                    shutil.copyfile(attempt / name, report / f"stuck-{name}")
+            if attempt.exists():
+                shutil.copytree(
+                    attempt,
+                    report / "stuck-attempt",
+                    ignore=shutil.ignore_patterns("*.sock", "*.ext4"),
+                )
+
+        try:
+            instance = session.wait(running, timeout=120)
+        except (TimeoutError, AssertionError):
+            retain_attempt()
             raise
         result = root / "result"
 
@@ -674,8 +681,12 @@ def native_guest(root, report, options):
             )
             return output.stdout == "allowed-page\n"
 
-        session.wait(fetched, timeout=10)
-        session.command("cp", "agent:/state/result", result)
+        try:
+            session.wait(fetched, timeout=10)
+            session.command("cp", "agent:/state/result", result)
+        except (TimeoutError, AssertionError):
+            retain_attempt()
+            raise
         assert result.read_text() == "allowed-page\n"
         broker_checks = []
         if broker:
@@ -1126,13 +1137,13 @@ def native_guest(root, report, options):
             ]:
                 assert token not in path.read_bytes(), path
         return {
-            "scope": f"diagnostic_{options.runtime}_credential_broker"
+            "scope": f"{mode}_{options.runtime}_credential_broker"
             if broker
-            else f"diagnostic_{options.runtime}_restricted_http",
+            else f"{mode}_{options.runtime}_restricted_http",
             "runtime": options.runtime,
             "isolation": options.isolation,
             "vms_started": 1,
-            "jailed_qualified": False,
+            "jailed_qualified": options.jailed,
             "execution": "enrolled_libp2p"
             if libp2p
             else "enrolled_tcp"
@@ -1210,7 +1221,7 @@ def inside(report, options):
     checks = []
     # Docker bind-mounts state paths, so its daemon must see the state directory.
     with state_directory(
-        "/var/tmp" if options.runtime == "docker" else "/tmp"
+        "/var/tmp" if options.runtime == "docker" or options.jailed else "/tmp"
     ) as temporary:
         root = Path(temporary)
         root.chmod(0o700)
@@ -1592,6 +1603,11 @@ def main():
     )
     parser.add_argument("--gvisor-runtime", default="runsc")
     parser.add_argument(
+        "--jailed",
+        action="store_true",
+        help="run as real root with the jailer; only the network is private",
+    )
+    parser.add_argument(
         "--agents",
         type=Path,
         help="run the brokered agent tree from this ledger-examples OCI archive",
@@ -1740,18 +1756,22 @@ def main():
     else:
         if args.report_dir is None:
             parser.error("--report-dir is required")
+        if args.jailed and os.geteuid() != 0:
+            parser.error("--jailed needs real root, as in the test VM")
+        # Jailed supervisors are systemd units: they share the host's PID and
+        # mount namespaces, so a jailed run keeps only the network private.
+        private = [] if args.jailed else ["--user", "--map-root-user", "--mount"]
+        separate_pids = not args.jailed and args.runtime != "docker"
         subprocess.run(
             [
                 "unshare",
-                "--user",
-                "--map-root-user",
-                "--mount",
+                *private,
                 "--net",
                 # A container's init lives in the host PID namespace, where
                 # the supervisor must see it.
-                *([] if args.runtime == "docker" else ["--pid"]),
+                *(["--pid"] if separate_pids else []),
                 "--fork",
-                *([] if args.runtime == "docker" else ["--mount-proc"]),
+                *(["--mount-proc"] if separate_pids else []),
                 "--kill-child=SIGKILL",
                 sys.executable,
                 __file__,
@@ -1766,6 +1786,7 @@ def main():
                 args.isolation,
                 "--gvisor-runtime",
                 args.gvisor_runtime,
+                *(["--jailed"] if args.jailed else []),
                 *(["--brokered"] if args.brokered else []),
                 *(["--agents", str(args.agents)] if args.agents else []),
                 *(["--enrolled"] if args.enrolled else []),

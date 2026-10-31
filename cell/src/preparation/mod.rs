@@ -936,6 +936,7 @@ impl ImageJobs {
                     "--property=TasksMax=64",
                 ])
                 .arg(format!("--unit={}", job.attempt.unit_name()))
+                .args(supervisor::unit_environment())
                 .arg(&self.paths.cell);
             command
         } else {

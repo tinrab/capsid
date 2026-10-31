@@ -20,6 +20,8 @@ use crate::{
 };
 use cell_protocol::boot;
 use std::{
+    env,
+    ffi::OsString,
     fs::{self, File},
     io,
     os::unix::{
@@ -27,7 +29,7 @@ use std::{
         net::UnixStream,
     },
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{self, Stdio},
 };
 
 use serde::{Deserialize, Serialize};
@@ -142,6 +144,32 @@ pub enum ProcessState {
     },
 }
 
+/// `systemd-run` arguments that give a jailed supervisor unit the launching
+/// worker's network namespace and the environment an unjailed supervisor
+/// would inherit: tool `PATH`, TLS trust settings, and Cell's own `CELL_*`
+/// configuration. A unit would otherwise start in the init network namespace
+/// with systemd's default environment. Nothing else is forwarded, because a
+/// `systemd-run` command line is visible to every user on the host.
+pub(crate) fn unit_environment() -> Vec<OsString> {
+    let mut arguments = vec![OsString::from(format!(
+        "--property=NetworkNamespacePath=/proc/{}/ns/net",
+        process::id()
+    ))];
+    for (name, value) in env::vars_os() {
+        let forwarded = name.to_str().is_some_and(|name| {
+            matches!(name, "PATH" | "SSL_CERT_FILE" | "SSL_CERT_DIR") || name.starts_with("CELL_")
+        });
+        if forwarded {
+            let mut argument = OsString::from("--setenv=");
+            argument.push(&name);
+            argument.push("=");
+            argument.push(&value);
+            arguments.push(argument);
+        }
+    }
+    arguments
+}
+
 /// Published by exactly one supervisor, read by the worker after reconnecting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -237,7 +265,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         schema_version: versions::STATE,
         attempt,
         host_boot_id: host::boot_id()?,
-        supervisor: host::process_identity(std::process::id())?,
+        supervisor: host::process_identity(process::id())?,
         runtime: ProcessState::NotStarted,
         disk_claims: DiskClaimState::Unclaimed,
         observed: ObservedState::Pending {
