@@ -228,7 +228,10 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             if json {
                 print_json(&instances)?;
             } else {
-                writeln!(output::stdout(), "NAME\tSTATE\tPORTS\tINSTANCE\tATTEMPT")?;
+                writeln!(
+                    output::stdout(),
+                    "NAME\tSTATE\tRUNTIME\tPORTS\tINSTANCE\tATTEMPT"
+                )?;
                 for instance in instances {
                     let ports = if matches!(instance.observed, ObservedState::Running { .. }) {
                         instance
@@ -248,9 +251,10 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                     };
                     writeln!(
                         output::stdout(),
-                        "{}\t{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}\t{}",
                         instance.spec.name,
                         state_name(&instance.observed),
+                        instance.spec.runtime,
                         ports,
                         instance.id,
                         instance.attempt

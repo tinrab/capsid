@@ -423,6 +423,14 @@ impl fmt::Display for Runtime {
 }
 
 impl Runtime {
+    /// Host memory an attempt needs beyond its configured memory.
+    pub(crate) fn supervisor_memory_mib(self) -> u64 {
+        match self {
+            Self::Firecracker => SUPERVISOR_MEMORY_MIB,
+            Self::Docker => CONTAINER_SUPERVISOR_MEMORY_MIB,
+        }
+    }
+
     /// Refuse a specification that asks for something this runtime lacks.
     pub(crate) fn validate(self, spec: &InstanceSpec) -> io::Result<()> {
         let missing = match self {
@@ -557,12 +565,19 @@ impl InstanceSpec {
 
     /// Conservative host reservation, including optional resolver and kernel state.
     pub(crate) fn reserved_memory_mib(&self) -> io::Result<u64> {
-        reserved_memory_mib(&self.resources, self.egress, self.private_network.is_some())
+        reserved_memory_mib(
+            &self.resources,
+            self.egress,
+            self.private_network.is_some(),
+            self.runtime,
+        )
     }
 }
 
 /// Supervisor and VMM process overhead beyond guest memory.
 pub(crate) const SUPERVISOR_MEMORY_MIB: u64 = 128;
+/// Supervisor overhead of a container, whose application memory is its limit.
+const CONTAINER_SUPERVISOR_MEMORY_MIB: u64 = 32;
 
 /// Per-execution host memory: guest, supervisor, and attempt-owned network helpers.
 /// Node-shared peer runtime and authority overhead is charged once by the worker.
@@ -570,12 +585,13 @@ pub(crate) fn reserved_memory_mib(
     resources: &ResourceLimits,
     egress: EgressPolicy,
     private_network: bool,
+    runtime: Runtime,
 ) -> io::Result<u64> {
     Ok(execution_memory_mib(
         resources,
         egress,
         private_network,
-        SUPERVISOR_MEMORY_MIB,
+        runtime.supervisor_memory_mib(),
         crate::egress::Budget::load()?.memory_mib(),
     ))
 }

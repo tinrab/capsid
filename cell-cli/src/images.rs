@@ -121,12 +121,13 @@ pub(super) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 if json {
                     print_json(&images)?;
                 } else {
-                    writeln!(output::stdout(), "NAME\tSTATE\tPREPARATION")?;
+                    writeln!(output::stdout(), "NAME\tRUNTIME\tSTATE\tPREPARATION")?;
                     for entry in images {
                         writeln!(
                             output::stdout(),
-                            "{}\t{}\t{}",
+                            "{}\t{}\t{}\t{}",
                             entry.name,
+                            entry.preparation.request.runtime,
                             preparation_name(&entry.preparation.state),
                             entry.preparation.id
                         )?;

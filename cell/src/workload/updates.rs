@@ -222,6 +222,7 @@ fn advance(
                     &revision.spec.run(revision.id).resources,
                     revision.spec.egress,
                     revision.spec.private_network.is_some(),
+                    revision.spec.runtime,
                     &store.list()?,
                 )?;
             }

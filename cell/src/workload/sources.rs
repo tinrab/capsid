@@ -314,6 +314,7 @@ pub(crate) fn launch(
                 &spec.resources,
                 spec.egress,
                 spec.private_network.is_some(),
+                spec.runtime,
                 &store.list()?,
             )?;
             let creation = store.create_run(request, NamedCreation { run, manifest }, spec)?;

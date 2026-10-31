@@ -41,6 +41,16 @@ def containers():
     return set(output.split())
 
 
+def volumes():
+    output = subprocess.run(
+        ["docker", "volume", "ls", "--quiet"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return set(output.split())
+
+
 def run(session, *argv, expected=0, timeout=300):
     return session.execute(
         "run",
@@ -134,6 +144,7 @@ def main():
     args = parser.parse_args()
     args.report_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     before = containers()
+    volumes_before = volumes()
     # Docker bind-mounts state below this root, so the daemon must see it.
     root = Path(scratch.mkdtemp(prefix="cell-docker-", default_dir="/var/tmp"))
     session = CliSession(
@@ -255,7 +266,8 @@ def main():
             session.command("stop", name, timeout=120)
             session.command("rm", name, timeout=120)
         session.wait(lambda: not (containers() - before), timeout=60)
-        check("removal_deletes_the_container")
+        assert not (volumes() - volumes_before), volumes() - volumes_before
+        check("removal_deletes_the_container_and_its_volumes")
 
         manifest = json.loads(session.command("image", "inspect", IMAGE))
         manifest = manifest["preparation"]["state"]["image"]["manifest"]

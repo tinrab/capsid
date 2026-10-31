@@ -129,12 +129,13 @@ impl Worker {
         resources: &ResourceLimits,
         egress: EgressPolicy,
         private_network: bool,
+        runtime: Runtime,
         all: &[Instance],
     ) -> io::Result<()> {
         retention::admit_metadata(&self.root)?;
         self.admit_cpus(resources, all, None)?;
         self.admit_capacity(
-            domain::reserved_memory_mib(resources, egress, private_network)?,
+            domain::reserved_memory_mib(resources, egress, private_network, runtime)?,
             self.reservations(all, None)?,
             u64::from(resources.writable_mib),
         )

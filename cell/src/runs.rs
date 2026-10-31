@@ -82,6 +82,7 @@ fn local_capacity(
         &spec.resources,
         spec.egress,
         spec.private_network.is_some(),
+        spec.runtime,
         &store.list()?,
     ) {
         Ok(()) => Ok(true),
