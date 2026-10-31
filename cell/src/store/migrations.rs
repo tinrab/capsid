@@ -2,8 +2,8 @@
 
 use super::{
     StoreError, autoscale, checkpoints, children, dispatch, drain, egress, failure, job_groups,
-    ledgers, management, pools, private_network, publications, remote_logs, secrets, templates,
-    workspaces,
+    ledgers, management, pools, private_network, publications, registry_logins, remote_logs,
+    secrets, templates, workspaces,
 };
 use crate::versions;
 use rusqlite::Connection;
@@ -73,6 +73,8 @@ pub(super) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     workspaces::initialize(connection)?;
     #[cfg(target_os = "linux")]
     secrets::initialize(connection)?;
+    #[cfg(target_os = "linux")]
+    registry_logins::initialize(connection)?;
     egress::initialize(connection)?;
     ledgers::initialize(connection)?;
     publications::initialize(connection)?;

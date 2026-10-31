@@ -4,6 +4,7 @@ use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode, Url, header, redirect};
 use serde::Deserialize;
 use tokio::time::Instant;
+use zeroize::Zeroizing;
 
 use crate::{Error, RegistryReference, Result};
 
@@ -48,6 +49,50 @@ pub struct RegistryClient {
     options: Arc<RegistryOptions>,
 }
 
+/// A registry login, exchanged for a pull token and never sent elsewhere.
+pub struct Credentials {
+    /// Registry account name.
+    pub username: String,
+    /// Password or access token.
+    pub password: Zeroizing<Vec<u8>>,
+}
+
+impl Credentials {
+    fn basic(&self) -> Result<header::HeaderValue> {
+        if self.username.contains(':') {
+            return Err(Error::Invalid("registry username cannot contain a colon"));
+        }
+        let mut pair = Zeroizing::new(self.username.as_bytes().to_vec());
+        pair.push(b':');
+        pair.extend_from_slice(&self.password);
+        let encoded = Zeroizing::new(format!("Basic {}", base64(&pair)));
+        let mut value = header::HeaderValue::from_str(&encoded)
+            .map_err(|_| Error::Invalid("invalid registry credentials"))?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let value = chunk.iter().enumerate().fold(0u32, |value, (index, byte)| {
+            value | u32::from(*byte) << (16 - 8 * index)
+        });
+        for index in 0..4 {
+            if index <= chunk.len() {
+                output.push(char::from(
+                    ALPHABET[(value >> (18 - 6 * index) & 0x3f) as usize],
+                ));
+            } else {
+                output.push('=');
+            }
+        }
+    }
+    output
+}
+
 /// One repository-scoped acquisition. Authentication lives only in this session.
 pub struct RegistrySession {
     pub(crate) client: RegistryClient,
@@ -55,6 +100,16 @@ pub struct RegistrySession {
     origin: Url,
     pub(crate) deadline: Instant,
     token: Option<header::HeaderValue>,
+    login: Option<header::HeaderValue>,
+}
+
+/// Which authorization a request may carry.
+#[derive(Clone, Copy)]
+enum Authorization {
+    /// The session's pull token, sent only to the registry origin.
+    Token,
+    /// The registry login, sent only to the token realm's origin.
+    Login,
 }
 
 impl RegistryClient {
@@ -119,7 +174,11 @@ impl RegistryClient {
     }
 
     /// Start an acquisition with a fresh whole-operation deadline and token scope.
-    pub fn session(&self, reference: RegistryReference) -> Result<RegistrySession> {
+    pub fn session(
+        &self,
+        reference: RegistryReference,
+        credentials: Option<&Credentials>,
+    ) -> Result<RegistrySession> {
         let http = Url::parse(&format!("http://{}/", reference.host()))
             .map_err(|_| Error::Invalid("invalid registry authority"))?;
         let origin = if self.check_url(&http).is_ok() {
@@ -135,6 +194,7 @@ impl RegistryClient {
             origin,
             deadline: Instant::now() + self.options.deadline,
             token: None,
+            login: credentials.map(Credentials::basic).transpose()?,
         })
     }
 
@@ -173,7 +233,9 @@ impl RegistrySession {
         } else {
             "application/octet-stream, application/json"
         };
-        let mut response = self.request(url.clone(), true, accept).await?;
+        let mut response = self
+            .request(url.clone(), Authorization::Token, accept)
+            .await?;
         if response.status() == StatusCode::UNAUTHORIZED
             && response.url().origin() == self.origin.origin()
         {
@@ -194,13 +256,15 @@ impl RegistrySession {
             if let Some(service) = service {
                 realm.query_pairs_mut().append_pair("service", &service);
             }
-            let token_response = self.request(realm, false, "application/json").await?;
+            let token_response = self
+                .request(realm, Authorization::Login, "application/json")
+                .await?;
             if !token_response.status().is_success() {
                 return Err(Error::Status(token_response.status().as_u16()));
             }
             let bytes = self.bytes(token_response, TOKEN_LIMIT).await?;
             let token: Token = serde_json::from_slice(&bytes)
-                .map_err(|_| Error::Invalid("invalid anonymous token response"))?;
+                .map_err(|_| Error::Invalid("invalid registry token response"))?;
             let token = token
                 .token
                 .filter(|value| !value.is_empty())
@@ -213,7 +277,7 @@ impl RegistrySession {
                 .map_err(|_| Error::Invalid("invalid bearer token"))?;
             header.set_sensitive(true);
             self.token = Some(header);
-            response = self.request(url, true, accept).await?;
+            response = self.request(url, Authorization::Token, accept).await?;
         }
         if !response.status().is_success() {
             return Err(Error::Status(response.status().as_u16()));
@@ -221,7 +285,13 @@ impl RegistrySession {
         Ok(response)
     }
 
-    async fn request(&self, mut url: Url, authenticate: bool, accept: &str) -> Result<Response> {
+    async fn request(
+        &self,
+        mut url: Url,
+        authorization: Authorization,
+        accept: &str,
+    ) -> Result<Response> {
+        let first = url.origin();
         for hop in 0..=5 {
             self.client.check_url(&url)?;
             let mut attempt = 0;
@@ -232,11 +302,15 @@ impl RegistrySession {
                     .get(url.clone())
                     .header(header::ACCEPT, accept)
                     .header(header::ACCEPT_ENCODING, "identity");
-                if authenticate
-                    && url.origin() == self.origin.origin()
-                    && let Some(token) = &self.token
-                {
-                    request = request.header(header::AUTHORIZATION, token.clone());
+                let credential = match authorization {
+                    Authorization::Token if url.origin() == self.origin.origin() => {
+                        self.token.as_ref()
+                    }
+                    Authorization::Login if url.origin() == first => self.login.as_ref(),
+                    _ => None,
+                };
+                if let Some(credential) = credential {
+                    request = request.header(header::AUTHORIZATION, credential.clone());
                 }
                 let result = tokio::time::timeout_at(self.deadline, request.send())
                     .await
@@ -388,3 +462,6 @@ fn challenge(headers: &header::HeaderMap) -> Result<(String, Option<String>)> {
         "registry requires unsupported authentication",
     ))
 }
+
+#[cfg(test)]
+mod tests;

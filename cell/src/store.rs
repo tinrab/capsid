@@ -31,6 +31,8 @@ mod journal;
 mod ledgers;
 mod registry;
 pub use journal::WorkerJournal;
+#[cfg(target_os = "linux")]
+pub use registry_logins::RegistryLogin;
 
 mod agent;
 mod authority;
@@ -59,6 +61,8 @@ mod node;
 mod publications;
 pub(crate) mod volumes;
 pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
+#[cfg(target_os = "linux")]
+mod registry_logins;
 mod remote_logs;
 mod restarts;
 mod retention;

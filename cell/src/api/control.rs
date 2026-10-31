@@ -15,6 +15,7 @@ mod ledgers;
 mod networks;
 mod nodes;
 mod pools;
+mod registry_logins;
 mod secrets;
 mod templates;
 mod volumes;
@@ -312,6 +313,21 @@ pub(super) fn dispatch(
                 secret_key,
             },
         ),
+        Action::RegistryLoginPut(..) | Action::RegistryLogins | Action::RegistryLoginRemove(..) => {
+            registry_logins::dispatch(
+                action,
+                Owners {
+                    root,
+                    worker,
+                    store,
+                    images,
+                    pruner,
+                    pulls,
+                    management,
+                    secret_key,
+                },
+            )
+        }
         Action::EgressPut(..)
         | Action::EgressRemove(..)
         | Action::EgressList(..)

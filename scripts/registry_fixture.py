@@ -1,5 +1,6 @@
 """Deterministic read-only OCI registry with token, redirect, and failure controls."""
 
+import base64
 import copy
 import hashlib
 import json
@@ -30,6 +31,7 @@ class RegistryFixture:
         self.tls = tls
         self.manifests = {}
         self.tokens = 0
+        self.login = None
         self.manifest_gate = None
         self.primary = self.add_layout(layout)
         self.other = self.add_layout(other_layout) if other_layout else self.primary
@@ -124,6 +126,12 @@ class RegistryFixture:
                         or self.headers.get("Accept") != "application/json"
                     ):
                         self.reply(400, b"incorrect token scope or accept")
+                    elif (
+                        state.login is not None
+                        and self.headers.get("Authorization")
+                        != "Basic " + base64.b64encode(state.login.encode()).decode()
+                    ):
+                        self.reply(401, b"login required")
                     elif state.mode == "large-token":
                         self.reply(200, encode({"token": TOKEN + "x" * (64 * 1024)}))
                     else:

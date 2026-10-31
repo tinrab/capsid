@@ -19,11 +19,11 @@ use super::{
     cluster_token, copy_files, create, deploy_workload, egress, exec, exec_session, exec_status,
     health, image_inspect, image_list, import, import_image, inspect, job_groups, job_retry,
     job_run, job_runs, ledgers, list, logs, node_inspect, operation, peer, pools, preparation,
-    private_network, prune, prune_status, pull_image, pull_status, release_transfer, remove, run,
-    run_status, secrets, session_attach, start, stop, tcp, templates, upload, volume_create,
-    volume_inspect, volume_list, volume_remove, workload_autoscale, workload_inspect,
-    workload_list, workload_remove, workload_revisions, workload_rollback, workload_scale,
-    workspaces,
+    private_network, prune, prune_status, pull_image, pull_status, registry_logins,
+    release_transfer, remove, run, run_status, secrets, session_attach, start, stop, tcp,
+    templates, upload, volume_create, volume_inspect, volume_list, volume_remove,
+    workload_autoscale, workload_inspect, workload_list, workload_remove, workload_revisions,
+    workload_rollback, workload_scale, workspaces,
 };
 use crate::{
     api::FOLLOWER_HEADER,
@@ -260,6 +260,11 @@ fn router(state: ApiState, leadership: Leadership) -> Router {
             get(ledgers::read).post(ledgers::append),
         )
         .route("/v1/secrets", get(secrets::list))
+        .route(
+            "/v1/registry-logins",
+            get(registry_logins::list).post(registry_logins::put),
+        )
+        .route("/v1/registry-logins/remove", post(registry_logins::remove))
         .route("/v1/egress", get(egress::list).post(egress::put))
         .route("/v1/egress/remove", post(egress::remove))
         .route(

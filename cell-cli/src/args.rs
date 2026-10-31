@@ -2,7 +2,7 @@
 
 use super::{
     checkpoint, cluster, context, egress, forward, job_group, key_value, ledger, peer, pool, proxy,
-    secret, template, workload, workspace,
+    registry, secret, template, workload, workspace,
 };
 use cell::{
     domain::{AttemptId, PreparationId, PullPolicy, RequestId},
@@ -247,6 +247,11 @@ pub(super) enum Commands {
     Secret {
         #[command(subcommand)]
         command: secret::Commands,
+    },
+    /// Log in to image registries with credentials kept in managed secrets.
+    Registry {
+        #[command(subcommand)]
+        command: registry::Commands,
     },
     /// Manage restricted destination policies and fixed-upstream broker routes.
     Egress {

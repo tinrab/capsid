@@ -45,6 +45,7 @@ mod output;
 mod peer;
 mod pool;
 mod proxy;
+mod registry;
 mod secret;
 mod template;
 mod terminal;
@@ -518,6 +519,7 @@ async fn run_selected(
         Commands::JobGroup { command } => return job_group::execute(&client, command).await,
         Commands::Workspace { command } => return workspace::execute(&client, command).await,
         Commands::Secret { command } => return secret::execute(&client, command).await,
+        Commands::Registry { command } => return registry::execute(&client, command).await,
         Commands::Ledger { command } => return ledger::execute(&client, command).await,
         Commands::Egress { command } => return egress::execute(&client, command).await,
         Commands::Scale {

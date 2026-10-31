@@ -16,6 +16,7 @@ http-auth = { version = "=0.1.10", default-features = false }
 url.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 clap.workspace = true

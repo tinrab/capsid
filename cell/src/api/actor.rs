@@ -26,7 +26,7 @@ use crate::{
     preparation::ImageJobs,
     pruning::Pruner,
     publication,
-    pull::PullJobs,
+    pull::{self, PullJobs},
     restart, runs,
     secrets::HostKey,
     store::{ControllerStore, StoreError},
@@ -240,6 +240,7 @@ impl Actor {
             autoscale,
             templates,
             pool_claims,
+            secret_key,
             ..
         } = self;
         report("controller promotion", store.promote_controllers());
@@ -262,7 +263,9 @@ impl Actor {
         }
         report(
             "registry acquisition",
-            pulls.poll(images, worker, instances.as_deref().ok()),
+            pulls.poll(images, worker, instances.as_deref().ok(), &|reference| {
+                pull::registry_login(store, secret_key.as_deref(), reference)
+            }),
         );
         worker.reserve_acquisitions(pulls.reservations());
         if let Err(error) = &helpers {

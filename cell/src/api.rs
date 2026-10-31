@@ -25,6 +25,7 @@ mod job_groups;
 mod ledgers;
 mod peer;
 mod private_network;
+mod registry_logins;
 mod secrets;
 mod tcp;
 mod workspaces;
@@ -314,6 +315,9 @@ enum Action {
     SecretPut(secrets::Put),
     Secrets,
     Secret(String),
+    RegistryLoginPut(crate::store::RegistryLogin),
+    RegistryLogins,
+    RegistryLoginRemove(String),
     EgressPut(PutRequest),
     EgressRemove(crate::egress::access::RemoveRequest),
     EgressList(Option<String>),

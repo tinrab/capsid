@@ -6,7 +6,7 @@ mod transport;
 
 pub use image::{Metadata, ResolvedImage};
 pub use reference::RegistryReference;
-pub use transport::{RegistryClient, RegistryOptions, RegistrySession};
+pub use transport::{Credentials, RegistryClient, RegistryOptions, RegistrySession};
 
 /// Registry acquisition failures never contain response bodies, tokens, or URLs.
 #[derive(Debug, thiserror::Error)]

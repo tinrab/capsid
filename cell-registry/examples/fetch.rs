@@ -50,7 +50,7 @@ async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     })?;
     let requested = args.reference;
-    let mut session = client.session(requested.clone())?;
+    let mut session = client.session(requested.clone(), None)?;
     let image = if let Some(path) = args.plan_in {
         let mut bytes = Vec::new();
         std::fs::File::open(path)?

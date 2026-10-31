@@ -182,6 +182,11 @@ test-guest-protocol *args:
 test-docker *args:
     {{ python }} scripts/test_docker.py "$@"
 
+# Pull from a registry that requires a login, with the password in a managed secret.
+[positional-arguments]
+test-registry-login *args:
+    {{ python }} scripts/test_registry_login.py "$@"
+
 # Build trusted guest assets with the current checkpoint-capable agent.
 [positional-arguments]
 build-checkpoint-fixture output:

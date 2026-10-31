@@ -14,9 +14,12 @@ use cell_image::{
     builder::MAX_SOURCE_BYTES,
     failure::{FailureCategory, ImageFailure},
 };
-use cell_registry::{RegistryClient, RegistryOptions, RegistryReference, ResolvedImage};
+use cell_registry::{
+    Credentials, RegistryClient, RegistryOptions, RegistryReference, ResolvedImage,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::{
     admission::Reservations,
@@ -25,8 +28,9 @@ use crate::{
     fault,
     preparation::{Availability, ImageJobs, ImportRequest, PreparationState},
     pruning::Roots,
+    secrets::HostKey,
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
-    store,
+    store::{self, ControllerStore},
     worker::Worker,
 };
 
@@ -72,6 +76,24 @@ pub enum PullState {
         /// Machine-readable cause.
         category: FailureCategory,
     },
+}
+
+/// Cell's login for a reference's registry, resolved only for one acquisition.
+pub(crate) fn registry_login(
+    store: &ControllerStore,
+    key: Option<&HostKey>,
+    reference: &RegistryReference,
+) -> io::Result<Option<Credentials>> {
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    Ok(store
+        .resolve_registry_login(key, reference.registry())
+        .map_err(io::Error::other)?
+        .map(|(username, password)| Credentials {
+            username,
+            password: Zeroizing::new(password.expose().to_vec()),
+        }))
 }
 
 /// Small durable pointers to verified CAS content; no credentials or bulk JSON.
@@ -254,6 +276,7 @@ impl PullJobs {
         images: &mut ImageJobs,
         worker: &mut Worker,
         instances: Option<&[Instance]>,
+        login: &dyn Fn(&RegistryReference) -> io::Result<Option<Credentials>>,
     ) -> io::Result<()> {
         for mut job in pending_jobs(&self.connection)? {
             if !job.pending() {
@@ -450,6 +473,7 @@ impl PullJobs {
                     PullState::Resolving
                 };
                 self.save(&job)?;
+                let credentials = login(&job.request.reference)?;
                 let (sender, events) = mpsc::sync_channel(2);
                 let client = self.client.clone();
                 let root = self.root.clone();
@@ -464,7 +488,7 @@ impl PullJobs {
                                 .and_then(|runtime| {
                                     runtime.block_on(async {
                             tokio::select! {
-                                result = acquire(&root, &client, &job, &sender) => result,
+                                result = acquire(&root, &client, &job, credentials.as_ref(), &sender) => result,
                                 _ = cancelled => Err(io::Error::new(io::ErrorKind::Interrupted,
                                     "registry acquisition cancelled during controller shutdown")),
                             }
@@ -652,11 +676,12 @@ async fn acquire(
     root: &Path,
     client: &RegistryClient,
     job: &PullOperation,
+    credentials: Option<&Credentials>,
     events: &SyncSender<Event>,
 ) -> io::Result<()> {
     let cache = ArtifactCache::open(root);
     let mut session = client
-        .session(job.request.reference.clone())
+        .session(job.request.reference.clone(), credentials)
         .map_err(io::Error::other)?;
     let (image, selection, writer) = if let Some(selection) = &job.selection {
         let mut objects = selection.objects.clone();
