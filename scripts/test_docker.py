@@ -146,14 +146,23 @@ def main():
     before = containers()
     volumes_before = volumes()
     # Docker bind-mounts state below this root, so the daemon must see it.
-    root = Path(scratch.mkdtemp(prefix="cell-docker-", default_dir="/var/tmp"))
+    base = Path(scratch.mkdtemp(prefix="cell-docker-", default_dir="/var/tmp"))
+    root = base / "state"
+    root.mkdir(mode=0o700)
+    key = base / "secret.key"
     session = CliSession(
         args.cell,
         root,
         args.report_dir,
         diagnostic_unjailed=True,
         guest_assets=args.assets,
-        daemon_args=["--docker-socket", args.docker_socket],
+        daemon_args=["--docker-socket", args.docker_socket, "--secret-key-file", key],
+    )
+    subprocess.run(
+        [session.cell, "secret", "keygen", "--output", key],
+        capture_output=True,
+        check=True,
+        timeout=10,
     )
     checks = []
 
@@ -179,6 +188,37 @@ def main():
         assert result.returncode == 3, result
         assert "hello" in result.stdout, result
         check("run_reports_output_and_exit_code")
+
+        stored = subprocess.run(
+            [
+                session.cell,
+                "--socket",
+                session.socket_path,
+                "secret",
+                "put",
+                "token",
+                "--json",
+            ],
+            input=b"secret-value",
+            capture_output=True,
+            check=True,
+            timeout=30,
+        )
+        reference = json.loads(stored.stdout)["reference"]
+        reference = f"{reference['id']}:{reference['revision']}"
+        result = run(
+            session,
+            "--rm",
+            "--secret-env",
+            f"TOKEN={reference}",
+            IMAGE,
+            "--",
+            "/bin/sh",
+            "-c",
+            'test "$TOKEN" = secret-value && echo secret-ok',
+        )
+        assert "secret-ok" in result.stdout, result
+        check("secret_environment_reaches_the_container")
 
         endpoint = free_endpoint()
         server = (
@@ -220,10 +260,21 @@ def main():
         session.command("exec", "web", "--", "/bin/sh", "-c", "echo kept > /kept.txt")
         session.command("stop", "web", timeout=120)
         assert observed(session, "web") == "stopped"
+        upload = base / "upload.txt"
+        upload.write_text("uploaded\n")
+        session.command("cp", upload, "web:/uploaded.txt", timeout=180)
+        download = base / "download.txt"
+        session.command("cp", "web:/kept.txt", download, timeout=180)
+        assert download.read_text() == "kept\n", download.read_text()
+        check("copy_reaches_a_stopped_container")
         session.command("start", "web", timeout=120)
         session.wait(lambda: observed(session, "web") == "running", timeout=60)
         assert (
             session.command("exec", "web", "--", "cat", "/kept.txt").strip() == "kept"
+        )
+        assert (
+            session.command("exec", "web", "--", "cat", "/uploaded.txt").strip()
+            == "uploaded"
         )
         assert session.wait(lambda: fetch(endpoint), timeout=30).strip() == "served"
         check("stop_and_start_keep_container_files")
@@ -266,7 +317,7 @@ def main():
             session.command("stop", name, timeout=120)
             session.command("rm", name, timeout=120)
         session.wait(lambda: not (containers() - before), timeout=60)
-        assert not (volumes() - volumes_before), volumes() - volumes_before
+        session.wait(lambda: not (volumes() - volumes_before), timeout=60)
         check("removal_deletes_the_container_and_its_volumes")
 
         manifest = json.loads(session.command("image", "inspect", IMAGE))

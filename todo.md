@@ -64,7 +64,8 @@ Each one is my pick; say so if you want another.
 
    Firecracker uses its vsock Unix socket. Docker uses a per-attempt host
    directory of Unix sockets, bind-mounted into the container (agent listens
-   on `guest-<port>.sock`, host listens on `host-<port>.sock`).
+   on `g<port>`, host listens on `h<port>`; short because Unix socket paths
+   are limited to 108 bytes).
 4. **Docker containers have no network by default.** `--network none`.
    Published ports, restricted egress, and the local Cell socket all go
    through the channel, the way they do from a VM today. The agent serves the

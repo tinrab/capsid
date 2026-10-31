@@ -1,6 +1,9 @@
 //! Temporary file-management VM jobs, independent of application lifecycle.
 
-use crate::{runtime::Channel, versions};
+use crate::{
+    runtime::{Channel, docker},
+    versions,
+};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -24,7 +27,7 @@ fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
 use crate::{
     admission::Reservations,
     disk::{Disk, DiskLease},
-    domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId},
+    domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, Runtime},
     egress::EgressPolicy,
     fault, host,
     remote_management::Desired,
@@ -289,13 +292,16 @@ impl Jobs {
                 "file management requires confirmed application VM termination",
             ));
         }
-        if !self
-            .root
-            .join("instances")
-            .join(instance.id.to_string())
-            .join("private.ext4")
-            .try_exists()?
-        {
+        let retained = match instance.spec.runtime {
+            Runtime::Firecracker => self
+                .root
+                .join("instances")
+                .join(instance.id.to_string())
+                .join("private.ext4")
+                .try_exists()?,
+            Runtime::Docker => docker::exists(&self.paths.docker()?.socket, instance.id)?,
+        };
+        if !retained {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 "instance has no retained writable filesystem",

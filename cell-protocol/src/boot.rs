@@ -146,13 +146,14 @@ impl BootConfig {
 }
 
 /// The socket a container agent listens on for host connections to `port`.
+/// Names are short because Unix socket paths are limited to 108 bytes.
 pub fn guest_socket(channel: &Path, port: u32) -> PathBuf {
-    channel.join(format!("guest-{port}.sock"))
+    channel.join(format!("g{port}"))
 }
 
 /// The socket the host listens on for container connections to `port`.
 pub fn host_socket(channel: &Path, port: u32) -> PathBuf {
-    channel.join(format!("host-{port}.sock"))
+    channel.join(format!("h{port}"))
 }
 
 #[cfg(test)]
