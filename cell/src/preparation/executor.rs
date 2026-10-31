@@ -28,9 +28,9 @@ use super::{
 use crate::{
     domain::{AttemptId, PreparationId, ProcessIdentity, Runtime, TransferId},
     fault, host,
-    image::{self, ContainerImage, Content},
+    image::{self, Content},
     logs::RetainedLog,
-    runtime::{Channel, docker},
+    runtime::Channel,
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState, RuntimeMode},
     worker::DriverPaths,
@@ -161,14 +161,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
     fault::checkpoint(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
-        Runtime::Docker => {
-            prepare_container(root, &directory, &config, &mut snapshot).map(|image| Completed {
-                image,
-                cache_hit: false,
-                conversion: None,
-                publication: None,
-            })
-        }
+        Runtime::Docker => prepare_container(root, &directory, &config, &mut snapshot),
     };
     if matches!(snapshot.runtime, ProcessState::NotStarted)
         && snapshot.formatter.termination_confirmed()
@@ -519,22 +512,18 @@ fn execute(
     })
 }
 
-/// Validate and resolve the archive as the builder would, then load it into Docker.
+/// Validate and resolve the archive as the builder would, and publish it as a
+/// container image. The worker that runs a container loads it into Docker.
 fn prepare_container(
     root: &Path,
     directory: &Path,
     config: &Config,
     snapshot: &mut Snapshot,
-) -> io::Result<PreparedRecord> {
-    let settings = config.paths.docker.as_ref().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this worker is not configured for the docker runtime",
-        )
-    })?;
+) -> io::Result<Completed> {
     let limits = ImageLimits::default();
     let archive = root.join("artifacts").join(config.request.archive.hex());
-    if fs::metadata(&archive)?.len() > limits.source_bytes {
+    let size_bytes = fs::metadata(&archive)?.len();
+    if size_bytes > limits.source_bytes {
         return Err(io::Error::other(ImageFailure::new(
             FailureCategory::ResourceLimit,
             "source archive exceeds the source byte limit",
@@ -551,23 +540,41 @@ fn prepare_container(
         ))
     })?;
     snapshot.state = ExecutionState::Preparing {
-        stage: "loading".to_owned(),
+        stage: "publishing".to_owned(),
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    docker::load(&settings.socket, &archive, &resolved.manifest)?;
-    let record = ContainerImage {
-        manifest: resolved.manifest.clone(),
-    };
-    let id = image::content_id(&serde_json::to_vec(&record).map_err(io::Error::other)?);
-    let published = root.join("images").join(&id);
-    supervisor::private_directory(&published)?;
-    host::atomic_json(&published.join(image::CONTAINER_IMAGE), &record)?;
-    Ok(PreparedRecord {
-        id,
-        manifest: resolved.manifest,
-        defaults: resolved.defaults,
-        assets: Runtime::Docker.to_string(),
+    let manifest = image::container_manifest(
+        &resolved.manifest,
+        Content {
+            sha256: config.request.archive.hex().to_owned(),
+            size_bytes,
+        },
+    )
+    .map_err(io::Error::other)?;
+    let id = image::content_id(&manifest);
+    let (objects, metadata) =
+        image::manifest_requirements(&id, &manifest).map_err(io::Error::other)?;
+    let publication = ArtifactCache::open(root).reserve(
+        TransferId::new(),
+        objects.clone(),
+        Some(metadata),
+        WriterKind::Preparation,
+    )?;
+    for object in &objects {
+        publication.publish(object, &archive)?;
+    }
+    image::import_manifest(root, &id, &manifest, &publication).map_err(io::Error::other)?;
+    Ok(Completed {
+        image: PreparedRecord {
+            id,
+            manifest: resolved.manifest,
+            defaults: resolved.defaults,
+            assets: Runtime::Docker.to_string(),
+            conversion: None,
+        },
+        cache_hit: false,
         conversion: None,
+        publication: Some(publication),
     })
 }
 

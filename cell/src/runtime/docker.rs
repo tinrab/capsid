@@ -30,9 +30,9 @@ use serde::{Deserialize, Serialize};
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    domain::{InstanceId, Runtime, VolumeId},
+    domain::{InstanceId, VolumeId},
     host,
-    image::{self, ContainerImage},
+    image::ContainerImage,
     runtime::{self, Exit},
     supervisor::{SupervisorConfig, private_directory},
 };
@@ -83,7 +83,7 @@ pub(crate) fn prepare(
     state: &Path,
     config: &SupervisorConfig,
     docker: &Docker,
-    image: &ContentDigest,
+    image: &ContainerImage,
 ) -> io::Result<()> {
     let channel = channel_directory(state, config.instance);
     private_directory(&channel)?;
@@ -97,8 +97,10 @@ pub(crate) fn prepare(
         &channel.join(BOOT_FILE),
         &runtime::boot_config(config, Platform::Container)?,
     )?;
-    let reference = image_reference(image);
+    let reference = image_reference(&image.manifest);
     let name = container_name(config.instance);
+    let archive = image.archive.clone();
+    let manifest = image.manifest.clone();
     let body = spec(state, config, docker, &reference, &channel);
     let require_existing = config.require_existing_disk;
     call(&docker.socket, move |client| async move {
@@ -115,9 +117,9 @@ pub(crate) fn prepare(
                 "retained instance container is missing; refusing to create an empty replacement",
             ));
         }
-        client.inspect_image(&reference).await.map_err(|error| {
-            io::Error::other(format!("docker image {reference} is not loaded: {error}"))
-        })?;
+        if client.inspect_image(&reference).await.is_err() {
+            load_archive(&client, &archive, &manifest).await?;
+        }
         client
             .create_container(
                 Some(CreateContainerOptions {
@@ -285,31 +287,29 @@ pub(crate) fn instances(socket: &Path, state: &Path) -> io::Result<Vec<InstanceI
 }
 
 /// Load an OCI archive and check that Docker holds the expected manifest.
-pub(crate) fn load(socket: &Path, archive: &Path, manifest: &ContentDigest) -> io::Result<()> {
-    let archive = archive.to_owned();
+async fn load_archive(
+    client: &bollard::Docker,
+    archive: &Path,
+    manifest: &ContentDigest,
+) -> io::Result<()> {
     let reference = image_reference(manifest);
-    call(socket, move |client| async move {
-        let file = tokio::fs::File::open(&archive).await?;
-        let mut progress = client.import_image_stream(
-            ImportImageOptions::default(),
-            ReaderStream::new(file),
-            None,
-        );
-        while let Some(item) = progress.next().await {
-            let info = item.map_err(io::Error::other)?;
-            if let Some(error) = info.error_detail.and_then(|detail| detail.message) {
-                return Err(io::Error::other(format!(
-                    "docker image load failed: {error}"
-                )));
-            }
+    let file = tokio::fs::File::open(archive).await?;
+    let mut progress =
+        client.import_image_stream(ImportImageOptions::default(), ReaderStream::new(file), None);
+    while let Some(item) = progress.next().await {
+        let info = item.map_err(io::Error::other)?;
+        if let Some(error) = info.error_detail.and_then(|detail| detail.message) {
+            return Err(io::Error::other(format!(
+                "docker image load failed: {error}"
+            )));
         }
-        client.inspect_image(&reference).await.map_err(|error| {
-            io::Error::other(format!(
-                "docker did not load the expected manifest {reference}: {error}"
-            ))
-        })?;
-        Ok(())
-    })
+    }
+    client.inspect_image(&reference).await.map_err(|error| {
+        io::Error::other(format!(
+            "docker did not load the expected manifest {reference}: {error}"
+        ))
+    })?;
+    Ok(())
 }
 
 /// Describe the Docker engine, or say why Cell cannot use it.
@@ -344,12 +344,12 @@ fn forgotten_images(state: &Path) -> PathBuf {
     state.join("docker-images")
 }
 
-/// Record that Cell no longer needs a loaded image; the worker removes it
-/// from Docker once no container uses it.
-pub(crate) fn forget_image(state: &Path, manifest: &ContentDigest) -> io::Result<()> {
+/// Record that Cell no longer needs the prepared image `id`; the worker removes
+/// it from Docker once no container uses it.
+pub(crate) fn forget_image(state: &Path, id: &str, manifest: &ContentDigest) -> io::Result<()> {
     let directory = forgotten_images(state);
     private_directory(&directory)?;
-    fs::write(directory.join(manifest.hex()), [])
+    fs::write(directory.join(id), manifest.to_string())
 }
 
 /// Remove forgotten images that no container uses and Cell has not prepared again.
@@ -362,15 +362,15 @@ pub(crate) fn collect_images(socket: &Path, state: &Path) -> io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
-        let manifest: ContentDigest = format!("sha256:{}", entry.file_name().to_string_lossy())
-            .parse()
-            .map_err(io::Error::other)?;
-        let record = ContainerImage {
-            manifest: manifest.clone(),
-        };
-        let id = image::content_id(&serde_json::to_vec(&record).map_err(io::Error::other)?);
-        let prepared = image::record_path(state, &id, Runtime::Docker).try_exists()?;
+        let prepared = state
+            .join("images")
+            .join(entry.file_name())
+            .join("prepared.json")
+            .try_exists()?;
         let removed = prepared || {
+            let manifest: ContentDigest = fs::read_to_string(entry.path())?
+                .parse()
+                .map_err(io::Error::other)?;
             let reference = image_reference(&manifest);
             call(socket, move |client| async move {
                 match client

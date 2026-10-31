@@ -10,7 +10,7 @@ use crate::{
     },
     egress::{self, grants::Scope},
     error::Category,
-    fault, host, image,
+    fault, host,
     logs::RetainedLog,
     runtime::docker,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
@@ -380,11 +380,12 @@ impl Worker {
             return Ok(());
         }
         if instance.worker.is_some() {
-            match fs::symlink_metadata(image::record_path(
-                &self.root,
-                &instance.spec.image,
-                instance.spec.runtime,
-            )) {
+            match fs::symlink_metadata(
+                self.root
+                    .join("images")
+                    .join(&instance.spec.image)
+                    .join("prepared.json"),
+            ) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                 Err(error) => return Err(error),
                 Ok(_) => {}

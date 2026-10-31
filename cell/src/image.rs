@@ -7,10 +7,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::{
-    domain::{InstanceSpec, RunSpec, Runtime},
-    host,
-};
+use crate::domain::{InstanceSpec, RunSpec, Runtime};
 use cell_image::{ARCHITECTURE, ContentDigest, FIRECRACKER_VERSION};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -214,44 +211,131 @@ impl PreparedImage {
     }
 }
 
-/// A prepared image for containers: the OCI manifest loaded into the runtime.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Version of the container image manifest format.
+const CONTAINER_SCHEMA: u32 = 1;
+
+/// A prepared image for containers: the OCI archive a worker loads into
+/// Docker, and the manifest Docker reports once it has loaded it. It is
+/// stored and transferred as `prepared.json`, like a VM image manifest.
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ContainerImage {
+struct ContainerManifest {
+    schema_version: u32,
+    architecture: String,
+    manifest: ContentDigest,
+    archive: Artifact,
+}
+
+/// Encode a container image manifest for an OCI archive named by content.
+pub(crate) fn container_manifest(
+    manifest: &ContentDigest,
+    archive: Content,
+) -> Result<Vec<u8>, ImageError> {
+    serde_json::to_vec(&ContainerManifest {
+        schema_version: CONTAINER_SCHEMA,
+        architecture: ARCHITECTURE.to_owned(),
+        manifest: manifest.clone(),
+        archive: Artifact {
+            path: archive.sha256.clone().into(),
+            sha256: archive.sha256,
+            size_bytes: archive.size_bytes,
+        },
+    })
+    .map_err(|e| ImageError::Invalid(e.to_string()))
+}
+
+/// A prepared container image on this node.
+pub(crate) struct ContainerImage {
     /// The OCI manifest digest, which Docker reports as the loaded image ID.
     pub manifest: ContentDigest,
+    /// The OCI archive to load into Docker.
+    pub archive: PathBuf,
 }
 
-/// File name of a container image record inside its prepared image directory.
-pub(crate) const CONTAINER_IMAGE: &str = "container.json";
-
-/// The record of a prepared image, whose shape depends on the runtime.
-pub(crate) fn record_path(state: &Path, id: &str, runtime: Runtime) -> PathBuf {
-    let directory = state.join("images").join(id);
-    match runtime {
-        Runtime::Firecracker => directory.join("prepared.json"),
-        Runtime::Docker => directory.join(CONTAINER_IMAGE),
-    }
+/// The prepared manifest of either runtime.
+enum Prepared {
+    Vm(Box<Manifest>),
+    Container(ContainerManifest),
 }
 
-/// Check a prepared image record before admitting an instance that uses it.
-pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Result<()> {
-    match runtime {
-        Runtime::Firecracker => {
-            check_manifest(&record_path(state, id, runtime)).map_err(io::Error::other)
+impl Prepared {
+    fn parse(bytes: &[u8]) -> Result<Self, ImageError> {
+        if let Ok(container) = serde_json::from_slice::<ContainerManifest>(bytes) {
+            if container.schema_version != CONTAINER_SCHEMA
+                || container.architecture != ARCHITECTURE
+            {
+                return Err(ImageError::Invalid(
+                    "unsupported container manifest or architecture".to_owned(),
+                ));
+            }
+            return Ok(Self::Container(container));
         }
-        Runtime::Docker => container_image(state, id).map(|_| ()),
+        parse_manifest(bytes).map(|manifest| Self::Vm(Box::new(manifest)))
+    }
+
+    fn runtime(&self) -> Runtime {
+        match self {
+            Self::Vm(_) => Runtime::Firecracker,
+            Self::Container(_) => Runtime::Docker,
+        }
+    }
+
+    fn artifacts(&self) -> Vec<&Artifact> {
+        match self {
+            Self::Vm(manifest) => vec![&manifest.kernel, &manifest.runtime, &manifest.application],
+            Self::Container(manifest) => vec![&manifest.archive],
+        }
     }
 }
 
-/// The manifest of a prepared container image.
-pub(crate) fn container_image(state: &Path, id: &str) -> io::Result<ContentDigest> {
+fn read_prepared(path: &Path) -> Result<Prepared, ImageError> {
+    let mut input = File::open(path).map_err(|source| ImageError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut bytes = Vec::new();
+    (&mut input)
+        .take(64 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|source| ImageError::Io {
+            path: path.to_owned(),
+            source,
+        })?;
+    if bytes.len() > 64 * 1024 {
+        return Err(ImageError::Invalid("manifest exceeds 64 KiB".to_owned()));
+    }
+    Prepared::parse(&bytes)
+}
+
+/// Check a prepared image before admitting an instance of `runtime` that uses it.
+pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Result<()> {
     if !valid_content_id(id) {
         return Err(io::Error::other("invalid prepared image identity"));
     }
-    let record: ContainerImage =
-        host::read_json(&state.join("images").join(id).join(CONTAINER_IMAGE))?;
-    Ok(record.manifest)
+    let prepared = read_prepared(&state.join("images").join(id).join("prepared.json"))
+        .map_err(io::Error::other)?;
+    if prepared.runtime() != runtime {
+        return Err(io::Error::other(format!(
+            "the prepared image is for the {} runtime",
+            prepared.runtime()
+        )));
+    }
+    Ok(())
+}
+
+/// A prepared container image and its archive on this node.
+pub(crate) fn container_image(state: &Path, id: &str) -> io::Result<ContainerImage> {
+    if !valid_content_id(id) {
+        return Err(io::Error::other("invalid prepared image identity"));
+    }
+    let directory = state.join("images").join(id);
+    match read_prepared(&directory.join("prepared.json")).map_err(io::Error::other)? {
+        Prepared::Container(container) => Ok(ContainerImage {
+            manifest: container.manifest,
+            archive: directory.join(&container.archive.sha256),
+        }),
+        Prepared::Vm(_) => Err(io::Error::other("the prepared image is for firecracker")),
+    }
 }
 
 /// Read declared CAS identities from bounded metadata without hashing artifact data.
@@ -320,11 +404,6 @@ pub(crate) fn management_runtime(
         kernel: asset(manifest.kernel)?,
         runtime: asset(manifest.runtime)?,
     })
-}
-
-/// Admission reads at most 64 KiB. The independent supervisor verifies artifacts before boot.
-pub(crate) fn check_manifest(path: &Path) -> Result<(), ImageError> {
-    read_manifest(path).map(drop)
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, ImageError> {
@@ -487,7 +566,7 @@ pub(crate) fn transfer_objects(
 ) -> Result<Vec<crate::storage::ObjectSpec>, ImageError> {
     let manifest = transport_manifest(id, bytes)?;
     let mut objects = BTreeMap::new();
-    for artifact in [manifest.kernel, manifest.runtime, manifest.application] {
+    for artifact in manifest.artifacts() {
         objects.insert(
             artifact.sha256.clone(),
             crate::storage::ObjectSpec {
@@ -508,7 +587,7 @@ pub fn import_manifest(
     id: &str,
     bytes: &[u8],
     publication: &crate::storage::Writer,
-) -> Result<PreparedImage, ImageError> {
+) -> Result<(), ImageError> {
     let manifest = transport_manifest(id, bytes)?;
     let destination = root.join("images").join(id);
     if destination.exists() {
@@ -531,7 +610,7 @@ pub fn import_manifest(
                 "cached prepared manifest checksum mismatch".to_owned(),
             ));
         }
-        return PreparedImage::load(&destination.join("prepared.json"));
+        return verify_prepared(&manifest, &destination);
     }
     let staging = publication
         .staging()
@@ -542,7 +621,7 @@ pub fn import_manifest(
         .join("image");
     let build = (|| -> io::Result<()> {
         fs::create_dir(&staging)?;
-        for artifact in [&manifest.kernel, &manifest.runtime, &manifest.application] {
+        for artifact in manifest.artifacts() {
             let target = staging.join(&artifact.sha256);
             if !target.exists() {
                 fs::hard_link(root.join("artifacts").join(&artifact.sha256), target)?;
@@ -561,7 +640,7 @@ pub fn import_manifest(
             path: staging.clone(),
             source,
         })
-        .and_then(|()| PreparedImage::load(&staging.join("prepared.json")));
+        .and_then(|()| verify_prepared(&manifest, &staging));
     if let Err(error) = result {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -572,17 +651,39 @@ pub fn import_manifest(
             path: destination.clone(),
             source,
         })?;
-    PreparedImage::load(&destination.join("prepared.json"))
+    verify_prepared(&manifest, &destination)
 }
 
-fn transport_manifest(id: &str, bytes: &[u8]) -> Result<Manifest, ImageError> {
+/// Verify every artifact a prepared directory names.
+fn verify_prepared(manifest: &Prepared, directory: &Path) -> Result<(), ImageError> {
+    match manifest {
+        Prepared::Vm(_) => PreparedImage::load(&directory.join("prepared.json")).map(drop),
+        Prepared::Container(container) => {
+            let root = fs::canonicalize(directory).map_err(|source| ImageError::Io {
+                path: directory.to_owned(),
+                source,
+            })?;
+            verify_artifact(
+                &root,
+                Artifact {
+                    path: container.archive.path.clone(),
+                    sha256: container.archive.sha256.clone(),
+                    size_bytes: container.archive.size_bytes,
+                },
+            )
+            .map(drop)
+        }
+    }
+}
+
+fn transport_manifest(id: &str, bytes: &[u8]) -> Result<Prepared, ImageError> {
     if !valid_content_id(id) || bytes.len() > 64 * 1024 || content_id(bytes) != id {
         return Err(ImageError::Invalid(
             "manifest content ID does not match".to_owned(),
         ));
     }
-    let manifest = parse_manifest(bytes)?;
-    for artifact in [&manifest.kernel, &manifest.runtime, &manifest.application] {
+    let manifest = Prepared::parse(bytes)?;
+    for artifact in manifest.artifacts() {
         if !valid_content_id(&artifact.sha256) || artifact.path != Path::new(&artifact.sha256) {
             return Err(ImageError::Invalid(
                 "transport artifacts must use their content IDs as paths".to_owned(),
@@ -610,7 +711,8 @@ pub(crate) fn manifest_requirements(
             .parse::<ContentDigest>()
             .map_err(|error| ImageError::Invalid(error.to_string()))
     };
-    let objects = [&manifest.kernel, &manifest.runtime, &manifest.application]
+    let objects = manifest
+        .artifacts()
         .into_iter()
         .map(|artifact| {
             Ok(crate::storage::ObjectSpec {
@@ -746,12 +848,38 @@ mod tests {
     }
 
     #[test]
+    fn container_manifests_transfer_only_their_archive_and_name_their_runtime()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let manifest: ContentDigest = format!("sha256:{}", "a".repeat(64)).parse()?;
+        let bytes = container_manifest(
+            &manifest,
+            Content {
+                sha256: "b".repeat(64),
+                size_bytes: 42,
+            },
+        )?;
+        let id = content_id(&bytes);
+        let objects = transfer_objects(&id, &bytes)?;
+        assert_eq!(objects.len(), 1);
+        assert_eq!(objects[0].digest.hex(), "b".repeat(64));
+        assert_eq!(objects[0].bytes, 42);
+        let root = tempfile::tempdir()?;
+        let directory = root.path().join("images").join(&id);
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("prepared.json"), &bytes)?;
+        check_prepared(root.path(), &id, Runtime::Docker)?;
+        assert!(check_prepared(root.path(), &id, Runtime::Firecracker).is_err());
+        assert!(PreparedImage::load(&directory.join("prepared.json")).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn manifest_check_does_not_open_artifacts_but_full_loading_still_requires_them()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         fs::remove_file(root.path().join("data"))?;
-        check_manifest(&path)?;
+        read_manifest(&path)?;
         assert!(matches!(
             PreparedImage::load(&path),
             Err(ImageError::Io { .. })

@@ -13,7 +13,7 @@ use cell::{
     client::Client,
     cluster::connectivity::Connectivity,
     doctor::{self, CheckStatus, DoctorOptions},
-    runtime::Firecracker,
+    runtime::{Docker, Firecracker},
     supervisor::RuntimeMode,
     versions,
     worker::DriverPaths,
@@ -128,14 +128,23 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             control_only,
             dns_upstream,
             egress_deny,
+            docker_socket,
+            guest_assets,
         } => {
+            let docker = match (docker_socket, guest_assets) {
+                (Some(socket), Some(assets)) => Some(Docker {
+                    socket,
+                    agent: cell::preparation::guest_agent(&assets)?,
+                }),
+                _ => None,
+            };
             let paths = DriverPaths {
                 cell: std::env::current_exe()?,
                 firecracker: Firecracker {
                     firecracker: executable("firecracker")?,
                     jailer: executable("jailer")?,
                 },
-                docker: None,
+                docker,
             };
             let mut node_labels = BTreeMap::new();
             for (key, value) in labels {

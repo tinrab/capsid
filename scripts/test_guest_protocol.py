@@ -111,7 +111,22 @@ def main():
     try:
         session.start()
         if args.enrolled:
-            worker = enroll(session, root, execution, args.report_dir)
+            worker = enroll(
+                session,
+                root,
+                execution,
+                args.report_dir,
+                worker_args=(
+                    [
+                        "--docker-socket",
+                        args.docker_socket,
+                        "--guest-assets",
+                        args.assets,
+                    ]
+                    if args.runtime == "docker"
+                    else []
+                ),
+            )
         session.command(
             "image",
             "import",

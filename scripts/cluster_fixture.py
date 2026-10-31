@@ -12,7 +12,15 @@ def free_endpoint():
         return f"127.0.0.1:{listener.getsockname()[1]}"
 
 
-def enroll(session, root, execution, report_dir, dns_upstream=None, capability=None):
+def enroll(
+    session,
+    root,
+    execution,
+    report_dir,
+    dns_upstream=None,
+    capability=None,
+    worker_args=(),
+):
     """Initialize a controller and run one enrolled worker beside it.
 
     The worker keeps its state in `execution` and logs to `worker.log` in
@@ -49,6 +57,7 @@ def enroll(session, root, execution, report_dir, dns_upstream=None, capability=N
     ]
     if dns_upstream is not None:
         arguments += ["--dns-upstream", dns_upstream]
+    arguments += [str(argument) for argument in worker_args]
     with (report_dir / "worker.log").open("wb") as output:
         worker = subprocess.Popen(
             arguments,

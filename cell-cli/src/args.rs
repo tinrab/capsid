@@ -349,6 +349,12 @@ pub(super) enum Commands {
         /// Additional public management addresses that guests must not reach.
         #[arg(long)]
         egress_deny: Vec<Ipv4Addr>,
+        /// Run `docker` instances through this Docker Engine API socket.
+        #[arg(long, requires = "guest_assets")]
+        docker_socket: Option<PathBuf>,
+        /// Guest asset bundle whose static agent runs as each container's PID 1.
+        #[arg(long)]
+        guest_assets: Option<PathBuf>,
     },
     /// Enroll and run a traffic proxy on the invoking machine.
     Proxy {
