@@ -52,9 +52,11 @@ virtualisation.docker.daemon.settings.runtimes = {
 };
 ```
 
-Keep the existing `path` of each runtime. Before relying on it, check
-whether gVisor accepts a per-container annotation for the root overlay; if
-so, Cell can set it per container and the daemon needs only `--host-uds`.
+Keep the existing `path` of each runtime. Both flags must be in the daemon
+configuration: gVisor (20261026.0) takes per-container flags only through
+`dev.gvisor.flag.<name>` annotations, which need `--allow-flag-override`, a
+daemon-level flag gVisor documents as for debugging. Then check with `cell
+doctor --docker-socket /var/run/docker.sock --gvisor-runtime runsc`.
 
 ## Decisions
 
