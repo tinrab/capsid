@@ -266,10 +266,10 @@ fn actual_worker_helper_transfer_recovery_cancellation_and_collection() -> Resul
     };
     let paths = DriverPaths {
         cell: fs::canonicalize(cell)?,
-        firecracker: Firecracker {
+        firecracker: Some(Firecracker {
             firecracker: find("firecracker")?,
             jailer: find("jailer")?,
-        },
+        }),
         docker: None,
     };
     drop(Worker::open(

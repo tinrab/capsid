@@ -18,10 +18,10 @@ fn creation_retry_does_not_require_artifacts_to_still_exist()
     let root = temporary.path().join("node");
     let paths = DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: Firecracker {
+        firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
-        },
+        }),
         docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths.clone())?;

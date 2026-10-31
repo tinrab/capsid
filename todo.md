@@ -329,34 +329,70 @@ cluster placement (they matter only for enrolled Docker workers).
 
 ## Phase 3: Docker parity
 
-- [ ] **Restricted egress.** The agent serves the proxy on container loopback
-      and splices it over the channel to the host gateway.
-      `LaunchEnvironment::configure_proxy` takes the address per runtime. The
-      broker and the `brokered:` credentials work unchanged. Run
-      `test_restricted_network.py --runtime docker --broker` (and
-      `--brokered`).
-- [ ] **Public egress.** Create a cell-managed Docker bridge network, block
-      protected destinations (the shared ranges) in the `DOCKER-USER` chain or
-      our own nftables table, and set DNS through Docker. Test public HTTP and
-      blocked metadata and private addresses.
-- [ ] **Directory volumes.** Create, mount, size accounting, removal, and
-      `cell volume` commands for directory backing.
-- [ ] **Copy.** For running containers, copy through the agent (unchanged).
-      For stopped instances, use the Engine archive API on the stopped
-      container, replacing management boots for Docker. Use the same
-      ownership and size checks as `cell-files`.
-- [ ] **Secrets and the local Cell socket.** Managed secret environments,
-      ledgers, children, and the guest gateway over the Docker channel.
-      Decide whether a child may pick another runtime (default: a child
-      inherits its parent's runtime, and the budget may allow others).
-- [ ] **Workloads, jobs, job groups, pools, autoscale, restart.** Make every
-      controller path that builds a spec carry the runtime. Pools keep warm
-      containers.
-- [ ] **Cluster.** Per-runtime capability sets in the node report, and the
-      enrolled worker's `--docker-socket`. An enrolled worker with only
-      Docker, and a mixed cluster where placement sends each spec to a worker with its runtime. Run
-      `test_guest_protocol.py --runtime docker` (local and `--enrolled`) and
-      `test_crawler_swarm.py --runtime docker --kill-worker`.
+`just lint` and `just test` pass (apart from the load-dependent flakes noted
+in phase 1, plus `cell-p2p`'s `relay_limits`, which once hung under the full
+suite and passes alone). Acceptance on Docker:
+
+- `just test-docker`: 14 checks
+- `just test-guest-protocol --runtime docker`, local and `--enrolled`: 8 of 8
+  each
+- `just test-restricted-network --vm --broker --runtime docker`: 15 checks
+
+Firecracker still passes the guest protocol (local and enrolled) and the
+restricted network broker and `--brokered` runs.
+
+- [x] **Restricted egress.** A container with restricted egress keeps its
+      attempt's network lease. The restricted proxy also listens on a Unix
+      socket in the container's channel directory (channel port 1035), and
+      the agent forwards container loopback `127.0.0.1:3128` to it. Proxy and
+      broker URLs follow `gateway::proxy_address(runtime)`, and the gateway
+      checks broker requests against the address its guests use. The test
+      runs without a PID namespace for Docker, because a container's init
+      lives in the host's.
+- [ ] Deferred: **public egress.** Direct public access needs firewall rules
+      on Docker's bridge in the host's network namespace, which a non-root
+      worker can neither install nor own. Without them, metadata and private
+      addresses could not be blocked. Options:
+      - a root-owned helper that manages a Cell bridge network and its
+        nftables table
+      - attaching containers to the attempt's lease namespace (needs a Docker
+        network plugin or a runtime that accepts a namespace path)
+      - an explicit "public through the proxy" policy
+
+      Docker specs with public or brokered egress are refused until then.
+- [x] **Volumes.** Docker volumes are Docker named volumes, not host
+      directories: a container's root writes files the worker could not
+      delete. `cell volume create --runtime docker` creates one through the
+      Engine API, and removal waits until no container uses it. Docker volumes
+      start root-owned, take no filesystem options, and have no size
+      enforcement. The worker refuses a mount whose volume belongs to another
+      runtime.
+- [x] **Copy.** Copying to or from a running container goes through the
+      agent. A stopped container is booted again in file-management mode, the
+      same management boot as for VMs, so no Engine archive API was needed.
+- [x] **Secrets and the local Cell socket.** Secret environments, ledgers,
+      children, and the guest gateway work over the container channel. The
+      gateway accepts a container's agent by process identity, because it
+      connects as the container's root. Children always run on their
+      parent's runtime.
+- [x] **Workloads, jobs, restart, autoscale.** These carry the runtime
+      through the workload template and run specs, and are exercised by the
+      guest protocol suite. Pools start from filesystem templates, which are
+      Firecracker-only, so pools stay Firecracker-only with templates.
+- [x] **Cluster.** A prepared Docker image is a `prepared.json` naming its OCI
+      archive by content, so the cache, pruning, and cluster transfer handle
+      it like a VM image. Preparation needs no Docker; the worker that runs a
+      container loads the archive into its own Docker on first use.
+      `cell worker --docker-socket --guest-assets` enables Docker on an
+      enrolled worker. With Docker configured, the Firecracker binaries are
+      optional, so a host without KVM can be a Docker-only worker that
+      reports only `docker`.
+
+      Per-runtime capability sets were not needed: `Runtime::validate`
+      refuses Docker specs with features Docker lacks before placement, and
+      every capability placement checks applies to both runtimes.
+      `test_crawler_swarm.py --runtime docker` waits for public egress,
+      because the crawler fetches real websites.
 - [x] **Resource accounting.** Docker containers count `cpu` and `memory`
       in admission like VMs, with their own supervisor overhead (done in
       phase 2). `writable_mib` is not enforced for Docker for now.
@@ -387,12 +423,17 @@ cluster placement (they matter only for enrolled Docker workers).
 
 ## Done when
 
-- Phase 1 has landed with no behavior change and all Firecracker acceptance
-  runs passing.
-- `just test-docker` passes, and the guest protocol, restricted network, and
-  crawler swarm suites pass with `--runtime docker`, local and enrolled.
-- An image from a private Docker Hub repository runs on both runtimes with
-  credentials stored in Cell.
-- A spec that asks a runtime for an unsupported feature is refused at the API
-  with a clear error, and placement never sends a spec to a worker without
-  its runtime.
+- [x] Phase 1 has landed with no behavior change and all Firecracker
+      acceptance runs passing.
+- [x] `just test-docker` passes, and the guest protocol suite passes with
+      `--runtime docker`, local and enrolled.
+- [x] The restricted network suite passes with `--runtime docker` (local).
+- [ ] The crawler swarm with `--runtime docker`: waits for public egress
+      (deferred above).
+- [ ] An image from a private Docker Hub repository with credentials stored
+      in Cell: implemented and tested against a local registry that requires
+      a login (`just test-registry-login`); needs a Docker Hub account to run
+      for real.
+- [x] A spec that asks a runtime for an unsupported feature is refused at the
+      API with a clear error, and placement never sends a spec to a worker
+      without its runtime.

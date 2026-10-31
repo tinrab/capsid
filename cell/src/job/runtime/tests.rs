@@ -49,10 +49,10 @@ impl Fixture {
         let state = root.path().join("node");
         let paths = DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: Firecracker {
+            firecracker: Some(Firecracker {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
-            },
+            }),
             docker: None,
         };
         let mode = RuntimeMode::DiagnosticUnjailed;

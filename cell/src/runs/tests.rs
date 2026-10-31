@@ -33,10 +33,10 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         let root = state.as_path();
         let paths = DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: Firecracker {
+            firecracker: Some(Firecracker {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
-            },
+            }),
             docker: None,
         };
         let mut worker = Worker::open(
@@ -179,10 +179,10 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     let root = temporary.path().join("node");
     let paths = DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: Firecracker {
+        firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
-        },
+        }),
         docker: None,
     };
     let mut worker = Worker::open(

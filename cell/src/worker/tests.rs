@@ -644,10 +644,10 @@ fn uncreated_attempt(
         RuntimeMode::DiagnosticUnjailed,
         DriverPaths {
             cell: "/unused/cell".into(),
-            firecracker: Firecracker {
+            firecracker: Some(Firecracker {
                 firecracker: "/unused/firecracker".into(),
                 jailer: "/unused/jailer".into(),
-            },
+            }),
             docker: None,
         },
     )?;
@@ -1053,10 +1053,10 @@ fn interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone()
     let root = temporary.path().join("owned");
     let paths = || DriverPaths {
         cell: PathBuf::from("/unused/cell"),
-        firecracker: Firecracker {
+        firecracker: Some(Firecracker {
             firecracker: PathBuf::from("/unused/firecracker"),
             jailer: PathBuf::from("/unused/jailer"),
-        },
+        }),
         docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
@@ -1136,10 +1136,10 @@ fn workload_completion_cannot_hide_previous_attempts_from_removal_and_restart_ch
     let root = temporary.path().join("owned");
     let paths = DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: Firecracker {
+        firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
-        },
+        }),
         docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?;

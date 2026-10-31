@@ -44,8 +44,8 @@ pub(crate) use runtime::{Authority, Runtime};
 pub struct DriverPaths {
     /// Installed Cell executable, also used for independent supervisors.
     pub cell: PathBuf,
-    /// Firecracker and its matching jailer.
-    pub firecracker: Firecracker,
+    /// Firecracker and its matching jailer, when this worker runs microVMs.
+    pub firecracker: Option<Firecracker>,
     /// Docker, when this worker runs containers.
     pub docker: Option<Docker>,
 }
@@ -54,9 +54,16 @@ impl DriverPaths {
     /// Host settings for the runtime that executes `runtime`.
     pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> io::Result<RuntimeConfig> {
         match runtime {
-            InstanceRuntime::Firecracker => {
-                Ok(RuntimeConfig::Firecracker(self.firecracker.clone()))
-            }
+            InstanceRuntime::Firecracker => self
+                .firecracker
+                .clone()
+                .map(RuntimeConfig::Firecracker)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "this worker is not configured for the firecracker runtime",
+                    )
+                }),
             InstanceRuntime::Docker => {
                 self.docker
                     .clone()
@@ -83,7 +90,10 @@ impl DriverPaths {
 
     /// The runtimes this worker can execute.
     pub(crate) fn runtimes(&self) -> BTreeSet<InstanceRuntime> {
-        let mut runtimes = BTreeSet::from([InstanceRuntime::Firecracker]);
+        let mut runtimes = BTreeSet::new();
+        if self.firecracker.is_some() {
+            runtimes.insert(InstanceRuntime::Firecracker);
+        }
         if self.docker.is_some() {
             runtimes.insert(InstanceRuntime::Docker);
         }

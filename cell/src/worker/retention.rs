@@ -169,10 +169,10 @@ mod tests {
             RuntimeMode::DiagnosticUnjailed,
             DriverPaths {
                 cell: "unused".into(),
-                firecracker: Firecracker {
+                firecracker: Some(Firecracker {
                     firecracker: "unused".into(),
                     jailer: "unused".into(),
-                },
+                }),
                 docker: None,
             },
         )?;

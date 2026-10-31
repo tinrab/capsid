@@ -18,10 +18,10 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 fn paths() -> DriverPaths {
     DriverPaths {
         cell: "/unused/cell".into(),
-        firecracker: Firecracker {
+        firecracker: Some(Firecracker {
             firecracker: "/unused/firecracker".into(),
             jailer: "/unused/jailer".into(),
-        },
+        }),
         docker: None,
     }
 }

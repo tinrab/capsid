@@ -285,9 +285,15 @@ fn execute(
     });
     host::atomic_json(&vm.join("config.json"), &vmm)?;
     fs::set_permissions(vm.join("config.json"), fs::Permissions::from_mode(0o444))?;
+    let firecracker = config.paths.firecracker.as_ref().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this worker is not configured for the firecracker runtime",
+        )
+    })?;
     let mut command = match config.mode {
         RuntimeMode::DiagnosticUnjailed => {
-            let mut command = Command::new(&config.paths.firecracker.firecracker);
+            let mut command = Command::new(&firecracker.firecracker);
             command
                 .arg("--no-api")
                 .arg("--config-file")
@@ -295,12 +301,12 @@ fn execute(
             command
         }
         RuntimeMode::Jailed => {
-            let mut command = Command::new(&config.paths.firecracker.jailer);
+            let mut command = Command::new(&firecracker.jailer);
             command
                 .arg("--id")
                 .arg(config.attempt.to_string())
                 .arg("--exec-file")
-                .arg(&config.paths.firecracker.firecracker)
+                .arg(&firecracker.firecracker)
                 .args([
                     "--uid",
                     "65534",

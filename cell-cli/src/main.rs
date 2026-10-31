@@ -140,10 +140,7 @@ async fn run(cli: Cli) -> io::Result<ExitCode> {
             };
             let paths = DriverPaths {
                 cell: std::env::current_exe()?,
-                firecracker: Firecracker {
-                    firecracker: executable("firecracker")?,
-                    jailer: executable("jailer")?,
-                },
+                firecracker: firecracker_paths(docker.is_some())?,
                 docker,
             };
             let mut node_labels = BTreeMap::new();
@@ -611,6 +608,18 @@ fn executable(name: &str) -> io::Result<PathBuf> {
         io::ErrorKind::NotFound,
         format!("missing {name}; enter the host environment"),
     ))
+}
+
+/// The host's Firecracker binaries, optional on a worker that runs Docker.
+fn firecracker_paths(docker: bool) -> io::Result<Option<Firecracker>> {
+    match (executable("firecracker"), executable("jailer")) {
+        (Ok(firecracker), Ok(jailer)) => Ok(Some(Firecracker {
+            firecracker,
+            jailer,
+        })),
+        (Err(error), _) | (_, Err(error)) if !docker => Err(error),
+        _ => Ok(None),
+    }
 }
 
 fn doctor(

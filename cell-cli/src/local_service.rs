@@ -1,13 +1,8 @@
 //! CLI operations for local service.
 
-use super::{Commands, context, executable, installation, output};
+use super::{Commands, context, firecracker_paths, installation, output};
 use cell::{
-    api,
-    client::Client,
-    preparation,
-    runtime::{Docker, Firecracker},
-    supervisor::RuntimeMode,
-    worker::DriverPaths,
+    api, client::Client, preparation, runtime::Docker, supervisor::RuntimeMode, worker::DriverPaths,
 };
 use std::{
     env,
@@ -64,10 +59,7 @@ pub(super) async fn run(command: Commands, socket: Option<PathBuf>) -> io::Resul
                 .transpose()?;
             let paths = DriverPaths {
                 cell: env::current_exe()?,
-                firecracker: Firecracker {
-                    firecracker: executable("firecracker")?,
-                    jailer: executable("jailer")?,
-                },
+                firecracker: firecracker_paths(docker.is_some())?,
                 docker,
             };
             let cache_limit_bytes = cache_limit_mib
