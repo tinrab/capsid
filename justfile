@@ -177,6 +177,11 @@ test-crawler-swarm *args:
 test-guest-protocol *args:
     {{ python }} scripts/test_guest_protocol.py "$@"
 
+# Run hostile code under gVisor and check the host stays out of reach; --isolation standard documents runc.
+[positional-arguments]
+test-gvisor *args:
+    {{ python }} scripts/test_gvisor.py "$@"
+
 # Run instances as Docker containers through the CLI and a Docker-enabled daemon.
 [positional-arguments]
 test-docker *args:

@@ -134,6 +134,19 @@ Done. `just lint` and `just test` pass.
   daemon restart, and the kill of a container whose supervisor died.
 - Measure startup time and memory overhead for `runsc` and `runsc-kvm`, and
   pick the default runtime and the admission figure from the numbers.
+  Measured with plain `docker run` (alpine, idle, 256 MiB limit, three
+  starts each), before Cell's channel works under gVisor:
+
+  | runtime     | start (s)        | host RSS of the shim tree | in the memory cgroup |
+  | ----------- | ---------------- | ------------------------- | -------------------- |
+  | `runc`      | 0.3 to 0.8       | 12 MiB                    | 0.4 MiB              |
+  | `runsc`     | 0.33 to 0.43     | 57 MiB                    | 12 MiB               |
+  | `runsc-kvm` | 0.31 to 0.45     | 54 MiB                    | 15 MiB               |
+
+  gVisor adds about 45 MiB per container outside the container's limit (the
+  sentry and gofer), so 96 MiB of supervisor overhead for gVisor against 32
+  for `runc` has headroom. Startup is no slower than `runc`. Repeat through
+  Cell once the probe passes, and under load.
 - Acceptance, each with `--isolation gvisor`:
   - `just test-docker`: all 14 checks
   - `just test-guest-protocol --runtime docker`, local and `--enrolled`
@@ -143,16 +156,28 @@ Done. `just lint` and `just test` pass.
 
 ## Phase 3: containment
 
-- **A hostile-code acceptance test** (`scripts/test_gvisor.py`) that
-  passes under gVisor and documents what fails under `runc`:
-  - the kernel is gVisor's (`uname -r`, `/proc/version`)
-  - host kernel interfaces are absent or refused: `io_uring_setup`, `bpf`,
-    `perf_event_open`, `kexec_load`, module loading, `mount`
-  - overwriting `/proc/self/exe` cannot reach a host binary (the
-    CVE-2019-5736 class)
-  - no host path outside the container's mounts is reachable
-  - a fork bomb and a memory hog stay inside the container's limits and the
-    worker keeps serving other instances
+- [ ] **A hostile-code acceptance test**, `just test-gvisor` (built; passes
+      once the host prerequisites are applied). `scripts/containment_checks.py`
+      runs inside a Python instance, and the test runs it through Cell:
+      - the kernel is gVisor's (`uname -r`)
+      - `io_uring_setup`, `bpf`, `perf_event_open`, `kexec_load`,
+        `init_module`, and `userfaultfd` are refused, and so is `mount`
+      - the host's block devices, kernel symbols, and loaded modules are
+        invisible
+      - a fork bomb and a memory hog hit a limit or are killed, and a canary
+        instance keeps answering `exec`
+
+      `just test-gvisor --isolation standard` documents `runc` through Cell:
+      the syscalls, `mount`, processes, and memory are bounded (Docker's
+      seccomp profile and cgroups), but the container sees the host kernel
+      (6.18.57), its block devices (`nvme0n1`, `dm-0`, loops), all 412,673
+      kernel symbols in `/proc/kallsyms`, and its loaded modules. The same
+      static checks all pass under plain `docker run --runtime runsc`. Under
+      gVisor, a fork bomb or memory hog OOM-kills the whole sandbox (exit
+      137), not one process, which the test counts as bounded. The
+      `/proc/self/exe` overwrite check was dropped: it does not reach the
+      host's runtime binary from inside either runtime, so it proves
+      nothing.
 - [x] **An operator policy for untrusted work:** `--require-isolation
       gvisor` on `cell worker` and `cell daemon` makes the worker refuse
       `runc` containers, so a node meant for untrusted code cannot run them
