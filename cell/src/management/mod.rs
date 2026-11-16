@@ -12,9 +12,22 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    admission::Reservations,
+    disk::{Disk, DiskLease},
+    domain::{
+        AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId,
+        Runtime,
+    },
+    error::{Error, Result},
+    fault, host,
     host::{StateLayout, systemd},
-    runtime::{Channel, docker},
+    remote_management::{Desired, Intent},
+    runtime::Channel,
+    supervisor::{
+        self, ProcessState, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig,
+    },
     versions,
+    worker::{DriverPaths, Worker},
 };
 
 fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
@@ -23,21 +36,6 @@ fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
             runtime.kernel.size_bytes + runtime.runtime.size_bytes
         })
 }
-
-use crate::{
-    admission::Reservations,
-    disk::{Disk, DiskLease},
-    domain::{
-        AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId,
-        Runtime,
-    },
-    fault, host,
-    remote_management::{Desired, Intent},
-    supervisor::{
-        self, ProcessState, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig,
-    },
-    worker::{DriverPaths, Worker},
-};
 
 const MAX_JOBS: usize = cell_protocol::copy::MAX_ACTIVE;
 const MEMORY_MIB: u32 = 256;
@@ -97,7 +95,7 @@ impl Jobs {
         paths: DriverPaths,
         assets: Option<supervisor::ManagementRuntime>,
         recovery: Recovery,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         let directory = root.join("management");
         host::private_directory(&directory)?;
         let garbage = root.join("management-gc");
@@ -109,9 +107,8 @@ impl Jobs {
             entry
                 .file_name()
                 .to_str()
-                .ok_or_else(|| io::Error::other("invalid management garbage name"))?
-                .parse::<AttemptId>()
-                .map_err(io::Error::other)?;
+                .ok_or_else(|| Error::internal("invalid management garbage name"))?
+                .parse::<AttemptId>()?;
             host::private_directory(&entry.path())?;
             fs::remove_dir_all(entry.path())?;
         }
@@ -123,9 +120,8 @@ impl Jobs {
             let attempt: AttemptId = entry
                 .file_name()
                 .to_str()
-                .ok_or_else(|| io::Error::other("invalid management job name"))?
-                .parse()
-                .map_err(io::Error::other)?;
+                .ok_or_else(|| Error::internal("invalid management job name"))?
+                .parse()?;
             let path = entry.path().join("job.json");
             // Metadata is published before any supervisor launch. A crash before
             // publication owns only this empty staging directory.
@@ -143,7 +139,7 @@ impl Jobs {
                         if !metadata.is_file()
                             || id.is_none_or(|id| id.parse::<uuid::Uuid>().is_err())
                         {
-                            return Err(io::Error::other(
+                            return Err(Error::internal(
                                 "unrecognized unpublished management metadata; collection refused",
                             ));
                         }
@@ -154,7 +150,7 @@ impl Jobs {
                     fs::remove_dir(entry.path())?;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             if job.version != 1
                 || job.config.attempt != attempt
@@ -162,7 +158,7 @@ impl Jobs {
                 || !matches!(job.config.purpose, Purpose::Files { .. })
                 || jobs.len() >= MAX_JOBS
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "invalid management job identity, role, or count",
                 ));
             }
@@ -188,8 +184,11 @@ impl Jobs {
         self.root.join("management").join(id.to_string())
     }
 
-    fn save(&self, job: &Job) -> io::Result<()> {
-        host::atomic_json(&self.directory(job.config.attempt).join("job.json"), job)
+    fn save(&self, job: &Job) -> Result<()> {
+        Ok(host::atomic_json(
+            &self.directory(job.config.attempt).join("job.json"),
+            job,
+        )?)
     }
 
     pub fn busy(&self, instance: InstanceId) -> bool {
@@ -198,7 +197,7 @@ impl Jobs {
             .any(|job| job.instance == instance && !job.terminated)
     }
 
-    pub fn reservations(&self) -> io::Result<Reservations> {
+    pub fn reservations(&self) -> Result<Reservations> {
         self.jobs
             .values()
             .try_fold(Reservations::default(), |sum, job| {
@@ -224,7 +223,7 @@ impl Jobs {
         request: RequestId,
         worker: &mut Worker,
         all: &[Instance],
-    ) -> io::Result<AttemptId> {
+    ) -> Result<AttemptId> {
         self.start_job(
             instance,
             Boot {
@@ -245,7 +244,7 @@ impl Jobs {
         runtime: Option<supervisor::ManagementRuntime>,
         worker: &mut Worker,
         all: &[Instance],
-    ) -> io::Result<AttemptId> {
+    ) -> Result<AttemptId> {
         intent.validate()?;
         if intent.instance != instance.id
             || intent.source_attempt != instance.attempt
@@ -253,8 +252,7 @@ impl Jobs {
             || host::unix_millis()? >= intent.expires_ms
             || staging_bytes(runtime.as_ref()) > intent.temporary_bytes
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "management boot differs from its live reservation",
             ));
         }
@@ -277,10 +275,9 @@ impl Jobs {
         boot: Boot,
         worker: &mut Worker,
         all: &[Instance],
-    ) -> io::Result<AttemptId> {
+    ) -> Result<AttemptId> {
         if self.busy(instance.id) || self.jobs.len() >= MAX_JOBS {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
+            return Err(Error::busy(
                 "file-management capacity is busy; retry after the active copy finishes",
             ));
         }
@@ -292,8 +289,7 @@ impl Jobs {
             )
             || !worker.instance_terminated(instance)?
         {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
+            return Err(Error::busy(
                 "file management requires confirmed application VM termination",
             ));
         }
@@ -305,11 +301,10 @@ impl Jobs {
                 .join(instance.id.to_string())
                 .join("private.ext4")
                 .try_exists()?,
-            Runtime::Docker => docker::exists(&self.paths.docker()?.socket, instance.id)?,
+            Runtime::Docker => self.paths.engine()?.exists(instance.id)?,
         };
         if !retained {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
+            return Err(Error::not_found(
                 "instance has no retained writable filesystem",
             ));
         }
@@ -327,8 +322,7 @@ impl Jobs {
         )?;
         let attempt = boot.id;
         if self.directory(attempt).try_exists()? || self.root.attempt(attempt).try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
+            return Err(Error::conflict(
                 "management identity has prior recovery metadata",
             ));
         }
@@ -371,32 +365,32 @@ impl Jobs {
         Ok(attempt)
     }
 
-    pub fn close(&mut self, id: AttemptId, release: bool) -> io::Result<()> {
+    pub fn close(&mut self, id: AttemptId, release: bool) -> Result<()> {
         let job = self
             .jobs
             .get_mut(&id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "management job not found"))?;
+            .ok_or_else(|| Error::not_found("management job not found"))?;
         if job.closing && (!release || job.released) {
             return Ok(());
         }
 
         job.closing = true;
         job.released |= release;
-        host::atomic_json(
+        Ok(host::atomic_json(
             &self
                 .root
                 .join("management")
                 .join(id.to_string())
                 .join("job.json"),
             job,
-        )
+        )?)
     }
 
-    pub fn state(&self, id: AttemptId) -> io::Result<State> {
+    pub fn state(&self, id: AttemptId) -> Result<State> {
         let job = self
             .jobs
             .get(&id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "management job not found"))?;
+            .ok_or_else(|| Error::not_found("management job not found"))?;
         if job.collected {
             return Ok(State::Terminated {
                 error: job.error.clone(),
@@ -416,22 +410,22 @@ impl Jobs {
         Ok(State::Pending)
     }
 
-    fn snapshot(&self, id: AttemptId) -> io::Result<Option<Snapshot>> {
+    fn snapshot(&self, id: AttemptId) -> Result<Option<Snapshot>> {
         match host::read_json::<Snapshot>(&self.root.attempt(id).status()) {
             Ok(snapshot)
                 if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
             {
                 Ok(Some(snapshot))
             }
-            Ok(_) => Err(io::Error::other(
+            Ok(_) => Err(Error::internal(
                 "management snapshot identity or version mismatch",
             )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
     }
 
-    pub fn poll(&mut self, worker: &mut Worker) -> io::Result<()> {
+    pub fn poll(&mut self, worker: &mut Worker) -> Result<()> {
         let ids: Vec<_> = self.jobs.keys().copied().collect();
         let mut failed = None;
         for id in ids {
@@ -452,11 +446,11 @@ impl Jobs {
             && matches!(job.config.purpose,Purpose::Files{expires_ms,..} if expires_ms==intent.expires_ms))
     }
 
-    fn poll_one(&mut self, id: AttemptId, worker: &mut Worker) -> io::Result<()> {
+    fn poll_one(&mut self, id: AttemptId, worker: &mut Worker) -> Result<()> {
         let mut job = self
             .jobs
             .remove(&id)
-            .ok_or_else(|| io::Error::other("management job disappeared"))?;
+            .ok_or_else(|| Error::internal("management job disappeared"))?;
         let result = self.advance(&mut job, worker);
         match result {
             Ok(true) => {
@@ -470,7 +464,7 @@ impl Jobs {
         Ok(())
     }
 
-    fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> io::Result<bool> {
+    fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
         let id = job.config.attempt;
         let directory = self.root.attempt(id);
         let was_terminated = job.terminated;
@@ -500,9 +494,9 @@ impl Jobs {
                 {
                     Some(snapshot)
                 }
-                Ok(_) => return Err(io::Error::other("invalid file-management snapshot")),
+                Ok(_) => return Err(Error::internal("invalid file-management snapshot")),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             if let Some(snapshot) = snapshot {
                 if matches!(
@@ -602,7 +596,7 @@ impl Jobs {
                 let garbage = self.root.join("management-gc").join(id.to_string());
                 if active.try_exists()? {
                     if garbage.try_exists()? {
-                        return Err(io::Error::other("management garbage identity collision"));
+                        return Err(Error::internal("management garbage identity collision"));
                     }
 
                     fs::rename(active, &garbage)?;
@@ -627,23 +621,22 @@ impl Jobs {
     }
 }
 
-fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> io::Result<bool> {
+fn service_stopped(mode: RuntimeMode, attempt: AttemptId) -> Result<bool> {
     if mode == RuntimeMode::DiagnosticUnjailed {
         return Ok(true);
     }
 
-    systemd::is_stopped(attempt)
+    Ok(systemd::is_stopped(attempt)?)
 }
 
-pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<AttemptId>> {
+pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
     let mut blocked = Vec::new();
     for directory in crate::recovery::entries(&root.join("management"))? {
         let attempt = directory
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::other("invalid management directory"))?
-            .parse::<AttemptId>()
-            .map_err(io::Error::other)?;
+            .ok_or_else(|| Error::internal("invalid management directory"))?
+            .parse::<AttemptId>()?;
         let path = directory.join("job.json");
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -653,7 +646,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<AttemptId>> {
 
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
             Ok(_) => crate::recovery::regular(&path)?,
         }
 
@@ -663,7 +656,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<AttemptId>> {
             || job.instance != job.config.instance
             || !matches!(job.config.purpose, Purpose::Files { .. })
         {
-            return Err(io::Error::other("invalid management recovery receipt"));
+            return Err(Error::internal("invalid management recovery receipt"));
         }
         if !job.terminated || !job.released {
             blocked.push(attempt);

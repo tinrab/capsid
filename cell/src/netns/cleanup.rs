@@ -41,7 +41,7 @@ pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> Result<()> {
 
 fn await_termination(process: &ProcessIdentity, kind: Kind) -> Result<()> {
     host::poll_until(TERMINATION_TIMEOUT, daemons::POLL_INTERVAL, || {
-        Ok((!host::process_is_live(process)?).then_some(()))
+        Ok::<_, std::io::Error>((!host::process_is_live(process)?).then_some(()))
     })?
     .ok_or_else(|| Error::timed_out(format!("{} termination remains uncertain", kind.as_str())))
 }

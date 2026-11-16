@@ -1,6 +1,5 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{self, Command},
@@ -13,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     disk::DiskClaims,
     domain::{DiskStagingId, EgressPolicy},
+    error::{Error, Result},
     host::{
         self, StateLayout,
         internal::{Invocation, Task},
@@ -47,7 +47,7 @@ pub(crate) fn prepare(
     state: &Path,
     config: &SupervisorConfig,
     claims: &mut DiskClaims,
-) -> io::Result<()> {
+) -> Result<()> {
     let root = directory(state, config);
     host::private_directory(&root)?;
     let image = PreparedImage::load(
@@ -55,8 +55,7 @@ pub(crate) fn prepare(
             .join("images")
             .join(&config.spec.image)
             .join("prepared.json"),
-    )
-    .map_err(io::Error::other)?;
+    )?;
     match (&config.spec.private_network, &config.private_context) {
         (None, None) => {}
         (Some(attachment), Some(context))
@@ -67,7 +66,7 @@ pub(crate) fn prepare(
             context.network.validate_attachment(attachment)?;
         }
         _ => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "private attachment does not match trusted launch context",
             ));
         }
@@ -119,8 +118,7 @@ pub(crate) fn prepare(
     if (config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }))
         && !disk.try_exists()?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
+        return Err(Error::not_found(
             "retained instance writable disk is missing; refusing to create an empty replacement",
         ));
     }
@@ -176,7 +174,7 @@ pub(crate) fn prepare(
         if file.metadata()?.blocks().saturating_mul(512)
             < u64::from(config.spec.resources.writable_mib) * 1024 * 1024
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "private backing did not retain its full physical allocation",
             ));
         }
@@ -226,11 +224,11 @@ pub(crate) fn prepare(
         let name = format!("volume-{index}.ext4");
         let backing = volume_jobs::directory(state, mount.volume).join("data.ext4");
         if !fs::symlink_metadata(&backing)?.is_file() {
-            return Err(io::Error::other("volume backing is not a regular file"));
+            return Err(Error::internal("volume backing is not a regular file"));
         }
 
         fs::hard_link(&backing, root.join(&name))?;
-        json["drives"].as_array_mut().ok_or_else(|| io::Error::other("missing VM drives"))?.push(serde_json::json!({
+        json["drives"].as_array_mut().ok_or_else(|| Error::internal("missing VM drives"))?.push(serde_json::json!({
             "drive_id":format!("volume-{index}"),"path_on_host":path(&name),"is_root_device":false,"is_read_only":mount.read_only,"cache_type":"Writeback"
         }));
     }
@@ -285,7 +283,7 @@ pub(crate) fn command(
     }
 }
 
-pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
+pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> Result<()> {
     // Flush the owned backing file after the VMM has ceased writing. This
     // also makes a completed receipt durable when a new management boot
     // retrieves it without publishing another file.
@@ -298,7 +296,7 @@ pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
         rustix::fs::Mode::empty(),
     )?);
     if !backing.metadata()?.is_file() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "private disk backing is not a regular file",
         ));
     }
@@ -311,7 +309,7 @@ pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> io::Result<()> {
             rustix::fs::Mode::empty(),
         )?);
         if !file.metadata()?.is_file() {
-            return Err(io::Error::other("volume backing is not a regular file"));
+            return Err(Error::internal("volume backing is not a regular file"));
         }
 
         file.sync_all()?;

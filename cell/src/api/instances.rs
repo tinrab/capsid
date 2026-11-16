@@ -1,5 +1,4 @@
 use std::{
-    io,
     os::{fd::OwnedFd, unix::net::UnixStream},
     sync::Arc,
     time::Duration,
@@ -7,7 +6,7 @@ use std::{
 
 use axum::{
     Json,
-    body::{Body, Bytes},
+    body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -16,15 +15,17 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Action, ApiState, CopyRequest, CopyTarget, CreateRequest, Error, ExecRequest,
-    ExecSessionRequest, GuestEndpoint, InstanceRequest, PeerSocket, RunRequest, StartReply,
-    VERSION, attachments, client_disconnected, encode, files, transfer,
+    Action, ApiState, CopyRequest, CopyTarget, CreateRequest, EXEC_PROTOCOL, ExecRequest,
+    ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceRequest, PeerSocket, RunRequest,
+    StartReply, VERSION, attachments, client_disconnected, encode, files, switching_protocols,
+    transfer,
 };
 use crate::{
     api::attachments::{Purpose, Selection},
     autoscale::queue::Report,
     cluster::attachments::Operation,
     domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId, TransferId},
+    error::{Error, Result},
     host, image,
     job::RetryRequest,
     publication::routing::MAX_ROUTED_ATTEMPTS,
@@ -425,7 +426,7 @@ pub(crate) async fn session_attach(
             attempt: attempt.to_string(),
             request_id: id.to_string(),
         };
-        let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let socket = tokio::task::spawn_blocking(move || -> Result<_> {
             let mut wire = endpoint
                 .channel
                 .connect(cell_protocol::ports::SESSION, Duration::from_secs(2))?;
@@ -441,25 +442,21 @@ pub(crate) async fn session_attach(
             match cell_protocol::read_frame::<cell_protocol::session::Event>(&mut wire)? {
                 cell_protocol::session::Event::Attached => {}
                 cell_protocol::session::Event::Error { message } => {
-                    return Err(io::Error::other(message));
+                    return Err(Error::internal(message));
                 }
                 cell_protocol::session::Event::Rejected { reason } => {
                     use cell_protocol::session::Rejection;
                     return Err(match reason {
-                        Rejection::Busy => {
-                            io::Error::new(io::ErrorKind::AlreadyExists, "command already attached")
-                        }
-                        Rejection::Unknown => io::Error::new(
-                            io::ErrorKind::NotFound,
+                        Rejection::Busy => Error::conflict("command already attached"),
+                        Rejection::Unknown => Error::not_found(
                             "unknown command, boot, or streaming version; command was not executed",
                         ),
-                        Rejection::OffsetAhead => io::Error::new(
-                            io::ErrorKind::InvalidInput,
-                            "output offset is ahead of the command",
-                        ),
+                        Rejection::OffsetAhead => {
+                            Error::invalid("output offset is ahead of the command")
+                        }
                     });
                 }
-                _ => return Err(io::Error::other("unexpected guest attachment response")),
+                _ => return Err(Error::internal("unexpected guest attachment response")),
             }
 
             let socket: UnixStream = wire.into_socket().into();
@@ -468,8 +465,7 @@ pub(crate) async fn session_attach(
             socket.set_nonblocking(true)?;
             Ok(socket)
         })
-        .await
-        .map_err(io::Error::other)??;
+        .await??;
         Box::new(tokio::net::UnixStream::from_std(socket)?)
     };
     let upgrade = hyper::upgrade::on(&mut request);
@@ -481,12 +477,7 @@ pub(crate) async fn session_attach(
             let _ = proxy_session(upgraded, guest, peer).await;
         }
     });
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("Connection", "upgrade")
-        .header("Upgrade", "cell-exec-v1")
-        .body(Body::empty())
-        .map_err(|error| io::Error::other(error).into())
+    Ok(switching_protocols(EXEC_PROTOCOL))
 }
 
 pub(crate) async fn copy_files(
@@ -543,8 +534,7 @@ pub(crate) async fn copy_files(
                 .call(Action::CopyEndpoint(selected.clone(), request.clone()))
                 .await?
                 .0,
-        )
-        .map_err(io::Error::other)?;
+        )?;
         match target {
             CopyTarget::Complete { receipt } => {
                 return Ok(Json(copy::Response::Complete { receipt }).into_response());
@@ -627,16 +617,11 @@ pub(crate) async fn copy_files(
                         _ => files::abandon(&state, attempt).await,
                     }
                 });
-                return Response::builder()
-                    .status(StatusCode::SWITCHING_PROTOCOLS)
-                    .header("Connection", "upgrade")
-                    .header("Upgrade", "cell-files-v1")
-                    .body(Body::empty())
-                    .map_err(|error| io::Error::other(error).into());
+                return Ok(switching_protocols(FILES_PROTOCOL));
             }
         }
     };
-    let (response, socket) = tokio::task::spawn_blocking(move || -> io::Result<_> {
+    let (response, socket) = tokio::task::spawn_blocking(move || -> Result<_> {
         let mut wire = endpoint
             .channel
             .connect(cell_protocol::ports::COPY, Duration::from_secs(2))?;
@@ -653,7 +638,7 @@ pub(crate) async fn copy_files(
         match &response {
             CopyResponse::Complete { receipt } => {
                 if receipt.request_id != endpoint.request_id {
-                    return Err(io::Error::other("copy receipt identity mismatch"));
+                    return Err(Error::internal("copy receipt identity mismatch"));
                 }
 
                 cell_protocol::write_frame(
@@ -674,8 +659,7 @@ pub(crate) async fn copy_files(
             _ => Ok((response, None)),
         }
     })
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     let Some(socket) = socket else {
         return Ok(match response {
             CopyResponse::Complete { .. } => Json(response).into_response(),
@@ -693,12 +677,7 @@ pub(crate) async fn copy_files(
                 tokio::time::timeout(copy::DEADLINE, proxy_session(upgraded, guest, peer)).await;
         }
     });
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("Connection", "upgrade")
-        .header("Upgrade", "cell-files-v1")
-        .body(Body::empty())
-        .map_err(|error| io::Error::other(error).into())
+    Ok(switching_protocols(FILES_PROTOCOL))
 }
 
 pub(crate) trait AttachmentStream:
@@ -712,14 +691,17 @@ pub(crate) async fn proxy_session(
     upgraded: hyper::upgrade::Upgraded,
     mut guest: impl AttachmentStream,
     descriptor: Arc<OwnedFd>,
-) -> io::Result<()> {
+) -> Result<()> {
     let mut client = hyper_util::rt::TokioIo::new(upgraded);
     let relay = async {
         tokio::io::copy_bidirectional_with_sizes(&mut client, &mut guest, 8192, 8192)
             .await
             .map(|_| ())
     };
-    tokio::select! { result = relay => result, result = client_disconnected(descriptor) => result }
+    tokio::select! {
+        result = relay => Ok(result?),
+        result = client_disconnected(descriptor) => Ok(result?),
+    }
 }
 
 pub(crate) async fn exec_status(
@@ -744,20 +726,18 @@ pub(crate) async fn exec_status(
             let result = tokio::task::spawn_blocking(move || {
                 channel.request(attempt, "exec-status", action)
             })
-            .await
-            .map_err(io::Error::other)?
+            .await?
             .unwrap_or(cell_protocol::GuestResult::Exec {
                 state: cell_protocol::ExecState::Unknown,
             });
-            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+            Ok(Json(serde_json::to_value(result)?).into_response())
         }
-        Selection::Local { channel: None, .. } => Ok(Json(
-            serde_json::to_value(cell_protocol::GuestResult::Exec {
+        Selection::Local { channel: None, .. } => {
+            Ok(Json(serde_json::to_value(cell_protocol::GuestResult::Exec {
                 state: cell_protocol::ExecState::Unknown,
-            })
-            .map_err(io::Error::other)?,
-        )
-        .into_response()),
+            })?)
+            .into_response())
+        }
         selection => {
             s.guest_control(
                 selection,
@@ -796,9 +776,7 @@ pub(crate) async fn logs(
         )
         .await?
     {
-        Selection::Complete { result } => {
-            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
-        }
+        Selection::Complete { result } => Ok(Json(serde_json::to_value(result)?).into_response()),
         Selection::Remote { target } => {
             if attachments::accepts_proxy(&headers)
                 && let Some(plan) = s
@@ -839,16 +817,15 @@ pub(crate) async fn logs(
                 crate::cluster::attachments::result(&mut channel),
             )
             .await??;
-            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+            Ok(Json(serde_json::to_value(result)?).into_response())
         }
         Selection::Local { attempt, .. } => {
             let root = Arc::clone(&s.root);
             let result = tokio::task::spawn_blocking(move || {
                 crate::logs::local(&root, attempt, q.offset, q.serial)
             })
-            .await
-            .map_err(io::Error::other)??;
-            Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+            .await??;
+            Ok(Json(serde_json::to_value(result)?).into_response())
         }
     }
 }
@@ -866,17 +843,15 @@ pub(crate) async fn import(
     let permit = Arc::clone(&s.uploads)
         .try_acquire_owned()
         .map_err(|_| Error::busy("cache transfer concurrency limit reached"))?;
-    tokio::task::spawn_blocking(move || -> io::Result<()> {
+    tokio::task::spawn_blocking(move || -> Result<()> {
         let _permit = permit;
-        let (objects, manifest) =
-            image::manifest_requirements(&v, &body).map_err(io::Error::other)?;
+        let (objects, manifest) = image::manifest_requirements(&v, &body)?;
         let writer = cache.reserve(transfer, objects, Some(manifest), WriterKind::Transfer)?;
-        image::import_manifest(&root, &v, &body, &writer).map_err(io::Error::other)?;
+        image::import_manifest(&root, &v, &body, &writer)?;
         writer.finish()?;
         Ok(())
     })
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     Ok(Json(
         serde_json::json!({"image":response_id,"transfer":transfer}),
     ))

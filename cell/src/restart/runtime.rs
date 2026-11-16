@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use super::{Decision, RESET_AFTER_MS, decision, delay_ms};
 use crate::{
@@ -7,6 +7,7 @@ use crate::{
         DesiredState, Instance, ObservedState, RequestId,
         restart::{BootTime, Control, Phase, Plan, Waiting},
     },
+    error::{Category, Error, Result},
     fault, host, management,
     placement::Candidate,
     reason,
@@ -19,7 +20,7 @@ pub(crate) fn poll(
     worker: &mut Worker,
     store: &mut ControllerStore,
     management: &management::Jobs,
-) -> io::Result<()> {
+) -> Result<()> {
     let now = host::boot_time()?;
     let instances = store.list_instances()?;
     if instances.iter().all(|instance| {
@@ -38,11 +39,9 @@ pub(crate) fn poll(
     Ok(())
 }
 
-fn terminated(worker: &Worker, store: &ControllerStore, instance: &Instance) -> io::Result<bool> {
+fn terminated(worker: &Worker, store: &ControllerStore, instance: &Instance) -> Result<bool> {
     if instance.worker.is_some() {
-        store
-            .remote_restart_ready(instance)
-            .map_err(io::Error::from)
+        store.remote_restart_ready(instance).map_err(Error::from)
     } else {
         worker.instance_terminated(instance)
     }
@@ -53,16 +52,13 @@ fn admit(
     worker: &Worker,
     store: &ControllerStore,
     instance: &Instance,
-) -> io::Result<Vec<Candidate>> {
+) -> Result<Vec<Candidate>> {
     match instance.worker {
         Some(node) => {
             require_worker(root, node)?;
             let candidates = placement_candidates(root, &BTreeMap::new())?;
             if !candidates.iter().any(|candidate| candidate.node == node) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "the instance's worker is not available",
-                ));
+                return Err(Error::busy("the instance's worker is not available"));
             }
             Ok(candidates)
         }
@@ -73,7 +69,7 @@ fn admit(
     }
 }
 
-fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> io::Result<()> {
+fn save(store: &mut ControllerStore, instance: &Instance, control: Control) -> Result<()> {
     if control == instance.restart {
         return Ok(());
     }
@@ -87,7 +83,7 @@ fn wait(
     instance: &Instance,
     plan: &Plan,
     waiting: Waiting,
-) -> io::Result<()> {
+) -> Result<()> {
     let mut control = instance.restart.clone();
     control.phase = Phase::Backoff {
         plan: Box::new(plan.clone()),
@@ -103,7 +99,7 @@ fn advance(
     management: &management::Jobs,
     instance: &Instance,
     now: &BootTime,
-) -> io::Result<()> {
+) -> Result<()> {
     match &instance.restart.phase {
         Phase::Watching { running_since } => {
             let mut control = instance.restart.clone();
@@ -198,7 +194,7 @@ fn advance(
             match ready {
                 Ok(false) => return Ok(()),
                 Ok(true) => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.category() == Category::Busy => return Ok(()),
                 Err(error) => {
                     let mut control = instance.restart.clone();
                     control.phase = Phase::Blocked {
@@ -225,7 +221,7 @@ fn advance(
                         },
                     );
                 }
-                Err(error) => return Err(io::Error::other(error)),
+                Err(error) => return Err(error.into()),
             };
             if started && instance.worker.is_none() {
                 worker.reserve_attempt(&store.find_instance(instance.id)?)?;

@@ -1,12 +1,13 @@
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
-use super::{DISK_HEADROOM, STORAGE_BUDGET, invalid, open_file};
+use super::{DISK_HEADROOM, STORAGE_BUDGET, open_file};
 use crate::{
+    error::{Category, Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     supervisor::{self, SupervisorConfig},
 };
 
-pub(crate) fn reserve(root: &Path, additional: u64) -> io::Result<()> {
+pub(crate) fn reserve(root: &Path, additional: u64) -> Result<()> {
     let directory = root.join("checkpoints");
     host::private_directory(&directory)?;
     let used = used(root)?;
@@ -15,28 +16,28 @@ pub(crate) fn reserve(root: &Path, additional: u64) -> io::Result<()> {
     if used.saturating_add(additional) > STORAGE_BUDGET
         || available.saturating_sub(additional) < DISK_HEADROOM
     {
-        return Err(io::Error::new(
-            io::ErrorKind::StorageFull,
+        return Err(Error::new(
+            Category::StorageFull,
             "checkpoint would exceed its logical storage budget or host disk headroom",
         ));
     }
     Ok(())
 }
 
-fn length(path: &Path) -> io::Result<u64> {
+fn length(path: &Path) -> Result<u64> {
     open_file(path)
         .ignore_not_found()?
         .map_or(Ok(0), |file| Ok(file.metadata()?.len()))
 }
 
-pub(crate) fn used(root: &Path) -> io::Result<u64> {
+pub(crate) fn used(root: &Path) -> Result<u64> {
     let mut used: u64 = 0;
     let checkpoints = root.join("checkpoints");
     if checkpoints.try_exists()? {
         for entry in fs::read_dir(&checkpoints)? {
             let entry = entry?;
             if !entry.file_type()?.is_dir() {
-                return Err(invalid("unexpected checkpoint catalog entry"));
+                return Err(Error::invalid("unexpected checkpoint catalog entry"));
             }
             for file in fs::read_dir(entry.path())? {
                 used = used.saturating_add(length(&file?.path())?);
@@ -49,7 +50,7 @@ pub(crate) fn used(root: &Path) -> io::Result<u64> {
         for attempt in fs::read_dir(attempts)? {
             let attempt = attempt?;
             if !attempt.file_type()?.is_dir() {
-                return Err(invalid("unexpected attempt directory entry"));
+                return Err(Error::invalid("unexpected attempt directory entry"));
             }
 
             let Some(config): Option<SupervisorConfig> =
@@ -80,7 +81,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> io::Result<()> {
+    fn test_sparse_checkpoint_is_charged_by_logical_size_before_admission() -> Result<()> {
         let root = tempfile::tempdir()?;
         let directory = root
             .path()
@@ -91,8 +92,8 @@ mod tests {
         file.set_len(STORAGE_BUDGET)?;
         assert_eq!(used(root.path())?, STORAGE_BUDGET);
         assert_eq!(
-            reserve(root.path(), 1).err().map(|error| error.kind()),
-            Some(io::ErrorKind::StorageFull)
+            reserve(root.path(), 1).err().map(|error| error.category()),
+            Some(Category::StorageFull)
         );
         Ok(())
     }

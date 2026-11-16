@@ -437,7 +437,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
         crate::image::test_manifest("unopened.ext4", &"0".repeat(64), 1, "/bin/true"),
     )?;
     worker.reserve_auxiliary(Some(crate::admission::Reservations {
-        memory_mib: crate::admission::host_memory()?.0,
+        memory_mib: crate::admission::host_memory()?.total_mib,
         disk_bytes: 0,
     }));
     let launch = job.replicas.first().ok_or("missing replica")?.run_request;
@@ -452,9 +452,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
             false,
             &Default::default(),
         ) {
-            Err(crate::error::Error::Io(error)) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}")
-            }
+            Err(error) if error.category() == crate::error::Category::Busy => {}
             Err(error) => return Err(error.into()),
             Ok(_) => return Err("capacity wait unexpectedly accepted a launch".into()),
         }

@@ -3,7 +3,7 @@ pub mod docker;
 pub mod firecracker;
 
 use std::{
-    fmt, io,
+    fmt,
     process::{Child, ExitStatus},
 };
 
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::EgressPolicy,
+    error::{Error, Result},
     supervisor::{self, SupervisorConfig},
 };
 
@@ -28,11 +29,10 @@ pub enum RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    pub(crate) fn firecracker(&self) -> io::Result<&Firecracker> {
+    pub(crate) fn firecracker(&self) -> Result<&Firecracker> {
         match self {
             Self::Firecracker(firecracker) => Ok(firecracker),
-            Self::Docker(_) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            Self::Docker(_) => Err(Error::unsupported(
                 "this operation requires a Firecracker instance",
             )),
         }
@@ -53,21 +53,21 @@ impl Process {
         }
     }
 
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<Exit>> {
+    pub(crate) fn try_wait(&mut self) -> Result<Option<Exit>> {
         match self {
             Self::Child(child) => Ok(child.try_wait()?.map(Exit::from)),
             Self::Container(container) => container.try_wait(),
         }
     }
 
-    pub(crate) fn kill(&mut self) -> io::Result<()> {
+    pub(crate) fn kill(&mut self) -> Result<()> {
         match self {
-            Self::Child(child) => child.kill(),
+            Self::Child(child) => Ok(child.kill()?),
             Self::Container(container) => container.kill(),
         }
     }
 
-    pub(crate) fn wait(&mut self) -> io::Result<Exit> {
+    pub(crate) fn wait(&mut self) -> Result<Exit> {
         match self {
             Self::Child(child) => Ok(child.wait()?.into()),
             Self::Container(container) => container.wait(),
@@ -112,7 +112,7 @@ impl fmt::Display for Exit {
     }
 }
 
-pub(crate) fn boot_config(config: &SupervisorConfig, platform: Platform) -> io::Result<BootConfig> {
+pub(crate) fn boot_config(config: &SupervisorConfig, platform: Platform) -> Result<BootConfig> {
     let boot = BootConfig {
         attempt: config.attempt.to_string(),
         platform,

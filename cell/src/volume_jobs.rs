@@ -15,10 +15,11 @@ use crate::{
     admission::Reservations,
     disk::{Disk, DiskClaims, DiskLease},
     domain::{AttemptId, ObservedState, ProcessIdentity, Runtime, VolumeId},
+    error::Category,
     fault, host,
     host::internal::{Invocation, Task},
     reason,
-    runtime::{Docker, docker},
+    runtime::{Docker, docker::Engine},
     store::{ControllerStore, WorkerJournal},
     supervisor::RuntimeMode,
     volume::{Filesystem, Volume, VolumeSpec, VolumeState},
@@ -232,7 +233,7 @@ impl Jobs {
     pub(crate) fn poll_admitted(
         &mut self,
         store: &mut impl Catalogue,
-        mut admit: impl FnMut(&Volume, &[Volume]) -> io::Result<bool>,
+        mut admit: impl FnMut(&Volume, &[Volume]) -> crate::error::Result<bool>,
     ) -> io::Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
@@ -262,8 +263,8 @@ impl Jobs {
                     let _guard = match DiskLease::begin_removal(&self.root, Disk::Volume(volume.id))
                     {
                         Ok(guard) => guard,
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                        Err(error) => return Err(error),
+                        Err(error) if error.category() == Category::Busy => continue,
+                        Err(error) => return Err(error.into()),
                     };
                     fault::point(&self.root, "volume_removing", volume.attempt)?;
                     if path.try_exists()? {
@@ -364,8 +365,9 @@ impl Jobs {
     fn poll_docker(&mut self, store: &mut impl Catalogue, volume: &Volume) -> io::Result<()> {
         let state = match &volume.state {
             VolumeState::Creating => {
-                let socket = &self.docker()?.socket;
-                match docker::create_volume(socket, &self.root, volume.id) {
+                match Engine::connect(&self.docker()?.socket)
+                    .and_then(|engine| engine.create_volume(&self.root, volume.id))
+                {
                     Ok(()) => VolumeState::Ready,
                     Err(error) => VolumeState::Failed {
                         reason: reason::of(&error),
@@ -374,7 +376,7 @@ impl Jobs {
             }
             VolumeState::Deleting => {
                 if !store.removable(volume.id)?
-                    || !docker::remove_volume(&self.docker()?.socket, volume.id)?
+                    || !Engine::connect(&self.docker()?.socket)?.remove_volume(volume.id)?
                 {
                     return Ok(());
                 }

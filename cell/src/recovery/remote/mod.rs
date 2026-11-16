@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
@@ -6,6 +6,7 @@ use serde::Serialize;
 use super::{Blocker, RecordKey, records};
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, VolumeId},
+    error::{Error, Result},
     host::StateLayout,
     store::{self, ManagementLease},
     volume::VolumeState,
@@ -40,11 +41,10 @@ impl RecordKey for ManagementLease {
     }
 }
 
-pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Vec<RemoteInstance>> {
+pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteInstance>> {
     let path = root.controller_db();
-    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(io::Error::other)?;
-    store::check_recovery_projection(&connection, &path).map_err(io::Error::other)?;
+    let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    store::check_recovery_projection(&connection, &path)?;
     let (_, instances): (_, Vec<Instance>) = records(
         &path,
         "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
@@ -54,7 +54,7 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
     for instance in instances {
         let node = instance
             .worker
-            .ok_or_else(|| io::Error::other("remote instance has no worker"))?;
+            .ok_or_else(|| Error::internal("remote instance has no worker"))?;
         let recovered = store::recovery_ownership(&connection, &instance)?;
         let cleanup = recovered.ownership.map(|ownership| ownership.cleanup);
         let quiescent = match instance.desired {

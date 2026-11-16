@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io,
+    io::{self, Read},
     path::Path,
     sync::{Arc, Weak, mpsc},
     time::Duration,
@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     domain::AttemptId,
+    error::{Error, Result},
     host,
     host::StateLayout,
     image,
@@ -27,10 +28,12 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+const MAX_RUNTIME_MANIFEST_BYTES: u64 = 64 * 1024;
+
 pub(crate) struct Message {
     id: AttemptId,
     operation: Operation,
-    reply: mpsc::Sender<io::Result<Status>>,
+    reply: mpsc::Sender<Result<Status>>,
 }
 
 enum Operation {
@@ -74,7 +77,7 @@ impl Handle {
         Self { sender }
     }
 
-    fn call(&self, id: AttemptId, operation: Operation) -> io::Result<Status> {
+    fn call(&self, id: AttemptId, operation: Operation) -> Result<Status> {
         let (reply, receive) = mpsc::channel();
         self.sender
             .try_send(Message {
@@ -82,27 +85,21 @@ impl Handle {
                 operation,
                 reply,
             })
-            .map_err(|error| {
-                io::Error::new(
-                    if matches!(error, mpsc::TrySendError::Full(_)) {
-                        io::ErrorKind::WouldBlock
-                    } else {
-                        io::ErrorKind::BrokenPipe
-                    },
-                    "worker management queue is unavailable",
-                )
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => Error::busy("worker management queue is full"),
+                mpsc::TrySendError::Disconnected(_) => {
+                    Error::internal("worker management queue is closed")
+                }
             })?;
         receive
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|error| {
-                io::Error::new(
-                    if error == mpsc::RecvTimeoutError::Timeout {
-                        io::ErrorKind::TimedOut
-                    } else {
-                        io::ErrorKind::BrokenPipe
-                    },
-                    "worker management response is unavailable",
-                )
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => {
+                    Error::timed_out("worker management response timed out")
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    Error::internal("worker management response channel closed")
+                }
             })?
     }
 
@@ -111,7 +108,7 @@ impl Handle {
         id: AttemptId,
         request: cell_protocol::copy::Request,
         cancel: CancellationToken,
-    ) -> io::Result<Session> {
+    ) -> Result<Session> {
         let lifetime = Arc::new(());
         self.call(
             id,
@@ -140,36 +137,36 @@ pub(crate) struct Session {
 }
 
 impl management::transfer::Control for Session {
-    fn ready(&self) -> io::Result<Channel> {
+    fn ready(&self) -> Result<Channel> {
         Session::ready(self)
     }
 
-    fn finish(&self, receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
+    fn finish(&self, receipt: Option<&cell_protocol::copy::Receipt>) -> Result<()> {
         Session::finish(self, receipt)
     }
 }
 
 impl Session {
-    pub(crate) fn ready(&self) -> io::Result<Channel> {
+    pub(crate) fn ready(&self) -> Result<Channel> {
         host::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
             if self.cancel.is_cancelled() {
-                return Err(io::ErrorKind::ConnectionAborted.into());
+                return Err(Error::internal("worker management transfer was cancelled"));
             }
 
             match self.handle.call(self.id, Operation::Status)?.guest {
                 management::State::Ready { channel, .. } => Ok(Some(channel)),
                 management::State::Terminated { error } => {
-                    Err(io::Error::other(error.unwrap_or_else(|| {
+                    Err(Error::internal(error.unwrap_or_else(|| {
                         "management guest terminated before transfer".into()
                     })))
                 }
                 management::State::Pending => Ok(None),
             }
         })?
-        .ok_or_else(|| host::timed_out("worker management startup"))
+        .ok_or_else(|| Error::timed_out("worker management startup timed out"))
     }
 
-    pub(crate) fn finish(&self, receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
+    pub(crate) fn finish(&self, receipt: Option<&cell_protocol::copy::Receipt>) -> Result<()> {
         self.handle.call(
             self.id,
             Operation::Close {
@@ -179,15 +176,15 @@ impl Session {
         host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
             let status = self.handle.call(self.id, Operation::Status)?;
             match status.guest {
-                management::State::Terminated { error: Some(error) } => {
-                    Err(io::Error::other(error))
-                }
+                management::State::Terminated { error: Some(error) } => Err(Error::internal(error)),
                 management::State::Terminated { error: None } if status.confirmed => Ok(Some(())),
                 _ => Ok(None),
             }
         })?
         .ok_or_else(|| {
-            host::timed_out("worker management termination and controller acknowledgement")
+            Error::timed_out(
+                "worker management termination and controller acknowledgement timed out",
+            )
         })
     }
 }
@@ -209,7 +206,7 @@ impl Coordinator {
                 .extend(intents.iter().map(|intent| intent.id));
         }
 
-        let stopped = host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
+        let stopped = host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
             if let Err(error) = self.poll(worker, journal) {
                 eprintln!("worker management shutdown: {error}");
             }
@@ -231,7 +228,7 @@ impl Coordinator {
         }
     }
 
-    pub(crate) fn open(worker: &Worker, journal: &WorkerJournal) -> io::Result<Self> {
+    pub(crate) fn open(worker: &Worker, journal: &WorkerJournal) -> Result<Self> {
         let jobs = Jobs::open(
             &worker.root,
             worker.mode,
@@ -245,7 +242,7 @@ impl Coordinator {
                 .iter()
                 .any(|intent| intent.id == id && jobs.matches(intent))
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "management recovery metadata has no matching accepted worker grant",
                 ));
             }
@@ -257,28 +254,24 @@ impl Coordinator {
         })
     }
 
-    fn fact(journal: &WorkerJournal, intent: &Intent) -> io::Result<State> {
+    fn fact(journal: &WorkerJournal, intent: &Intent) -> Result<State> {
         journal
             .list_management_observations(intent.instance)?
             .into_iter()
             .find(|observation| observation.id == intent.id)
             .map(|observation| observation.state)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "management ownership not found")
-            })
+            .ok_or_else(|| Error::not_found("management ownership not found"))
     }
 
-    fn intent(journal: &WorkerJournal, id: AttemptId) -> io::Result<Intent> {
+    fn intent(journal: &WorkerJournal, id: AttemptId) -> Result<Intent> {
         journal
             .list_management_intents()?
             .into_iter()
             .find(|intent| intent.id == id)
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "management ownership not found")
-            })
+            .ok_or_else(|| Error::not_found("management ownership not found"))
     }
 
-    fn status(&self, journal: &WorkerJournal, intent: &Intent) -> io::Result<Status> {
+    fn status(&self, journal: &WorkerJournal, intent: &Intent) -> Result<Status> {
         let fact = Self::fact(journal, intent)?;
         let guest = match fact {
             State::Terminated { error, .. } | State::Released { error, .. } => {
@@ -313,8 +306,7 @@ impl Coordinator {
                         || host::unix_millis()? >= intent.expires_ms
                         || Self::fact(journal, &intent)?.terminated()
                     {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
+                        return Err(Error::denied(
                             "management attachment differs from its live grant",
                         ));
                     }
@@ -323,8 +315,7 @@ impl Coordinator {
                         || self.jobs.ids().contains(&intent.id)
                         || self.owners.contains_key(&intent.id)
                     {
-                        return Err(io::Error::new(
-                            io::ErrorKind::AlreadyExists,
+                        return Err(Error::conflict(
                             "management helper already has a body or prior launch",
                         ));
                     }
@@ -358,11 +349,7 @@ impl Coordinator {
         let _ = message.reply.send(result);
     }
 
-    pub(crate) fn poll(
-        &mut self,
-        worker: &mut Worker,
-        journal: &mut WorkerJournal,
-    ) -> io::Result<()> {
+    pub(crate) fn poll(&mut self, worker: &mut Worker, journal: &mut WorkerJournal) -> Result<()> {
         let intents = journal.list_management_intents()?;
         let mut failed = None;
         for intent in &intents {
@@ -393,11 +380,11 @@ impl Coordinator {
         intent: &Intent,
         worker: &Worker,
         journal: &mut WorkerJournal,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             if !self.jobs.matches(intent) {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "management job differs from accepted intent",
                 ));
             }
@@ -419,7 +406,7 @@ impl Coordinator {
             }
         } else if !fact.terminated() {
             if journal.management_started(intent.id)? {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "launched management helper lost its recovery metadata; ownership remains fenced",
                 ));
             }
@@ -437,12 +424,12 @@ impl Coordinator {
                 ] {
                     match fs::symlink_metadata(path) {
                         Ok(_) => {
-                            return Err(io::Error::other(
+                            return Err(Error::internal(
                                 "unstarted management intent has execution artifacts",
                             ));
                         }
                         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error),
+                        Err(error) => return Err(error.into()),
                     }
                 }
 
@@ -458,14 +445,14 @@ impl Coordinator {
         Ok(())
     }
 
-    fn observe(&mut self, intent: &Intent, journal: &mut WorkerJournal) -> io::Result<()> {
+    fn observe(&mut self, intent: &Intent, journal: &mut WorkerJournal) -> Result<()> {
         let fact = Self::fact(journal, intent)?;
         if self.jobs.ids().contains(&intent.id) {
             let next = match self.jobs.state(intent.id)? {
                 management::State::Pending => return Ok(()),
                 management::State::Ready { .. } if !fact.terminated() => State::Ready,
                 management::State::Ready { .. } => {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "terminal management proof contradicts a live helper",
                     ));
                 }
@@ -490,25 +477,22 @@ impl Coordinator {
     }
 }
 
-fn load_runtime(root: &Path, intent: &Intent) -> io::Result<Option<ManagementRuntime>> {
+fn load_runtime(root: &Path, intent: &Intent) -> Result<Option<ManagementRuntime>> {
     let Some(id) = &intent.runtime_image else {
         return Ok(None);
     };
     let directory = root.join("images").join(id);
     let path = directory.join("prepared.json");
-    use std::io::Read;
     let mut bytes = Vec::new();
     File::open(&path)?
-        .take(64 * 1024 + 1)
+        .take(MAX_RUNTIME_MANIFEST_BYTES + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > 64 * 1024 || image::content_id(&bytes) != *id {
-        return Err(io::Error::other(
+    if bytes.len() as u64 > MAX_RUNTIME_MANIFEST_BYTES || image::content_id(&bytes) != *id {
+        return Err(Error::internal(
             "management runtime manifest identity differs from its grant",
         ));
     }
-    image::management_runtime(&directory, &bytes)
-        .map(Some)
-        .map_err(io::Error::other)
+    Ok(Some(image::management_runtime(&directory, &bytes)?))
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use super::Worker;
 use crate::{
     disk,
     domain::Attempt,
+    error::{Error, Result},
     fault, host,
     host::StateLayout,
     store::{ControllerStore, WorkerJournal},
@@ -13,7 +14,7 @@ use crate::{
 };
 
 impl Worker {
-    pub(crate) fn collect_history(&mut self, store: &mut ControllerStore) -> io::Result<()> {
+    pub(crate) fn collect_history(&mut self, store: &mut ControllerStore) -> Result<()> {
         // Finish a crash between the controller commit and journal deletion.
         for record in self.journal.list()? {
             if record.cleanup == CleanupState::ResourcesRemoved
@@ -41,20 +42,14 @@ impl Worker {
         Ok(())
     }
 
-    fn collect_attempt(
-        &mut self,
-        store: &mut ControllerStore,
-        attempt: &Attempt,
-    ) -> io::Result<()> {
+    fn collect_attempt(&mut self, store: &mut ControllerStore, attempt: &Attempt) -> Result<()> {
         self.collect_attempt_files(attempt)?;
         store.prune_attempt(attempt)?;
         fault::point(&self.root, "history_committed", attempt.id)?;
-        self.journal
-            .forget_removed(attempt.id)
-            .map_err(io::Error::from)
+        self.journal.forget_removed(attempt.id).map_err(Error::from)
     }
 
-    pub(crate) fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> io::Result<()> {
+    pub(crate) fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> Result<()> {
         for attempt in intents.list_execution_collections(self.history_cursor)? {
             self.history_cursor = Some(attempt.instance);
             match self
@@ -68,14 +63,14 @@ impl Worker {
         Ok(())
     }
 
-    fn collect_attempt_files(&mut self, attempt: &Attempt) -> io::Result<WorkerRecord> {
+    fn collect_attempt_files(&mut self, attempt: &Attempt) -> Result<WorkerRecord> {
         let mut record = self
             .journal
             .get(attempt.id)?
             .filter(|record| {
                 record.instance == attempt.instance && record.cleanup != CleanupState::Pending
             })
-            .ok_or_else(|| io::Error::other("historical attempt has no termination proof"))?;
+            .ok_or_else(|| Error::internal("historical attempt has no termination proof"))?;
         if record.cleanup == CleanupState::ResourcesRemoved {
             return Ok(record);
         }
@@ -84,7 +79,7 @@ impl Worker {
         match host::read_json::<Snapshot>(&directory.status()) {
             Ok(snapshot) => {
                 if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "historical snapshot identity or version mismatch",
                     ));
                 }
@@ -94,15 +89,12 @@ impl Worker {
                         _ => false,
                     };
                     if host::process_is_live(&snapshot.supervisor)? || vmm_live {
-                        return Err(io::Error::new(
-                            io::ErrorKind::WouldBlock,
-                            "historical execution is still live",
-                        ));
+                        return Err(Error::busy("historical execution is still live"));
                     }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         fault::point(&self.root, "history_collecting", attempt.id)?;
@@ -117,7 +109,7 @@ impl Worker {
                         host::sync_directory(&parent)?;
                     }
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
 

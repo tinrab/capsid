@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use axum::http::{Method, Request};
 use cell_protocol::guest::{REQUEST_HEADER, VERSION};
@@ -10,11 +10,11 @@ use tokio::time::Instant;
 
 use super::{
     ATTACH_INTERVAL, ChildOperation, Context, GuestOperation, GuestReply, LEASE_HEADER,
-    MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, authority, not_found,
+    MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, UNKNOWN_ENDPOINT, authority,
 };
 use crate::{
     domain::{AttemptId, RequestId, ledger::Binding},
-    error::Error,
+    error::{Error, Result},
     ledger::{
         AppendRequest, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply, MAX_ENTRY_BYTES,
         MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query, SnapshotRequest,
@@ -22,14 +22,14 @@ use crate::{
     workload::Spec,
 };
 
-pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> io::Result<Value> {
+pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> Result<Value> {
     let Some(path) = request
         .uri()
         .path()
         .strip_prefix(VERSION)
         .map(str::to_owned)
     else {
-        return Err(not_found());
+        return Err(Error::not_found(UNKNOWN_ENDPOINT));
     };
     let query: BTreeMap<String, String> = request
         .uri()
@@ -51,9 +51,10 @@ pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> io::
         (Method::GET, ["children"]) => child(context, ChildOperation::List).await,
         (Method::POST, ["children"]) => {
             let request_id = request_id(&request)?;
-            let spec: Spec =
-                serde_json::from_value(json_body(request, MAX_DEFINITION_BYTES).await?)
-                    .map_err(|error| invalid(&format!("invalid child definition: {error}")))?;
+            let spec: Spec = serde_json::from_value(
+                json_body(request, MAX_DEFINITION_BYTES).await?,
+            )
+            .map_err(|error| Error::invalid(format!("invalid child definition: {error}")))?;
             child(
                 context,
                 ChildOperation::Spawn {
@@ -103,9 +104,9 @@ pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> io::
             let request_id = request_id(&request)?;
             let command: Command =
                 serde_json::from_value(json_body(request, MAX_COMMAND_BYTES).await?)
-                    .map_err(|error| invalid(&format!("invalid command: {error}")))?;
+                    .map_err(|error| Error::invalid(format!("invalid command: {error}")))?;
             if command.argv.is_empty() {
-                return Err(invalid("command needs at least an executable"));
+                return Err(Error::invalid("command needs at least an executable"));
             }
 
             let deadline = Instant::now() + wait(&query, MAX_READ_WAIT)?;
@@ -133,7 +134,7 @@ pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> io::
         (Method::GET, ["children", name, "exec", request]) => {
             let request_id = request
                 .parse::<RequestId>()
-                .map_err(|_| invalid("command id must be a request id"))?;
+                .map_err(|_| Error::invalid("command id must be a request id"))?;
             let replica = replica(&query)?;
             let deadline = Instant::now() + wait(&query, Duration::ZERO)?;
             let status = child(
@@ -160,7 +161,7 @@ pub(crate) async fn route(context: &Context, request: Request<Incoming>) -> io::
             )
             .await
         }
-        _ => Err(not_found()),
+        _ => Err(Error::not_found(UNKNOWN_ENDPOINT)),
     }
 }
 
@@ -179,9 +180,9 @@ async fn command_result(
     request: RequestId,
     mut value: Value,
     deadline: Instant,
-) -> io::Result<Value> {
+) -> Result<Value> {
     let attempt: AttemptId = serde_json::from_value(value["attempt"].clone())
-        .map_err(|_| io::Error::other("child command reply has no attempt"))?;
+        .map_err(|_| Error::internal("child command reply has no attempt"))?;
     while value["state"] == "running" && Instant::now() < deadline {
         tokio::time::sleep(ATTACH_INTERVAL).await;
         value = child(
@@ -201,23 +202,23 @@ async fn command_result(
     Ok(value)
 }
 
-fn replica(query: &BTreeMap<String, String>) -> io::Result<u16> {
+fn replica(query: &BTreeMap<String, String>) -> Result<u16> {
     number(query, "replica")?
         .map(u16::try_from)
         .transpose()
-        .map_err(|_| invalid("replica must be a replica ordinal"))
+        .map_err(|_| Error::invalid("replica must be a replica ordinal"))
         .map(Option::unwrap_or_default)
 }
 
-fn attempt(query: &BTreeMap<String, String>) -> io::Result<Option<AttemptId>> {
+fn attempt(query: &BTreeMap<String, String>) -> Result<Option<AttemptId>> {
     query
         .get("attempt")
         .map(|value| value.parse::<AttemptId>())
         .transpose()
-        .map_err(|_| invalid("attempt must be an attempt id"))
+        .map_err(|_| Error::invalid("attempt must be an attempt id"))
 }
 
-fn wait(query: &BTreeMap<String, String>, default: Duration) -> io::Result<Duration> {
+fn wait(query: &BTreeMap<String, String>, default: Duration) -> Result<Duration> {
     Ok(number(query, "wait_ms")?
         .map_or(default, Duration::from_millis)
         .min(MAX_READ_WAIT))
@@ -257,14 +258,14 @@ fn finished(child: &Value) -> bool {
     child["job"]["state"]["kind"] == "finished"
 }
 
-async fn child(context: &Context, operation: ChildOperation) -> io::Result<Value> {
+async fn child(context: &Context, operation: ChildOperation) -> Result<Value> {
     value(authority(context, GuestOperation::Child(operation)).await?)
 }
 
-fn value(reply: GuestReply) -> io::Result<Value> {
+fn value(reply: GuestReply) -> Result<Value> {
     match reply {
         GuestReply::Value(value) => Ok(value),
-        _ => Err(io::Error::other(
+        _ => Err(Error::internal(
             "guest authority returned an unexpected reply",
         )),
     }
@@ -277,7 +278,7 @@ async fn ledger(
     name: &str,
     action: &str,
     query: &BTreeMap<String, String>,
-) -> io::Result<Value> {
+) -> Result<Value> {
     let binding = binding(context, name)?;
     match (method, action) {
         (Method::POST, "entries") => {
@@ -299,8 +300,8 @@ async fn ledger(
         (Method::POST, "snapshot") => {
             let request_id = request_id(&request)?;
             let lease = lease(&request)?;
-            let index =
-                number(query, "index")?.ok_or_else(|| invalid("snapshot requires ?index=N"))?;
+            let index = number(query, "index")?
+                .ok_or_else(|| Error::invalid("snapshot requires ?index=N"))?;
             let data = json_body(request, MAX_SNAPSHOT_BYTES).await?;
             let snapshot = SnapshotRequest {
                 request_id,
@@ -338,7 +339,7 @@ async fn ledger(
                 };
                 let reply = ledger_call(context, binding, read).await?;
                 let LedgerReply::Page(page) = reply else {
-                    return Err(io::Error::other("ledger authority returned an append"));
+                    return Err(Error::internal("ledger authority returned an append"));
                 };
                 if !page.entries.is_empty() || page.snapshot.is_some() || Instant::now() >= deadline
                 {
@@ -346,7 +347,7 @@ async fn ledger(
                 }
             }
         }
-        _ => Err(not_found()),
+        _ => Err(Error::not_found(UNKNOWN_ENDPOINT)),
     }
 }
 
@@ -359,18 +360,18 @@ fn reply(reply: LedgerReply) -> Value {
     }
 }
 
-fn request_id(request: &Request<Incoming>) -> io::Result<RequestId> {
+fn request_id(request: &Request<Incoming>) -> Result<RequestId> {
     match request.headers().get(REQUEST_HEADER) {
         Some(value) => value
             .to_str()
             .ok()
             .and_then(|value| value.parse().ok())
-            .ok_or_else(|| invalid("x-cell-request-id must be a UUID")),
+            .ok_or_else(|| Error::invalid("x-cell-request-id must be a UUID")),
         None => Ok(RequestId::new()),
     }
 }
 
-fn lease(request: &Request<Incoming>) -> io::Result<Option<LeaseToken>> {
+fn lease(request: &Request<Incoming>) -> Result<Option<LeaseToken>> {
     request
         .headers()
         .get(LEASE_HEADER)
@@ -380,56 +381,53 @@ fn lease(request: &Request<Incoming>) -> io::Result<Option<LeaseToken>> {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .map(LeaseToken)
-                .ok_or_else(|| invalid("x-cell-lease must be a lease token"))
+                .ok_or_else(|| Error::invalid("x-cell-lease must be a lease token"))
         })
         .transpose()
 }
 
-async fn json_body(request: Request<Incoming>, limit: usize) -> io::Result<Value> {
+async fn json_body(request: Request<Incoming>, limit: usize) -> Result<Value> {
     let body = Limited::new(request.into_body(), limit)
         .collect()
         .await
-        .map_err(|_| invalid("request body exceeds its size limit"))?
+        .map_err(|_| Error::invalid("request body exceeds its size limit"))?
         .to_bytes();
-    serde_json::from_slice(&body).map_err(|error| invalid(&format!("body is not JSON: {error}")))
+    serde_json::from_slice(&body)
+        .map_err(|error| Error::invalid(format!("body is not JSON: {error}")))
 }
 
-fn binding<'a>(context: &'a Context, name: &str) -> io::Result<&'a Binding> {
+fn binding<'a>(context: &'a Context, name: &str) -> Result<&'a Binding> {
     context
         .instance
         .spec
         .ledgers
         .iter()
         .find(|binding| binding.name == name)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "this sandbox binds no such ledger"))
+        .ok_or_else(|| Error::not_found("this sandbox binds no such ledger"))
 }
 
-fn number(query: &BTreeMap<String, String>, key: &str) -> io::Result<Option<u64>> {
+fn number(query: &BTreeMap<String, String>, key: &str) -> Result<Option<u64>> {
     query
         .get(key)
         .map(|value| {
             value
                 .parse()
-                .map_err(|_| invalid(&format!("{key} must be a non-negative integer")))
+                .map_err(|_| Error::invalid(format!("{key} must be a non-negative integer")))
         })
         .transpose()
-}
-
-fn invalid(message: &str) -> io::Error {
-    Error::invalid(message.to_owned()).into()
 }
 
 async fn ledger_call(
     context: &Context,
     binding: &Binding,
     operation: LedgerOperation,
-) -> io::Result<LedgerReply> {
+) -> Result<LedgerReply> {
     let ledger = binding
         .ledger
-        .ok_or_else(|| io::Error::other("ledger binding was not pinned"))?;
+        .ok_or_else(|| Error::internal("ledger binding was not pinned"))?;
     match authority(context, GuestOperation::Ledger { ledger, operation }).await? {
         GuestReply::Ledger(reply) => Ok(reply),
-        _ => Err(io::Error::other(
+        _ => Err(Error::internal(
             "ledger authority returned an unexpected reply",
         )),
     }

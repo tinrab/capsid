@@ -1,6 +1,6 @@
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read as _, Write as _},
+    io::{Read as _, Write as _},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::Path,
     time::Instant,
@@ -12,10 +12,11 @@ use cell_protocol::{
 };
 
 use super::{
-    Artifact, CaptureIntent, Manifest, TIMEOUT, compatibility, directory, firecracker, invalid,
-    open_file, validate,
+    Artifact, CaptureIntent, Manifest, TIMEOUT, compatibility, directory, firecracker, open_file,
+    validate,
 };
 use crate::{
+    error::{Error, Result},
     host,
     image::PreparedImage,
     runtime::Channel,
@@ -28,13 +29,13 @@ pub(crate) fn capture(
     config: &SupervisorConfig,
     vm: &Path,
     intent: &CaptureIntent,
-) -> io::Result<Manifest> {
+) -> Result<Manifest> {
     validate(config)?;
     if intent.version != versions::STATE
         || intent.instance != config.instance
         || intent.source_attempt != config.attempt
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "checkpoint intent does not match the owning supervisor",
         ));
     }
@@ -55,10 +56,7 @@ pub(crate) fn capture(
     super::quota::reserve(root, reserved)?;
     let destination = directory(root, intent.id);
     if destination.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "checkpoint capture storage already exists",
-        ));
+        return Err(Error::conflict("checkpoint capture storage already exists"));
     }
 
     let image = PreparedImage::load(
@@ -66,8 +64,7 @@ pub(crate) fn capture(
             .join("images")
             .join(&config.spec.image)
             .join("prepared.json"),
-    )
-    .map_err(io::Error::other)?;
+    )?;
     let compatibility = compatibility(&config.runtime.firecracker()?.firecracker)?;
     let kernel = Artifact::inspect(image.kernel.path())?;
     let runtime = Artifact::inspect(image.runtime.path())?;
@@ -75,8 +72,7 @@ pub(crate) fn capture(
     host::private_directory(&destination)?;
     let stage = vm.join("checkpoint-stage");
     if stage.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
+        return Err(Error::conflict(
             "another capture owns the VM snapshot staging directory",
         ));
     }
@@ -108,7 +104,9 @@ pub(crate) fn capture(
         || status.checkpoint != intent.id.to_string()
         || status.source_attempt != config.attempt.to_string()
     {
-        return Err(invalid("guest did not confirm this checkpoint barrier"));
+        return Err(Error::invalid(
+            "guest did not confirm this checkpoint barrier",
+        ));
     }
 
     let api = vm.join("api.sock");
@@ -146,10 +144,7 @@ pub(crate) fn capture(
     let mut copied = 0;
     loop {
         if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "checkpoint disk copy deadline expired",
-            ));
+            return Err(Error::timed_out("checkpoint disk copy deadline expired"));
         }
 
         let count = source.read(&mut buffer)?;
@@ -159,14 +154,14 @@ pub(crate) fn capture(
 
         copied += count as u64;
         if copied > private_bytes {
-            return Err(invalid("private disk grew during capture"));
+            return Err(Error::invalid("private disk grew during capture"));
         }
 
         destination_disk.write_all(&buffer[..count])?;
     }
 
     if copied != private_bytes {
-        return Err(invalid("private disk changed during capture"));
+        return Err(Error::invalid("private disk changed during capture"));
     }
 
     destination_disk.sync_all()?;
@@ -195,7 +190,7 @@ pub(crate) fn guest(
     config: &SupervisorConfig,
     vm: &Path,
     action: Action,
-) -> io::Result<cell_protocol::checkpoint::Status> {
+) -> Result<cell_protocol::checkpoint::Status> {
     match Channel::in_directory(vm).request_timeout(
         config.attempt,
         "checkpoint-barrier",
@@ -211,8 +206,8 @@ pub(crate) fn guest(
         {
             Ok(status)
         }
-        GuestResult::Error { message } => Err(io::Error::other(message)),
-        _ => Err(invalid("unexpected checkpoint barrier response")),
+        GuestResult::Error { message } => Err(Error::internal(message)),
+        _ => Err(Error::invalid("unexpected checkpoint barrier response")),
     }
 }
 
@@ -220,7 +215,7 @@ pub(crate) fn cancel_capture(
     config: &SupervisorConfig,
     vm: &Path,
     intent: &CaptureIntent,
-) -> io::Result<()> {
+) -> Result<()> {
     // No guest barrier or VMM mutation can precede this directory.
     if !vm.join("checkpoint-stage").try_exists()? {
         return Ok(());
@@ -245,7 +240,9 @@ pub(crate) fn cancel_capture(
         },
     )?;
     if status.phase != Phase::Running {
-        return Err(invalid("source checkpoint cancellation was not confirmed"));
+        return Err(Error::invalid(
+            "source checkpoint cancellation was not confirmed",
+        ));
     }
     Ok(())
 }

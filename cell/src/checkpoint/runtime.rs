@@ -2,9 +2,10 @@ use std::{fs, io, path::Path};
 
 use serde::Deserialize;
 
-use super::{CaptureIntent, Checkpoint, Manifest, State, directory, invalid};
+use super::{CaptureIntent, Checkpoint, Manifest, State, directory};
 use crate::{
     domain::ObservedState,
+    error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
@@ -21,7 +22,7 @@ struct CaptureFailure {
     error: String,
 }
 
-pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) -> io::Result<()> {
+pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) -> Result<()> {
     for mut record in store.list_checkpoints()? {
         let old_state = record.state.clone();
         let old_error = record.last_error.clone();
@@ -46,7 +47,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
             State::Restoring { attempt, .. } => {
                 let instance = store.find_instance(record.instance)?;
                 if instance.attempt != *attempt {
-                    return Err(invalid(
+                    return Err(Error::invalid(
                         "checkpoint restore attempt changed outside its lifecycle owner",
                     ));
                 }
@@ -89,17 +90,17 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
     Ok(())
 }
 
-fn capture(root: &Path, record: &mut Checkpoint) -> io::Result<()> {
+fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
     let failure = match host::read_json::<CaptureFailure>(&attempt.join("checkpoint-error.json")) {
         Ok(failure) if failure.checkpoint == record.id => Some(failure),
         Ok(_) => None,
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     if let Some(failure) = failure {
         if failure.version != versions::STATE {
-            return Err(invalid("unsupported checkpoint failure receipt"));
+            return Err(Error::invalid("unsupported checkpoint failure receipt"));
         }
 
         record.last_error = Some(failure.error.clone());
@@ -112,7 +113,7 @@ fn capture(root: &Path, record: &mut Checkpoint) -> io::Result<()> {
 
     let snapshot: Snapshot = host::read_json(&attempt.status())?;
     if snapshot.attempt != record.source_attempt {
-        return Err(invalid(
+        return Err(Error::invalid(
             "checkpoint source observation changed attempt identity",
         ));
     }
@@ -133,12 +134,14 @@ fn capture(root: &Path, record: &mut Checkpoint) -> io::Result<()> {
                 || manifest.instance != record.instance
                 || manifest.source_attempt != record.source_attempt
             {
-                return Err(invalid("checkpoint manifest changed its accepted owner"));
+                return Err(Error::invalid(
+                    "checkpoint manifest changed its accepted owner",
+                ));
             }
 
             let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
             if manifest.spec != config.spec {
-                return Err(invalid(
+                return Err(Error::invalid(
                     "checkpoint manifest changed instance configuration",
                 ));
             }
@@ -166,7 +169,9 @@ fn capture(root: &Path, record: &mut Checkpoint) -> io::Result<()> {
         record.last_error = Some("source supervisor is unavailable; waiting for owned VMM termination before checkpoint recovery".into());
         let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
         if config.instance != record.instance || config.attempt != record.source_attempt {
-            return Err(invalid("checkpoint recovery changed the source VMM owner"));
+            return Err(Error::invalid(
+                "checkpoint recovery changed the source VMM owner",
+            ));
         }
         if let ProcessState::Running { process } = &snapshot.runtime {
             host::terminate_process(process)?;

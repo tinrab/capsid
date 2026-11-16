@@ -1,17 +1,16 @@
-use std::{io, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::Body,
     extract::{Path, State},
-    http::StatusCode,
     response::Response,
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState, Error, switching_protocols};
 use crate::{
     domain::{IdempotentRequest, WorkspaceAttachmentId},
+    error::Result,
     workspace::{AttachRequest, CreateRequest, DetachRequest, data::Source},
 };
 
@@ -73,14 +72,11 @@ pub(crate) async fn data(
     use crate::workspace::data;
     data::require_upgrade(request.headers())?;
     let upgrade = hyper::upgrade::on(&mut request);
-    let body = axum::body::to_bytes(request.into_body(), 4096)
-        .await
-        .map_err(io::Error::other)?;
-    let source: Source = serde_json::from_slice(&body).map_err(io::Error::other)?;
+    let body = axum::body::to_bytes(request.into_body(), 4096).await?;
+    let source: Source = serde_json::from_slice(&body)?;
     let permit = state.cluster.attachments.data_permit(source.grant)?;
     let plan: data::Plan =
-        serde_json::from_value(state.call(Action::WorkspaceData(source)).await?.0)
-            .map_err(io::Error::other)?;
+        serde_json::from_value(state.call(Action::WorkspaceData(source)).await?.0)?;
     let mut backend = data::backend(plan, Arc::clone(&state.cluster.attachments)).await?;
     let broker = Arc::clone(&state.cluster.attachments);
     broker.tasks.spawn(async move {
@@ -104,10 +100,5 @@ pub(crate) async fn data(
             _ = data::relay(&mut wire, &mut backend) => {},
         }
     });
-    Ok(Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "upgrade")
-        .header("upgrade", data::PROTOCOL)
-        .body(Body::empty())
-        .map_err(io::Error::other)?)
+    Ok(switching_protocols(data::PROTOCOL))
 }

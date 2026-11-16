@@ -481,9 +481,7 @@ fn poll_at(
             }
 
             let restart = if let Some(node) = instance.worker {
-                cluster::require_worker(root, node)
-                    .map(|()| true)
-                    .map_err(io::Error::from)
+                cluster::require_worker(root, node).map(|()| true)
             } else {
                 worker.restart_ready(&instance)
             };

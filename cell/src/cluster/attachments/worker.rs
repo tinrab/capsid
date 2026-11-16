@@ -498,7 +498,7 @@ where
         let (root, request, cancel) = (root.to_owned(), request.clone(), cancel.clone());
         tokio::task::spawn_blocking(move || {
             wait_management_image(&root, id, &cancel)?;
-            Ok::<_, Error>(management.acquire(id, request, cancel)?)
+            management.acquire(id, request, cancel)
         })
     };
     let owner = match acquiring.await? {

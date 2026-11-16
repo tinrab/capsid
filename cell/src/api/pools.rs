@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 use super::{Action, ApiState, Error};
 use crate::{
     domain::{AttemptId, RequestId},
+    error::Result,
     pool::{ChangeRequest, ClaimRequest, ClaimState, CreateRequest, End},
     store::{ControllerStore, StoreError},
 };

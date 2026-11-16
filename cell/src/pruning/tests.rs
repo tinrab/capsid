@@ -8,6 +8,7 @@ use cell_protocol::ContentDigest;
 use super::*;
 use crate::{
     domain::{InstanceSpec, ObservedState, Runtime, TransferId},
+    error::Category,
     host::StateLayout,
     runtime::{Firecracker, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
@@ -234,8 +235,8 @@ fn test_live_transfer_and_conversion_owners_prevent_collection()
     assert!(prepared.plan.images.is_empty());
     assert!(prepared.plan.artifacts.is_empty());
     assert_eq!(
-        cache.try_lock().err().map(|error| error.kind()),
-        Some(io::ErrorKind::WouldBlock)
+        cache.try_lock().err().map(|error| error.category()),
+        Some(Category::Busy)
     );
     drop(prepared);
     drop(lock);

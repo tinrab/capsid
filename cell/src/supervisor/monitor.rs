@@ -13,6 +13,7 @@ use super::{ProcessState, Snapshot, StopIntent, SupervisorConfig, publish_observ
 use crate::{
     checkpoint::{self, CaptureIntent},
     domain::{ObservedState, StartupStage},
+    error::{Error, Result},
     fault, host,
     logs::RetainedLog,
     netns::NetworkLease,
@@ -38,7 +39,7 @@ pub(crate) fn supervise_files(
     directory: &Path,
     snapshot: &mut Snapshot,
     expires_ms: u64,
-) -> io::Result<()> {
+) -> Result<()> {
     snapshot.runtime = ProcessState::Running {
         process: host::process_identity(child.id())?,
     };
@@ -108,15 +109,14 @@ pub(crate) fn supervise_files(
                         host::atomic_json(&status, snapshot)?;
                     }
                     result => {
-                        return Err(io::Error::other(format!(
+                        return Err(Error::internal(format!(
                             "could not enable file management: {result:?}"
                         )));
                     }
                 }
             }
             if !ready && Instant::now() >= startup_deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
+                return Err(Error::timed_out(
                     "file-management guest readiness deadline expired",
                 ));
             }
@@ -143,7 +143,7 @@ pub(crate) fn supervise(
     publications: &mut TcpPorts,
     mut network: Option<&mut NetworkLease>,
     mut launch_environment: Option<LaunchEnvironment>,
-) -> io::Result<()> {
+) -> Result<()> {
     let identity = match host::process_identity(child.id()) {
         Ok(identity) => identity,
         Err(error) => {
@@ -155,7 +155,7 @@ pub(crate) fn supervise(
                 };
                 return Ok(());
             }
-            return Err(error);
+            return Err(error.into());
         }
     };
     snapshot.runtime = ProcessState::Running { process: identity };
@@ -184,7 +184,7 @@ pub(crate) fn supervise(
                     || accepted.selection.attempt != config.attempt
                     || accepted.selection.instance != config.instance
                 {
-                    return Err(io::Error::other("invalid pool lease deadline owner"));
+                    return Err(Error::internal("invalid pool lease deadline owner"));
                 }
 
                 pool_deadline = Some(accepted);
@@ -394,7 +394,7 @@ pub(crate) fn supervise(
                 }
                 GuestState::Ready => {}
                 GuestState::FilesReady => {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "application boot unexpectedly entered management mode",
                     ));
                 }
@@ -591,11 +591,11 @@ pub(crate) fn supervise(
     }
 }
 
-pub(crate) fn state_root(attempt: &Path) -> io::Result<&Path> {
+pub(crate) fn state_root(attempt: &Path) -> Result<&Path> {
     attempt
         .parent()
         .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("attempt directory has no state root"))
+        .ok_or_else(|| Error::internal("attempt directory has no state root"))
 }
 
 pub(crate) fn capture(
@@ -628,10 +628,10 @@ pub(crate) fn capture(
 
         stdout
             .join()
-            .map_err(|_| io::Error::other("serial stdout reader panicked"))??;
+            .map_err(|_| Error::internal("serial stdout reader panicked"))??;
         stderr
             .join()
-            .map_err(|_| io::Error::other("serial stderr reader panicked"))??;
+            .map_err(|_| Error::internal("serial stderr reader panicked"))??;
         host::atomic_json(&path, &log)
     })
 }
@@ -657,7 +657,7 @@ pub(crate) fn pipe(
     })
 }
 
-fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> io::Result<()> {
+fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()> {
     // Docker mounts a container's volumes itself.
     if config.spec.mounts.is_empty() || matches!(config.runtime, RuntimeConfig::Docker(_)) {
         return Ok(());
@@ -670,12 +670,12 @@ fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> io::Result
         .enumerate()
         .map(|(index, mount)| {
             Ok(cell_protocol::volume::Mount {
-                device: u8::try_from(index).map_err(io::Error::other)?,
+                device: u8::try_from(index)?,
                 target: mount.target.clone(),
                 read_only: mount.read_only,
             })
         })
-        .collect::<io::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?;
     match channel.request(
         config.attempt,
         "volume-mounts",
@@ -684,8 +684,8 @@ fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> io::Result
         GuestResult::State {
             state: GuestState::Ready,
         } => Ok(()),
-        GuestResult::Error { message } => Err(io::Error::other(message)),
-        _ => Err(io::Error::other(
+        GuestResult::Error { message } => Err(Error::internal(message)),
+        _ => Err(Error::internal(
             "unexpected guest volume mount acknowledgement",
         )),
     }

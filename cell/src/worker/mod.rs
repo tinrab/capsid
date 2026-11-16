@@ -9,7 +9,7 @@ mod runtime;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env::consts::{ARCH, OS},
-    fs, io,
+    fs,
     path::PathBuf,
     process::Child,
     sync::Arc,
@@ -28,12 +28,12 @@ use crate::{
         AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
         Runtime as InstanceRuntime,
     },
-    error::Category,
+    error::{Category, Error, Result},
     host::{self, StateLayout},
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Inspection, Scheduling},
     private_network::{GatewayKind, Network},
-    runtime::{Docker, Firecracker, RuntimeConfig, docker},
+    runtime::{Docker, Firecracker, RuntimeConfig, docker::Engine},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
     supervisor::RuntimeMode,
@@ -49,38 +49,26 @@ pub struct DriverPaths {
 }
 
 impl DriverPaths {
-    pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> io::Result<RuntimeConfig> {
+    pub(crate) fn runtime(&self, runtime: InstanceRuntime) -> Result<RuntimeConfig> {
         match runtime {
             InstanceRuntime::Firecracker => self
                 .firecracker
                 .clone()
                 .map(RuntimeConfig::Firecracker)
                 .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "this worker is not configured for the firecracker runtime",
-                    )
+                    Error::unsupported("this worker is not configured for the firecracker runtime")
                 }),
-            InstanceRuntime::Docker => {
-                self.docker
-                    .clone()
-                    .map(RuntimeConfig::Docker)
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "this worker is not configured for the docker runtime",
-                        )
-                    })
-            }
+            InstanceRuntime::Docker => self.docker().cloned().map(RuntimeConfig::Docker),
         }
     }
 
-    pub(crate) fn docker(&self) -> io::Result<&Docker> {
+    pub(crate) fn engine(&self) -> Result<Engine> {
+        Engine::connect(&self.docker()?.socket)
+    }
+
+    pub(crate) fn docker(&self) -> Result<&Docker> {
         self.docker.as_ref().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::Unsupported,
-                "this worker is not configured for the docker runtime",
-            )
+            Error::unsupported("this worker is not configured for the docker runtime")
         })
     }
 
@@ -127,6 +115,7 @@ pub struct Worker {
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
+    docker: Option<Engine>,
     journal: WorkerJournal,
     boot: String,
     children: Vec<Child>,
@@ -165,6 +154,12 @@ impl Worker {
     pub(crate) fn configure_private_relay(&mut self, socket: PathBuf) {
         self.private_api = Some(socket);
         self.private_gateway_kind = GatewayKind::WorkerRelay;
+    }
+
+    fn engine(&self) -> Result<&Engine> {
+        self.docker.as_ref().ok_or_else(|| {
+            Error::unsupported("this worker is not configured for the docker runtime")
+        })
     }
 
     fn capabilities(&self) -> BTreeSet<Capability> {
@@ -206,8 +201,8 @@ impl Worker {
         capabilities
     }
 
-    pub(crate) fn inspect_node(&self) -> io::Result<Inspection> {
-        let (memory_total_mib, memory_available_mib) = crate::admission::host_memory()?;
+    pub(crate) fn inspect_node(&self) -> Result<Inspection> {
+        let memory = crate::admission::host_memory()?;
         let filesystem = rustix::fs::statvfs(&self.root)?;
         Ok(Inspection {
             peer_network: self.peer_network,
@@ -229,8 +224,8 @@ impl Worker {
             minimum_isolation: self.paths.minimum_isolation(),
             capacity: Capacity {
                 logical_cpus: thread::available_parallelism()?.get(),
-                memory_total_mib,
-                memory_available_mib,
+                memory_total_mib: memory.total_mib,
+                memory_available_mib: memory.available_mib,
                 storage_total_bytes: filesystem.f_blocks.saturating_mul(filesystem.f_frsize),
                 storage_available_bytes: filesystem.f_bavail.saturating_mul(filesystem.f_frsize),
                 gpus: self.paths.gpus().len(),
@@ -238,29 +233,34 @@ impl Worker {
         })
     }
 
-    pub(crate) fn bind_controller(&mut self, store: &ControllerStore) -> io::Result<()> {
-        self.journal
-            .bind_authority(&store.authority_epoch()?)
-            .map_err(io::Error::from)
+    pub(crate) fn bind_controller(&mut self, store: &ControllerStore) -> Result<()> {
+        Ok(self.journal.bind_authority(&store.authority_epoch()?)?)
     }
 
-    pub fn open(root: PathBuf, mode: RuntimeMode, mut paths: DriverPaths) -> io::Result<Self> {
+    pub fn open(root: PathBuf, mode: RuntimeMode, mut paths: DriverPaths) -> Result<Self> {
         if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "jailed worker requires privileged host setup; no automatic fallback to unjailed execution",
             ));
         }
 
         host::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
-        if let Some(docker) = &paths.docker {
-            docker::ping(&docker.socket).map_err(|error| {
-                io::Error::other(format!(
-                    "docker engine at {} is unreachable: {error}",
-                    docker.socket.display()
-                ))
-            })?;
-        }
+        let engine = paths
+            .docker
+            .as_ref()
+            .map(|docker| {
+                Engine::connect(&docker.socket)
+                    .and_then(|engine| engine.ping().map(|()| engine))
+                    .map_err(|error| {
+                        Error::internal(format!(
+                            "docker engine at {} is unreachable",
+                            docker.socket.display()
+                        ))
+                        .with_source(error)
+                    })
+            })
+            .transpose()?;
 
         for name in [
             "artifacts",
@@ -273,22 +273,22 @@ impl Worker {
             host::private_directory(&root.join(name))?;
         }
 
-        if let Some(docker) = &mut paths.docker {
-            docker.gpus = docker::gpus(&docker.socket).unwrap_or_else(|error| {
+        if let (Some(docker), Some(engine)) = (&mut paths.docker, &engine) {
+            docker.gpus = engine.gpus().unwrap_or_else(|error| {
                 eprintln!("docker GPUs are unavailable: {error}");
                 Vec::new()
             });
             let probes = root.join("gvisor-probe");
             if let Some(runtime) = docker.gvisor.clone()
-                && let Err(error) = docker::probe(&probes, docker, &runtime, None)
+                && let Err(error) = engine.probe(&probes, docker, &runtime, None)
             {
                 eprintln!("gvisor runtime {runtime} is unavailable: {error}");
                 docker.gvisor = None;
             }
             if let Some(runtime) = docker.gvisor_gpu.clone() {
                 let probed = match docker.gpus.first() {
-                    Some(gpu) => docker::probe(&probes, docker, &runtime, Some(gpu)),
-                    None => Err(io::Error::other("docker has no GPUs")),
+                    Some(gpu) => engine.probe(&probes, docker, &runtime, Some(gpu)),
+                    None => Err(Error::unsupported("docker has no GPUs")),
                 };
                 if let Err(error) = probed {
                     eprintln!("gvisor GPU runtime {runtime} is unavailable: {error}");
@@ -310,6 +310,7 @@ impl Worker {
             root,
             mode,
             paths,
+            docker: engine,
             journal,
             boot: host::boot_id()?,
             children: Vec::new(),
@@ -336,15 +337,15 @@ impl Worker {
         &self,
         instance: &Instance,
         store: &impl IntentStore,
-    ) -> io::Result<Option<LaunchEnvironment>> {
+    ) -> Result<Option<LaunchEnvironment>> {
         store
             .launch_environment(instance, self.secret_key.as_deref())
             .map_err(|error| {
-                if error.kind() == io::ErrorKind::WouldBlock
+                if error.category() == Category::Busy
                     && !Category::retained(&error)
                         .is_some_and(Category::is_terminal_startup_rejection)
                 {
-                    PendingReason::SecretDeliveryUnavailable.into_io()
+                    PendingReason::SecretDeliveryUnavailable.into()
                 } else {
                     error
                 }
@@ -355,7 +356,7 @@ impl Worker {
         self.egress_authority = true;
     }
 
-    pub fn configure_network(&mut self, options: NetworkOptions) -> io::Result<()> {
+    pub fn configure_network(&mut self, options: NetworkOptions) -> Result<()> {
         options.validate()?;
         protection::publish(
             &self.root,

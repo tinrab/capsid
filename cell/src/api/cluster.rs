@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Json,
@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState};
 use crate::{
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
@@ -15,6 +15,7 @@ use crate::{
     },
     domain::{IdempotentRequest, NodeId},
     drain::{DrainRequest, Mode, Policy},
+    error::{Error, Result},
     failure::Loss,
 };
 
@@ -95,10 +96,8 @@ pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<I
 
 pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>, Error> {
     let mut nodes = state.cluster.nodes((*state.root).clone()).await?;
-    let losses: Vec<Loss> = serde_json::from_value(state.call(Action::NodeLosses).await?.0)
-        .map_err(io::Error::other)?;
-    let policies: Vec<Policy> = serde_json::from_value(state.call(Action::NodePolicies).await?.0)
-        .map_err(io::Error::other)?;
+    let losses: Vec<Loss> = serde_json::from_value(state.call(Action::NodeLosses).await?.0)?;
+    let policies: Vec<Policy> = serde_json::from_value(state.call(Action::NodePolicies).await?.0)?;
     for node in &mut nodes {
         node.loss = losses.iter().find(|l| l.node == node.id).cloned();
         node.draining = policies
@@ -153,8 +152,7 @@ pub(crate) async fn cluster_initialize(
     State(state): State<ApiState>,
     Json(request): Json<InitRequest>,
 ) -> Result<Json<Info>, Error> {
-    let node: crate::node::Inspection =
-        serde_json::from_value(state.call(Action::Node).await?.0).map_err(io::Error::other)?;
+    let node: crate::node::Inspection = serde_json::from_value(state.call(Action::Node).await?.0)?;
     if let Some(config) = request.libp2p {
         state
             .cluster

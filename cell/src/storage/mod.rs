@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{ProcessIdentity, TransferId},
+    error::{Category, Error, Result},
     host, image,
     pruning::Roots,
 };
@@ -78,7 +79,7 @@ struct Lease {
 }
 
 impl Lease {
-    fn live(&self, boot: &str, now: u64) -> io::Result<bool> {
+    fn live(&self, boot: &str, now: u64) -> Result<bool> {
         Ok(match &self.state {
             LeaseState::Writing {
                 owner,
@@ -134,7 +135,7 @@ pub struct CacheLock {
 }
 
 impl ArtifactCache {
-    pub fn configure(root: &Path, limit_bytes: Option<u64>) -> io::Result<Self> {
+    pub fn configure(root: &Path, limit_bytes: Option<u64>) -> Result<Self> {
         let cache = Self {
             root: root.to_owned(),
         };
@@ -147,15 +148,14 @@ impl ArtifactCache {
             .as_ref()
             .is_some_and(|config| config.schema_version != 1)
         {
-            return Err(io::Error::other("unsupported artifact-cache schema"));
+            return Err(Error::internal("unsupported artifact-cache schema"));
         }
 
         let limit = limit_bytes
             .or_else(|| existing.as_ref().map(|config| config.limit_bytes))
             .unwrap_or(DEFAULT_LIMIT);
         if limit == 0 || limit > 1024 * 1024 * 1024 * 1024 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "cache limit must be between 1 byte and 1 TiB",
             ));
         }
@@ -181,7 +181,7 @@ impl ArtifactCache {
         self.root.join("cache")
     }
 
-    pub fn lock(&self) -> io::Result<CacheLock> {
+    pub fn lock(&self) -> Result<CacheLock> {
         let file = self.lock_file()?;
         file.lock()?;
         Ok(CacheLock {
@@ -190,14 +190,11 @@ impl ArtifactCache {
         })
     }
 
-    pub fn try_lock(&self) -> io::Result<CacheLock> {
+    pub fn try_lock(&self) -> Result<CacheLock> {
         let file = self.lock_file()?;
         file.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "cache accounting is busy; retry the request",
-            ),
-            TryLockError::Error(error) => error,
+            TryLockError::WouldBlock => Error::busy("cache accounting is busy; retry the request"),
+            TryLockError::Error(error) => error.into(),
         })?;
         Ok(CacheLock {
             cache: self.clone(),
@@ -205,13 +202,13 @@ impl ArtifactCache {
         })
     }
 
-    fn lock_file(&self) -> io::Result<File> {
-        OpenOptions::new()
+    fn lock_file(&self) -> Result<File> {
+        Ok(OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.directory().join("budget.lock"))
+            .open(self.directory().join("budget.lock"))?)
     }
 
     pub fn reserve(
@@ -220,7 +217,7 @@ impl ArtifactCache {
         objects: Vec<ObjectSpec>,
         manifest: Option<ManifestSpec>,
         kind: WriterKind,
-    ) -> io::Result<Writer> {
+    ) -> Result<Writer> {
         self.lock()?
             .reserve_writer(transfer, objects, manifest, kind)
     }
@@ -229,21 +226,21 @@ impl ArtifactCache {
         &self,
         transfer: TransferId,
         object: &ObjectSpec,
-    ) -> io::Result<Option<Writer>> {
+    ) -> Result<Option<Writer>> {
         let mut guard = self.lock()?;
         let path = self.root.join("artifacts").join(object.digest.hex());
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() && metadata.len() == object.bytes => {}
-            Ok(_) => return Err(io::Error::other("cached artifact type or size mismatch")),
+            Ok(_) => return Err(Error::internal("cached artifact type or size mismatch")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         let writer =
             guard.reserve_writer(transfer, vec![object.clone()], None, WriterKind::Transfer)?;
         drop(guard);
         if ContentDigest::read(File::open(path)?)? != object.digest {
-            return Err(io::Error::other("cached artifact checksum mismatch"));
+            return Err(Error::internal("cached artifact checksum mismatch"));
         }
         Ok(Some(writer))
     }
@@ -256,11 +253,11 @@ impl CacheLock {
         mut objects: Vec<ObjectSpec>,
         manifest: Option<ManifestSpec>,
         kind: WriterKind,
-    ) -> io::Result<Writer> {
+    ) -> Result<Writer> {
         self.reap()?;
         if self.leases()?.len() >= MAX_LEASES {
-            return Err(io::Error::new(
-                io::ErrorKind::StorageFull,
+            return Err(Error::new(
+                Category::StorageFull,
                 "cache transfer receipt limit reached",
             ));
         }
@@ -270,10 +267,7 @@ impl CacheLock {
             .windows(2)
             .any(|pair| pair[0].digest == pair[1].digest && pair[0].bytes != pair[1].bytes)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "one content ID has conflicting sizes",
-            ));
+            return Err(Error::invalid("one content ID has conflicting sizes"));
         }
 
         objects.dedup_by(|a, b| a.digest == b.digest);
@@ -290,10 +284,7 @@ impl CacheLock {
                 .as_ref()
                 .is_some_and(|manifest| manifest.bytes == 0 || manifest.bytes > 64 * 1024)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid cache reservation sizes",
-            ));
+            return Err(Error::invalid("invalid cache reservation sizes"));
         }
 
         let lease = Lease {
@@ -322,8 +313,8 @@ impl CacheLock {
                     .saturating_add(added.objects)
                     > MAX_OBJECTS)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::StorageFull,
+            return Err(Error::new(
+                Category::StorageFull,
                 format!(
                     "cache quota exhausted: {} bytes stored, {} reserved, {} requested, limit {}",
                     usage.used_bytes, usage.reserved_bytes, added.bytes, usage.limit_bytes
@@ -342,7 +333,7 @@ impl CacheLock {
         })
     }
 
-    pub(crate) fn protect(&mut self, roots: &mut Roots) -> io::Result<()> {
+    pub(crate) fn protect(&mut self, roots: &mut Roots) -> Result<()> {
         self.reap()?;
         for (_, lease) in self.leases()? {
             for object in lease.objects {
@@ -355,7 +346,7 @@ impl CacheLock {
         Ok(())
     }
 
-    fn leases(&self) -> io::Result<Vec<(PathBuf, Lease)>> {
+    fn leases(&self) -> Result<Vec<(PathBuf, Lease)>> {
         let mut leases = Vec::new();
         for entry in fs::read_dir(self.cache.directory().join("leases"))? {
             let entry = entry?;
@@ -364,7 +355,7 @@ impl CacheLock {
                 .to_str()
                 .is_some_and(|name| Uuid::parse_str(name).is_ok())
             {
-                return Err(io::Error::other("unexpected cache lease directory"));
+                return Err(Error::internal("unexpected cache lease directory"));
             }
 
             let directory = entry.path();
@@ -375,13 +366,13 @@ impl CacheLock {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     fs::remove_dir_all(directory)?
                 }
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(leases)
     }
 
-    fn reap(&mut self) -> io::Result<()> {
+    fn reap(&mut self) -> Result<()> {
         let boot = host::boot_id()?;
         let now = host::unix_millis()?;
         for (directory, lease) in self.leases()? {
@@ -392,7 +383,7 @@ impl CacheLock {
         Ok(())
     }
 
-    fn remaining(&self, lease: &Lease) -> io::Result<Reservation> {
+    fn remaining(&self, lease: &Lease) -> Result<Reservation> {
         if !matches!(lease.state, LeaseState::Writing { .. }) {
             return Ok(Reservation::default());
         }
@@ -427,7 +418,7 @@ impl CacheLock {
         Ok(Reservation { bytes, objects })
     }
 
-    pub fn usage(&self) -> io::Result<CacheUsage> {
+    pub fn usage(&self) -> Result<CacheUsage> {
         let config: Config = host::read_json(&self.cache.directory().join("config.json"))?;
         let mut inodes = HashSet::new();
         let mut used = 0u64;
@@ -452,7 +443,7 @@ impl CacheLock {
                 for path in files {
                     let metadata = fs::symlink_metadata(path)?;
                     if !metadata.is_file() {
-                        return Err(io::Error::other("cache contains an unexpected file type"));
+                        return Err(Error::internal("cache contains an unexpected file type"));
                     }
                     if inodes.insert((metadata.dev(), metadata.ino())) {
                         used = used.saturating_add(charged(metadata.len()));
@@ -467,7 +458,7 @@ impl CacheLock {
             .leases()?
             .into_iter()
             .map(|entry| entry.1.live(&boot, now).map(|live| live.then_some(entry)))
-            .collect::<io::Result<Vec<_>>>()?
+            .collect::<Result<Vec<_>>>()?
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
@@ -489,7 +480,7 @@ impl CacheLock {
         })
     }
 
-    pub fn consume(&mut self, transfer: TransferId) -> io::Result<()> {
+    pub fn consume(&mut self, transfer: TransferId) -> Result<()> {
         for (directory, lease) in self.leases()? {
             if lease.transfer == transfer && matches!(lease.state, LeaseState::Ready { .. }) {
                 fs::remove_dir_all(directory)?;
@@ -505,11 +496,11 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub(crate) fn publish_manifest(&self, id: &str, staging: &Path) -> io::Result<()> {
+    pub(crate) fn publish_manifest(&self, id: &str, staging: &Path) -> Result<()> {
         let directory = self
             .active
             .as_ref()
-            .ok_or_else(|| io::Error::other("cache writer is complete"))?;
+            .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
         let lease: Lease = host::read_json(&directory.join("record.json"))?;
         if !lease.live(&host::boot_id()?, host::unix_millis()?)?
@@ -520,7 +511,7 @@ impl Writer {
             })
             || staging != directory.join("image")
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "cache publication lease does not cover this manifest",
             ));
         }
@@ -532,7 +523,7 @@ impl Writer {
                 .hex()
                 != id
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "cached prepared manifest checksum mismatch",
                 ));
             }
@@ -543,25 +534,25 @@ impl Writer {
         }
 
         host::sync_directory(self.cache.root.join("images"))?;
-        host::sync_directory(directory)
+        Ok(host::sync_directory(directory)?)
     }
 
-    pub fn staging(&self) -> io::Result<&Path> {
+    pub fn staging(&self) -> Result<&Path> {
         self.active
             .as_deref()
-            .ok_or_else(|| io::Error::other("cache writer is complete"))
+            .ok_or_else(|| Error::internal("cache writer is complete"))
     }
 
-    pub fn publish(&self, object: &ObjectSpec, source: &Path) -> io::Result<()> {
+    pub fn publish(&self, object: &ObjectSpec, source: &Path) -> Result<()> {
         let directory = self
             .active
             .as_ref()
-            .ok_or_else(|| io::Error::other("cache writer is complete"))?;
+            .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let mut input = File::open(source)?;
         if input.metadata()?.len() != object.bytes
             || ContentDigest::read(&mut input)? != object.digest
         {
-            return Err(io::Error::other("cache publication checksum mismatch"));
+            return Err(Error::internal("cache publication checksum mismatch"));
         }
 
         let temporary = directory.join(format!("{}.tmp", object.digest.hex()));
@@ -579,7 +570,7 @@ impl Writer {
                 .iter()
                 .any(|item| item.digest == object.digest && item.bytes == object.bytes)
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "cache publication lease expired or does not cover this object",
             ));
         }
@@ -592,10 +583,10 @@ impl Writer {
                 if existing.metadata()?.len() != object.bytes
                     || ContentDigest::read(&mut existing)? != object.digest
                 {
-                    return Err(io::Error::other("existing cache artifact is corrupt"));
+                    return Err(Error::internal("existing cache artifact is corrupt"));
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         host::sync_directory(self.cache.root.join("artifacts"))?;
@@ -603,15 +594,15 @@ impl Writer {
         Ok(())
     }
 
-    pub fn finish(mut self) -> io::Result<TransferReceipt> {
+    pub fn finish(mut self) -> Result<TransferReceipt> {
         let directory = self
             .active
             .as_ref()
-            .ok_or_else(|| io::Error::other("cache writer is complete"))?;
+            .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
         let mut lease: Lease = host::read_json(&directory.join("record.json"))?;
         if !lease.live(&host::boot_id()?, host::unix_millis()?)? {
-            return Err(io::Error::other("cache publication lease expired"));
+            return Err(Error::internal("cache publication lease expired"));
         }
 
         let expires_ms = host::unix_millis()? + TRANSFER_RETENTION_MS;

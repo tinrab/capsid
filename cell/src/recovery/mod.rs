@@ -2,13 +2,13 @@ use std::{collections::HashSet, ffi::OsStr, fs, io, path::Path, process};
 
 use crate::store;
 
-pub(crate) fn check(root: &Path) -> io::Result<()> {
+pub(crate) fn check(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root.recovery_marker()) {
-        Ok(_) => Err(io::Error::other(
+        Ok(_) => Err(Error::internal(
             "state recovery is incomplete: verify restored content and worker ownership before removing recovery.json",
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -32,6 +32,7 @@ use crate::{
         Attempt, AttemptId, Instance, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId,
         WorkloadId,
     },
+    error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
     management,
     preparation::Preparation,
@@ -45,7 +46,7 @@ mod remote;
 
 pub use remote::{RemoteInstance, RemoteVolume};
 
-fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, InstanceId>)> {
+fn controller_attempts(root: &Path) -> Result<(u32, HashMap<AttemptId, InstanceId>)> {
     let (schema, history): (_, Vec<Attempt>) = records(
         &root.controller_db(),
         "SELECT id,record FROM attempt_history",
@@ -60,7 +61,7 @@ fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, Insta
         if let Some(previous) = attempts.insert(instance.attempt, instance.id)
             && previous != instance.id
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "attempt history and current instance ownership disagree",
             ));
         }
@@ -68,10 +69,10 @@ fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, Insta
     Ok((schema, attempts))
 }
 
-pub(crate) fn check_worker_history(root: &Path) -> io::Result<()> {
+pub(crate) fn check_worker_history(root: &Path) -> Result<()> {
     match fs::symlink_metadata(root.worker_db()) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
         Ok(_) => {}
     }
 
@@ -82,7 +83,7 @@ pub(crate) fn check_worker_history(root: &Path) -> io::Result<()> {
         if worker.cleanup != CleanupState::ResourcesRemoved
             && attempts.get(&worker.attempt) != Some(&worker.instance)
         {
-            return Err(io::Error::other(format!(
+            return Err(Error::internal(format!(
                 "unrecognized worker attempt {} for instance {}; inspect recovery ownership before starting the node",
                 worker.attempt, worker.instance
             )));
@@ -200,7 +201,7 @@ pub struct Inventory {
     pub blockers: Vec<Blocker>,
 }
 
-pub fn inspect(root: &Path) -> io::Result<Inventory> {
+pub fn inspect(root: &Path) -> Result<Inventory> {
     let root = fs::canonicalize(root)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -208,7 +209,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(root.join("daemon.lock"))?;
     lock.try_lock().map_err(|error| {
-        io::Error::other(format!(
+        Error::internal(format!(
             "another daemon or recovery operation owns this node: {error}"
         ))
     })?;
@@ -281,9 +282,8 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         let workload = directory
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::other("invalid publisher directory"))?
-            .parse::<WorkloadId>()
-            .map_err(io::Error::other)?;
+            .ok_or_else(|| Error::internal("invalid publisher directory"))?
+            .parse::<WorkloadId>()?;
         if !publication::stopped(&root, workload)? {
             blockers.push(Blocker::Publisher { workload });
         }
@@ -324,9 +324,8 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         let id = directory
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::other("invalid volume directory"))?
-            .parse::<VolumeId>()
-            .map_err(io::Error::other)?;
+            .ok_or_else(|| Error::internal("invalid volume directory"))?
+            .parse::<VolumeId>()?;
         if !volume_ids.contains(&id) {
             blockers.push(Blocker::Volume { id });
         }
@@ -355,9 +354,9 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
     })
 }
 
-pub(crate) fn regular(path: &Path) -> io::Result<()> {
+pub(crate) fn regular(path: &Path) -> Result<()> {
     if !fs::symlink_metadata(path)?.is_file() {
-        return Err(io::Error::other(format!(
+        return Err(Error::internal(format!(
             "recovery metadata is not a regular file: {}",
             path.display()
         )));
@@ -365,12 +364,12 @@ pub(crate) fn regular(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn entries(path: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn entries(path: &Path) -> Result<Vec<PathBuf>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
         Ok(metadata) if !metadata.is_dir() => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "recovery metadata directory is not a directory",
             ));
         }
@@ -418,32 +417,27 @@ impl RecordKey for Preparation {
     }
 }
 
-fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> io::Result<(u32, Vec<T>)> {
+fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> Result<(u32, Vec<T>)> {
     regular(path)?;
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(io::Error::other)?;
-    let version: u32 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(io::Error::other)?;
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != store::SCHEMA_VERSION {
-        return Err(io::Error::other(format!(
+        return Err(Error::internal(format!(
             "unsupported recovery database schema {version}: {}",
             path.display()
         )));
     }
 
-    let mut query = connection.prepare(sql).map_err(io::Error::other)?;
-    let values = query
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(io::Error::other)?;
+    let mut query = connection.prepare(sql)?;
+    let values = query.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
     let mut records = Vec::new();
     for value in values {
-        let (id, bytes) = value.map_err(io::Error::other)?;
-        let record: T = serde_json::from_str(&bytes).map_err(io::Error::other)?;
+        let (id, bytes) = value?;
+        let record: T = serde_json::from_str(&bytes)?;
         if record.key() != id {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "recovery row identity does not match its primary key",
             ));
         }
@@ -453,7 +447,7 @@ fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> io::Resul
     Ok((version, records))
 }
 
-fn processes(root: &Path) -> io::Result<Vec<ProcessIdentity>> {
+fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {
     let mut processes = Vec::new();
     let uid = rustix::process::getuid().as_raw();
     for entry in fs::read_dir("/proc")? {
@@ -472,7 +466,7 @@ fn processes(root: &Path) -> io::Result<Vec<ProcessIdentity>> {
         let Some(identity) = (match host::inspect_process(pid) {
             Ok(identity) => identity,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }) else {
             continue;
         };
@@ -488,11 +482,11 @@ fn processes(root: &Path) -> io::Result<Vec<ProcessIdentity>> {
             {
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         if bytes.len() > 8 * 1024 * 1024 {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "process arguments exceed recovery inspection limit",
             ));
         }
@@ -504,7 +498,7 @@ fn processes(root: &Path) -> io::Result<Vec<ProcessIdentity>> {
                 Ok(Some(current)) if current == identity => processes.push(identity),
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
     }

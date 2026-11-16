@@ -1,10 +1,15 @@
-use std::{io, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use hyper_util::rt::TokioIo;
 use tokio_util::sync::CancellationToken;
 
 use super::{ApiState, CopyRequest};
-use crate::{domain::AttemptId, host, management, runtime::Channel};
+use crate::{
+    domain::AttemptId,
+    error::{Error, Result},
+    host, management,
+    runtime::Channel,
+};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,7 +27,7 @@ pub(crate) async fn relay(
     staging: PathBuf,
     request: CopyRequest,
     stream: hyper::upgrade::Upgraded,
-) -> io::Result<()> {
+) -> Result<()> {
     let context = state.clone();
     let cancel = CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
@@ -46,7 +51,7 @@ pub(crate) async fn relay(
         )
     })
     .await
-    .map_err(io::Error::other)
+    .map_err(Error::from)
     .and_then(|result| result);
     abandon(&state, id).await;
     result
@@ -59,21 +64,21 @@ struct Local {
 }
 
 impl management::transfer::Control for Local {
-    fn ready(&self) -> io::Result<Channel> {
+    fn ready(&self) -> Result<Channel> {
         self.handle.block_on(wait_ready(&self.state, self.id))
     }
 
-    fn finish(&self, _receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
+    fn finish(&self, _receipt: Option<&cell_protocol::copy::Receipt>) -> Result<()> {
         self.handle.block_on(close_and_wait(&self.state, self.id))
     }
 }
 
-async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<Channel> {
+async fn wait_ready(state: &ApiState, id: AttemptId) -> Result<Channel> {
     host::poll_until_async(STARTUP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
             management::State::Ready { channel, .. } => Ok(Some(channel)),
             management::State::Terminated { error } => {
-                Err(io::Error::other(error.unwrap_or_else(|| {
+                Err(Error::internal(error.unwrap_or_else(|| {
                     "file-management guest exited before transfer".to_owned()
                 })))
             }
@@ -81,27 +86,24 @@ async fn wait_ready(state: &ApiState, id: AttemptId) -> io::Result<Channel> {
         }
     })
     .await?
-    .ok_or_else(|| host::timed_out("file-management startup"))
+    .ok_or_else(|| Error::timed_out("file-management startup timed out"))
 }
 
-async fn close_and_wait(state: &ApiState, id: AttemptId) -> io::Result<()> {
-    state
-        .management_close(id, false)
-        .await
-        .map_err(io::Error::from)?;
+async fn close_and_wait(state: &ApiState, id: AttemptId) -> Result<()> {
+    state.management_close(id, false).await?;
     host::poll_until_async(STOP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
             management::State::Terminated { error: None } => Ok(Some(())),
             management::State::Terminated {
                 error: Some(message),
-            } => Err(io::Error::other(message)),
+            } => Err(Error::internal(message)),
             _ => Ok(None),
         }
     })
     .await?
-    .ok_or_else(|| host::timed_out("file-management termination"))
+    .ok_or_else(|| Error::timed_out("file-management termination timed out"))
 }
 
-async fn management_state(state: &ApiState, id: AttemptId) -> io::Result<management::State> {
-    state.management_state(id).await.map_err(io::Error::from)
+async fn management_state(state: &ApiState, id: AttemptId) -> Result<management::State> {
+    state.management_state(id).await
 }

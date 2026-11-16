@@ -1,6 +1,5 @@
 use std::{
     fs::File,
-    io,
     ops::{Add, AddAssign},
     os::unix::fs::MetadataExt,
     sync::{
@@ -12,6 +11,7 @@ use std::{
 use crate::{
     domain::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime},
     egress,
+    error::{Error, Result},
 };
 
 const HEADROOM_MIB: u64 = 512;
@@ -55,19 +55,27 @@ impl AddAssign for Reservations {
     }
 }
 
-pub(crate) fn host_memory() -> io::Result<(u64, u64)> {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HostMemory {
+    pub total_mib: u64,
+    pub available_mib: u64,
+}
+
+pub(crate) fn host_memory() -> Result<HostMemory> {
     let memory = std::fs::read_to_string("/proc/meminfo")?;
-    let field = |name: &str| -> io::Result<u64> {
+    let field = |name: &str| -> Result<u64> {
         memory
             .lines()
             .find_map(|line| line.strip_prefix(name))
             .and_then(|value| value.split_whitespace().next())
-            .ok_or_else(|| io::Error::other("missing host memory information"))?
-            .parse::<u64>()
+            .and_then(|value| value.parse::<u64>().ok())
             .map(|kb| kb / 1024)
-            .map_err(io::Error::other)
+            .ok_or_else(|| Error::internal(format!("host memory information has no valid {name}")))
     };
-    Ok((field("MemTotal:")?, field("MemAvailable:")?))
+    Ok(HostMemory {
+        total_mib: field("MemTotal:")?,
+        available_mib: field("MemAvailable:")?,
+    })
 }
 
 #[derive(Default)]
@@ -83,12 +91,12 @@ impl UploadBudget {
         }
     }
 
-    pub(crate) fn claim(&mut self, bytes: u64, reserved: u64) -> io::Result<UploadAllocation> {
+    pub(crate) fn claim(&mut self, bytes: u64, reserved: u64) -> Result<UploadAllocation> {
         let mut current = self.pending.load(Ordering::Acquire);
         loop {
             let updated = current
                 .checked_add(reserved)
-                .ok_or_else(|| io::Error::other("upload reservation overflow"))?;
+                .ok_or_else(|| Error::internal("upload reservation overflow"))?;
             match self.pending.compare_exchange_weak(
                 current,
                 updated,
@@ -114,12 +122,12 @@ pub(crate) struct UploadAllocation {
 }
 
 impl UploadAllocation {
-    pub(crate) fn preallocate(self, file: &File) -> io::Result<()> {
+    pub(crate) fn preallocate(self, file: &File) -> Result<()> {
         rustix::fs::fallocate(file, rustix::fs::FallocateFlags::empty(), 0, self.bytes)?;
         file.sync_all()?;
         let metadata = file.metadata()?;
         if metadata.len() != self.bytes || metadata.blocks().saturating_mul(512) < self.bytes {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "artifact staging did not retain its full physical allocation",
             ));
         }
@@ -185,7 +193,7 @@ impl Footprint<'_> {
         }
     }
 
-    pub(crate) fn reserved_memory_mib(&self) -> crate::error::Result<u64> {
+    pub(crate) fn reserved_memory_mib(&self) -> Result<u64> {
         Ok(self.memory_mib(
             self.supervisor_memory_mib(),
             crate::netns::Budget::load()?.memory_mib(),
@@ -215,7 +223,7 @@ impl Footprint<'_> {
     }
 }
 
-pub(crate) fn reserved_memory_mib(spec: &InstanceSpec) -> crate::error::Result<u64> {
+pub(crate) fn reserved_memory_mib(spec: &InstanceSpec) -> Result<u64> {
     Footprint::from(spec).reserved_memory_mib()
 }
 
@@ -224,8 +232,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> io::Result<()>
-    {
+    fn test_staging_promise_becomes_a_fully_allocated_file_before_it_is_released() -> Result<()> {
         let mut budget = UploadBudget::default();
         let claim = budget.claim(4097, 8192)?;
         assert_eq!(budget.reservations().disk_bytes, 8192);
@@ -238,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn test_failed_allocation_abandons_only_its_own_future_promise() -> io::Result<()> {
+    fn test_failed_allocation_abandons_only_its_own_future_promise() -> Result<()> {
         let mut budget = UploadBudget::default();
         let retained = budget.claim(4096, 4096)?;
         let failed = budget.claim(8192, 8192)?;

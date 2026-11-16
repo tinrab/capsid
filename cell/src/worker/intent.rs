@@ -1,14 +1,10 @@
-use std::{
-    io,
-    num::NonZeroU64,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{num::NonZeroU64, path::PathBuf};
 
 use crate::{
     checkpoint::{RestoreSource, State},
     domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
+    error::{Error, Result},
     host,
     logs::RetainedLog,
     secrets::{HostKey, LaunchEnvironment},
@@ -17,9 +13,8 @@ use crate::{
 };
 
 pub trait IntentStore {
-    fn accepted_command(&self, _instance: &Instance) -> io::Result<NonZeroU64> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+    fn accepted_command(&self, _instance: &Instance) -> Result<NonZeroU64> {
+        Err(Error::unsupported(
             "this runtime has no enrolled command sequence",
         ))
     }
@@ -28,28 +23,23 @@ pub trait IntentStore {
         None
     }
 
-    fn finish_egress(&mut self, _owner: Scope, _proof: Option<WorkerRecord>) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+    fn finish_egress(&mut self, _owner: Scope, _proof: Option<WorkerRecord>) -> Result<()> {
+        Err(Error::unsupported(
             "this runtime cannot confirm restricted network cleanup",
         ))
     }
 
-    fn launch_egress_grant(&mut self, _instance: &Instance, _node: NodeId) -> io::Result<Handle> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+    fn launch_egress_grant(&mut self, _instance: &Instance, _node: NodeId) -> Result<Handle> {
+        Err(Error::unsupported(
             "this runtime cannot issue restricted network grants",
         ))
     }
 
-    fn template_source(
-        &self,
-        _instance: InstanceId,
-    ) -> io::Result<Option<crate::domain::TemplateId>> {
+    fn template_source(&self, _instance: InstanceId) -> Result<Option<crate::domain::TemplateId>> {
         Ok(None)
     }
 
-    fn checkpoint_capture_pending(&self, _instance: InstanceId) -> io::Result<bool> {
+    fn checkpoint_capture_pending(&self, _instance: InstanceId) -> Result<bool> {
         Ok(false)
     }
 
@@ -57,7 +47,7 @@ pub trait IntentStore {
         &self,
         _instance: InstanceId,
         _attempt: AttemptId,
-    ) -> io::Result<Option<RestoreSource>> {
+    ) -> Result<Option<RestoreSource>> {
         Ok(None)
     }
 
@@ -65,33 +55,27 @@ pub trait IntentStore {
         &self,
         instance: &Instance,
         _key: Option<&HostKey>,
-    ) -> io::Result<Option<LaunchEnvironment>> {
+    ) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             Ok(None)
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            Err(Error::unsupported(
                 "this runtime cannot deliver managed secret environments",
             ))
         }
     }
 
-    fn management_busy(&self, _id: InstanceId) -> io::Result<bool> {
+    fn management_busy(&self, _id: InstanceId) -> Result<bool> {
         Ok(false)
     }
 
-    fn instances(&self) -> io::Result<Vec<Instance>>;
+    fn instances(&self) -> Result<Vec<Instance>>;
 
-    fn instance(&self, id: InstanceId) -> io::Result<Instance>;
+    fn instance(&self, id: InstanceId) -> Result<Instance>;
 
-    fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>>;
+    fn attempts(&self, id: InstanceId) -> Result<Vec<Attempt>>;
 
-    fn observe(
-        &mut self,
-        id: InstanceId,
-        attempt: AttemptId,
-        state: ObservedState,
-    ) -> io::Result<()>;
+    fn observe(&mut self, id: InstanceId, attempt: AttemptId, state: ObservedState) -> Result<()>;
 
     fn complete(
         &mut self,
@@ -99,23 +83,24 @@ pub trait IntentStore {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> io::Result<bool>;
+    ) -> Result<bool>;
 }
 
 impl IntentStore for ControllerStore {
-    fn finish_egress(&mut self, owner: Scope, _proof: Option<WorkerRecord>) -> io::Result<()> {
-        let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
-        ControllerStore::confirm_egress_termination(self, &owner, now).map_err(io::Error::other)
+    fn finish_egress(&mut self, owner: Scope, _proof: Option<WorkerRecord>) -> Result<()> {
+        let now = i64::try_from(host::unix_millis()?)?;
+        Ok(ControllerStore::confirm_egress_termination(
+            self, &owner, now,
+        )?)
     }
 
-    fn launch_egress_grant(&mut self, instance: &Instance, node: NodeId) -> io::Result<Handle> {
+    fn launch_egress_grant(&mut self, instance: &Instance, node: NodeId) -> Result<Handle> {
         let accepted = self.find_instance(instance.id)?;
         if accepted.attempt != instance.attempt
             || accepted.spec != instance.spec
             || accepted.worker.is_some()
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "network handoff requires the accepted local attempt",
             ));
         }
@@ -126,10 +111,7 @@ impl IntentStore for ControllerStore {
             instance: instance.id,
             attempt: instance.attempt,
         };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?;
-        let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
+        let now = i64::try_from(host::unix_millis()?)?;
         let grant = self.ensure_egress_grant(scope, now)?;
         Ok(Handle {
             grant: grant.id,
@@ -137,15 +119,12 @@ impl IntentStore for ControllerStore {
         })
     }
 
-    fn template_source(
-        &self,
-        instance: InstanceId,
-    ) -> io::Result<Option<crate::domain::TemplateId>> {
+    fn template_source(&self, instance: InstanceId) -> Result<Option<crate::domain::TemplateId>> {
         self.get_template_launch_source(instance)
-            .map_err(io::Error::from)
+            .map_err(Error::from)
     }
 
-    fn checkpoint_capture_pending(&self, instance: InstanceId) -> io::Result<bool> {
+    fn checkpoint_capture_pending(&self, instance: InstanceId) -> Result<bool> {
         Ok(self
             .list_checkpoints()?
             .iter()
@@ -156,16 +135,16 @@ impl IntentStore for ControllerStore {
         &self,
         instance: InstanceId,
         attempt: AttemptId,
-    ) -> io::Result<Option<RestoreSource>> {
+    ) -> Result<Option<RestoreSource>> {
         self.checkpoint_restore(instance, attempt)
-            .map_err(io::Error::from)
+            .map_err(Error::from)
     }
 
     fn launch_environment(
         &self,
         instance: &Instance,
         key: Option<&HostKey>,
-    ) -> io::Result<Option<LaunchEnvironment>> {
+    ) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
         }
@@ -176,8 +155,7 @@ impl IntentStore for ControllerStore {
             || accepted.worker.is_some()
             || accepted.desired != DesiredState::Running
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "secret handoff requires the accepted current local attempt",
             ));
         }
@@ -189,32 +167,27 @@ impl IntentStore for ControllerStore {
             &accepted.spec.process,
         )
         .map(Some)
-        .map_err(io::Error::from)
+        .map_err(Error::from)
     }
 
-    fn instances(&self) -> io::Result<Vec<Instance>> {
+    fn instances(&self) -> Result<Vec<Instance>> {
         self.list_instances()
             .map(|all| all.into_iter().filter(|i| i.worker.is_none()).collect())
-            .map_err(io::Error::from)
+            .map_err(Error::from)
     }
 
-    fn instance(&self, id: InstanceId) -> io::Result<Instance> {
-        self.find_instance(id).map_err(io::Error::from)
+    fn instance(&self, id: InstanceId) -> Result<Instance> {
+        self.find_instance(id).map_err(Error::from)
     }
 
-    fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {
-        self.list_execution_attempts(id).map_err(io::Error::from)
+    fn attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
+        self.list_execution_attempts(id).map_err(Error::from)
     }
 
-    fn observe(
-        &mut self,
-        id: InstanceId,
-        attempt: AttemptId,
-        state: ObservedState,
-    ) -> io::Result<()> {
+    fn observe(&mut self, id: InstanceId, attempt: AttemptId, state: ObservedState) -> Result<()> {
         self.observe_instance(id, attempt, state)
             .map(|_| ())
-            .map_err(io::Error::from)
+            .map_err(Error::from)
     }
 
     fn complete(
@@ -223,39 +196,34 @@ impl IntentStore for ControllerStore {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> io::Result<bool> {
+    ) -> Result<bool> {
         self.begin_auto_remove(id, attempt, application, serial)
-            .map_err(io::Error::from)
+            .map_err(Error::from)
     }
 }
 
 impl IntentStore for WorkerJournal {
-    fn accepted_command(&self, instance: &Instance) -> io::Result<NonZeroU64> {
+    fn accepted_command(&self, instance: &Instance) -> Result<NonZeroU64> {
         Ok(self.accepted_execution_command(instance)?)
     }
 
-    fn management_busy(&self, id: InstanceId) -> io::Result<bool> {
+    fn management_busy(&self, id: InstanceId) -> Result<bool> {
         Ok(WorkerJournal::management_busy(self, id)?)
     }
 
-    fn instances(&self) -> io::Result<Vec<Instance>> {
+    fn instances(&self) -> Result<Vec<Instance>> {
         Ok(self.list_execution_instances()?)
     }
 
-    fn instance(&self, id: InstanceId) -> io::Result<Instance> {
+    fn instance(&self, id: InstanceId) -> Result<Instance> {
         Ok(self.find_execution_instance(id)?)
     }
 
-    fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {
+    fn attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         Ok(self.list_execution_attempts(id)?)
     }
 
-    fn observe(
-        &mut self,
-        id: InstanceId,
-        attempt: AttemptId,
-        state: ObservedState,
-    ) -> io::Result<()> {
+    fn observe(&mut self, id: InstanceId, attempt: AttemptId, state: ObservedState) -> Result<()> {
         Ok(self.observe_execution(id, attempt, state)?)
     }
 
@@ -265,7 +233,7 @@ impl IntentStore for WorkerJournal {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> io::Result<bool> {
+    ) -> Result<bool> {
         self.complete_execution(id, attempt, application, serial)?;
         Ok(false)
     }

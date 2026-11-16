@@ -975,7 +975,10 @@ fn admitted(
     builders: Reservations,
     config: &Config,
 ) -> io::Result<bool> {
-    let (total_memory, available_memory) = crate::admission::host_memory()?;
+    let crate::admission::HostMemory {
+        total_mib: total_memory,
+        available_mib: available_memory,
+    } = crate::admission::host_memory()?;
     let disk = rustix::fs::statvfs(root)?;
     Ok(
         (shared + builders).fits_memory(total_memory, BUILDER_MEMORY_MIB)

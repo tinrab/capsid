@@ -3,8 +3,11 @@ use cell_registry::RegistryReference;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
-use crate::store::RegistryLogin;
+use super::{Action, ApiState};
+use crate::{
+    error::{Error, Result},
+    store::RegistryLogin,
+};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

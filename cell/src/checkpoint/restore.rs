@@ -10,8 +10,9 @@ use cell_protocol::checkpoint::{Action, Phase};
 use sha2::{Digest as _, Sha256};
 
 pub(crate) use super::RestoreSource as Intent;
-use super::{Manifest, TIMEOUT, capture, directory, firecracker, invalid, open_file, validate};
+use super::{Manifest, TIMEOUT, capture, directory, firecracker, open_file, validate};
 use crate::{
+    error::{Error, Result},
     host::{self, IgnoreNotFound},
     supervisor::{RuntimeMode, SupervisorConfig},
 };
@@ -20,7 +21,7 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Result<()> {
+pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
     let vm = crate::supervisor::runtime_dir(root, config);
     let mut files = vec!["checkpoint-stage/memory", "checkpoint-stage/machine"];
     if config.restore.is_some() {
@@ -46,12 +47,12 @@ pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Resu
     Ok(())
 }
 
-pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
+pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Result<()> {
     validate(config)?;
     let restore = config
         .restore
         .as_ref()
-        .ok_or_else(|| invalid("missing restore intent"))?;
+        .ok_or_else(|| Error::invalid("missing restore intent"))?;
     let directory = directory(root, restore.checkpoint);
     let manifest: Manifest = host::read_json(&directory.join("manifest.json"))?;
     if manifest.id != restore.checkpoint
@@ -61,7 +62,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
         || manifest.spec != config.spec
         || manifest.mode != config.mode
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "checkpoint does not authorize this instance, attempt, or configuration",
         ));
     }
@@ -110,7 +111,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> io::
     Ok(())
 }
 
-fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> io::Result<()> {
+fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> Result<()> {
     let mut source = open_file(source)?.take(expected.size_bytes.saturating_add(1));
     let mut target = OpenOptions::new()
         .create_new(true)
@@ -123,10 +124,7 @@ fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> io::Result<
     let mut digest = Sha256::new();
     loop {
         if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "checkpoint restore copy deadline expired",
-            ));
+            return Err(Error::timed_out("checkpoint restore copy deadline expired"));
         }
 
         let count = source.read(&mut buffer)?;
@@ -136,7 +134,7 @@ fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> io::Result<
 
         copied += count as u64;
         if copied > expected.size_bytes {
-            return Err(invalid("checkpoint file grew during restore"));
+            return Err(Error::invalid("checkpoint file grew during restore"));
         }
 
         digest.update(&buffer[..count]);
@@ -144,22 +142,22 @@ fn copy(source: &Path, target: &Path, expected: &super::Artifact) -> io::Result<
     }
 
     if copied != expected.size_bytes || format!("{:x}", digest.finalize()) != expected.sha256 {
-        return Err(invalid("checkpoint file changed during restore"));
+        return Err(Error::invalid("checkpoint file changed during restore"));
     }
-    target.sync_all()
+    Ok(target.sync_all()?)
 }
 
-pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
+pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
     let restore = config
         .restore
         .as_ref()
-        .ok_or_else(|| invalid("missing restore intent"))?;
+        .ok_or_else(|| Error::invalid("missing restore intent"))?;
     let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join("api.sock");
     host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
-        Ok(api.try_exists()?.then_some(()))
+        Ok::<_, io::Error>(api.try_exists()?.then_some(()))
     })?
-    .ok_or_else(|| host::timed_out("restored VMM API startup"))?;
+    .ok_or_else(|| Error::timed_out("restored VMM API startup timed out"))?;
 
     let file = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
@@ -189,23 +187,25 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
         || {
-            Ok(capture::guest(
-                config,
-                vm,
-                Action::Bind {
-                    checkpoint: restore.checkpoint.to_string(),
-                    attempt: config.attempt.to_string(),
-                },
+            Ok::<_, Error>(
+                capture::guest(
+                    config,
+                    vm,
+                    Action::Bind {
+                        checkpoint: restore.checkpoint.to_string(),
+                        attempt: config.attempt.to_string(),
+                    },
+                )
+                .ok()
+                .filter(|status| {
+                    status.phase == Phase::Bound
+                        && status.checkpoint == restore.checkpoint.to_string()
+                        && status.source_attempt == restore.source_attempt.to_string()
+                }),
             )
-            .ok()
-            .filter(|status| {
-                status.phase == Phase::Bound
-                    && status.checkpoint == restore.checkpoint.to_string()
-                    && status.source_attempt == restore.source_attempt.to_string()
-            }))
         },
     )?
-    .ok_or_else(|| invalid("restored guest did not bind to the accepted new attempt"))?;
+    .ok_or_else(|| Error::invalid("restored guest did not bind to the accepted new attempt"))?;
 
     let status = capture::guest(
         config,
@@ -215,7 +215,7 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
         },
     )?;
     if status.phase != Phase::Running {
-        return Err(invalid(
+        return Err(Error::invalid(
             "restored guest did not release its application barrier",
         ));
     }

@@ -576,7 +576,7 @@ pub fn import_manifest(
         .staging()
         .map_err(|source| ImageError::Io {
             path: root.to_owned(),
-            source,
+            source: source.into(),
         })?
         .join("image");
     let build = (|| -> io::Result<()> {
@@ -611,7 +611,7 @@ pub fn import_manifest(
         .publish_manifest(id, &staging)
         .map_err(|source| ImageError::Io {
             path: destination.clone(),
-            source,
+            source: source.into(),
         })?;
     verify_prepared(&manifest, &destination)
 }

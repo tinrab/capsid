@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::time::Duration;
 
 use axum::{
     Json,
@@ -7,9 +7,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState};
 use crate::{
     domain::IdempotentRequest,
+    error::{Error, Result},
     guest::{GuestCall, attach, decide_waiting},
     ledger::{
         AppendRequest, CreateRequest, MAX_READ_WAIT, Page, Query as LedgerQuery, SnapshotRequest,
@@ -105,9 +106,9 @@ pub(crate) async fn guest(
 ) -> Result<Json<Value>, Error> {
     let reply = decide_waiting(&state.commits, &call, || async {
         let Json(reply) = state.call(Action::Guest(call.clone())).await?;
-        Ok::<_, Error>(serde_json::from_value(reply).map_err(io::Error::other)?)
+        Ok::<_, Error>(serde_json::from_value(reply)?)
     })
     .await?;
     let reply = attach(reply, &state.cluster.attachments).await?;
-    Ok(Json(serde_json::to_value(reply).map_err(io::Error::other)?))
+    Ok(Json(serde_json::to_value(reply)?))
 }

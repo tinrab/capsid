@@ -713,7 +713,7 @@ fn wait(child: &mut Child, deadline: Instant, what: &str) -> io::Result<()> {
     host::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         POLL_INTERVAL,
-        || Ok(child.try_wait()?.map(drop)),
+        || Ok::<_, io::Error>(child.try_wait()?.map(drop)),
     )?
     .ok_or_else(|| host::timed_out(what))
 }

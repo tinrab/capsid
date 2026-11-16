@@ -1,6 +1,5 @@
 use std::{
     fmt::Display,
-    io,
     path::PathBuf,
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -8,7 +7,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::{Action, Error, Message, egress, pools};
+use super::{Action, Message, egress, pools};
 use crate::{
     admission::Reservations,
     api::{
@@ -17,6 +16,7 @@ use crate::{
     },
     autoscale::runtime::Runtime,
     checkpoint, cluster,
+    error::{Error, Result},
     guest::children,
     host, job, job_group, management,
     preparation::ImageJobs,
@@ -97,22 +97,19 @@ impl Actor {
                 let _ = reply.send(selection);
             }
             Message::ManagementState { id, reply } => {
-                let _ = reply.send(self.management.state(id).map_err(Error::from));
+                let _ = reply.send(self.management.state(id));
             }
             Message::ManagementClose { id, release, reply } => {
-                let _ = reply.send(self.management.close(id, release).map_err(Error::from));
+                let _ = reply.send(self.management.close(id, release));
             }
             Message::Api { action, reply } => self.api(*action, reply),
             Message::Worker { request, reply } => {
-                let _ = reply.send(
-                    cluster::execute_control(
-                        &self.root,
-                        &mut self.store,
-                        request,
-                        self.secret_key.as_deref(),
-                    )
-                    .map_err(io::Error::from),
-                );
+                let _ = reply.send(cluster::execute_control(
+                    &self.root,
+                    &mut self.store,
+                    request,
+                    self.secret_key.as_deref(),
+                ));
             }
             Message::PeerProfile { config, reply } => {
                 let result = refresh_admission(
@@ -321,17 +318,17 @@ impl Actor {
                 "image reconciliation",
                 store
                     .list_instances()
-                    .map_err(io::Error::from)
+                    .map_err(Error::from)
                     .and_then(|instances| worker.reservations(&instances, None))
                     .and_then(|applications| {
-                        images.reconcile(
+                        Ok(images.reconcile(
                             applications
                                 + helpers
                                 + Reservations {
                                     memory_mib: publication_memory,
                                     disk_bytes: 0,
                                 },
-                        )
+                        )?)
                     }),
             );
         }

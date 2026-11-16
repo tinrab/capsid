@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::Write,
     net::Shutdown,
     os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Command, Stdio},
@@ -14,6 +14,7 @@ use crate::{
         Runtime,
     },
     egress::gateway::{self, Proxied},
+    error::{Category, Error, Result},
     fault,
     host::{
         self, StateLayout,
@@ -22,7 +23,7 @@ use crate::{
     },
     image, netns,
     private_network::{GatewayKind, Network},
-    runtime::{Channel, docker},
+    runtime::Channel,
     secrets::{self, LaunchEnvironment},
     supervisor::{self, RuntimeMode, SupervisorConfig},
     volume_jobs,
@@ -30,14 +31,13 @@ use crate::{
 };
 
 impl Worker {
-    pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> io::Result<()> {
+    pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> Result<()> {
         if policy.policy().is_some()
             && !self.egress_authority
             && (self.private_api.is_none()
                 || self.private_gateway_kind != GatewayKind::ControllerApi)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            return Err(Error::unsupported(
                 "restricted egress requires an authenticated network authority adapter",
             ));
         }
@@ -48,23 +48,19 @@ impl Worker {
         Ok(())
     }
 
-    pub fn validate(&self, spec: &InstanceSpec) -> io::Result<()> {
+    pub fn validate(&self, spec: &InstanceSpec) -> Result<()> {
         self.validate_image(spec)?;
         if spec.isolation == Isolation::Gvisor && !self.paths.gvisor() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            return Err(Error::unsupported(
                 "this worker has no working gvisor runtime",
             ));
         }
 
         if usize::from(spec.resources.gpus) > self.paths.gpus().len() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "this worker has {} GPUs for docker instances",
-                    self.paths.gpus().len()
-                ),
-            ));
+            return Err(Error::unsupported(format!(
+                "this worker has {} GPUs for docker instances",
+                self.paths.gpus().len()
+            )));
         }
 
         if spec.isolation == Isolation::Gvisor
@@ -75,26 +71,22 @@ impl Worker {
                 .as_ref()
                 .is_none_or(|docker| docker.gvisor_gpu.is_none())
         {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            return Err(Error::unsupported(
                 "this worker has no working gvisor GPU runtime",
             ));
         }
 
         if spec.runtime == Runtime::Docker && spec.isolation < self.paths.minimum_isolation() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "this worker runs docker instances only with {} isolation",
-                    self.paths.minimum_isolation()
-                ),
-            ));
+            return Err(Error::denied(format!(
+                "this worker runs docker instances only with {} isolation",
+                self.paths.minimum_isolation()
+            )));
         }
 
         for mount in &spec.mounts {
             if spec.runtime == Runtime::Docker {
-                if !docker::volume_exists(&self.paths.docker()?.socket, mount.volume)? {
-                    return Err(io::Error::other(
+                if !self.engine()?.volume_exists(mount.volume)? {
+                    return Err(Error::internal(
                         "volume is missing or is not a docker volume",
                     ));
                 }
@@ -105,7 +97,7 @@ impl Worker {
             let backing = volume_jobs::directory(&self.root, mount.volume).join("data.ext4");
             volume_jobs::check_backend(&backing)?;
             if !fs::symlink_metadata(backing)?.is_file() {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "volume backing is missing or not a regular file",
                 ));
             }
@@ -117,18 +109,17 @@ impl Worker {
         self.validate_egress(spec.egress)
     }
 
-    pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> io::Result<()> {
+    pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> Result<()> {
         spec.runtime.validate(spec)?;
         spec.validate()?;
         if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            return Err(Error::unsupported(
                 "managed secret environments currently require the diagnostic direct supervisor",
             ));
         }
 
         if !image::valid_content_id(&spec.image) {
-            return Err(io::Error::other("invalid imported image identity"));
+            return Err(Error::internal("invalid imported image identity"));
         }
 
         spec.process.validate()?;
@@ -147,7 +138,7 @@ impl Worker {
         let mut frame = Vec::new();
         cell_protocol::write_frame(&mut frame, &request)?;
         if spec.argv.is_empty() || spec.argv[0].is_empty() {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "invalid application arguments or environment",
             ));
         }
@@ -158,7 +149,7 @@ impl Worker {
         &mut self,
         instance: &Instance,
         store: &mut impl IntentStore,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         // Resolve before the durable external-spawn authorization. A missing
         // key or value cannot make a never-launched attempt look uncertain.
         let environment = self.launch_environment(instance, store)?;
@@ -190,7 +181,7 @@ impl Worker {
             .spec
             .private_network
             .as_ref()
-            .map(|attachment| -> io::Result<_> {
+            .map(|attachment| -> Result<_> {
                 let network = if self.private_gateway_kind == GatewayKind::WorkerRelay {
                     let networks: Vec<Network> =
                         host::read_json(&self.root.join("private-networks.json"))?;
@@ -198,7 +189,7 @@ impl Worker {
                 } else {
                     self.private_catalog.get(&attachment.network).cloned()
                 }
-                .ok_or_else(|| io::Error::other("private network catalogue is unavailable"))?;
+                .ok_or_else(|| Error::internal("private network catalogue is unavailable"))?;
                 network.validate_attachment(attachment)?;
                 Ok(crate::private_network::Context {
                     instance: instance.id,
@@ -207,7 +198,7 @@ impl Worker {
                     network,
                     gateway_kind: self.private_gateway_kind,
                     api_socket: self.private_api.clone().ok_or_else(|| {
-                        io::Error::other("private gateway control endpoint is unavailable")
+                        Error::internal("private gateway control endpoint is unavailable")
                     })?,
                 })
             })
@@ -219,7 +210,7 @@ impl Worker {
                         .restricted_authority()
                         .or_else(|| self.private_api.clone())
                         .ok_or_else(|| {
-                            io::Error::other("restricted gateway authority endpoint is unavailable")
+                            Error::internal("restricted gateway authority endpoint is unavailable")
                         })?,
                     handle: store.launch_egress_grant(instance, self.journal.node_id()?)?,
                 })
@@ -258,7 +249,7 @@ impl Worker {
         &mut self,
         instance: &Instance,
         store: &impl IntentStore,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         // The supervisor's lock and durable status claim permit retrying only
         // bootstrap. A claimed attempt is never launched a second time.
         let now = Instant::now();
@@ -276,7 +267,7 @@ impl Worker {
                 self.launch_environment(instance, store)
             } {
                 Ok(environment) => environment,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.category() == Category::Busy => return Ok(()),
                 Err(error) => return Err(error),
             };
             self.spawn_supervisor(instance, environment.as_ref())?;
@@ -288,7 +279,7 @@ impl Worker {
         &mut self,
         instance: &Instance,
         environment: Option<&LaunchEnvironment>,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         self.bootstrap_retries
             .insert(instance.attempt, Instant::now());
         self.launch_supervisor_input(
@@ -302,7 +293,7 @@ impl Worker {
         &mut self,
         attempt: AttemptId,
         spec: &InstanceSpec,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         self.launch_supervisor_input(attempt, spec, None)
     }
 
@@ -311,7 +302,7 @@ impl Worker {
         attempt: AttemptId,
         spec: &InstanceSpec,
         environment: Option<(InstanceId, &LaunchEnvironment)>,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let mut handoff = None;
         let mut command;
         if self.mode == RuntimeMode::Jailed {
@@ -347,8 +338,7 @@ impl Worker {
             .stderr(Stdio::null());
         if environment.is_some() {
             if self.mode != RuntimeMode::DiagnosticUnjailed {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
+                return Err(Error::unsupported(
                     "managed secret handoff requires a direct supervisor",
                 ));
             }
@@ -361,7 +351,7 @@ impl Worker {
 
         if self.mode == RuntimeMode::Jailed {
             if !command.status()?.success() {
-                return Err(io::Error::other("systemd supervisor launch failed"));
+                return Err(Error::internal("systemd supervisor launch failed"));
             }
         } else {
             self.children.push(command.spawn()?);

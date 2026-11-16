@@ -136,8 +136,8 @@ fn local_capacity(
     }
     match worker.admit_replacement(Footprint::from(spec), &store.list_instances()?) {
         Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
-        Err(error) => Err(error.into()),
+        Err(error) if error.category() == Category::Busy => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

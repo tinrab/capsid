@@ -97,7 +97,7 @@ fn test_registry_batch_reserves_every_object_and_keeps_upload_limits() -> io::Re
                 None,
                 WriterKind::Transfer
             )
-            .is_err_and(|error| error.kind() == io::ErrorKind::StorageFull)
+            .is_err_and(|error| error.category() == Category::StorageFull)
     );
     Ok(())
 }

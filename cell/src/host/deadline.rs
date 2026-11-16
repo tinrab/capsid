@@ -7,11 +7,11 @@ pub fn timed_out(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, format!("{what} timed out"))
 }
 
-pub(crate) fn poll_until<T>(
+pub(crate) fn poll_until<T, E>(
     timeout: Duration,
     interval: Duration,
-    mut probe: impl FnMut() -> io::Result<Option<T>>,
-) -> io::Result<Option<T>> {
+    mut probe: impl FnMut() -> Result<Option<T>, E>,
+) -> Result<Option<T>, E> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(value) = probe()? {
@@ -27,13 +27,13 @@ pub(crate) fn poll_until<T>(
     }
 }
 
-pub(crate) async fn poll_until_async<T, F>(
+pub(crate) async fn poll_until_async<T, E, F>(
     timeout: Duration,
     interval: Duration,
     mut probe: impl FnMut() -> F,
-) -> io::Result<Option<T>>
+) -> Result<Option<T>, E>
 where
-    F: Future<Output = io::Result<Option<T>>>,
+    F: Future<Output = Result<Option<T>, E>>,
 {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {

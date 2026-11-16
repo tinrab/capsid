@@ -194,7 +194,7 @@ async fn fetch(root: &Path, identity: &Identity, peer: &str, image: &str) -> Res
         tokio::task::block_in_place(|| -> Result<()> {
             staging.as_file().sync_all()?;
             // Publication verifies the object's digest.
-            Ok(writer.publish(object, staging.path())?)
+            writer.publish(object, staging.path())
         })?;
     }
     tokio::task::block_in_place(|| -> Result<()> {

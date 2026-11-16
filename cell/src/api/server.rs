@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     env,
     fs::{self, File},
-    future, io,
+    future,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
@@ -40,6 +40,7 @@ use crate::{
     api::FOLLOWER_HEADER,
     autoscale::runtime::Runtime,
     cluster::Service,
+    error::{Error, Result},
     host,
     host::StateLayout,
     management::Recovery,
@@ -61,7 +62,7 @@ pub async fn serve(
     mode: RuntimeMode,
     paths: DriverPaths,
     options: DaemonOptions,
-) -> io::Result<()> {
+) -> Result<()> {
     host::private_directory(&root)?;
     let lock = File::options()
         .read(true)
@@ -70,18 +71,18 @@ pub async fn serve(
         .truncate(false)
         .open(root.join("daemon.lock"))?;
     lock.try_lock()
-        .map_err(|e| io::Error::other(format!("another daemon owns this state directory: {e}")))?;
+        .map_err(|e| Error::internal(format!("another daemon owns this state directory: {e}")))?;
     let root = fs::canonicalize(root)?;
     let secret_key = options
         .secret_key_file
         .as_deref()
         .map(|path| {
             if fs::canonicalize(path)?.starts_with(&root) {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "managed secret key must be outside the node state directory",
                 ));
             }
-            Ok(HostKey::load(path)?)
+            HostKey::load(path)
         })
         .transpose()?;
     let secret_key = secret_key.map(Arc::new);
@@ -150,13 +151,13 @@ pub async fn serve(
         if !metadata.file_type().is_socket()
             || metadata.uid() != rustix::process::geteuid().as_raw()
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "API path already exists and is not an owned Unix socket",
             ));
         }
 
         if tokio::net::UnixStream::connect(&socket).await.is_ok() {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "the requested API socket is already served",
             ));
         }
@@ -229,13 +230,13 @@ pub async fn serve(
     let _uploads_drained = draining_uploads
         .acquire_many_owned(UPLOAD_CONCURRENCY)
         .await
-        .map_err(|_| io::Error::other("upload admission stopped before shutdown drain"))?;
+        .map_err(|_| Error::internal("upload admission stopped before shutdown drain"))?;
     let _ = fs::remove_file(socket);
     actor
         .join()
-        .map_err(|_| io::Error::other("control worker panicked"))?;
+        .map_err(|_| Error::internal("control worker panicked"))?;
     drop(lock);
-    result
+    Ok(result?)
 }
 
 fn router(state: ApiState, leadership: Leadership) -> Router {

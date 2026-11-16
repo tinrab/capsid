@@ -220,7 +220,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
     worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: admission::host_memory()?.0,
+        memory_mib: admission::host_memory()?.total_mib,
         disk_bytes: 0,
     }));
     for instance in &queued {
@@ -328,7 +328,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
         .err()
         .ok_or("local CPU overcommit admitted")?;
     assert_eq!(
-        PendingReason::from_io(&error),
+        PendingReason::find(&error),
         Some(PendingReason::CpuCapacity)
     );
     for owner in &mut all[1..] {
@@ -363,19 +363,19 @@ fn test_worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
         .err()
         .ok_or("unknown reservations admitted")?;
     assert_eq!(
-        PendingReason::from_io(&error),
+        PendingReason::find(&error),
         Some(PendingReason::ReservationsUnavailable)
     );
     assert_eq!(
         worker
             .admit_capacity(0, Reservations::default(), 0)
             .err()
-            .map(|e| e.kind()),
-        Some(io::ErrorKind::WouldBlock)
+            .map(|e| e.category()),
+        Some(Category::Busy)
     );
     worker.reserve_auxiliary(Some(Reservations::default()));
     let full = Reservations {
-        memory_mib: admission::host_memory()?.0 + 1,
+        memory_mib: admission::host_memory()?.total_mib + 1,
         disk_bytes: 0,
     };
     let error = worker
@@ -383,26 +383,29 @@ fn test_worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
         .err()
         .ok_or("memory overcommit admitted")?;
     assert_eq!(
-        PendingReason::from_io(&error),
+        PendingReason::find(&error),
         Some(PendingReason::MemoryCapacity)
     );
     assert_eq!(
-        worker.admit_capacity(0, full, 0).err().map(|e| e.kind()),
-        Some(io::ErrorKind::WouldBlock)
+        worker
+            .admit_capacity(0, full, 0)
+            .err()
+            .map(|e| e.category()),
+        Some(Category::Busy)
     );
     assert_eq!(
         worker
             .admit_capacity(0, Reservations::default(), u64::MAX)
             .err()
-            .map(|e| e.kind()),
-        Some(io::ErrorKind::WouldBlock)
+            .map(|e| e.category()),
+        Some(Category::Busy)
     );
     let error = worker
         .admit_capacity(0, Reservations::default(), u64::MAX)
         .err()
         .ok_or("disk overcommit admitted")?;
     assert_eq!(
-        PendingReason::from_io(&error),
+        PendingReason::find(&error),
         Some(PendingReason::DiskCapacity)
     );
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
@@ -425,15 +428,15 @@ fn test_worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
         worker.reserve_attempt(allocation)?;
     }
     assert_eq!(
-        worker.admit(&instance, &all).err().map(|e| e.kind()),
-        Some(io::ErrorKind::WouldBlock)
+        worker.admit(&instance, &all).err().map(|e| e.category()),
+        Some(Category::Busy)
     );
     let error = worker
         .admit(&instance, &all)
         .err()
         .ok_or("CPU overcommit admitted")?;
     assert_eq!(
-        PendingReason::from_io(&error),
+        PendingReason::find(&error),
         Some(PendingReason::CpuCapacity)
     );
     Ok(())
@@ -447,7 +450,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     let store = ControllerStore::open(&worker.root.controller_db())?;
     let all = store.list_instances()?;
     let mut full = all.clone();
-    let total = admission::host_memory()?.0;
+    let total = admission::host_memory()?.total_mib;
     full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
     let mut config = cell_p2p::Config {
         network: "controller-memory".into(),
@@ -465,8 +468,8 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
         worker
             .configure_peer_profile(&config, &full)
             .err()
-            .map(|error| error.kind()),
-        Some(io::ErrorKind::WouldBlock)
+            .map(|error| error.category()),
+        Some(Category::Busy)
     );
     assert_eq!(worker.peer_network, None);
     assert!(!worker.root.join("peer").exists());
@@ -497,7 +500,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
 fn test_peer_networking_is_charged_to_local_admission_and_reported_as_a_host_reservation()
 -> Result<(), Box<dyn Error>> {
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let total = admission::host_memory()?.0;
+    let total = admission::host_memory()?.total_mib;
     let full = Reservations {
         memory_mib: total.saturating_sub(512),
         disk_bytes: 0,

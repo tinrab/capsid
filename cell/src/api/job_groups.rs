@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::{Action, ApiState, Error};
 use crate::{
     domain::IdempotentRequest,
+    error::Result,
     job_group::{CreateRequest, SubmitRequest},
 };
 

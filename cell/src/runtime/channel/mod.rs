@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{
     domain::AttemptId,
+    error::{Error, Result},
     host, net,
     runtime::{RuntimeConfig, docker},
     supervisor::{SupervisorConfig, runtime_dir},
@@ -51,14 +52,14 @@ impl Channel {
         }
     }
 
-    pub(crate) fn check(&self) -> io::Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         let longest = match self {
             Self::Vsock { .. } => self.listener(u32::from(u16::MAX)),
             Self::Unix { directory } => guest_socket(directory, u32::from(u16::MAX)),
         };
         let length = longest.as_os_str().len();
         if length >= MAX_SOCKET_PATH {
-            return Err(io::Error::other(format!(
+            return Err(Error::internal(format!(
                 "state directory makes guest channel socket paths too long: {length} bytes, \
                  limit {}; use a state directory {} bytes shorter",
                 MAX_SOCKET_PATH - 1,
@@ -114,7 +115,7 @@ impl Channel {
                 break;
             }
             if acknowledgement.len() > MAX_ACKNOWLEDGEMENT {
-                return Err(io::Error::other("oversized vsock acknowledgement"));
+                return Err(oversized_acknowledgement());
             }
         }
 
@@ -141,7 +142,7 @@ impl Channel {
                 break;
             }
             if acknowledgement.len() > MAX_ACKNOWLEDGEMENT {
-                return Err(io::Error::other("oversized vsock acknowledgement"));
+                return Err(oversized_acknowledgement());
             }
         }
 
@@ -155,7 +156,7 @@ impl Channel {
         &self,
         attempt: AttemptId,
         port: NonZeroU16,
-    ) -> crate::error::Result<tokio::net::UnixStream> {
+    ) -> Result<tokio::net::UnixStream> {
         let attempt = attempt.to_string();
         host::with_deadline(
             forwarding::CONNECT_TIMEOUT,
@@ -177,7 +178,7 @@ impl Channel {
         attempt: AttemptId,
         id: &str,
         action: GuestAction,
-    ) -> io::Result<GuestResult> {
+    ) -> Result<GuestResult> {
         self.request_timeout(attempt, id, action, Duration::from_secs(2))
     }
 
@@ -187,7 +188,7 @@ impl Channel {
         id: &str,
         action: GuestAction,
         timeout: Duration,
-    ) -> io::Result<GuestResult> {
+    ) -> Result<GuestResult> {
         let mut stream = self.connect(ports::GUEST, timeout)?;
         write_frame(
             &mut stream,
@@ -200,7 +201,7 @@ impl Channel {
         )?;
         let response: GuestResponse = read_frame(&mut stream)?;
         if response.version != VERSION || response.attempt_id != attempt.to_string() {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "guest response has the wrong version or boot identity",
             ));
         }
@@ -221,13 +222,20 @@ fn accepted(acknowledgement: &[u8]) -> io::Result<()> {
     }
 }
 
+fn oversized_acknowledgement() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "oversized vsock acknowledgement",
+    )
+}
+
 pub(crate) struct DeadlineStream {
     stream: UnixStream,
     deadline: Instant,
 }
 
 impl DeadlineStream {
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+    pub(crate) fn try_clone(&self) -> Result<Self> {
         Ok(Self {
             stream: self.stream.try_clone()?,
             deadline: self.deadline,
@@ -249,19 +257,20 @@ impl DeadlineStream {
     fn remaining(&self) -> io::Result<Duration> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "guest operation deadline expired",
-            ))
+            Err(deadline_expired())
         } else {
             Ok(remaining)
         }
     }
 }
 
+fn deadline_expired() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "guest operation deadline expired")
+}
+
 fn expired(error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::WouldBlock {
-        io::Error::new(io::ErrorKind::TimedOut, "guest operation deadline expired")
+        deadline_expired()
     } else {
         error
     }

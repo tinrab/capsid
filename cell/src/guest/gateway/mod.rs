@@ -29,7 +29,7 @@ use crate::{
     client::Client,
     cluster::{guest_calls, sessions::Session},
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime},
-    error::{Category, Error},
+    error::{Error, Result},
     host,
     ledger::MAX_ENTRY_BYTES,
     supervisor::RuntimeMode,
@@ -50,6 +50,8 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const GLOBAL_CONNECTIONS: usize = 256;
 
 const MAX_LISTENERS: usize = 256;
+
+const UNKNOWN_ENDPOINT: &str = "unknown local Cell endpoint";
 
 #[derive(Clone)]
 pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
@@ -205,13 +207,11 @@ impl Drop for Service {
     }
 }
 
-fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
+fn bind(path: &Path, uid: u32) -> Result<UnixListener> {
     if path.try_exists()? {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(io::Error::other(
-                "guest gateway path is not an owned socket",
-            ));
+            return Err(Error::internal("guest gateway path is not an owned socket"));
         }
 
         fs::remove_file(path)?;
@@ -259,16 +259,13 @@ async fn accept(
     let _ = fs::remove_file(path);
 }
 
-async fn serve(context: Arc<Context>, stream: UnixStream) -> io::Result<()> {
+async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
     let peer = stream.peer_cred()?;
     if context.peer_uid.is_some_and(|uid| peer.uid() != uid)
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
         || !host::process_is_live(&context.process)?
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "guest connection is not the owned VMM",
-        ));
+        return Err(Error::denied("guest connection is not the owned VMM"));
     }
     // One request per connection. A guest's close does not reach this side
     // through the VMM's vsock, so a kept-alive connection would never end and
@@ -286,18 +283,16 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> io::Result<()> {
             }),
         )
         .await
-        .map_err(io::Error::other)
+        .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
 }
 
-fn respond(result: io::Result<Value>) -> Response<Full<Bytes>> {
+fn respond(result: Result<Value>) -> Response<Full<Bytes>> {
     let (status, body) = match result {
         Ok(value) => (StatusCode::OK, value),
         Err(error) => {
-            let category = Category::from_io(&error);
-            let status = StatusCode::from_u16(category.status())
+            let status = StatusCode::from_u16(error.category().status())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let body = serde_json::to_value(Error::new(category, error.to_string()))
-                .unwrap_or(Value::Null);
+            let body = serde_json::to_value(&error).unwrap_or(Value::Null);
             (status, body)
         }
     };
@@ -309,11 +304,7 @@ fn respond(result: io::Result<Value>) -> Response<Full<Bytes>> {
     response
 }
 
-fn not_found() -> io::Error {
-    Error::not_found("unknown local Cell endpoint").into()
-}
-
-async fn authority(context: &Context, operation: GuestOperation) -> io::Result<GuestReply> {
+async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {
     // A ledger read may wait there for an append before it replies.
     let timeout = AUTHORITY_TIMEOUT + operation.wait();
     let call = GuestCall {
@@ -336,5 +327,5 @@ async fn authority(context: &Context, operation: GuestOperation) -> io::Result<G
     };
     tokio::time::timeout(timeout, decided)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "guest authority timed out"))?
+        .map_err(|_| Error::timed_out("guest authority timed out"))?
 }

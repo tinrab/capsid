@@ -14,14 +14,15 @@ mod volumes;
 mod workloads;
 mod workspaces;
 
-use std::{io, path::Path};
+use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Action, Error};
+use super::Action;
 use crate::{
     admission::Reservations,
     domain::{Instance, InstanceSpec, RequestId, RunSpec},
+    error::{Error, Result},
     host,
     management::Jobs,
     preparation::ImageJobs,
@@ -34,30 +35,27 @@ use crate::{
     worker::Worker,
 };
 
-fn remote_attachment_guard(instance: &Instance) -> io::Result<()> {
+fn remote_attachment_guard(instance: &Instance) -> Result<()> {
     if instance.worker.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "remote attachment routing is not available yet",
         ));
     }
     Ok(())
 }
 
-fn remote_spec_options(spec: &InstanceSpec) -> io::Result<()> {
+fn remote_spec_options(spec: &InstanceSpec) -> Result<()> {
     if !spec.published_ports.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "remote runs require no publications; use a cluster service declaration to publish ports",
         ));
     }
     Ok(())
 }
 
-fn remote_run_options(run: &RunSpec) -> io::Result<()> {
+fn remote_run_options(run: &RunSpec) -> Result<()> {
     if !run.launch.published_ports.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "remote runs require no publications; use a cluster service declaration to publish ports",
         ));
     }
@@ -81,7 +79,7 @@ pub(crate) fn refresh_admission(
     store: &ControllerStore,
     images: &ImageJobs,
     management: &Jobs,
-) -> io::Result<Reservations> {
+) -> Result<Reservations> {
     // An unreadable owner must never leave a previously smaller budget usable.
     worker.reserve_auxiliary(None);
     let helpers = management.reservations()?

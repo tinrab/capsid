@@ -1,9 +1,10 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, restart::BootTime},
+    error::{Error, Result},
     host,
 };
 
@@ -25,7 +26,7 @@ pub(crate) enum Boundary {
     ManagementReady,
 }
 
-pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> io::Result<()> {
+pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -> Result<()> {
     let now = host::boot_time()?;
     let path = directory.join("startup.json");
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
@@ -44,7 +45,7 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
         || timeline.attempt != attempt
         || !timeline.preparation_started.reached_by(&now)
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "startup timing ownership or host boot changed",
         ));
     }
@@ -61,5 +62,5 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
             timeline.management_ready = Some(now);
         }
     }
-    host::atomic_json(&path, &timeline)
+    Ok(host::atomic_json(&path, &timeline)?)
 }

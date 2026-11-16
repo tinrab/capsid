@@ -3,7 +3,7 @@ use std::{borrow::Cow, error::Error as StdError, io};
 use cell_protocol::image::FailureCategory;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{image::ImageError, store::StoreError};
+use crate::{domain::PendingReason, image::ImageError, store::StoreError};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -197,6 +197,9 @@ pub enum Error {
     NotLeader { leader: Option<String> },
 
     #[error(transparent)]
+    Pending(#[from] PendingReason),
+
+    #[error(transparent)]
     Io(io::Error),
 
     #[error(transparent)]
@@ -225,6 +228,9 @@ pub enum Error {
 
     #[error(transparent)]
     Peer(#[from] cell_p2p::Error),
+
+    #[error(transparent)]
+    Docker(#[from] bollard::errors::Error),
 }
 
 impl Error {
@@ -302,7 +308,7 @@ impl Error {
     pub fn category(&self) -> Category {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
-            Self::NotLeader { .. } => Category::Busy,
+            Self::NotLeader { .. } | Self::Pending(_) => Category::Busy,
             Self::Io(error) => Category::from_io(error),
             Self::Store(error) => error.category(),
             Self::Image(error) => Category::from_failure(error.category()),
@@ -313,6 +319,14 @@ impl Error {
             Self::Files(error) => Category::from_kind(error.kind()),
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
             Self::Raft(_) | Self::Peer(_) => Category::Internal,
+            Self::Docker(bollard::errors::Error::DockerResponseServerError {
+                status_code, ..
+            }) => match Category::from_status(*status_code) {
+                Category::NotFound => Category::NotFound,
+                Category::Conflict => Category::Conflict,
+                _ => Category::Internal,
+            },
+            Self::Docker(_) => Category::Internal,
         }
     }
 
@@ -320,6 +334,7 @@ impl Error {
         match self {
             Self::Rejected { .. } | Self::NotLeader { .. } => None,
             Self::Context { source, .. } => Some(source.as_ref()),
+            Self::Pending(reason) => Some(reason),
             Self::Io(error) => Some(error),
             Self::Store(error) => Some(error),
             Self::Image(error) => Some(error),
@@ -330,6 +345,7 @@ impl Error {
             Self::Files(error) => Some(error),
             Self::Raft(error) => Some(error),
             Self::Peer(error) => Some(error),
+            Self::Docker(error) => Some(error),
         }
     }
 
@@ -376,6 +392,24 @@ impl From<rusqlite::Error> for Error {
 impl From<std::num::TryFromIntError> for Error {
     fn from(error: std::num::TryFromIntError) -> Self {
         Self::internal("integer is out of range").with_source(error)
+    }
+}
+
+impl From<uuid::Error> for Error {
+    fn from(error: uuid::Error) -> Self {
+        Self::internal("malformed identifier").with_source(error)
+    }
+}
+
+impl From<axum::http::Error> for Error {
+    fn from(error: axum::http::Error) -> Self {
+        Self::internal("HTTP response construction failed").with_source(error)
+    }
+}
+
+impl From<axum::Error> for Error {
+    fn from(error: axum::Error) -> Self {
+        Self::internal("HTTP body transfer failed").with_source(error)
     }
 }
 

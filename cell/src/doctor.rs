@@ -15,7 +15,7 @@ use std::{
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{host, image::FIRECRACKER_VERSION, runtime::docker};
+use crate::{host, image::FIRECRACKER_VERSION, runtime::docker::Engine};
 
 #[derive(Debug)]
 pub struct DoctorOptions {
@@ -131,13 +131,16 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
     if let Some(socket) = &options.docker_socket {
         report.checks.push(Check::from_result(
             "docker",
-            docker::engine(socket).map_err(failed("Docker Engine")),
+            Engine::connect(socket)
+                .and_then(|engine| engine.describe())
+                .map_err(failed("Docker Engine")),
             "Run Docker Engine 25 or newer with cgroup v2, and give the worker access to its socket.",
         ));
         if let Some(runtime) = &options.gvisor_runtime {
             report.checks.push(Check::from_result(
                 "gvisor",
-                docker::gvisor_arguments(socket, runtime, false)
+                Engine::connect(socket)
+                    .and_then(|engine| engine.gvisor_arguments(runtime, false))
                     .map_err(failed(format!("gVisor runtime {runtime}"))),
                 "Register the runtime in the Docker daemon configuration with --host-uds=all and --overlay2=none among its runtimeArgs.",
             ));
@@ -145,7 +148,8 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
         if let Some(runtime) = &options.gvisor_gpu_runtime {
             report.checks.push(Check::from_result(
                 "gvisor_gpu",
-                docker::gvisor_arguments(socket, runtime, true)
+                Engine::connect(socket)
+                    .and_then(|engine| engine.gvisor_arguments(runtime, true))
                     .map_err(failed(format!("gVisor GPU runtime {runtime}"))),
                 "Register the runtime with --nvproxy, --host-uds=all, and --overlay2=none, and pin --nvproxy-driver-version to the host's NVIDIA driver or leave it out to detect it.",
             ));

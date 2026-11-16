@@ -79,7 +79,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             [id.to_string()],
         )?;
         worker.reserve_auxiliary(Some(Reservations {
-            memory_mib: crate::admission::host_memory()?.0,
+            memory_mib: crate::admission::host_memory()?.total_mib,
             disk_bytes: 0,
         }));
         let request = RequestId::new();
@@ -260,7 +260,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     )?;
     // Charge all host RAM to another accepted owner. No large VM is started.
     worker.reserve_auxiliary(Some(Reservations {
-        memory_mib: crate::admission::host_memory()?.0,
+        memory_mib: crate::admission::host_memory()?.total_mib,
         disk_bytes: 0,
     }));
     poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;

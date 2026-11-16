@@ -276,9 +276,11 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> io::R
         Route::Local(socket) => {
             let socket = socket.clone();
             let attempt = work.attachment.execution.attempt;
-            tokio::task::spawn_blocking(move || socket.request(attempt, &request_id, action))
-                .await
-                .map_err(io::Error::other)?
+            Ok(
+                tokio::task::spawn_blocking(move || socket.request(attempt, &request_id, action))
+                    .await
+                    .map_err(io::Error::other)??,
+            )
         }
         Route::Remote(target) => {
             let mut channel = broker

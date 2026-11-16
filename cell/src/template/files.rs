@@ -240,9 +240,9 @@ pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> io::Re
     manifest.kernel.verify(image.kernel.path())?;
     manifest.runtime.verify(image.runtime.path())?;
     manifest.application.verify(image.application.path())?;
-    manifest
+    Ok(manifest
         .private_disk
-        .verify(&directory(root, id).join("private.ext4"))
+        .verify(&directory(root, id).join("private.ext4"))?)
 }
 
 pub(crate) fn instantiate(

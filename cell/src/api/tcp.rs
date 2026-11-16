@@ -10,15 +10,16 @@ use std::{
 };
 
 use axum::{
-    body::Body,
     extract::{Path, State},
-    http::StatusCode,
     response::Response,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Action, ApiState, Error, GuestEndpoint, attachments};
-use crate::cluster::attachments::{Operation, Target};
+use super::{Action, ApiState, GuestEndpoint, TCP_PROTOCOL, attachments, switching_protocols};
+use crate::{
+    cluster::attachments::{Operation, Target},
+    error::{Error, Result},
+};
 
 struct Cancel(Arc<AtomicBool>);
 
@@ -62,8 +63,7 @@ pub(crate) async fn attach(
         .try_acquire_owned()
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let selection: Selection =
-        serde_json::from_value(state.call(Action::TcpAttach(target, port)).await?.0)
-            .map_err(io::Error::other)?;
+        serde_json::from_value(state.call(Action::TcpAttach(target, port)).await?.0)?;
     let endpoint = match selection {
         Selection::Local { endpoint } => endpoint,
         Selection::Remote { target } => {
@@ -96,7 +96,7 @@ pub(crate) async fn attach(
             return Ok(attachments::delegated(delegation));
         }
     };
-    let socket = tokio::task::spawn_blocking(move || -> io::Result<_> {
+    let socket = tokio::task::spawn_blocking(move || -> Result<_> {
         use cell_protocol::{forwarding, read_frame, write_frame};
         let mut wire = endpoint.channel.connect(
             cell_protocol::ports::FORWARDING,
@@ -114,8 +114,7 @@ pub(crate) async fn attach(
         let relay = OwnedFd::from(relay).into();
         Ok((raw, relay, wire.into_socket()))
     })
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     let (socket, relay, framed) = socket;
     let mut guest = tokio::net::UnixStream::from_std(socket)?;
     let upgrade = hyper::upgrade::on(&mut request);
@@ -139,10 +138,5 @@ pub(crate) async fn attach(
             let _ = codec.await;
         }
     });
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("Connection", "upgrade")
-        .header("Upgrade", "cell-tcp-v1")
-        .body(Body::empty())
-        .map_err(|error| io::Error::other(error).into())
+    Ok(switching_protocols(TCP_PROTOCOL))
 }

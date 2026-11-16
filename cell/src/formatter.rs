@@ -8,6 +8,7 @@ use std::{
 use crate::{
     disk,
     domain::{AttemptId, DiskStagingId, InstanceId, ProcessIdentity},
+    error::{Error, Result},
     host,
 };
 
@@ -17,12 +18,12 @@ pub fn run(
     attempt: AttemptId,
     staging: DiskStagingId,
     owner: ProcessIdentity,
-) -> io::Result<()> {
+) -> Result<()> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     if rustix::process::getppid().map(|pid| pid.as_raw_pid() as u32) != Some(owner.pid)
         || !host::process_is_live(&owner)?
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "formatter supervisor changed before authorization",
         ));
     }
@@ -30,7 +31,7 @@ pub fn run(
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
     if token != *b"G" {
-        return Err(io::Error::other("invalid formatter authorization"));
+        return Err(Error::internal("invalid formatter authorization"));
     }
 
     disk::authorize_formatter(root, instance, attempt, &owner)?;
@@ -46,5 +47,6 @@ pub fn run(
             "root_owner=0:0,lazy_itable_init=0,lazy_journal_init=0,nodiscard",
         ])
         .arg(path)
-        .exec())
+        .exec()
+        .into())
 }

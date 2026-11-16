@@ -10,12 +10,12 @@ use crate::{
         Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
         StartupStage,
     },
+    error::{Category, Error, Result},
     fault,
     host::StateLayout,
     netns::protection,
     pull::ACQUISITION_RESERVATION,
     restart, retention,
-    runtime::docker,
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -41,24 +41,21 @@ impl Worker {
     pub(crate) fn reserve_peer_network(
         &mut self,
         reservation: Option<cell_p2p::MemoryReservation>,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         if let Some(reservation) = reservation {
-            let (total, available) = admission::host_memory()?;
+            let admission::HostMemory {
+                total_mib: total,
+                available_mib: available,
+            } = admission::host_memory()?;
             if !reservation.validate(total) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid peer networking memory reservation",
-                ));
+                return Err(Error::invalid("invalid peer networking memory reservation"));
             }
 
             let extra = reservation
                 .memory_mib
                 .saturating_sub(self.peer_network.map_or(0, |old| old.memory_mib));
             if !Reservations::default().fits_memory(available, extra) {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "insufficient host memory for peer networking",
-                ));
+                return Err(Error::busy("insufficient host memory for peer networking"));
             }
         }
 
@@ -70,7 +67,7 @@ impl Worker {
         &mut self,
         config: &cell_p2p::Config,
         all: &[Instance],
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let config = cluster::normalize_peer_profile(config)?;
         let extra_protection = config.ip_addresses().into_iter().filter_map(|ip| match ip {
             IpAddr::V4(ip) => Some(ip),
@@ -81,17 +78,16 @@ impl Worker {
             extra_protection,
             Some(self.network.dns_upstream),
         )?;
-        let reservation = config.memory_reservation().map_err(io::Error::other)?;
+        let reservation = config.memory_reservation()?;
         let previous = self.peer_network;
         let extra = reservation
             .memory_mib
             .saturating_sub(previous.map_or(0, |old| old.memory_mib));
-        self.admit_capacity(extra, self.reservations(all, None)?, 0)
-            .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))?;
+        self.admit_capacity(extra, self.reservations(all, None)?, 0)?;
         self.reserve_peer_network(Some(reservation))?;
         if let Err(error) = cluster::install_peer_profile(&self.root, &config) {
             self.peer_network = previous;
-            return Err(error.into());
+            return Err(error);
         }
         Ok(())
     }
@@ -100,7 +96,7 @@ impl Worker {
         self.reserved_acquisitions = resources;
     }
 
-    pub(crate) fn acquisition_wait(&self, all: &[Instance]) -> io::Result<Option<PendingReason>> {
+    pub(crate) fn acquisition_wait(&self, all: &[Instance]) -> Result<Option<PendingReason>> {
         let Some(auxiliary) = self.auxiliary() else {
             return Ok(Some(PendingReason::ReservationsUnavailable));
         };
@@ -111,7 +107,10 @@ impl Worker {
                 disk_bytes: 0,
             };
         let needed = ACQUISITION_RESERVATION;
-        let (total, available) = admission::host_memory()?;
+        let admission::HostMemory {
+            total_mib: total,
+            available_mib: available,
+        } = admission::host_memory()?;
         let disk = rustix::fs::statvfs(&self.root)?;
         Ok(
             if !shared.fits_memory(total, needed.memory_mib)
@@ -137,7 +136,7 @@ impl Worker {
         &self,
         footprint: Footprint<'_>,
         all: &[Instance],
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         retention::admit_metadata(&self.root)?;
         self.admit_cpus(footprint.resources, all, None)?;
         self.admit_gpus(footprint.resources, all, None)?;
@@ -146,14 +145,9 @@ impl Worker {
             self.reservations(all, None)?,
             u64::from(footprint.resources.writable_mib),
         )
-        .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))
     }
 
-    pub(crate) fn admit_publication(
-        &self,
-        all: &[Instance],
-        additional_mib: u64,
-    ) -> io::Result<()> {
+    pub(crate) fn admit_publication(&self, all: &[Instance], additional_mib: u64) -> Result<()> {
         self.admit_capacity(
             crate::publication::RESERVATION_MIB + additional_mib,
             self.reservations(all, None)?,
@@ -161,10 +155,10 @@ impl Worker {
         )
     }
 
-    pub(crate) fn holds_reservation(&self, instance: &Instance) -> io::Result<bool> {
+    pub(crate) fn holds_reservation(&self, instance: &Instance) -> Result<bool> {
         if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id || record.attempt != instance.attempt {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "resource reservation changed instance owner",
                 ));
             }
@@ -181,22 +175,22 @@ impl Worker {
                 ..
             }
         ) {
-            return self
+            return Ok(self
                 .root
                 .attempt(instance.attempt)
                 .launch_intent()
-                .try_exists();
+                .try_exists()?);
         }
         Ok(true)
     }
 
-    pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> io::Result<()> {
+    pub(crate) fn reserve_attempt(&mut self, instance: &Instance) -> Result<()> {
         if let Some(record) = self.journal.get(instance.attempt)? {
             if record.instance != instance.id
                 || record.attempt != instance.attempt
                 || record.cleanup != CleanupState::Pending
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "terminated or foreign attempt cannot acquire resources",
                 ));
             }
@@ -214,14 +208,14 @@ impl Worker {
                 },
                 cleanup: CleanupState::Pending,
             })
-            .map_err(io::Error::from)
+            .map_err(Error::from)
     }
 
     pub(crate) fn reservations(
         &self,
         instances: &[Instance],
         exclude: Option<InstanceId>,
-    ) -> io::Result<Reservations> {
+    ) -> Result<Reservations> {
         let mut resources = self.uploads.reservations() + self.reserved_acquisitions;
         let local = self.journal.node_id()?;
         for instance in instances {
@@ -244,12 +238,12 @@ impl Worker {
             let allocated = match fs::symlink_metadata(path) {
                 Ok(metadata) if metadata.is_file() => metadata.blocks().saturating_mul(512),
                 Ok(_) => {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "instance writable backing is not a regular file",
                     ));
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             resources += Reservations {
                 memory_mib: reserved_memory_mib(&instance.spec)?,
@@ -264,21 +258,20 @@ impl Worker {
         &mut self,
         bytes: u64,
         all: &[Instance],
-    ) -> io::Result<UploadAllocation> {
-        let auxiliary = self.auxiliary().ok_or_else(|| io::Error::new(
-            io::ErrorKind::WouldBlock, "shared resource reservations are unavailable; retry after node state can be inspected"))?;
+    ) -> Result<UploadAllocation> {
+        let auxiliary = self.auxiliary().ok_or_else(|| Error::busy("shared resource reservations are unavailable; retry after node state can be inspected"))?;
         let shared = self.reservations(all, None)? + auxiliary;
         let disk = rustix::fs::statvfs(&self.root)?;
         let block = NonZeroU64::new(disk.f_frsize)
-            .ok_or_else(|| io::Error::other("filesystem reported a zero allocation block size"))?
+            .ok_or_else(|| Error::internal("filesystem reported a zero allocation block size"))?
             .get();
         let reserved = bytes
             .div_ceil(block)
             .checked_mul(block)
-            .ok_or_else(|| io::Error::other("artifact reservation overflow"))?;
+            .ok_or_else(|| Error::internal("artifact reservation overflow"))?;
         if !shared.fits_disk(disk.f_bavail.saturating_mul(block), reserved) {
-            return Err(io::Error::new(
-                io::ErrorKind::StorageFull,
+            return Err(Error::new(
+                Category::StorageFull,
                 "insufficient unreserved disk capacity for artifact staging and cleanup headroom",
             ));
         }
@@ -289,7 +282,7 @@ impl Worker {
         &self,
         all: &[Instance],
         exclude: Option<InstanceId>,
-    ) -> io::Result<u64> {
+    ) -> Result<u64> {
         let local = self.journal.node_id()?;
         let mut cpus = 0u64;
         for instance in all {
@@ -314,12 +307,12 @@ impl Worker {
         resources: &Resources,
         all: &[Instance],
         exclude: Option<InstanceId>,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let cpus = self
             .reserved_cpus(all, exclude)?
             .saturating_add(u64::from(resources.vcpus));
         if cpus > thread::available_parallelism()?.get() as u64 {
-            return Err(PendingReason::CpuCapacity.into_io());
+            return Err(Error::from(PendingReason::CpuCapacity));
         }
         Ok(())
     }
@@ -329,7 +322,7 @@ impl Worker {
         resources: &Resources,
         all: &[Instance],
         exclude: Option<InstanceId>,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         if resources.gpus == 0 {
             return Ok(());
         }
@@ -345,12 +338,12 @@ impl Worker {
             .map(|instance| usize::from(instance.spec.resources.gpus))
             .sum();
         if held + usize::from(resources.gpus) > self.paths.gpus().len() {
-            return Err(PendingReason::GpuCapacity.into_io());
+            return Err(Error::from(PendingReason::GpuCapacity));
         }
         Ok(())
     }
 
-    pub(crate) fn admit(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
+    pub(crate) fn admit(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
         self.admit_gpus(&instance.spec.resources, all, Some(instance.id))?;
         let reserved = self.reservations(all, Some(instance.id))?;
@@ -370,11 +363,11 @@ impl Worker {
         spec: &InstanceSpec,
         all: &[Instance],
         temporary_mib: u64,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         self.admit_resources(spec, self.reservations(all, None)?, temporary_mib)
     }
 
-    pub(crate) fn instance_terminated(&self, instance: &Instance) -> io::Result<bool> {
+    pub(crate) fn instance_terminated(&self, instance: &Instance) -> Result<bool> {
         Ok(self.journal.get(instance.attempt)?.is_some_and(|record| {
             record.instance == instance.id
                 && record.attempt == instance.attempt
@@ -382,17 +375,14 @@ impl Worker {
         }))
     }
 
-    pub(crate) fn restart_ready(&self, instance: &Instance) -> io::Result<bool> {
+    pub(crate) fn restart_ready(&self, instance: &Instance) -> Result<bool> {
         if !self.instance_terminated(instance)? {
             return Ok(false);
         }
 
         if instance.spec.runtime == Runtime::Docker {
-            if !docker::exists(&self.paths.docker()?.socket, instance.id)?
-                && !restart::unallocated_admission(instance)
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
+            if !self.engine()?.exists(instance.id)? && !restart::unallocated_admission(instance) {
+                return Err(Error::conflict(
                     "retained instance container is missing; refusing to create an empty replacement",
                 ));
             }
@@ -409,8 +399,7 @@ impl Worker {
         match fs::symlink_metadata(disk) {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
+                return Err(Error::conflict(
                     "retained instance disk is not a regular file",
                 ));
             }
@@ -418,19 +407,18 @@ impl Worker {
                 if error.kind() == io::ErrorKind::NotFound
                     && restart::unallocated_admission(instance) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
+                return Err(Error::conflict(
                     "retained instance writable disk is missing; refusing to create an empty replacement",
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         self.validate(&instance.spec)?;
         Ok(true)
     }
 
-    pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> io::Result<()> {
+    pub(crate) fn admit_restart(&self, instance: &Instance, all: &[Instance]) -> Result<()> {
         retention::admit_metadata(&self.root)?;
         fault::restart_capacity(&self.root, instance.attempt)?;
         self.admit_cpus(&instance.spec.resources, all, Some(instance.id))?;
@@ -450,11 +438,11 @@ impl Worker {
         spec: &InstanceSpec,
         reserved: Reservations,
         disk_mib: u64,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         self.admit_capacity(reserved_memory_mib(spec)?, reserved, disk_mib)
     }
 
-    pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> io::Result<()> {
+    pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> Result<()> {
         self.admit_capacity(
             crate::volume_jobs::RESERVATION_MIB,
             self.reservations(all, None)?,
@@ -467,11 +455,14 @@ impl Worker {
         needed: u64,
         reserved: Reservations,
         disk_mib: u64,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let auxiliary = self
             .auxiliary()
-            .ok_or_else(|| PendingReason::ReservationsUnavailable.into_io())?;
-        let (total_memory, available_memory) = admission::host_memory()?;
+            .ok_or_else(|| Error::from(PendingReason::ReservationsUnavailable))?;
+        let admission::HostMemory {
+            total_mib: total_memory,
+            available_mib: available_memory,
+        } = admission::host_memory()?;
         let shared = reserved + auxiliary;
         let publications = Reservations {
             memory_mib: self.reserved_publication_memory_mib,
@@ -480,13 +471,13 @@ impl Worker {
         if !(shared + publications).fits_memory(total_memory, needed)
             || !Reservations::default().fits_memory(available_memory, needed)
         {
-            return Err(PendingReason::MemoryCapacity.into_io());
+            return Err(Error::from(PendingReason::MemoryCapacity));
         }
 
         let disk = rustix::fs::statvfs(&self.root)?;
         let available = disk.f_bavail.saturating_mul(disk.f_frsize);
         if !shared.fits_disk(available, disk_mib.saturating_mul(1024 * 1024)) {
-            return Err(PendingReason::DiskCapacity.into_io());
+            return Err(Error::from(PendingReason::DiskCapacity));
         }
         Ok(())
     }

@@ -2,7 +2,8 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, encode},
+    api::{Action, encode},
+    error::{Error, Result},
     host::{self, StateLayout},
     private_network::Route,
     runtime::Channel,

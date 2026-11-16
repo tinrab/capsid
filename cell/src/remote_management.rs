@@ -1,9 +1,8 @@
-use std::io::{Error, ErrorKind, Result};
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, InstanceId, RequestId},
+    error::{Error, Result},
     reason,
 };
 
@@ -162,8 +161,7 @@ impl Intent {
                     duration == 0 || duration > cell_protocol::copy::DEADLINE.as_millis() as u64
                 })
         {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "invalid management identity, action, assets, or expiry",
             ));
         }
@@ -198,8 +196,7 @@ impl Observation {
                     })
             })
         {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "management proof identity, diagnostic, or receipt is invalid",
             ));
         }

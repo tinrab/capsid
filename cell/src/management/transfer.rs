@@ -20,14 +20,15 @@ use tokio::{
 use tokio_util::{io::SyncIoBridge, sync::CancellationToken};
 
 use crate::{
+    error::{Error, Result},
     reason,
     runtime::{Channel, DeadlineStream},
 };
 
 pub(crate) trait Control {
-    fn ready(&self) -> io::Result<Channel>;
+    fn ready(&self) -> Result<Channel>;
 
-    fn finish(&self, receipt: Option<&Receipt>) -> io::Result<()>;
+    fn finish(&self, receipt: Option<&Receipt>) -> Result<()>;
 }
 
 pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
@@ -36,7 +37,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
     request: copy::Request,
     control: &impl Control,
     cancel: CancellationToken,
-) -> io::Result<()> {
+) -> Result<()> {
     let mut wire = SyncIoBridge::new(DeadlineIo {
         inner,
         deadline: Box::pin(tokio::time::sleep(copy::DEADLINE)),
@@ -48,7 +49,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             CopyAction::Upload { identity, .. } => {
                 let snapshot = Snapshot::receive(&mut wire, &staging)?;
                 if snapshot.tree().identity()? != *identity {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "upload differs from its requested manifest identity",
                     ));
                 }
@@ -64,7 +65,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             (CopyAction::Upload { .. }, Some(snapshot), Response::Ready) => {
                 may_have_written = true;
                 let mut sender = guest.try_clone()?;
-                let (sent, received) = thread::scope(|scope| -> io::Result<_> {
+                let (sent, received) = thread::scope(|scope| -> Result<_> {
                     let sending = Builder::new()
                         .name("managed-copy-send".into())
                         .stack_size(256 * 1024)
@@ -82,7 +83,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
                     Ok((
                         sending
                             .join()
-                            .map_err(|_| io::Error::other("managed copy sender stopped"))?,
+                            .map_err(|_| Error::internal("managed copy sender stopped"))?,
                         received,
                     ))
                 })?;
@@ -109,15 +110,15 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             }
             (_, _, reply) => {
                 completed(reply, &mut may_have_written)?;
-                Err(io::Error::other("invalid management copy response"))
+                Err(Error::internal("invalid management copy response"))
             }
         }
     })();
     let closed = control.finish(transfer.as_ref().ok().map(|(receipt, _)| receipt));
     let transfer = match (transfer, closed) {
         (Ok(result), Ok(())) => Ok(result),
-        (Err(error), Err(cleanup)) => Err(io::Error::new(
-            error.kind(),
+        (Err(error), Err(cleanup)) => Err(Error::new(
+            error.category(),
             format!("{error}; helper cleanup remains pending: {cleanup}"),
         )),
         (Err(error), _) | (_, Err(error)) => Err(error),
@@ -136,7 +137,7 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
             )?;
             let ack: Ack = read_frame(&mut wire)?;
             if ack.request_id != receipt.request_id {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "managed copy acknowledgement differs from its receipt",
                 ));
             }
@@ -168,51 +169,49 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
                             }
                         }
                     }
-                    sent
+                    Ok(sent?)
                 }
-                CopyAction::Download { .. } => Snapshot::send_failure(&mut wire, &message),
+                CopyAction::Download { .. } => Ok(Snapshot::send_failure(&mut wire, &message)?),
             }
         }
     }
 }
 
-fn completed(reply: Response, may_have_written: &mut bool) -> io::Result<Receipt> {
+fn completed(reply: Response, may_have_written: &mut bool) -> Result<Receipt> {
     match reply {
         Response::Complete { receipt } => Ok(receipt),
         Response::Rejected { message } => {
             *may_have_written = false;
-            Err(io::Error::other(message))
+            Err(Error::internal(message))
         }
         Response::Uncertain { message } => {
             *may_have_written = true;
-            Err(io::Error::other(message))
+            Err(Error::internal(message))
         }
-        Response::Ready => Err(io::Error::other(
-            "unexpected management copy ready response",
-        )),
+        Response::Ready => Err(Error::internal("unexpected management copy ready response")),
     }
 }
 
-fn verify(receipt: &Receipt, snapshot: &Snapshot, request: &copy::Request) -> io::Result<()> {
+fn verify(receipt: &Receipt, snapshot: &Snapshot, request: &copy::Request) -> Result<()> {
     if receipt.request_id != request.request_id
         || receipt.identity != snapshot.tree().identity()?
         || receipt.entries != snapshot.tree().entries.len()
         || receipt.bytes != snapshot.size_bytes()
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "management copy receipt differs from the verified transfer",
         ));
     }
     Ok(())
 }
 
-fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> io::Result<()> {
-    write_frame(
+fn acknowledge(guest: &mut DeadlineStream, receipt: &Receipt) -> Result<()> {
+    Ok(write_frame(
         guest,
         &Ack {
             request_id: receipt.request_id.clone(),
         },
-    )
+    )?)
 }
 
 struct DeadlineIo<T> {

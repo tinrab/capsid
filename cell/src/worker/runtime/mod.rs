@@ -1,5 +1,7 @@
+mod management;
+
 use std::{
-    fs, io,
+    fs,
     num::NonZeroU64,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
@@ -7,12 +9,14 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use management::Handle as ManagementHandle;
+
 use super::{IntentStore, Worker};
 use crate::{
     admission::Reservations,
     domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
-    error::Error,
+    error::{Error, Result},
     host::StateLayout,
     logs::RetainedLog,
     node::{Capability, Inspection},
@@ -21,12 +25,6 @@ use crate::{
     volume_jobs::{self, Jobs},
     worker::WorkerRecord,
 };
-
-type Report = Result<Inspection, (io::ErrorKind, String)>;
-
-mod management;
-
-pub(crate) use management::Handle as ManagementHandle;
 
 #[derive(Clone, Default)]
 pub(crate) struct Authority {
@@ -39,12 +37,12 @@ struct Enrolled<'a> {
     authority: &'a Authority,
 }
 
-fn unavailable(what: &str) -> io::Error {
-    Error::unsupported(format!("this worker has no {what} adapter")).into()
+fn unavailable(what: &str) -> Error {
+    Error::unsupported(format!("this worker has no {what} adapter"))
 }
 
 impl IntentStore for Enrolled<'_> {
-    fn accepted_command(&self, instance: &Instance) -> io::Result<NonZeroU64> {
+    fn accepted_command(&self, instance: &Instance) -> Result<NonZeroU64> {
         self.journal.accepted_command(instance)
     }
 
@@ -52,64 +50,58 @@ impl IntentStore for Enrolled<'_> {
         self.authority.egress.as_ref().map(|source| source.socket())
     }
 
-    fn finish_egress(&mut self, owner: Scope, proof: Option<WorkerRecord>) -> io::Result<()> {
+    fn finish_egress(&mut self, owner: Scope, proof: Option<WorkerRecord>) -> Result<()> {
         let source = self
             .authority
             .egress
             .as_ref()
             .ok_or_else(|| unavailable("network authority"))?;
         let proof =
-            proof.ok_or_else(|| io::Error::other("network cleanup ownership proof missing"))?;
-        Ok(source.finish(owner, proof)?)
+            proof.ok_or_else(|| Error::internal("network cleanup ownership proof missing"))?;
+        source.finish(owner, proof)
     }
 
-    fn launch_egress_grant(&mut self, instance: &Instance, _node: NodeId) -> io::Result<Handle> {
+    fn launch_egress_grant(&mut self, instance: &Instance, _node: NodeId) -> Result<Handle> {
         let source = self
             .authority
             .egress
             .as_ref()
             .ok_or_else(|| unavailable("network authority"))?;
-        Ok(source.launch(instance, self.journal.accepted_command(instance)?)?)
+        source.launch(instance, self.journal.accepted_command(instance)?)
     }
 
     fn launch_environment(
         &self,
         instance: &Instance,
         _key: Option<&HostKey>,
-    ) -> io::Result<Option<LaunchEnvironment>> {
+    ) -> Result<Option<LaunchEnvironment>> {
         if instance.spec.secret_environment.is_empty() {
             return Ok(None);
         }
-        Ok(self
-            .authority
+        self.authority
             .secrets
             .as_ref()
             .ok_or_else(|| unavailable("secret delivery"))?
-            .fetch(instance)?)
+            .fetch(instance)
     }
 
-    fn management_busy(&self, id: InstanceId) -> io::Result<bool> {
+    fn management_busy(&self, id: InstanceId) -> Result<bool> {
         Ok(self.journal.management_busy(id)?)
     }
 
-    fn instances(&self) -> io::Result<Vec<Instance>> {
+    fn instances(&self) -> Result<Vec<Instance>> {
         self.journal.instances()
     }
 
-    fn instance(&self, id: InstanceId) -> io::Result<Instance> {
+    fn instance(&self, id: InstanceId) -> Result<Instance> {
         self.journal.instance(id)
     }
 
-    fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {
+    fn attempts(&self, id: InstanceId) -> Result<Vec<Attempt>> {
         self.journal.attempts(id)
     }
 
-    fn observe(
-        &mut self,
-        id: InstanceId,
-        attempt: AttemptId,
-        state: ObservedState,
-    ) -> io::Result<()> {
+    fn observe(&mut self, id: InstanceId, attempt: AttemptId, state: ObservedState) -> Result<()> {
         self.journal.observe(id, attempt, state)
     }
 
@@ -119,20 +111,20 @@ impl IntentStore for Enrolled<'_> {
         attempt: AttemptId,
         application: &RetainedLog,
         serial: &RetainedLog,
-    ) -> io::Result<bool> {
+    ) -> Result<bool> {
         self.journal.complete(id, attempt, application, serial)
     }
 }
 
 pub(crate) struct Runtime {
-    report: Arc<Mutex<Report>>,
+    report: Arc<Mutex<Result<Inspection>>>,
     stop: mpsc::SyncSender<bool>,
     task: Option<thread::JoinHandle<()>>,
     management: ManagementHandle,
 }
 
 impl Runtime {
-    pub(crate) fn start(mut worker: Worker, authority: Authority) -> io::Result<Self> {
+    pub(crate) fn start(mut worker: Worker, authority: Authority) -> Result<Self> {
         if authority.egress.is_some() {
             worker.enable_egress_authority();
         }
@@ -148,7 +140,7 @@ impl Runtime {
                     .iter()
                     .any(|volume| entry.file_name() == volume.id.to_string().as_str())
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "unrecognized worker volume storage; restore accepted catalogue before starting this agent",
                     ));
                 }
@@ -197,8 +189,7 @@ impl Runtime {
                             authority: &authority,
                         })
                         .and_then(|()| worker.collect_remote_history(&mut intents))
-                        .and_then(|()| inspect(&worker))
-                        .map_err(|error| (error.kind(), error.to_string()));
+                        .and_then(|()| inspect(&worker));
                     let Ok(mut slot) = saved.lock() else { break };
                     *slot = current;
                     drop(slot);
@@ -229,20 +220,20 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn inspect(&self) -> io::Result<Inspection> {
+    pub(crate) fn inspect(&self) -> Result<Inspection> {
         if self.task.as_ref().is_none_or(|task| task.is_finished()) {
-            return Err(io::Error::other("worker runtime stopped unexpectedly"));
+            return Err(Error::internal("worker runtime stopped unexpectedly"));
         }
         self.report
             .lock()
-            .map_err(|_| io::Error::other("worker runtime report is unavailable"))?
+            .map_err(|_| Error::internal("worker runtime report is unavailable"))?
             .as_ref()
             .map(Clone::clone)
-            .map_err(|(kind, reason)| io::Error::new(*kind, reason.clone()))
+            .map_err(|error| Error::new(error.category(), error.to_string()))
     }
 }
 
-fn inspect(worker: &Worker) -> io::Result<Inspection> {
+fn inspect(worker: &Worker) -> Result<Inspection> {
     let mut report = worker.inspect_node()?;
     if volume_jobs::check_backend(&worker.root).is_ok() {
         report.capabilities.insert(Capability::RemoteVolumes);
@@ -250,18 +241,14 @@ fn inspect(worker: &Worker) -> io::Result<Inspection> {
     Ok(report)
 }
 
-fn poll_volumes(
-    jobs: &mut Jobs,
-    worker: &mut Worker,
-    intents: &mut WorkerJournal,
-) -> io::Result<()> {
+fn poll_volumes(jobs: &mut Jobs, worker: &mut Worker, intents: &mut WorkerJournal) -> Result<()> {
     let all = intents.list_execution_instances()?;
     let root = worker.root.clone();
-    jobs.poll_admitted(intents, |volume, volumes| {
+    Ok(jobs.poll_admitted(intents, |volume, volumes| {
         let total = volumes
             .iter()
             .try_fold(Reservations::default(), |total, volume| {
-                Ok::<_, io::Error>(total + volume_jobs::reservation(&root, volume)?)
+                Ok::<_, Error>(total + volume_jobs::reservation(&root, volume)?)
             })?;
         let own = volume_jobs::reservation(&root, volume)?;
         worker.reserved_volumes = Some(Reservations {
@@ -273,7 +260,7 @@ fn poll_volumes(
             .is_ok();
         worker.reserved_volumes = Some(total);
         Ok(result)
-    })
+    })?)
 }
 
 impl Drop for Runtime {

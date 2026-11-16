@@ -4,7 +4,7 @@ mod startup;
 use std::{
     env,
     ffi::OsString,
-    fs::File,
+    fs::{File, TryLockError},
     io,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -23,6 +23,7 @@ use crate::{
         StartupStage, WorkloadId,
     },
     egress::gateway::{self, Proxied},
+    error::{Error, Result},
     fault, host,
     host::StateLayout,
     image,
@@ -30,7 +31,11 @@ use crate::{
     preparation::assets::Asset,
     publication::TcpPorts,
     reason,
-    runtime::{Channel, Process, RuntimeConfig, docker, firecracker},
+    runtime::{
+        Channel, Process, RuntimeConfig,
+        docker::{self, Engine},
+        firecracker,
+    },
     secrets::{self, LaunchEnvironment},
     versions,
 };
@@ -179,7 +184,7 @@ pub fn runtime_dir(state: &Path, config: &SupervisorConfig) -> PathBuf {
     }
 }
 
-pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
+pub fn run(state: &Path, attempt: AttemptId) -> Result<()> {
     let directory = state.attempt(attempt);
     let lock = File::options()
         .read(true)
@@ -187,10 +192,13 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         .create(true)
         .truncate(false)
         .open(directory.join("supervisor.lock"))?;
-    lock.try_lock().map_err(io::Error::other)?;
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => Error::busy("another supervisor owns this attempt"),
+        TryLockError::Error(error) => error.into(),
+    })?;
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     if config.attempt != attempt {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "supervisor config has the wrong attempt identity",
         ));
     }
@@ -202,12 +210,12 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 && context.handle.scope.attempt == attempt
                 && context.api_socket.is_absolute() => {}
         (egress, _) if egress.policy().is_some() => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "restricted supervisor context does not match execution",
             ));
         }
         (_, Some(_)) => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "restricted supervisor context does not match execution",
             ));
         }
@@ -220,13 +228,13 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             || config.spec.private_network.is_some()
             || config.private_context.is_some())
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "file management boots cannot publish ports or enable egress",
         ));
     }
 
     if directory.status().exists() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "a boot attempt cannot be launched a second time",
         ));
     }
@@ -248,7 +256,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     if directory.stop().exists() {
         snapshot.observed = ObservedState::Stopped { outcome: None };
         snapshot.runtime = ProcessState::Exited { code: None };
-        return host::atomic_json(&status_path, &snapshot);
+        return Ok(host::atomic_json(&status_path, &snapshot)?);
     }
 
     if config.mode == RuntimeMode::DiagnosticUnjailed {
@@ -259,23 +267,22 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     let mut launch_environment = if matches!(config.purpose, Purpose::Application)
         && !config.spec.secret_environment.is_empty()
     {
-        let read = || -> io::Result<LaunchEnvironment> {
+        let read = || -> Result<LaunchEnvironment> {
             use std::os::fd::AsFd;
             if config.mode != RuntimeMode::DiagnosticUnjailed {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
+                return Err(Error::unsupported(
                     "private secret handoff requires a direct supervisor",
                 ));
             }
 
             let input = io::stdin().as_fd().try_clone_to_owned()?;
             let mut reader = UnixStream::from(input);
-            Ok(secrets::receive_launch_environment(
+            secrets::receive_launch_environment(
                 &mut reader,
                 config.instance,
                 config.attempt,
                 &config.spec,
-            )?)
+            )
         };
         match read() {
             Ok(environment) => Some(environment),
@@ -286,7 +293,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                     reason: error.to_string(),
                 };
                 snapshot.runtime = ProcessState::Exited { code: None };
-                return host::atomic_json(&status_path, &snapshot);
+                return Ok(host::atomic_json(&status_path, &snapshot)?);
             }
         }
     } else {
@@ -337,7 +344,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 reason: error.to_string(),
             };
             snapshot.runtime = ProcessState::Exited { code: None };
-            return host::atomic_json(&status_path, &snapshot);
+            return Ok(host::atomic_json(&status_path, &snapshot)?);
         }
     };
     let host_ports = if config.publisher.is_none() {
@@ -359,7 +366,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                 reason: error.to_string(),
             };
             snapshot.runtime = ProcessState::Exited { code: None };
-            return host::atomic_json(&status_path, &snapshot);
+            return Ok(host::atomic_json(&status_path, &snapshot)?);
         }
     };
     fault::point(state, "supervisor_preparation", attempt)?;
@@ -367,11 +374,12 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     let prepared = match &config.runtime {
         RuntimeConfig::Firecracker(_) => match &mut disk {
             Some(disk) => firecracker::prepare(state, &config, disk),
-            None => Err(io::Error::other("firecracker attempts claim their disks")),
+            None => Err(Error::internal("firecracker attempts claim their disks")),
         },
         RuntimeConfig::Docker(settings) => image::container_image(state, &config.spec.image)
-            .map_err(io::Error::from)
-            .and_then(|image| docker::prepare(state, &config, settings, &image)),
+            .and_then(|image| {
+                Engine::connect(&settings.socket)?.prepare(state, &config, settings, &image)
+            }),
     };
     if let Err(error) = prepared {
         drop(publications);
@@ -391,14 +399,14 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         if !disk.as_ref().is_some_and(DiskClaims::creation_uncertain) {
             snapshot.runtime = ProcessState::Exited { code: None };
         }
-        return host::atomic_json(&status_path, &snapshot);
+        return Ok(host::atomic_json(&status_path, &snapshot)?);
     }
 
     if directory.stop().exists() {
         snapshot.observed = ObservedState::Stopped { outcome: None };
         snapshot.runtime = ProcessState::Exited { code: None };
         drop(publications);
-        return host::atomic_json(&status_path, &snapshot);
+        return Ok(host::atomic_json(&status_path, &snapshot)?);
     }
 
     snapshot.observed = ObservedState::Pending {
@@ -441,7 +449,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                     reason: error.to_string(),
                 };
                 snapshot.runtime = ProcessState::Exited { code: None };
-                return host::atomic_json(&status_path, &snapshot);
+                return Ok(host::atomic_json(&status_path, &snapshot)?);
             }
         }
     } else {
@@ -455,7 +463,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
 
         snapshot.observed = ObservedState::Stopped { outcome: None };
         snapshot.runtime = ProcessState::Exited { code: None };
-        return host::atomic_json(&status_path, &snapshot);
+        return Ok(host::atomic_json(&status_path, &snapshot)?);
     }
 
     // No external runtime side effect precedes this durable transition. Readers
@@ -473,9 +481,11 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
                         .stderr(Stdio::piped()),
                 )
                 .map(Process::Child),
-            None => Err(io::Error::other("firecracker attempts claim their disks")),
+            None => Err(Error::internal("firecracker attempts claim their disks")),
         },
-        RuntimeConfig::Docker(settings) => docker::start(&config, settings).map(Process::Container),
+        RuntimeConfig::Docker(settings) => Engine::connect(&settings.socket)
+            .and_then(|engine| engine.start(&config))
+            .map(Process::Container),
     };
     let mut process = match started {
         Ok(process) => process,
@@ -496,7 +506,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             }
 
             drop(publications);
-            return host::atomic_json(&status_path, &snapshot);
+            return Ok(host::atomic_json(&status_path, &snapshot)?);
         }
     };
     let serial = match &mut process {
@@ -504,11 +514,11 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             let stdout = child
                 .stdout
                 .take()
-                .ok_or_else(|| io::Error::other("missing VMM stdout"))?;
+                .ok_or_else(|| Error::internal("missing VMM stdout"))?;
             let stderr = child
                 .stderr
                 .take()
-                .ok_or_else(|| io::Error::other("missing VMM stderr"))?;
+                .ok_or_else(|| Error::internal("missing VMM stderr"))?;
             Some(capture(stdout, stderr, directory.join("serial-log.json")))
         }
         Process::Container(_) => None,
@@ -526,7 +536,6 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     .and_then(|()| {
         publications
             .start(Channel::of(state, &config), attempt)
-            .map_err(io::Error::from)
             .and_then(|()| {
                 if let Purpose::Files { expires_ms, .. } = &config.purpose {
                     return supervise_files(
@@ -562,9 +571,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         disk.as_mut().map_or(Ok(()), DiskClaims::release)
     })();
     let result = result.and(disk_result);
-    let network_result = network
-        .as_mut()
-        .map_or(Ok(()), |network| network.close().map_err(io::Error::from));
+    let network_result = network.as_mut().map_or(Ok(()), |network| network.close());
     if let Err(error) = &network_result {
         host::atomic_json(
             &directory.join("network-cleanup-error.json"),
@@ -587,7 +594,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     if let Some(serial) = serial {
         serial
             .join()
-            .map_err(|_| io::Error::other("serial capture thread failed"))??;
+            .map_err(|_| Error::internal("serial capture thread failed"))??;
     }
 
     host::atomic_json(&status_path, &snapshot)?;
@@ -600,14 +607,14 @@ fn publish_observation(
     path: &Path,
     snapshot: &Snapshot,
     publications: &mut TcpPorts,
-) -> io::Result<()> {
+) -> Result<()> {
     if matches!(
         snapshot.observed,
         ObservedState::Stopped { .. } | ObservedState::Failed { .. }
     ) {
         publications.close();
     }
-    host::atomic_json(path, snapshot)
+    Ok(host::atomic_json(path, snapshot)?)
 }
 
 #[cfg(test)]

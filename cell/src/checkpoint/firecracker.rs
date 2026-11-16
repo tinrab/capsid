@@ -6,13 +6,14 @@ use std::{
 
 use serde_json::Value;
 
-use super::{TIMEOUT, invalid};
+use super::TIMEOUT;
+use crate::error::{Error, Result};
 
-pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> io::Result<Value> {
+pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> Result<Value> {
     let bytes = if method == "GET" {
         Vec::new()
     } else {
-        serde_json::to_vec(body).map_err(io::Error::other)?
+        serde_json::to_vec(body)?
     };
     let mut socket = UnixStream::connect(socket)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
@@ -30,14 +31,13 @@ pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> 
     let status: u16 = line
         .split_whitespace()
         .nth(1)
-        .ok_or_else(|| invalid("invalid Firecracker API status"))?
-        .parse()
-        .map_err(io::Error::other)?;
+        .and_then(|status| status.parse().ok())
+        .ok_or_else(|| Error::invalid("invalid Firecracker API status"))?;
     let mut length = 0;
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
-            return Err(invalid("incomplete Firecracker API headers"));
+            return Err(Error::invalid("incomplete Firecracker API headers"));
         }
 
         if line == "\r\n" {
@@ -46,24 +46,27 @@ pub(crate) fn request(socket: &Path, method: &str, path: &str, body: &Value) -> 
         if let Some((name, value)) = line.split_once(':')
             && name.eq_ignore_ascii_case("content-length")
         {
-            length = value.trim().parse::<usize>().map_err(io::Error::other)?;
+            length = value
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| Error::invalid("invalid Firecracker API content length"))?;
         }
     }
 
     if length > 32 * 1024 {
-        return Err(invalid("oversized Firecracker API response"));
+        return Err(Error::invalid("oversized Firecracker API response"));
     }
 
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     if !(200..300).contains(&status) {
-        return Err(io::Error::other(format!(
+        return Err(Error::internal(format!(
             "the Firecracker API rejected {method} {path} with status {status}"
         )));
     }
     if body.is_empty() {
         Ok(Value::Null)
     } else {
-        serde_json::from_slice(&body).map_err(io::Error::other)
+        Ok(serde_json::from_slice(&body)?)
     }
 }

@@ -1,8 +1,9 @@
-use std::{io, path::Path};
+use std::path::Path;
 
 use super::{Disk, GroupPhase, GroupRecord, Owner, read_group};
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity},
+    error::{Error, Result},
     host::{self, IgnoreNotFound},
     supervisor, versions,
 };
@@ -11,7 +12,7 @@ pub(crate) fn preparation_group(
     root: &Path,
     instance: InstanceId,
     snapshot: &supervisor::Snapshot,
-) -> io::Result<Option<GroupRecord>> {
+) -> Result<Option<GroupRecord>> {
     let owner = Owner {
         attempt: snapshot.attempt,
         host_boot_id: snapshot.host_boot_id.clone(),
@@ -24,7 +25,7 @@ pub(crate) fn preparation_group(
         || group.owner != owner
         || !group.disks.contains(&Disk::Instance(instance))
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "application disk ownership identity mismatch",
         ));
     }
@@ -35,7 +36,7 @@ pub(crate) fn recover_formatter(
     root: &Path,
     instance: InstanceId,
     snapshot: &supervisor::Snapshot,
-) -> io::Result<()> {
+) -> Result<()> {
     if snapshot.host_boot_id != host::boot_id()? || host::process_is_live(&snapshot.supervisor)? {
         return Ok(());
     }
@@ -52,7 +53,7 @@ pub(crate) fn preparation_terminated(
     root: &Path,
     instance: InstanceId,
     snapshot: &supervisor::Snapshot,
-) -> io::Result<bool> {
+) -> Result<bool> {
     if snapshot.host_boot_id != host::boot_id()? {
         return Ok(true);
     }
@@ -72,7 +73,7 @@ pub(crate) fn authorize_formatter(
     instance: InstanceId,
     attempt: AttemptId,
     supervisor: &ProcessIdentity,
-) -> io::Result<()> {
+) -> Result<()> {
     let owner = Owner {
         attempt,
         host_boot_id: host::boot_id()?,
@@ -84,7 +85,7 @@ pub(crate) fn authorize_formatter(
         || !group.disks.contains(&Disk::Instance(instance))
         || !matches!(&group.phase, GroupPhase::Formatting { process } if *process == host::process_identity(std::process::id())?)
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "formatter is not authorized by its disk ownership receipt",
         ));
     }

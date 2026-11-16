@@ -1,4 +1,4 @@
-use std::{fmt, io};
+use std::fmt;
 
 use cell_protocol::ExitOutcome;
 use serde::{Deserialize, Serialize};
@@ -79,11 +79,7 @@ pub enum PendingReason {
 }
 
 impl PendingReason {
-    pub(crate) fn into_io(self) -> io::Error {
-        io::Error::new(io::ErrorKind::WouldBlock, self)
-    }
-
-    pub(crate) fn from_io(error: &io::Error) -> Option<Self> {
+    pub(crate) fn find(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
         error::find::<Self>(error).copied()
     }
 }

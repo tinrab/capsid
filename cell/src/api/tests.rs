@@ -100,8 +100,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut pulls,
         &mut management,
         None,
-    )
-    .map_err(io::Error::from)?;
+    )?;
     let retry: Creation = serde_json::from_value(result)?;
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);
@@ -196,8 +195,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut pulls,
         &mut management,
         None,
-    )
-    .map_err(io::Error::from)?;
+    )?;
     let retry: Creation = serde_json::from_value(value)?;
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);

@@ -1,7 +1,7 @@
 pub(crate) mod children;
 pub(crate) mod gateway;
 
-use std::{future::Future, io, path::Path, sync::Arc, time::Duration};
+use std::{future::Future, path::Path, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId},
     egress::gateway::proxy_address,
-    error::Error,
+    error::{Error, Result},
     ledger::{Commits, LedgerOperation, LedgerReply},
     store::ControllerStore,
     workload::Spec,
@@ -175,7 +175,7 @@ where
 pub(crate) async fn attach(
     reply: GuestReply,
     broker: &Arc<crate::cluster::attachments::Broker>,
-) -> io::Result<GuestReply> {
+) -> Result<GuestReply> {
     match reply {
         GuestReply::Attach(attachment) => children::attach(*attachment, broker)
             .await
@@ -192,7 +192,7 @@ fn brokers(store: &ControllerStore, instance: &Instance, now_millis: u64) -> Res
     let grant = store
         .get_attempt_egress_grant(instance.attempt)?
         .ok_or_else(|| Error::conflict("this attempt has no network grant yet"))?;
-    let now = i64::try_from(now_millis).map_err(io::Error::other)?;
+    let now = i64::try_from(now_millis)?;
     let inspection = store.inspect_egress_grant(grant.id, now)?;
     Ok(inspection
         .brokers

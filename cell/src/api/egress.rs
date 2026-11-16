@@ -1,4 +1,4 @@
-use std::{io, num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -9,13 +9,14 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Action, ApiState, Error, Message};
+use super::{Action, ApiState, Message};
 use crate::{
     domain::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId},
     egress::{
         access::{PutRequest, RemoveRequest},
         grants::{CredentialRequest, Handle, OperationFilter, Request},
     },
+    error::{Error, Result},
     host,
     secrets::HostKey,
     store::ControllerStore,
@@ -31,11 +32,7 @@ pub(crate) fn local_owner(
     let node = worker.inspect_node()?.id;
     let grant = store.find_egress_grant(handle.grant)?;
     if handle.scope != grant.scope || grant.scope.node != node || grant.scope.cluster.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "local gateway owner denied",
-        )
-        .into());
+        return Err(Error::denied("local gateway owner denied"));
     }
     Ok(())
 }
@@ -52,7 +49,7 @@ pub(crate) fn credential_value(
 
     local_owner(worker, store, &request.handle)?;
     let key = key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
-    let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+    let now = i64::try_from(host::unix_millis()?)?;
     store
         .egress_credential(&request.handle, request.operation, key, now)
         .map_err(Error::from)

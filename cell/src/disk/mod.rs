@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
-    error::Error,
+    error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound, StateLayout},
     recovery, versions,
@@ -60,7 +60,7 @@ enum State {
 }
 
 impl State {
-    fn available(&self, root: &Path, boot: &str, disk: Disk) -> io::Result<bool> {
+    fn available(&self, root: &Path, boot: &str, disk: Disk) -> Result<bool> {
         match self {
             Self::Available => Ok(true),
             Self::Removed => Ok(false),
@@ -78,7 +78,7 @@ impl State {
                     .join(format!("{}.json", disk.stem()));
                 let final_record: Record = host::read_json(&path)?;
                 if final_record.schema_version != 1 || final_record.disk != disk {
-                    return Err(io::Error::other(
+                    return Err(Error::internal(
                         "disk lease changed identity during termination inspection",
                     ));
                 }
@@ -113,7 +113,7 @@ impl State {
                     || group.owner != *owner
                     || !group.disks.contains(&disk)
                 {
-                    return Err(io::Error::other("disk group ownership identity mismatch"));
+                    return Err(Error::internal("disk group ownership identity mismatch"));
                 }
                 group.available(root)
             }
@@ -147,7 +147,7 @@ impl Drop for DiskLock {
 }
 
 impl DiskLease {
-    pub(crate) fn ownership(root: &Path, disk: Disk) -> io::Result<crate::volume::Ownership> {
+    pub(crate) fn ownership(root: &Path, disk: Disk) -> Result<crate::volume::Ownership> {
         use crate::volume::Ownership;
 
         let path = root
@@ -158,10 +158,10 @@ impl DiskLease {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Ownership::Available);
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         if record.schema_version != 1 || record.disk != disk {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "disk ownership identity or version mismatch",
             ));
         }
@@ -184,7 +184,7 @@ impl DiskLease {
                     || group.owner != owner
                     || !group.disks.contains(&disk)
                 {
-                    return Err(io::Error::other("disk group ownership identity mismatch"));
+                    return Err(Error::internal("disk group ownership identity mismatch"));
                 }
                 (group.owner, group.phase)
             }
@@ -224,11 +224,7 @@ impl DiskLease {
         })
     }
 
-    pub(crate) fn owner_terminated(
-        root: &Path,
-        disk: Disk,
-        attempt: AttemptId,
-    ) -> io::Result<bool> {
+    pub(crate) fn owner_terminated(root: &Path, disk: Disk, attempt: AttemptId) -> Result<bool> {
         let path = root
             .join("disk-leases")
             .join(format!("{}.json", disk.stem()));
@@ -236,7 +232,7 @@ impl DiskLease {
             return Ok(false);
         };
         if record.schema_version != 1 || record.disk != disk {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "disk ownership proof identity or version mismatch",
             ));
         }
@@ -254,7 +250,7 @@ impl DiskLease {
         }
     }
 
-    fn locked(root: &Path, disk: Disk) -> io::Result<Self> {
+    fn locked(root: &Path, disk: Disk) -> Result<Self> {
         let directory = root.join("disk-leases");
         host::private_directory(&directory)?;
         let stem = disk.stem();
@@ -267,23 +263,23 @@ impl DiskLease {
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
             .open(directory.join(format!("{stem}.lock")))?;
         lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                format!("writable disk {} has an active ownership lock", disk.stem()),
-            ),
-            TryLockError::Error(error) => error,
+            TryLockError::WouldBlock => Error::busy(format!(
+                "writable disk {} has an active ownership lock",
+                disk.stem()
+            )),
+            TryLockError::Error(error) => error.into(),
         })?;
         let lock = DiskLock(lock);
         let path = directory.join(format!("{stem}.json"));
         let record = match host::read_json::<Record>(&path) {
             Ok(record) if record.schema_version == 1 && record.disk == disk => record,
-            Ok(_) => return Err(io::Error::other("disk lease identity or version mismatch")),
+            Ok(_) => return Err(Error::internal("disk lease identity or version mismatch")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Record {
                 schema_version: 1,
                 disk,
                 state: State::Available,
             },
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         Ok(Self {
             _lock: lock,
@@ -292,11 +288,10 @@ impl DiskLease {
         })
     }
 
-    pub fn acquire(root: &Path, disk: Disk, attempt: AttemptId) -> io::Result<Self> {
+    pub fn acquire(root: &Path, disk: Disk, attempt: AttemptId) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if matches!(lease.record.state, State::Removed) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
+            return Err(Error::not_found(
                 "disk was removed and cannot be attached again",
             ));
         }
@@ -316,7 +311,7 @@ impl DiskLease {
         Ok(lease)
     }
 
-    fn save(&mut self, state: State) -> io::Result<()> {
+    fn save(&mut self, state: State) -> Result<()> {
         // Retain the stricter in-memory state if syncing its replacement fails.
         // Callers must stop on an error rather than starting external work.
         let record = Record {
@@ -329,9 +324,9 @@ impl DiskLease {
         Ok(())
     }
 
-    pub fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
+    pub fn spawn(&mut self, command: &mut Command) -> Result<Child> {
         let State::Reserved { owner } = &self.record.state else {
-            return Err(io::Error::other("disk lease is not reserved for launch"));
+            return Err(Error::internal("disk lease is not reserved for launch"));
         };
         let owner = owner.clone();
         self.save(State::Starting {
@@ -341,10 +336,11 @@ impl DiskLease {
             Ok(child) => child,
             Err(error) => {
                 self.save(State::Reserved { owner })?;
-                return Err(error);
+                return Err(error.into());
             }
         };
         let result = host::process_identity(child.id())
+            .map_err(Error::from)
             .and_then(|vmm| self.save(State::Running { owner, vmm }));
         if let Err(error) = result {
             // A dead short-lived child can disappear before /proc inspection.
@@ -362,7 +358,7 @@ impl DiskLease {
         Ok(child)
     }
 
-    pub fn release(&mut self) -> io::Result<()> {
+    pub fn release(&mut self) -> Result<()> {
         match &self.record.state {
             State::Available | State::Reserved { .. } => {}
             State::Running { owner, vmm }
@@ -372,7 +368,7 @@ impl DiskLease {
         self.save(State::Available)
     }
 
-    pub fn begin_removal(root: &Path, disk: Disk) -> io::Result<Self> {
+    pub fn begin_removal(root: &Path, disk: Disk) -> Result<Self> {
         let mut lease = Self::locked(root, disk)?;
         if !matches!(lease.record.state, State::Removed) {
             if !lease
@@ -410,7 +406,7 @@ struct GroupRecord {
 }
 
 impl GroupRecord {
-    fn available(&self, root: &Path) -> io::Result<bool> {
+    fn available(&self, root: &Path) -> Result<bool> {
         if matches!(self.phase, GroupPhase::Exited) {
             return Ok(true);
         }
@@ -429,7 +425,7 @@ impl GroupRecord {
             || final_record.owner != self.owner
             || final_record.disks != self.disks
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "disk ownership changed during termination inspection",
             ));
         }
@@ -454,18 +450,18 @@ fn group_path(root: &Path, owner: &Owner) -> PathBuf {
     ))
 }
 
-fn read_group(root: &Path, owner: &Owner) -> io::Result<GroupRecord> {
+fn read_group(root: &Path, owner: &Owner) -> Result<GroupRecord> {
     match host::read_json(&group_path(root, owner)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             // Receipts written before process-specific publication remain
             // valid until all their disks have acquired a subsequent owner.
-            host::read_json(
+            Ok(host::read_json(
                 &root
                     .join("disk-leases/owners")
                     .join(format!("{}.json", owner.attempt)),
-            )
+            )?)
         }
-        result => result,
+        result => Ok(result?),
     }
 }
 
@@ -476,11 +472,9 @@ pub struct DiskClaims {
 }
 
 impl DiskClaims {
-    pub(crate) fn format(&mut self, root: &Path, command: &mut Command) -> io::Result<()> {
+    pub(crate) fn format(&mut self, root: &Path, command: &mut Command) -> Result<()> {
         if !matches!(self.record.phase, GroupPhase::Reserved) {
-            return Err(io::Error::other(
-                "disk group is not reserved for formatting",
-            ));
+            return Err(Error::internal("disk group is not reserved for formatting"));
         }
 
         let deadline = Instant::now() + FORMAT_TIMEOUT;
@@ -489,28 +483,25 @@ impl DiskClaims {
             Ok(child) => child,
             Err(error) => {
                 self.save(GroupPhase::Reserved)?;
-                return Err(error);
+                return Err(error.into());
             }
         };
-        let execution = (|| -> io::Result<()> {
+        let execution = (|| -> Result<()> {
             let process = match host::process_identity(child.id()) {
                 Ok(process) => process,
                 Err(_) if child.try_wait()?.is_some() => return Ok(()),
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             };
             self.save(GroupPhase::Formatting { process })?;
             if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "private disk formatting deadline expired",
-                ));
+                return Err(Error::timed_out("private disk formatting deadline expired"));
             }
 
             use std::io::Write;
             child
                 .stdin
                 .take()
-                .ok_or_else(|| io::Error::other("missing formatter authorization pipe"))?
+                .ok_or_else(|| Error::internal("missing formatter authorization pipe"))?
                 .write_all(b"G")?;
             let stop = root.attempt(self.record.owner.attempt).stop();
             host::poll_until(
@@ -522,15 +513,14 @@ impl DiskClaims {
                     }
 
                     if stop.try_exists()? {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Interrupted,
+                        return Err(Error::conflict(
                             "private disk formatting cancelled by stop request",
                         ));
                     }
                     Ok(None)
                 },
             )?
-            .ok_or_else(|| host::timed_out("private disk formatting"))
+            .ok_or_else(|| Error::timed_out("private disk formatting timed out"))
         })();
         if child.try_wait()?.is_none() {
             child.kill()?;
@@ -540,21 +530,21 @@ impl DiskClaims {
         self.save(GroupPhase::Reserved)?;
         execution?;
         if !status.success() {
-            return Err(io::Error::other(format!(
+            return Err(Error::internal(format!(
                 "private disk formatter exited with {status}"
             )));
         }
         Ok(())
     }
 
-    pub fn acquire(root: &Path, mut disks: Vec<Disk>, attempt: AttemptId) -> io::Result<Self> {
+    pub fn acquire(root: &Path, mut disks: Vec<Disk>, attempt: AttemptId) -> Result<Self> {
         if disks.is_empty() {
-            return Err(io::Error::other("a disk claim requires at least one disk"));
+            return Err(Error::internal("a disk claim requires at least one disk"));
         }
 
         disks.sort_by_key(|disk| disk.stem());
         if disks.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(io::Error::other("a disk cannot be attached twice"));
+            return Err(Error::internal("a disk cannot be attached twice"));
         }
 
         let boot = host::boot_id()?;
@@ -562,8 +552,7 @@ impl DiskClaims {
         for disk in &disks {
             let lease = DiskLease::locked(root, *disk)?;
             if matches!(lease.record.state, State::Removed) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
+                return Err(Error::not_found(
                     "disk was removed and cannot be attached again",
                 ));
             }
@@ -583,16 +572,16 @@ impl DiskClaims {
         let path = group_path(root, &owner);
         host::private_directory(
             path.parent()
-                .ok_or_else(|| io::Error::other("disk owner has no directory"))?,
+                .ok_or_else(|| Error::internal("disk owner has no directory"))?,
         )?;
         match host::read_json::<GroupRecord>(&path) {
             Ok(previous)
                 if previous.version == versions::STATE
                     && previous.owner == owner
                     && previous.disks == disks => {}
-            Ok(_) => return Err(io::Error::other("attempt cannot change its owned disk set")),
+            Ok(_) => return Err(Error::internal("attempt cannot change its owned disk set")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         let record = GroupRecord {
@@ -621,7 +610,7 @@ impl DiskClaims {
         Ok(claims)
     }
 
-    fn save(&mut self, phase: GroupPhase) -> io::Result<()> {
+    fn save(&mut self, phase: GroupPhase) -> Result<()> {
         let record = GroupRecord {
             version: versions::STATE,
             owner: self.record.owner.clone(),
@@ -643,9 +632,9 @@ impl DiskClaims {
         )
     }
 
-    pub fn spawn(&mut self, command: &mut Command) -> io::Result<Child> {
+    pub fn spawn(&mut self, command: &mut Command) -> Result<Child> {
         if !matches!(self.record.phase, GroupPhase::Reserved) {
-            return Err(io::Error::other("disk group is not reserved for launch"));
+            return Err(Error::internal("disk group is not reserved for launch"));
         }
 
         self.save(GroupPhase::Starting)?;
@@ -653,10 +642,11 @@ impl DiskClaims {
             Ok(child) => child,
             Err(error) => {
                 self.save(GroupPhase::Reserved)?;
-                return Err(error);
+                return Err(error.into());
             }
         };
         let result = host::process_identity(child.id())
+            .map_err(Error::from)
             .and_then(|process| self.save(GroupPhase::Running { process }));
         if let Err(error) = result {
             if child.try_wait()?.is_some() {
@@ -672,13 +662,12 @@ impl DiskClaims {
         Ok(child)
     }
 
-    pub fn release(&mut self) -> io::Result<()> {
+    pub fn release(&mut self) -> Result<()> {
         match &self.record.phase {
             GroupPhase::Reserved | GroupPhase::Exited => {}
             GroupPhase::Running { process } if !host::process_is_live(process)? => {}
             _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
+                return Err(Error::busy(
                     "disk group child termination remains unconfirmed",
                 ));
             }
@@ -687,7 +676,7 @@ impl DiskClaims {
     }
 }
 
-pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()> {
+pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> Result<()> {
     let directory = root.join("disk-leases/owners");
     let Some(entries) = fs::read_dir(&directory).ignore_not_found()? else {
         return Ok(());
@@ -708,16 +697,13 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
             || (path != group_path(root, &group.owner)
                 && path != directory.join(format!("{attempt}.json")))
         {
-            return Err(io::Error::other("historical disk owner identity mismatch"));
+            return Err(Error::internal("historical disk owner identity mismatch"));
         }
 
         if group.owner.host_boot_id == boot
             && (host::process_is_live(&group.owner.supervisor)? || !group.available(root)?)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "historical disk owner is not terminated",
-            ));
+            return Err(Error::busy("historical disk owner is not terminated"));
         }
 
         for disk in &group.disks {
@@ -730,7 +716,7 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
                 continue;
             };
             if record.schema_version != 1 || record.disk != *disk {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "historical disk reference identity mismatch",
                 ));
             }
@@ -752,12 +738,11 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
     Ok(())
 }
 
-fn busy(disk: Disk) -> io::Error {
+fn busy(disk: Disk) -> Error {
     Error::busy(format!(
         "writable disk {} is owned by another VM or an uncertain launch",
         disk.stem()
     ))
-    .into()
 }
 
 pub(crate) struct RecoveryInventory {
@@ -765,7 +750,7 @@ pub(crate) struct RecoveryInventory {
     pub unresolved_groups: Vec<AttemptId>,
 }
 
-pub(crate) fn recovery_inventory(root: &Path) -> io::Result<RecoveryInventory> {
+pub(crate) fn recovery_inventory(root: &Path) -> Result<RecoveryInventory> {
     let mut disks = Vec::new();
     let mut groups = Vec::new();
     for path in recovery::entries(&root.join("disk-leases"))? {
@@ -780,7 +765,7 @@ pub(crate) fn recovery_inventory(root: &Path) -> io::Result<RecoveryInventory> {
                 .join("disk-leases")
                 .join(format!("{}.json", record.disk.stem()))
         {
-            return Err(io::Error::other("disk receipt path and identity disagree"));
+            return Err(Error::internal("disk receipt path and identity disagree"));
         }
 
         disks.push((record.disk, DiskLease::ownership(root, record.disk)?));
@@ -797,7 +782,7 @@ pub(crate) fn recovery_inventory(root: &Path) -> io::Result<RecoveryInventory> {
                         .join("disk-leases/owners")
                         .join(format!("{}.json", group.owner.attempt)))
         {
-            return Err(io::Error::other("disk group identity or version mismatch"));
+            return Err(Error::internal("disk group identity or version mismatch"));
         }
         if group.owner.host_boot_id == boot && !group.available(root)? {
             groups.push(group.owner.attempt);

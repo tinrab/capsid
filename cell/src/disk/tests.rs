@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     domain::{ObservedState, StartupStage},
+    error::Category,
     supervisor, versions,
     volume::Ownership,
 };
@@ -363,7 +364,7 @@ fn test_removal_is_repeatable_and_prevents_delayed_launches() -> io::Result<()> 
     let error = DiskLease::acquire(root.path(), disk, AttemptId::new())
         .err()
         .ok_or_else(|| io::Error::other("removed disk was acquired"))?;
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(error.category(), Category::NotFound);
     drop(DiskLease::begin_removal(root.path(), disk)?);
     Ok(())
 }

@@ -1,14 +1,16 @@
-use std::{io, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
-    body::Body,
     extract::{Path, State},
-    http::StatusCode,
     response::Response,
 };
 
-use super::{ApiState, Error};
-use crate::{client::PEER_DATA_UPGRADE, domain::NodeId};
+use super::{ApiState, switching_protocols};
+use crate::{
+    client::PEER_DATA_UPGRADE,
+    domain::NodeId,
+    error::{Error, Result},
+};
 
 pub(crate) async fn data(
     State(state): State<ApiState>,
@@ -42,10 +44,5 @@ pub(crate) async fn data(
         .cluster
         .peer_data((*state.root).clone(), node, peer, upgrade, permit)
         .await?;
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "upgrade")
-        .header("upgrade", PEER_DATA_UPGRADE)
-        .body(Body::empty())
-        .map_err(|error| io::Error::other(error).into())
+    Ok(switching_protocols(PEER_DATA_UPGRADE))
 }

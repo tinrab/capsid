@@ -1,14 +1,11 @@
-use std::{
-    io,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, egress::local_owner, encode},
-    domain, host,
+    api::{Action, egress::local_owner, encode},
+    domain,
+    error::{Error, Result},
+    host,
 };
 
 pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
@@ -32,7 +29,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::EgressRevision(reference) => encode(store.find_egress_revision(reference)?),
         Action::EgressGrant(id) => encode(store.find_egress_grant(id)?),
         Action::EgressInspection(id) => {
-            let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+            let now = i64::try_from(host::unix_millis()?)?;
             encode(store.inspect_egress_grant(id, now)?)
         }
         Action::EgressStatus(target) => {
@@ -41,18 +38,15 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let grant = store
                 .get_attempt_egress_grant(instance.attempt)?
                 .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotFound,
-                        "no restricted-network grant issued for the current attempt",
-                    )
+                    Error::not_found("no restricted-network grant issued for the current attempt")
                 })?;
             if grant.scope.instance != instance.id || grant.scope.attempt != instance.attempt {
-                return Err(
-                    io::Error::other("network grant does not match the current execution").into(),
-                );
+                return Err(Error::internal(
+                    "network grant does not match the current execution",
+                ));
             }
 
-            let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+            let now = i64::try_from(host::unix_millis()?)?;
             encode(store.inspect_egress_grant(grant.id, now)?)
         }
         Action::EgressOperations(id, filter, after) => {
@@ -60,14 +54,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         }
         Action::EgressLocal(request) => {
             local_owner(worker, store, &request.handle)?;
-            let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
+            let now = i64::try_from(host::unix_millis()?)?;
             encode(store.egress_request(&request.handle, request.action, now)?)
         }
         Action::EgressRevoke(id, request) => {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(io::Error::other)?;
-            let now = i64::try_from(now.as_millis()).map_err(io::Error::other)?;
+            let now = i64::try_from(host::unix_millis()?)?;
             encode(store.revoke_egress_grant(request.request_id, id, now)?)
         }
         _ => unreachable!("action routed to the wrong resource handler"),

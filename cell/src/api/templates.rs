@@ -5,7 +5,7 @@ use axum::{
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::{domain::IdempotentRequest, template::CreateRequest};
+use crate::{domain::IdempotentRequest, error::Result, template::CreateRequest};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,

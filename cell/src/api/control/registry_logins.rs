@@ -1,7 +1,10 @@
 use serde_json::{Value, json};
 
 use super::Owners;
-use crate::api::{Action, Error, encode};
+use crate::{
+    api::{Action, Error, encode},
+    error::Result,
+};
 
 pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners { store, .. } = owners;

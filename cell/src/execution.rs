@@ -1,9 +1,10 @@
-use std::{io::Result, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId},
+    error::Result,
     logs::RetainedLog,
     remote_management::Intent,
     worker::WorkerRecord,

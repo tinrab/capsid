@@ -142,7 +142,7 @@ pub(crate) struct Source {
 }
 
 fn unavailable() -> Error {
-    PendingReason::AuthorityUnavailable.into_io().into()
+    PendingReason::AuthorityUnavailable.into()
 }
 
 impl Source {

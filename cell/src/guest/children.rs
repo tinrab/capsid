@@ -1,4 +1,4 @@
-use std::{io, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use cell_protocol::{ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestResult};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use crate::{
     api::{Purpose, Selection, select},
     cluster::attachments::{Broker, Operation, Target, result},
     domain::{AttemptId, Instance, RequestId},
-    error::Error,
+    error::{Error, Result},
     logs::local,
     store::ControllerStore,
     workload::{Workload, runtime::inspect},
@@ -131,7 +131,7 @@ pub(crate) fn execute(
     Ok(GuestReply::Value(value))
 }
 
-pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> io::Result<Value> {
+pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> Result<Value> {
     match attachment {
         Attachment::Logs {
             target,
@@ -160,29 +160,21 @@ pub(crate) async fn attach(attachment: Attachment, broker: &Arc<Broker>) -> io::
                 let reply = tokio::task::spawn_blocking(move || {
                     channel.request(attempt, &request_id, action)
                 })
-                .await
-                .map_err(io::Error::other)??;
+                .await??;
                 exec(reply, attempt)
             }
-            _ => Err(io::Error::other("child command has no running VM")),
+            _ => Err(Error::internal("child command has no running VM")),
         },
     }
 }
 
-async fn remote(
-    broker: &Arc<Broker>,
-    target: Target,
-    operation: Operation,
-) -> io::Result<GuestResult> {
+async fn remote(broker: &Arc<Broker>, target: Target, operation: Operation) -> Result<GuestResult> {
     let mut channel = broker.open(target, operation).await?;
-    Ok(tokio::time::timeout(REPLY_TIMEOUT, result(&mut channel))
+    tokio::time::timeout(REPLY_TIMEOUT, result(&mut channel))
         .await
         .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "child worker reply timed out; a command's outcome may be uncertain",
-            )
-        })??)
+            Error::timed_out("child worker reply timed out; a command's outcome may be uncertain")
+        })?
 }
 
 #[derive(Serialize)]
@@ -209,7 +201,7 @@ enum ChildCommand {
     },
 }
 
-fn logs(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
+fn logs(reply: GuestResult, attempt: AttemptId) -> Result<Value> {
     let logs = match reply {
         GuestResult::Logs {
             offset,
@@ -223,13 +215,13 @@ fn logs(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
             truncated,
             text: String::from_utf8_lossy(&bytes).into_owned(),
         },
-        GuestResult::Error { message } => return Err(io::Error::other(message)),
-        _ => return Err(io::Error::other("unexpected child log reply")),
+        GuestResult::Error { message } => return Err(Error::internal(message)),
+        _ => return Err(Error::internal("unexpected child log reply")),
     };
-    serde_json::to_value(logs).map_err(io::Error::other)
+    Ok(serde_json::to_value(logs)?)
 }
 
-fn exec(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
+fn exec(reply: GuestResult, attempt: AttemptId) -> Result<Value> {
     let command = match reply {
         GuestResult::Exec {
             state: ExecState::Running,
@@ -252,17 +244,14 @@ fn exec(reply: GuestResult, attempt: AttemptId) -> io::Result<Value> {
         GuestResult::Exec {
             state: ExecState::Unknown,
         } => {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the child has no record of this command",
-            ));
+            return Err(Error::not_found("the child has no record of this command"));
         }
         GuestResult::Error { message } => {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+            return Err(Error::invalid(message));
         }
-        _ => return Err(io::Error::other("unexpected child command reply")),
+        _ => return Err(Error::internal("unexpected child command reply")),
     };
-    serde_json::to_value(command).map_err(io::Error::other)
+    Ok(serde_json::to_value(command)?)
 }
 
 fn replica_instance(
@@ -277,10 +266,10 @@ fn replica_instance(
         .iter()
         .find(|candidate| candidate.ordinal == replica)
         .map(|candidate| candidate.run_request)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such child replica"))?;
+        .ok_or_else(|| Error::not_found("no such child replica"))?;
     Ok(store
         .get_creation(run)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "child replica has not started"))?
+        .ok_or_else(|| Error::not_found("child replica has not started"))?
         .instance)
 }
 

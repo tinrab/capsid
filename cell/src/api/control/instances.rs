@@ -2,13 +2,14 @@ use serde_json::Value;
 
 use super::{Owners, remote_attachment_guard, remote_run_options, remote_spec_options};
 use crate::{
-    api::{Action, CopyTarget, Error, GuestEndpoint, StartReply, attachments, encode, tcp},
+    api::{Action, CopyTarget, GuestEndpoint, StartReply, attachments, encode, tcp},
     cluster::{
         self,
         attachments::{Access, Target},
         private_services,
     },
     domain::{DesiredState, ObservedState, OperationKind},
+    error::{Error, Result},
     host::{self, StateLayout},
     management::preparation,
     node::Capability,

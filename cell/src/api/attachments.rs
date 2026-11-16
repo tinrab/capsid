@@ -2,17 +2,20 @@ use std::{io, os::fd::OwnedFd, path::Path, sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::Body,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use super::{Action, ApiState, CopyRequest, Error, Message, client_disconnected, proxy_session};
+use super::{
+    Action, ApiState, CopyRequest, FILES_PROTOCOL, Message, client_disconnected, proxy_session,
+    switching_protocols,
+};
 use crate::{
     cluster::attachments::{self as transport, Operation, Target},
     domain::{AttemptId, Instance, ObservedState},
+    error::{Error, Result},
     host::{self, StateLayout},
     logs::LogStream,
     reason,
@@ -224,7 +227,7 @@ impl ApiState {
             transport::result(&mut channel),
         )
         .await??;
-        Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+        Ok(Json(serde_json::to_value(result)?).into_response())
     }
 }
 
@@ -248,9 +251,8 @@ impl ApiState {
                 let result = tokio::task::spawn_blocking(move || {
                     channel.request(attempt, &request_id, action)
                 })
-                .await
-                .map_err(io::Error::other)??;
-                Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
+                .await??;
+                Ok(Json(serde_json::to_value(result)?).into_response())
             }
             Selection::Local { .. } | Selection::Complete { .. } => {
                 Err(Error::conflict("guest commands require a running instance"))
@@ -277,7 +279,7 @@ pub(crate) fn delegated(value: transport::direct::Delegation) -> Response {
         .into_response()
 }
 
-pub(crate) async fn attached(channel: &mut transport::Channel) -> io::Result<()> {
+pub(crate) async fn attached(channel: &mut transport::Channel) -> Result<()> {
     use cell_protocol::session::{Event, Rejection};
     let event = host::with_deadline(
         Duration::from_secs(2),
@@ -289,24 +291,17 @@ pub(crate) async fn attached(channel: &mut transport::Channel) -> io::Result<()>
         Event::Attached => Ok(()),
         Event::Rejected {
             reason: Rejection::Busy,
-        } => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "command already attached",
-        )),
+        } => Err(Error::conflict("command already attached")),
         Event::Rejected {
             reason: Rejection::Unknown,
-        } => Err(io::Error::new(
-            io::ErrorKind::NotFound,
+        } => Err(Error::not_found(
             "unknown command or attempt; command was not executed",
         )),
         Event::Rejected {
             reason: Rejection::OffsetAhead,
-        } => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "output offset is ahead of the command",
-        )),
-        Event::Error { message } => Err(io::Error::other(message)),
-        _ => Err(io::Error::other(
+        } => Err(Error::invalid("output offset is ahead of the command")),
+        Event::Error { message } => Err(Error::internal(message)),
+        _ => Err(Error::internal(
             "unexpected remote guest attachment response",
         )),
     }
@@ -343,7 +338,7 @@ pub(crate) async fn copy(
         CopyResponse::Ready => {}
         CopyResponse::Complete { ref receipt } => {
             if receipt.request_id != request.request_id.to_string() {
-                return Err(io::Error::other("remote copy receipt identity mismatch").into());
+                return Err(Error::internal("remote copy receipt identity mismatch"));
             }
 
             let mut bytes = Vec::new();
@@ -363,7 +358,9 @@ pub(crate) async fn copy(
             )
             .await??;
             if count != 0 {
-                return Err(io::Error::other("unexpected bytes after remote copy receipt").into());
+                return Err(Error::internal(
+                    "unexpected bytes after remote copy receipt",
+                ));
             }
             return Ok(Json(response).into_response());
         }
@@ -385,12 +382,7 @@ pub(crate) async fn copy(
             .await;
         }
     });
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "upgrade")
-        .header("upgrade", "cell-files-v1")
-        .body(Body::empty())
-        .map_err(|error| io::Error::other(error).into())
+    Ok(switching_protocols(FILES_PROTOCOL))
 }
 
 pub(crate) struct ManagementScope {
@@ -422,7 +414,7 @@ pub(crate) fn management_scope(state: ApiState, id: AttemptId) -> Result<Managem
     if !state
         .management_attachments
         .lock()
-        .map_err(|_| io::Error::other("management attachment ownership is unavailable"))?
+        .map_err(|_| Error::internal("management attachment ownership is unavailable"))?
         .insert(id)
     {
         return Err(Error::busy(
@@ -461,16 +453,16 @@ pub(crate) fn managed_copy(
                         let accepted: bool = serde_json::from_value(
                             state
                                 .call(Action::RemoteManagementAccepted(target.attempt))
-                                .await
-                                .map_err(io::Error::from)?
+                                .await?
                                 .0,
-                        )
-                        .map_err(io::Error::other)?;
-                        Ok(accepted.then_some(()))
+                        )?;
+                        Ok::<_, Error>(accepted.then_some(()))
                     },
                 )
                 .await?
-                .ok_or_else(|| host::timed_out("worker acceptance of management ownership"))?;
+                .ok_or_else(|| {
+                    Error::timed_out("worker acceptance of management ownership timed out")
+                })?;
 
                 let mut channel = state
                     .cluster
@@ -493,10 +485,10 @@ pub(crate) fn managed_copy(
                     cell_protocol::copy::Response::Ready => Ok(channel),
                     cell_protocol::copy::Response::Rejected { message }
                     | cell_protocol::copy::Response::Uncertain { message } => {
-                        Err(io::Error::other(message))
+                        Err(Error::internal(message))
                     }
                     cell_protocol::copy::Response::Complete { .. } => {
-                        Err(io::Error::other("unexpected management handshake receipt"))
+                        Err(Error::internal("unexpected management handshake receipt"))
                     }
                 }
             };
@@ -538,10 +530,5 @@ pub(crate) fn managed_copy(
         };
         tokio::select! {_=broker.stopped()=>{},_=work=>{}}
     });
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header("connection", "upgrade")
-        .header("upgrade", "cell-files-v1")
-        .body(Body::empty())
-        .map_err(|error| io::Error::other(error).into())
+    Ok(switching_protocols(FILES_PROTOCOL))
 }

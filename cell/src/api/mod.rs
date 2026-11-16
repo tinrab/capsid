@@ -38,9 +38,14 @@ pub const VERSION_HEADER: &str = "x-cell-api";
 
 pub const FOLLOWER_HEADER: &str = "x-cell-follower";
 
+const FILES_PROTOCOL: &str = "cell-files-v1";
+
+const EXEC_PROTOCOL: &str = "cell-exec-v1";
+
+const TCP_PROTOCOL: &str = "cell-tcp-v1";
+
 use std::{
     collections::HashSet,
-    io,
     num::NonZeroU16,
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
@@ -49,7 +54,7 @@ use std::{
 
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -70,7 +75,7 @@ use crate::{
         access::PutRequest,
         grants::{CredentialRequest, OperationFilter, Request},
     },
-    error::Error,
+    error::{Error, Result},
     guest::GuestCall,
     job::RetryRequest,
     job_group::SubmitRequest,
@@ -370,11 +375,11 @@ enum Message {
     },
     Worker {
         request: ControlRequest,
-        reply: oneshot::Sender<io::Result<Vec<u8>>>,
+        reply: oneshot::Sender<Result<Vec<u8>>>,
     },
     PeerProfile {
         config: Box<cell_p2p::Config>,
-        reply: oneshot::Sender<io::Result<()>>,
+        reply: oneshot::Sender<Result<()>>,
     },
 }
 
@@ -386,39 +391,43 @@ pub(crate) struct ExecutionHandle {
 }
 
 impl ExecutionHandle {
-    pub(crate) fn call(&self, request: ControlRequest) -> io::Result<Vec<u8>> {
+    pub(crate) fn call(&self, request: ControlRequest) -> Result<Vec<u8>> {
         self.request(|reply| Message::Worker { request, reply })
     }
 
-    pub(crate) fn configure_peer(&self, config: cell_p2p::Config) -> io::Result<()> {
+    pub(crate) fn configure_peer(&self, config: cell_p2p::Config) -> Result<()> {
         self.request(|reply| Message::PeerProfile {
             config: Box::new(config),
             reply,
         })
     }
 
-    fn request<T>(
-        &self,
-        message: impl FnOnce(oneshot::Sender<io::Result<T>>) -> Message,
-    ) -> io::Result<T> {
+    fn request<T>(&self, message: impl FnOnce(oneshot::Sender<Result<T>>) -> Message) -> Result<T> {
         let sender = self
             .sender
             .upgrade()
-            .ok_or_else(|| io::Error::other("controller execution owner is unavailable"))?;
+            .ok_or_else(|| Error::internal("controller execution owner is unavailable"))?;
         let (reply, response) = oneshot::channel();
-        sender.try_send(message(reply)).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "controller execution queue is full",
-            )
-        })?;
-        response.blocking_recv().map_err(io::Error::other)?
+        sender
+            .try_send(message(reply))
+            .map_err(|_| Error::busy("controller execution queue is full"))?;
+        response
+            .blocking_recv()
+            .map_err(|_| Error::internal("controller execution owner stopped before responding"))?
     }
 }
 
 fn encode(value: impl Serialize) -> Result<Value, Error> {
     serde_json::to_value(value)
         .map_err(|error| Error::internal("API response encoding failed").with_source(error))
+}
+
+fn switching_protocols(protocol: &'static str) -> Response {
+    (
+        StatusCode::SWITCHING_PROTOCOLS,
+        [(header::CONNECTION, "upgrade"), (header::UPGRADE, protocol)],
+    )
+        .into_response()
 }
 
 impl IntoResponse for Error {

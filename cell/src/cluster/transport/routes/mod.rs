@@ -206,10 +206,7 @@ async fn owner(context: &Context, request: dispatch::Request) -> Result<Vec<u8>>
         .get()
         .cloned()
         .ok_or_else(|| Error::busy("controller execution owner is unavailable"))?;
-    context
-        .operations
-        .run(move || Ok(owner.call(request)?))
-        .await
+    context.operations.run(move || owner.call(request)).await
 }
 
 async fn registry(

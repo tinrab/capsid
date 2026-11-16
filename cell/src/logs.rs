@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::AttemptId,
+    error::{Error, Result},
     host::{self, StateLayout},
 };
 
@@ -39,21 +40,18 @@ pub struct RetainedLog {
 }
 
 impl RetainedLog {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.bytes.len() > LOG_CAPACITY
             || self.start.checked_add(self.bytes.len() as u64) != Some(self.end)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid retained log window",
-            ));
+            return Err(Error::invalid("invalid retained log window"));
         }
         Ok(())
     }
 
-    pub fn append(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+    pub fn append(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
         if offset < self.end {
-            return Err(io::Error::other("log offsets moved backwards"));
+            return Err(Error::internal("log offsets moved backwards"));
         }
 
         if offset > self.end {
@@ -63,7 +61,7 @@ impl RetainedLog {
 
         self.end = offset
             .checked_add(bytes.len() as u64)
-            .ok_or_else(|| io::Error::other("log offset overflow"))?;
+            .ok_or_else(|| Error::internal("log offset overflow"))?;
         if bytes.len() >= LOG_CAPACITY {
             self.bytes.clear();
             self.bytes
@@ -96,7 +94,7 @@ pub(crate) fn local(
     attempt: AttemptId,
     offset: u64,
     serial: bool,
-) -> io::Result<GuestResult> {
+) -> Result<GuestResult> {
     let name = if serial {
         "serial-log.json"
     } else {
@@ -106,7 +104,7 @@ pub(crate) fn local(
     let log = match host::read_json::<RetainedLog>(&path) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => RetainedLog::default(),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     log.validate()?;
     Ok(log.chunk(offset))

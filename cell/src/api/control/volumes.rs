@@ -1,12 +1,11 @@
-use std::io;
-
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, encode},
+    api::{Action, encode},
     cluster,
     disk::{Disk, DiskLease},
+    error::{Error, Result},
     node::Capability,
     volume::{Inspection, MAX_PROVISIONING_JOBS, Ownership},
     volume_jobs::{self, RESERVATION_MIB},
@@ -35,8 +34,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                         candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
                     })
                     .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::WouldBlock,
+                        Error::busy(
                             "volume creation requires the owning worker online with volume support",
                         )
                     })?;
@@ -52,7 +50,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             if volume_jobs::reservations(root, store)?.memory_mib / RESERVATION_MIB
                 >= MAX_PROVISIONING_JOBS as u64
             {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination").into());
+                return Err(Error::busy(
+                    "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination",
+                ));
             }
 
             worker.admit_volume(request.spec.size_mib, &store.list_instances()?)?;

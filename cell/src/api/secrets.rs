@@ -6,9 +6,10 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState};
 use crate::{
     domain::{RequestId, SecretReference},
+    error::{Error, Result},
     secrets::{self, EXPECTED_HEADER, REQUEST_HEADER},
 };
 

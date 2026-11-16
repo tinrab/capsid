@@ -23,6 +23,7 @@ use crate::{
     admission::Reservations,
     client::transport,
     domain::{Instance, PendingReason, PreparationId, RequestId, Runtime, TransferId},
+    error::Category,
     fault,
     host::IgnoreNotFound,
     preparation::{Availability, ImageJobs, ImportRequest, PreparationState},
@@ -273,8 +274,8 @@ impl PullJobs {
                     PreparationState::Ready { image, .. } => {
                         let _guard = match ArtifactCache::open(&self.root).try_lock() {
                             Ok(guard) => guard,
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                            Err(error) => return Err(error),
+                            Err(error) if error.category() == Category::Busy => continue,
+                            Err(error) => return Err(error.into()),
                         };
                         if job
                             .selection
@@ -371,11 +372,11 @@ impl PullJobs {
 
                         let _guard = match ArtifactCache::open(&self.root).try_lock() {
                             Ok(guard) => guard,
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            Err(error) if error.category() == Category::Busy => {
                                 work.pending = Some(Event::Acquired(archive, pins));
                                 continue;
                             }
-                            Err(error) => return Err(error),
+                            Err(error) => return Err(error.into()),
                         };
                         // From this point a failed metadata write must be retried
                         // from durable state, rather than mistaken for worker loss.
@@ -434,8 +435,8 @@ impl PullJobs {
                 // A lost handoff retries the same immutable import request.
                 let _guard = match ArtifactCache::open(&self.root).try_lock() {
                     Ok(guard) => guard,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(error) => return Err(error),
+                    Err(error) if error.category() == Category::Busy => continue,
+                    Err(error) => return Err(error.into()),
                 };
                 let prepared = images.import_registry(ImportRequest {
                     request_id: id,

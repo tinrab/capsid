@@ -1,11 +1,10 @@
-use std::io;
-
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, encode},
+    api::{Action, encode},
     domain::{DesiredState, ObservedState},
+    error::{Error, Result},
     storage::ArtifactCache,
     store::PoolAccess,
     template::{State, files},
@@ -38,21 +37,22 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
 
             if management.busy(instance.id) || store.management_busy(instance.id)? {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source still has a file-management owner; wait for its operation to finish").into());
+                return Err(Error::busy(
+                    "template source still has a file-management owner; wait for its operation to finish",
+                ));
             }
 
             if !worker.restart_ready(&instance)? {
-                return Err(io::Error::new(io::ErrorKind::WouldBlock, "template source application termination is not confirmed; stop it and wait for cleanup").into());
+                return Err(Error::busy(
+                    "template source application termination is not confirmed; stop it and wait for cleanup",
+                ));
             }
 
             let _cache = ArtifactCache::open(root).try_lock()?;
             let reservation = files::reservation(root, &instance.spec)?;
             let reserved = worker.reservations(&store.list_instances()?, None)?
                 + worker.auxiliary().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        "template capture is waiting for shared storage reservations",
-                    )
+                    Error::busy("template capture is waiting for shared storage reservations")
                 })?;
             files::headroom(root, reservation.saturating_add(reserved.disk_bytes))?;
             let record = store.create_template(&request, reservation)?;

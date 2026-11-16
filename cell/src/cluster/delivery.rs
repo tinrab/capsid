@@ -358,7 +358,7 @@ async fn install(root: &Path, session: Session, image: &Image) -> Result<()> {
 
         tokio::task::block_in_place(|| -> Result<()> {
             staging.as_file().sync_all()?;
-            Ok(writer.publish(object, staging.path())?)
+            writer.publish(object, staging.path())
         })?;
     }
     tokio::task::block_in_place(|| -> Result<()> {

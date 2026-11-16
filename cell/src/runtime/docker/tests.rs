@@ -1,10 +1,11 @@
-use std::{error::Error, io, path::Path};
+use std::{error::Error, path::Path};
 
 use bollard::models::MountType;
 
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime},
+    error::Category,
     runtime::RuntimeConfig,
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
 };
@@ -152,7 +153,7 @@ fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
     let error = create(&docker, &config)
         .err()
         .ok_or("gvisor without a runtime")?;
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(error.category(), Category::Unsupported);
     Ok(())
 }
 

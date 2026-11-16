@@ -1,4 +1,4 @@
-use std::{io, os::fd::OwnedFd, sync::Arc, time::Duration};
+use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 
 use axum::{
     Json,
@@ -7,23 +7,22 @@ use axum::{
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::domain::{PreparationId, TransferId};
+use crate::{
+    domain::{PreparationId, TransferId},
+    error::Result,
+};
 
 pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
     let cache = state.cache;
-    let usage = tokio::task::spawn_blocking(move || cache.lock()?.usage())
-        .await
-        .map_err(io::Error::other)??;
-    Ok(Json(serde_json::to_value(usage).map_err(io::Error::other)?))
+    let usage = tokio::task::spawn_blocking(move || cache.lock()?.usage()).await??;
+    Ok(Json(serde_json::to_value(usage)?))
 }
 
 pub(crate) async fn release_transfer(
     State(state): State<ApiState>,
     Path(id): Path<TransferId>,
 ) -> Result<Json<Value>, Error> {
-    tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id))
-        .await
-        .map_err(io::Error::other)??;
+    tokio::task::spawn_blocking(move || state.cache.lock()?.consume(id)).await??;
     Ok(Json(serde_json::json!({"released":id})))
 }
 
@@ -45,7 +44,7 @@ pub(crate) async fn preparation(
     state.call(Action::Preparation(id)).await
 }
 
-pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> io::Result<()> {
+pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {
     loop {
         let mut poll = [rustix::event::PollFd::new(
             descriptor.as_ref(),
@@ -63,7 +62,7 @@ pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> io::Result<
                 | rustix::event::PollFlags::HUP
                 | rustix::event::PollFlags::ERR,
         ) {
-            return Ok::<(), io::Error>(());
+            return Ok::<(), Error>(());
         }
 
         tokio::time::sleep(Duration::from_millis(10)).await;

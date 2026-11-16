@@ -28,7 +28,7 @@ fn main() -> io::Result<()> {
     };
     match operation.as_str() {
         "claim" | "claim-volume" => {
-            DiskLease::acquire(Path::new(root), disk, AttemptId::new())?.release()
+            Ok(DiskLease::acquire(Path::new(root), disk, AttemptId::new())?.release()?)
         }
         "remove" | "remove-volume" => {
             drop(DiskLease::begin_removal(Path::new(root), disk)?);

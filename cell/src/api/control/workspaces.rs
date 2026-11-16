@@ -2,11 +2,12 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, encode},
+    api::{Action, encode},
+    error::Result,
     workspace::data,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
     let Owners { root, store, .. } = owners;
     match action {
         Action::WorkspaceCreate(request) => encode(store.create_workspace(request)?),

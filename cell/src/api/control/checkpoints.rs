@@ -1,12 +1,11 @@
-use std::io;
-
 use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, encode},
+    api::{Action, encode},
     checkpoint::{State, quota},
     domain::{DesiredState, OperationKind},
+    error::{Error, Result},
     host::{self, StateLayout},
     store::PoolAccess,
     supervisor::SupervisorConfig,
@@ -85,7 +84,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let operation = store
                 .get_operation_for_request(request.request_id, instance.id, OperationKind::Start)?
                 .ok_or_else(|| {
-                    io::Error::other("accepted restore is missing its lifecycle receipt")
+                    Error::internal("accepted restore is missing its lifecycle receipt")
                 })?;
             encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}))
         }
