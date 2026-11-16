@@ -454,16 +454,28 @@ fn guest(root: &Path, grant: &Grant) -> Result<UnixStream> {
     })
 }
 
-pub(crate) struct Client(tokio::runtime::Runtime);
+// Remote routes are opened from the thread-based publication relay, which has no
+// runtime of its own, so the client owns one.
+pub(crate) struct Client(Option<tokio::runtime::Runtime>);
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // The last route can be dropped inside an async task, where a blocking
+        // runtime shutdown would panic.
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
 
 impl Client {
     pub fn create() -> Result<Arc<Self>> {
-        Ok(Arc::new(Self(
+        Ok(Arc::new(Self(Some(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
                 .enable_all()
                 .build()?,
-        )))
+        ))))
     }
 
     pub fn endpoint(
@@ -531,7 +543,12 @@ impl Remote {
         let (send, receive) = mpsc::sync_channel(1);
         let root = self.root.clone();
         let credential = credential.clone();
-        self.client.0.spawn(async move {
+        let runtime = self
+            .client
+            .0
+            .as_ref()
+            .ok_or_else(|| Error::internal("remote route client stopped"))?;
+        runtime.spawn(async move {
             let connecting = async {
                 let transport = p2p::connect_data(&root, config.ingress).await?;
                 pki::connect_worker(

@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fs, future, io, time::Duration};
 
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
-use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
+use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, PeerTraffic, configure};
 use crate::{
     cluster::{
         self, Role, Service,
@@ -158,7 +158,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(bindings[0].generation, 2);
         assert_eq!(Identity::load(&worker.join("peer"))?.peer_id(), worker_peer);
         let member = cluster::membership::load_membership(&worker)?;
-        let mut network = super::Network::start(&worker, &member.cluster)?
+        let mut network = super::Network::start(&worker, &member.cluster, PeerTraffic::Control)?
             .ok_or("missing worker peer runtime")?;
         network.require_data()?;
         if control == cluster::ControlTransport::Tcp {
@@ -297,7 +297,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
-        super::Network::start_data(&worker, &identity.info)
+        super::Network::start(&worker, &identity.info, PeerTraffic::Data)
             .err()
             .map(|error| error.category()),
         Some(Category::InvalidInput)
@@ -328,7 +328,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let mut identity = cluster::testing::authority()?;
     identity.info.libp2p = Some(controller);
     assert_eq!(
-        super::Network::start(&worker, &identity.info)
+        super::Network::start(&worker, &identity.info, PeerTraffic::Control)
             .err()
             .map(|error| error.category()),
         Some(Category::InvalidInput)
@@ -455,11 +455,13 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         host::atomic_json(&file, &grant)?;
         let enrolled = cluster::membership::join_as(&node, &file, None, role).await?;
         let networking = peers::inspect(&node, role).await?;
-        assert_eq!(networking["node"], serde_json::json!(enrolled.node));
-        assert_eq!(networking["local_peer"], serde_json::json!(old));
-        assert_eq!(networking["controller_peer"], serde_json::json!(control));
-        assert_eq!(networking["authority_source"], "local_snapshot");
-        assert_eq!(networking["runtime"]["available"], false);
+        assert_eq!(networking.node, enrolled.node);
+        assert_eq!(networking.local_peer, Some(old));
+        assert_eq!(networking.controller_peer, Some(control));
+        assert!(matches!(
+            networking.runtime,
+            Some(peers::RuntimeInspection::Unavailable { .. })
+        ));
         let membership = fs::read(node.membership())?;
         let profile = fs::read(node.join("peer/config.json"))?;
         let original: Config = serde_json::from_slice(&profile)?;
@@ -472,8 +474,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         }
         {
             let member = cluster::membership::load_membership_as(&node, role)?;
-            let network =
-                super::Network::start(&node, &member.cluster)?.ok_or("missing runtime")?;
+            let network = super::Network::start(&node, &member.cluster, PeerTraffic::Control)?
+                .ok_or("missing runtime")?;
             assert!(peers::activate(&node, old, &replacement, role).is_err());
             assert!(peers::configure_profile(&node, &original).is_err());
             assert!(!node.join("peer-activation.json").exists());
@@ -499,7 +501,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         };
         host::atomic_json(&node.join("peer-activation.json"), &intent)?;
         let member = cluster::membership::load_membership_as(&node, role)?;
-        assert!(super::Network::start(&node, &member.cluster).is_err());
+        assert!(super::Network::start(&node, &member.cluster, PeerTraffic::Control).is_err());
         assert!(!node.join("peer/peer.sock").exists());
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
@@ -631,9 +633,14 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let source_member = cluster::membership::load_membership(&source)?;
     let destination_member = cluster::membership::load_membership(&destination)?;
     let source_network =
-        super::Network::start(&source, &source_member.cluster)?.ok_or("missing source runtime")?;
-    let mut destination_network = super::Network::start(&destination, &destination_member.cluster)?
-        .ok_or("missing destination runtime")?;
+        super::Network::start(&source, &source_member.cluster, PeerTraffic::Control)?
+            .ok_or("missing source runtime")?;
+    let mut destination_network = super::Network::start(
+        &destination,
+        &destination_member.cluster,
+        PeerTraffic::Control,
+    )?
+    .ok_or("missing destination runtime")?;
     let route = Ingress::Libp2p {
         version: versions::CLUSTER,
         peer: destination_peer,

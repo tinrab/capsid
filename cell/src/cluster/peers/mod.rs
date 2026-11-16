@@ -9,7 +9,12 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MemberInfo, Role, digest,
+    ControlTransport, Endpoint, MemberInfo, Role,
+    connectivity::Connectivity,
+    digest, membership, now,
+    p2p::{self, Network},
+    present, private_read,
+    proxy::relay,
     registry::{self, Registry},
 };
 use crate::{
@@ -17,6 +22,7 @@ use crate::{
     domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound},
+    node::Destination,
     reason, versions,
 };
 
@@ -26,34 +32,129 @@ pub const BULK_PROTOCOL: &str = "cell-bulk-v1";
 
 pub const DATA_PROTOCOL: &str = "cell-data-v1";
 
-pub async fn inspect(root: &Path, role: Role) -> Result<serde_json::Value> {
-    let member = super::membership::load_membership_as(root, role)?;
-    let data = match role {
-        Role::Worker => serde_json::to_value(super::connectivity::Connectivity::load(root)?)?,
+const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Serialize)]
+pub struct Inspection {
+    pub node: NodeId,
+
+    pub role: Role,
+
+    pub cluster: ClusterId,
+
+    pub control_transport: ControlTransport,
+
+    pub control_destination: Destination,
+
+    pub controllers: Vec<Endpoint>,
+
+    pub controller_peer: Option<PeerId>,
+
+    pub local_peer: Option<PeerId>,
+
+    pub data_connectivity: DataConnectivity,
+
+    pub binding: Option<Binding>,
+
+    pub binding_state: BindingState,
+
+    pub authority_source: AuthoritySource,
+
+    pub runtime: Option<RuntimeInspection>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum DataConnectivity {
+    Worker(Connectivity),
+
+    Relay(relay::Connectivity),
+
+    ServiceProxy {
+        kind: ServiceProxy,
+
+        selection: RouteSelection,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceProxy {
+    ServiceProxy,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteSelection {
+    ControllerAuthorizedRoutes,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoritySource {
+    LocalSnapshot,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BindingState {
+    Missing,
+
+    Revoked,
+
+    Expired,
+
+    Stale,
+
+    RetainedUnverified,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum RuntimeInspection {
+    // The local runtime's own inspection document, passed through unchanged.
+    Available(serde_json::Value),
+
+    Unavailable { available: bool, reason: String },
+}
+
+impl RuntimeInspection {
+    fn unavailable(reason: impl Into<String>) -> Self {
+        Self::Unavailable {
+            available: false,
+            reason: reason.into(),
+        }
+    }
+}
+
+pub async fn inspect(root: &Path, role: Role) -> Result<Inspection> {
+    let member = membership::load_membership_as(root, role)?;
+    let data_connectivity = match role {
+        Role::Worker => DataConnectivity::Worker(Connectivity::load(root)?),
         Role::Proxy => {
-            let path = root.join("relay-definition.json");
-            if super::present(&path)? {
-                let connectivity: super::proxy::relay::Connectivity = super::private_read(&path)?;
-                serde_json::to_value(connectivity)?
-            } else {
-                serde_json::json!({"kind": "service_proxy", "selection": "controller_authorized_routes"})
+            match private_read(&root.join("relay-definition.json")).ignore_not_found()? {
+                Some(connectivity) => DataConnectivity::Relay(connectivity),
+                None => DataConnectivity::ServiceProxy {
+                    kind: ServiceProxy::ServiceProxy,
+                    selection: RouteSelection::ControllerAuthorizedRoutes,
+                },
             }
         }
         Role::Controller => {
-            return Err(Error::internal(
+            return Err(Error::invalid(
                 "controllers do not use worker credential flows",
             ));
         }
     };
     let binding: Option<Binding> =
-        super::private_read(&root.join("peer-binding.json")).ignore_not_found()?;
+        private_read(&root.join("peer-binding.json")).ignore_not_found()?;
     if binding.as_ref().is_some_and(|binding| {
         binding.version != versions::STATE
             || binding.cluster != member.cluster.id
             || binding.node != member.certificate.member.node
             || binding.role != role
     }) {
-        return Err(Error::internal(
+        return Err(Error::conflict(
             "retained peer binding belongs to another enrolled identity",
         ));
     }
@@ -64,63 +165,59 @@ pub async fn inspect(root: &Path, role: Role) -> Result<serde_json::Value> {
         None
     };
     let binding_state = match &binding {
-        None => "missing",
-        Some(binding) if binding.revoked => "revoked",
-        Some(binding) if binding.expires_at <= super::now()? => "expired",
+        None => BindingState::Missing,
+        Some(binding) if binding.revoked => BindingState::Revoked,
+        Some(binding) if binding.expires_at <= now()? => BindingState::Expired,
         Some(binding)
             if Some(binding.peer) != local_peer
                 || binding.certificate_sha256 != member.certificate.member.certificate_sha256 =>
         {
-            "stale"
+            BindingState::Stale
         }
-        Some(_) => "retained_unverified",
+        Some(_) => BindingState::RetainedUnverified,
     };
-    let runtime = if member.cluster.libp2p.is_some() {
-        let query = async {
-            let mut socket =
-                cell_p2p::connect_control(&root.join("peer"), &cell_p2p::LocalRequest::Inspect)
-                    .await?;
-            cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
-        };
-        match tokio::time::timeout(Duration::from_secs(3), query).await {
-            Ok(Ok(cell_p2p::LocalReply::Ok { value })) => {
-                if value["status"]["peer"] != serde_json::json!(local_peer)
-                    || value["status"]["management"]["domain"]
-                        != serde_json::json!(member.cluster.id.to_string())
-                {
-                    serde_json::json!({"available": false, "reason": "runtime identity or management domain differs from enrollment"})
-                } else {
-                    value
-                }
-            }
-            Ok(Ok(cell_p2p::LocalReply::Error { .. })) => {
-                serde_json::json!({"available": false, "reason": "runtime rejected inspection"})
-            }
-            Ok(Err(error)) => {
-                serde_json::json!({"available": false, "reason": reason::of(&error)})
-            }
-            Err(_) => {
-                serde_json::json!({"available": false, "reason": "runtime inspection timed out"})
-            }
+    let runtime = match local_peer {
+        Some(peer) => Some(inspect_runtime(root, peer, member.cluster.id).await),
+        None => None,
+    };
+    Ok(Inspection {
+        node: member.certificate.member.node,
+        role,
+        cluster: member.cluster.id,
+        control_transport: member.cluster.control_transport,
+        control_destination: member
+            .cluster
+            .control_destination(member.cluster.primary()?)?,
+        controllers: member.cluster.controllers.clone(),
+        controller_peer: member.cluster.libp2p,
+        local_peer,
+        data_connectivity,
+        binding,
+        binding_state,
+        authority_source: AuthoritySource::LocalSnapshot,
+        runtime,
+    })
+}
+
+async fn inspect_runtime(root: &Path, peer: PeerId, cluster: ClusterId) -> RuntimeInspection {
+    let query = async {
+        let mut socket =
+            cell_p2p::connect_control(&root.join("peer"), &cell_p2p::LocalRequest::Inspect).await?;
+        cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
+    };
+    match tokio::time::timeout(INSPECT_TIMEOUT, query).await {
+        Ok(Ok(cell_p2p::LocalReply::Ok { value })) => match p2p::RuntimeStatus::read(&value) {
+            Some(status) if status.belongs_to(peer, cluster) => RuntimeInspection::Available(value),
+            _ => RuntimeInspection::unavailable(
+                "runtime identity or management domain differs from enrollment",
+            ),
+        },
+        Ok(Ok(cell_p2p::LocalReply::Error { .. })) => {
+            RuntimeInspection::unavailable("runtime rejected inspection")
         }
-    } else {
-        serde_json::Value::Null
-    };
-    Ok(serde_json::json!({
-        "node": member.certificate.member.node,
-        "role": role,
-        "cluster": member.cluster.id,
-        "control_transport": member.cluster.control_transport,
-        "control_destination": member.cluster.control_destination(member.cluster.primary()?)?,
-        "controllers": member.cluster.controllers,
-        "controller_peer": member.cluster.libp2p,
-        "local_peer": local_peer,
-        "data_connectivity": data,
-        "binding": binding,
-        "binding_state": binding_state,
-        "authority_source": "local_snapshot",
-        "runtime": runtime,
-    }))
+        Ok(Err(error)) => RuntimeInspection::unavailable(reason::of(&error)),
+        Err(_) => RuntimeInspection::unavailable("runtime inspection timed out"),
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -132,30 +229,30 @@ pub struct ReplaceRequest {
 }
 
 pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
-    let _lock = super::membership::lock(root)?;
-    let member = super::membership::load_membership_as(root, role)?;
-    let network = super::p2p::Network::client(root, &member.cluster).await?;
+    let _lock = membership::lock(root)?;
+    let member = membership::load_membership_as(root, role)?;
+    let network = Network::client(root, &member.cluster).await?;
     let result = bind_locked(root, role).await;
-    super::p2p::Network::finish(network, result).await
+    Network::finish(network, result).await
 }
 
 pub(crate) async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
-    let member = super::membership::load_membership_as(root, role)?;
+    let member = membership::load_membership_as(root, role)?;
     bind_membership(root, role, &member).await
 }
 
 pub(crate) async fn bind_membership(
     root: &Path,
     role: Role,
-    member: &super::membership::Membership,
+    member: &membership::Membership,
 ) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.join("peer"))?;
     let path = root.join("peer-binding.pending.json");
     let retained = root.join("peer-binding.request.json");
-    let pending: Option<BindRequest> = if super::present(&path)? {
-        Some(super::private_read(&path)?)
-    } else if super::present(&retained)? {
-        Some(super::private_read(&retained)?)
+    let pending: Option<BindRequest> = if present(&path)? {
+        Some(private_read(&path)?)
+    } else if present(&retained)? {
+        Some(private_read(&retained)?)
     } else {
         None
     };
@@ -188,7 +285,7 @@ pub(crate) async fn bind_membership(
         || binding.revoked
         || binding.certificate_sha256 != request.certificate_sha256
         || binding.expires_at != member.certificate.member.expires_at
-        || binding.expires_at <= super::now()?
+        || binding.expires_at <= now()?
     {
         return Err(Error::denied(
             "controller peer binding reply changed the accepted identity",
@@ -197,8 +294,8 @@ pub(crate) async fn bind_membership(
 
     host::atomic_json(&root.join("peer-binding.json"), &binding)?;
     host::atomic_json(&retained, &request)?;
-    if super::present(&path)? {
-        super::membership::remove_synced(&path)?;
+    if present(&path)? {
+        membership::remove_synced(&path)?;
     }
     Ok(binding)
 }
@@ -208,7 +305,7 @@ pub fn replacement_proof(
     identity_directory: &Path,
     role: Role,
 ) -> Result<BindRequest> {
-    let member = super::membership::load_membership_as(root, role)?;
+    let member = membership::load_membership_as(root, role)?;
     BindRequest::sign(
         &PeerIdentity::load(identity_directory)?,
         &member.certificate.member,
@@ -323,7 +420,7 @@ pub(crate) struct Check {
 }
 
 pub(crate) async fn current_binding(
-    member: &super::membership::Membership,
+    member: &membership::Membership,
     peer: PeerId,
 ) -> Result<Binding> {
     let binding: Binding = super::transport::request(
@@ -340,18 +437,15 @@ pub(crate) async fn current_binding(
         || binding.cluster != member.cluster.id
         || binding.peer != peer
         || binding.revoked
-        || binding.expires_at <= super::now()?
+        || binding.expires_at <= now()?
     {
         return Err(Error::denied("invalid node peer authority reply"));
     }
     Ok(binding)
 }
 
-pub(crate) async fn local_binding(
-    root: &Path,
-    member: &super::membership::Membership,
-) -> Result<Binding> {
-    let own = PeerIdentity::load(&super::p2p::local_directory(root))?.peer_id();
+pub(crate) async fn local_binding(root: &Path, member: &membership::Membership) -> Result<Binding> {
+    let own = PeerIdentity::load(&p2p::local_directory(root))?.peer_id();
     let binding = current_binding(member, own).await?;
     let expected = &member.certificate.member;
     if binding.node != expected.node

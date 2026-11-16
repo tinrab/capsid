@@ -150,11 +150,7 @@ pub async fn run(command: Commands) -> io::Result<()> {
             service,
             ports,
         } => {
-            tokio::task::spawn_blocking(move || {
-                cell::cluster::proxy::serve(&state_dir, service, ports)
-            })
-            .await
-            .map_err(io::Error::other)??;
+            cell::cluster::proxy::serve(&state_dir, service, ports).await?;
             return Ok(());
         }
         Commands::Status { state_dir } => {

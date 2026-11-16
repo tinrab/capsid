@@ -8,8 +8,9 @@ use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Certificate, Endpoint, Enrollment, Grant, Info, MemberInfo, Renewal, Role, digest, pki,
-    present, private_read, transport,
+    Certificate, Endpoint, Enrollment, Grant, Info, MemberInfo, Renewal, Role, digest,
+    p2p::{Network, PeerTraffic},
+    pki, present, private_read, transport,
 };
 use crate::{
     cluster::{pki::Credentials, transport::Route},
@@ -130,6 +131,44 @@ pub(crate) fn lock(root: &Path) -> Result<EnrollmentLock> {
     Ok(EnrollmentLock { file: lock })
 }
 
+// One process owns a node's enrollment, and a node starts only after any
+// credential recovery has finished.
+pub(crate) fn lock_node(root: &Path) -> Result<EnrollmentLock> {
+    let lock = lock(root)?;
+    if present(&root.recovery_pending())? {
+        return Err(Error::conflict(
+            "finish pending credential recovery before starting this node",
+        ));
+    }
+    Ok(lock)
+}
+
+// Starts the node's peer runtime and brings its credentials and peer binding up
+// to date. The runtime is stopped again if that fails.
+pub(crate) async fn start_peer(
+    root: &Path,
+    role: Role,
+    traffic: PeerTraffic,
+) -> Result<Option<Network>> {
+    let member = load_membership_as(root, role)?;
+    let network = Network::start(root, &member.cluster, traffic)?;
+    let current = async {
+        if present(&root.renewal_pending())? {
+            renew_as_locked(root, role).await?;
+        }
+
+        if network.is_some() {
+            super::peers::bind_locked(root, role).await?;
+        }
+        Ok(())
+    }
+    .await;
+    match current {
+        Ok(()) => Ok(network),
+        Err(error) => Network::finish(network, Err(error)).await,
+    }
+}
+
 pub(crate) fn remove_synced(path: &Path) -> Result<()> {
     fs::remove_file(path)?;
     Ok(host::sync_parent(path)?)
@@ -179,9 +218,9 @@ pub(crate) async fn join_as(
     prepare_enrollment(&root, &grant, profile, role)?;
     let mut grant = grant;
     grant.cluster = grant.cluster.with_local_peer(&root)?;
-    let network = super::p2p::Network::client(&root, &grant.cluster).await?;
+    let network = Network::client(&root, &grant.cluster).await?;
     let result = join_locked(root, grant, role).await;
-    super::p2p::Network::finish(network, result).await
+    Network::finish(network, result).await
 }
 
 fn prepare_enrollment(
@@ -207,7 +246,7 @@ fn prepare_enrollment(
                     &retained,
                     &grant.cluster,
                     identity.peer_id(),
-                    false,
+                    PeerTraffic::Control,
                 )?;
                 if let Some(supplied) = supplied
                     && serde_json::to_vec(&super::p2p::normalize_profile(supplied)?)?
@@ -294,8 +333,12 @@ fn prepare_enrollment(
                 None => private_read(&directory.join("config.json"))
                     .map_err(|error| error.context("libp2p enrollment requires --peer-config"))?,
             };
-            let prepared =
-                super::p2p::prepare_profile(&profile, &grant.cluster, identity.peer_id(), false)?;
+            let prepared = super::p2p::prepare_profile(
+                &profile,
+                &grant.cluster,
+                identity.peer_id(),
+                PeerTraffic::Control,
+            )?;
             super::p2p::install_prepared(root, &identity, &prepared)?;
         }
         None => {
@@ -425,7 +468,7 @@ pub async fn probe(root: &Path) -> Result<MemberInfo> {
 
 pub(crate) async fn probe_as(root: &Path, role: Role) -> Result<MemberInfo> {
     let membership = load_membership_as(root, role)?;
-    let network = super::p2p::Network::client(root, &membership.cluster).await?;
+    let network = Network::client(root, &membership.cluster).await?;
     let result = async {
         let info = verify_as(&membership, role).await?;
         if membership.cluster.libp2p.is_some() {
@@ -434,15 +477,15 @@ pub(crate) async fn probe_as(root: &Path, role: Role) -> Result<MemberInfo> {
         Ok(info)
     }
     .await;
-    super::p2p::Network::finish(network, result).await
+    Network::finish(network, result).await
 }
 
 pub async fn renew(root: &Path) -> Result<MemberInfo> {
     let _lock = lock(root)?;
     let membership = load_membership(root)?;
-    let network = super::p2p::Network::client(root, &membership.cluster).await?;
+    let network = Network::client(root, &membership.cluster).await?;
     let result = renew_locked(root).await;
-    super::p2p::Network::finish(network, result).await
+    Network::finish(network, result).await
 }
 
 pub(crate) async fn renew_locked(root: &Path) -> Result<MemberInfo> {

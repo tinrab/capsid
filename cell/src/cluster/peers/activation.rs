@@ -4,7 +4,7 @@ use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cluster::{self, Role, membership, private_read},
+    cluster::{self, Role, connectivity::Connectivity, membership, p2p::PeerTraffic, private_read},
     domain::{ClusterId, NodeId},
     error::{Error, Result},
     host,
@@ -28,28 +28,29 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::Memo
         Err(error) => Some(Err(error)),
     })
     .transpose()?;
-    let (cluster, require_data) = if let Some(path) = identity {
+    let (cluster, traffic) = if let Some(path) = identity {
         let identity: cluster::Identity = private_read(&path)?;
-        (identity.info, false)
+        (identity.info, PeerTraffic::Control)
     } else if let Some((cluster, role)) = membership::pending_authority(root)? {
-        (cluster, role == Role::Worker && peer_data_selected(root)?)
+        (cluster, peer_traffic(root, role)?)
     } else {
         let member: membership::Membership = private_read(&root.membership())?;
-        let member = membership::load_membership_as(root, member.certificate.member.role)?;
-        let data = member.certificate.member.role == Role::Worker && peer_data_selected(root)?;
-        (member.cluster, data)
+        let role = member.certificate.member.role;
+        let member = membership::load_membership_as(root, role)?;
+        (member.cluster, peer_traffic(root, role)?)
     };
     check_start(root, cluster.id, peer)?;
-    let prepared = cluster::p2p::prepare_profile(profile, &cluster, peer, require_data)?;
+    let prepared = cluster::p2p::prepare_profile(profile, &cluster, peer, traffic)?;
     host::atomic_json(&directory.join("config.json"), &prepared.config)?;
     Ok(prepared.memory)
 }
 
-fn peer_data_selected(root: &Path) -> Result<bool> {
-    Ok(matches!(
-        cluster::connectivity::Connectivity::load(root)?,
-        cluster::connectivity::Connectivity::Libp2p
-    ))
+fn peer_traffic(root: &Path, role: Role) -> Result<PeerTraffic> {
+    if role == Role::Worker && matches!(Connectivity::load(root)?, Connectivity::Libp2p) {
+        Ok(PeerTraffic::Data)
+    } else {
+        Ok(PeerTraffic::Control)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +89,7 @@ pub fn activate(
     }
 
     let mut config: Config = private_read(&directory.join("config.json"))?;
-    cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, false)?;
+    cluster::p2p::validate_profile(&mut config, &membership.cluster, peer, PeerTraffic::Control)?;
     config.memory_reservation()?;
     let desired = Activation {
         version: versions::STATE,

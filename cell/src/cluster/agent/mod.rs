@@ -8,27 +8,45 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use tokio::signal::unix::{SignalKind, signal};
+
 use super::{
-    membership::{load_membership, renew_locked, save_controllers},
-    now, private_read,
+    Role,
+    attachments::worker::Attachments,
+    connectivity::Connectivity,
+    delivery::{Assignment, Delivery},
+    egress_authority, ingress,
+    membership::{self, load_membership, renew_locked, save_controllers},
+    now,
+    p2p::{Network, PeerIngress, PeerTraffic},
+    present, private_read, private_services, secret_environment,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat, Session},
-    transport,
+    transport::{self, Route},
 };
 use crate::{
-    cluster::transport::Route,
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     egress::{NetworkOptions, protection},
     error::{Category, Error, Result},
-    host::{self, StateLayout},
+    guest,
+    host::{self, ServiceTask, StateLayout},
     node::{Capability, Ingress, Inspection},
     reason, recovery,
     store::WorkerJournal,
     supervisor::RuntimeMode,
     versions,
     worker::{Authority, DriverPaths, Runtime, Worker},
+    workspace,
 };
 
+const STATUS: &str = "agent-status.json";
+
 const RENEW_BEFORE: i64 = 3600;
+
+const RENEW_RETRY: Duration = Duration::from_secs(30);
+
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -82,14 +100,14 @@ pub struct Status {
 
     pub process_live: bool,
 
-    pub connectivity: super::connectivity::Connectivity,
+    pub connectivity: Connectivity,
 }
 
 pub fn status(root: &Path) -> Result<Status> {
-    let record: Record = private_read(&root.join("agent-status.json"))?;
+    let record: Record = private_read(&root.join(STATUS))?;
     let process_live =
         record.host_boot_id == host::boot_id()? && host::process_is_live(&record.process)?;
-    let connectivity = super::connectivity::Connectivity::load(root)?;
+    let connectivity = Connectivity::load(root)?;
     Ok(Status {
         record,
         process_live,
@@ -136,7 +154,7 @@ impl ClientState {
         }
 
         if (membership.certificate.member.expires_at - current <= RENEW_BEFORE
-            || super::present(&self.root.renewal_pending())?)
+            || present(&self.root.renewal_pending())?)
             && Instant::now() >= self.next_renewal
         {
             match renew_locked(&self.root).await {
@@ -154,7 +172,7 @@ impl ClientState {
                 }
                 Err(error) => {
                     self.renewal_error = Some(diagnostic(&error));
-                    self.next_renewal = Instant::now() + Duration::from_secs(30);
+                    self.next_renewal = Instant::now() + RENEW_RETRY;
                 }
             }
         }
@@ -272,7 +290,7 @@ impl ClientState {
                 sequence,
             };
             let _ = tokio::time::timeout(
-                Duration::from_secs(2),
+                DISCONNECT_TIMEOUT,
                 transport::request::<Ack>(
                     &membership.cluster,
                     Some(membership.credentials()),
@@ -304,7 +322,7 @@ fn diagnostic(error: &Error) -> String {
 }
 
 pub async fn serve(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> Result<()> {
-    let connectivity = super::connectivity::Connectivity::load(&root)?;
+    let connectivity = Connectivity::load(&root)?;
     serve_with_connectivity(
         root,
         mode,
@@ -321,249 +339,343 @@ pub async fn serve_with_connectivity(
     mode: RuntimeMode,
     paths: DriverPaths,
     labels: BTreeMap<String, String>,
-    connectivity: super::connectivity::Connectivity,
+    connectivity: Connectivity,
     network_options: NetworkOptions,
 ) -> Result<()> {
     network_options.validate()?;
-    let endpoint = match connectivity {
-        super::connectivity::Connectivity::Direct(endpoint) => Some(endpoint),
-        _ => None,
-    };
     crate::node::validate_labels(&labels)?;
-    let _lock = super::membership::lock(&root)?;
+    let _lock = membership::lock_node(&root)?;
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
-    if super::present(&root.recovery_pending())? {
-        return Err(Error::internal(
-            "finish pending credential recovery before starting the worker",
-        ));
-    }
-
-    let membership = load_membership(&root)?;
     host::atomic_json(&root.join("worker-connectivity.json"), &connectivity)?;
     protection::publish(
         &root,
         network_options.protected_addresses.iter().copied(),
         Some(network_options.dns_upstream),
     )?;
-    let network = if matches!(connectivity, super::connectivity::Connectivity::Libp2p) {
-        super::p2p::Network::start_data(&root, &membership.cluster)?
+    let traffic = if matches!(connectivity, Connectivity::Libp2p) {
+        PeerTraffic::Data
     } else {
-        super::p2p::Network::start(&root, &membership.cluster)?
+        PeerTraffic::Control
     };
-    if matches!(connectivity, super::connectivity::Connectivity::Libp2p) {
-        network
-            .as_ref()
-            .ok_or_else(|| Error::invalid("libp2p ingress requires an enrolled peer runtime"))?
-            .require_data()?;
+    let network = membership::start_peer(&root, Role::Worker, traffic).await?;
+    if traffic == PeerTraffic::Data && network.is_none() {
+        return Err(Error::invalid(
+            "libp2p ingress requires an enrolled peer runtime",
+        ));
     }
 
-    if super::present(&root.renewal_pending())? {
+    if connectivity.ingress() && !ingress::server_capable(&root)? {
         renew_locked(&root).await?;
     }
 
-    if network.is_some() {
-        super::peers::bind_locked(&root, super::Role::Worker).await?;
+    let mut agent = Agent::start(&root, connectivity, labels)?;
+    let services =
+        match Services::start(&root, mode, paths, network_options, network, connectivity).await {
+            Ok(services) => services,
+            Err(error) => {
+                agent.record.state = State::Unavailable {
+                    reason: diagnostic(&error),
+                };
+                agent.save()?;
+                return Err(error);
+            }
+        };
+    let result = agent.run(&services).await;
+    services.shutdown().await.and(result)
+}
+
+struct Agent {
+    root: PathBuf,
+    connectivity: Connectivity,
+    labels: BTreeMap<String, String>,
+    client: ClientState,
+    record: Record,
+}
+
+impl Agent {
+    fn start(
+        root: &Path,
+        connectivity: Connectivity,
+        labels: BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let membership = load_membership(root)?;
+        let client = ClientState::open(root)?;
+        let record = Record {
+            cluster: membership.cluster.id,
+            node: membership.certificate.member.node,
+            agent: client.tag,
+            host_boot_id: host::boot_id()?,
+            process: host::process_identity(std::process::id())?,
+            state: State::Starting,
+            certificate_sha256: membership.certificate.member.certificate_sha256,
+            certificate_expires_at: membership.certificate.member.expires_at,
+            renewal_error: None,
+            execution_error: None,
+        };
+        let agent = Self {
+            root: root.to_owned(),
+            connectivity,
+            labels,
+            client,
+            record,
+        };
+        agent.save()?;
+        Ok(agent)
     }
 
-    if connectivity.ingress() && !super::ingress::server_capable(&root)? {
-        renew_locked(&root).await?;
+    fn save(&self) -> Result<()> {
+        Ok(host::atomic_json(&self.root.join(STATUS), &self.record)?)
     }
 
-    let membership = load_membership(&root)?;
-    let mut client = ClientState::open(&root)?;
-    let mut record = Record {
-        cluster: membership.cluster.id,
-        node: membership.certificate.member.node,
-        agent: client.tag,
-        host_boot_id: host::boot_id()?,
-        process: host::process_identity(std::process::id())?,
-        state: State::Starting,
-        certificate_sha256: membership.certificate.member.certificate_sha256,
-        certificate_expires_at: membership.certificate.member.expires_at,
-        renewal_error: None,
-        execution_error: None,
-    };
-    let status_path = root.join("agent-status.json");
-    host::atomic_json(&status_path, &record)?;
-    let secret_source = super::secret_environment::Source::create(root.clone())?;
-    let egress = super::egress_authority::Authority::start(root.clone())?;
-    let workspace_gateway = crate::workspace::gateway::Service::start(
-        root.clone(),
-        mode,
-        crate::workspace::gateway::Endpoint::Worker,
-    );
-    let guest_gateway = crate::guest::gateway::Service::start(
-        root.clone(),
-        mode,
-        crate::guest::gateway::Endpoint::Worker,
-    );
-    let startup = (|| -> Result<_> {
-        let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
-        drop(kvm.create_vm().map_err(kvm_unavailable)?);
-        let mut worker = Worker::open(root.clone(), mode, paths)?;
-        worker.configure_network(network_options)?;
-        worker.configure_workspace_gateway(workspace_gateway.handle());
-        worker.configure_guest_gateway(guest_gateway.handle());
-        if connectivity.ingress() {
-            worker.configure_private_relay(super::private_services::socket(&root));
-        }
-        Ok(Runtime::start(
-            worker,
-            Authority {
-                secrets: Some(secret_source.clone()),
-                egress: Some(egress.source()),
-            },
-        )?)
-    })();
-    let worker = match startup {
-        Ok(worker) => worker,
-        Err(error) => {
-            record.state = State::Unavailable {
-                reason: diagnostic(&error),
+    async fn run(&mut self, services: &Services) -> Result<()> {
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut previous = label(&self.record.state);
+        loop {
+            let report = self.report(services)?;
+            let result = tokio::select! {
+                _ = terminate.recv() => break,
+                _ = interrupt.recv() => break,
+                result = self.client.tick(report) => result,
             };
-            host::atomic_json(&status_path, &record)?;
-            return Err(error);
+            services.update(result.as_ref().ok());
+            self.observe(result)?;
+            if label(&self.record.state) != previous {
+                previous = label(&self.record.state);
+                eprintln!("worker {}: {previous}", self.record.node);
+            }
+
+            self.record
+                .renewal_error
+                .clone_from(&self.client.renewal_error);
+            self.record.execution_error = services.execution_error();
+            self.save()?;
+            tokio::select! {
+                _ = terminate.recv() => break,
+                _ = interrupt.recv() => break,
+                () = tokio::time::sleep(HEARTBEAT_INTERVAL) => {}
+            }
         }
-    };
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let execution = super::delivery::Delivery::start(root.clone())?;
-    let attachments =
-        super::attachments::worker::Attachments::start(root.clone(), worker.management());
-    let private = if connectivity.ingress() {
-        Some(super::private_services::Gateway::start(root.clone())?)
-    } else {
-        None
-    };
-    let ingress = match endpoint {
-        Some(endpoint) => Some(
-            super::ingress::listen(
-                root.clone(),
-                endpoint,
-                Some(attachments.direct(worker.management())),
-                private.as_ref().map(|task| task.context()),
-            )
-            .await?,
-        ),
-        None => None,
-    };
 
-    let peer = network
-        .map(|network| {
-            super::p2p::PeerIngress::start(
-                root.clone(),
-                network,
-                matches!(connectivity, super::connectivity::Connectivity::Libp2p)
-                    .then(|| attachments.direct(worker.management())),
-                private.as_ref().map(|task| task.context()),
-            )
-        })
-        .transpose()?;
+        self.client.disconnect().await;
+        self.record.state = State::Stopped;
+        self.save()
+    }
 
-    let result=async {
-    let mut previous = "starting";
-    loop {
-        let mut report = worker.inspect()?;
-        if let Some(ingress)=&ingress { ingress.check()?; }
-        if let Some(private)=&private { private.check()?; }
-        if let Some(peer)=&peer { peer.check()?; }
-        egress.check()?;
-        if connectivity.ingress() { report.capabilities.insert(Capability::DirectAttachments); }
-        report.ingress=match connectivity {
-            super::connectivity::Connectivity::ControlOnly => None,
-            super::connectivity::Connectivity::Direct(endpoint) => Some(Ingress::Direct {
-                version:versions::CLUSTER,endpoint:endpoint.into(),
+    fn report(&self, services: &Services) -> Result<Inspection> {
+        services.check()?;
+        let mut report = services.worker.inspect()?;
+        if self.connectivity.ingress() {
+            report.capabilities.insert(Capability::DirectAttachments);
+        }
+
+        report.ingress = match self.connectivity {
+            Connectivity::ControlOnly => None,
+            Connectivity::Direct(endpoint) => Some(Ingress::Direct {
+                version: versions::CLUSTER,
+                endpoint: endpoint.into(),
             }),
-            super::connectivity::Connectivity::Libp2p => Some(peer.as_ref().ok_or_else(||Error::internal("worker peer task missing"))?.ingress()?),
+            Connectivity::Libp2p => Some(
+                services
+                    .peer
+                    .as_ref()
+                    .ok_or_else(|| Error::internal("worker peer task missing"))?
+                    .ingress()?,
+            ),
         };
         if let Some(scheduling) = &mut report.scheduling {
-            scheduling.labels.clone_from(&labels);
+            scheduling.labels.clone_from(&self.labels);
         }
 
-        report.execution_error=report.execution_error.or_else(||secret_source.error()).or_else(||execution.error());
-        let result = tokio::select! {
-            _=terminate.recv()=>break,
-            _=interrupt.recv()=>break,
-            result=client.tick(report)=>result,
-        };
-        execution.update(result.as_ref().ok().map(|ack|super::delivery::Assignment { session: ack.session, volumes: ack.volumes }));
-        attachments.update(result.as_ref().ok().map(|ack|ack.session));
-        secret_source.update(result.as_ref().ok().map(|ack|ack.session));
-        egress.source().update(result.as_ref().ok().map(|ack|ack.session));
-        workspace_gateway.update(result.as_ref().ok().map(|ack|ack.session));
-        guest_gateway.update(result.as_ref().ok().map(|ack|ack.session));
-        if let Some(private)=&private { private.update(result.as_ref().ok().map(|ack|ack.session)); }
-        match result {
-            Ok(ack) => {
-                record.state = State::Connected {
-                    controller_epoch: ack.session.controller_epoch,
-                    sequence: ack.sequence,
-                }
-            }
+        report.execution_error = report
+            .execution_error
+            .or_else(|| services.execution_error());
+        Ok(report)
+    }
+
+    fn observe(&mut self, result: Result<Ack>) -> Result<()> {
+        self.record.state = match result {
+            Ok(ack) => State::Connected {
+                controller_epoch: ack.session.controller_epoch,
+                sequence: ack.sequence,
+            },
             Err(error)
                 if matches!(
                     error.category(),
                     Category::PermissionDenied | Category::InvalidInput
                 ) =>
             {
-                record.state = State::Unavailable {
+                self.record.state = State::Unavailable {
                     reason: diagnostic(&error),
                 };
-                host::atomic_json(&status_path, &record)?;
+                self.save()?;
                 return Err(error);
             }
-            Err(error) => {
-                record.state = State::Disconnected {
-                    reason: diagnostic(&error),
-                }
-            }
+            Err(error) => State::Disconnected {
+                reason: diagnostic(&error),
+            },
+        };
+        if let Ok(member) = load_membership(&self.root) {
+            self.record.certificate_sha256 = member.certificate.member.certificate_sha256;
+            self.record.certificate_expires_at = member.certificate.member.expires_at;
+        }
+        Ok(())
+    }
+}
+
+// The worker's long-running services, each following the current controller session.
+struct Services {
+    worker: Runtime,
+    secrets: secret_environment::Source,
+    egress: egress_authority::Authority,
+    workspace_gateway: workspace::gateway::Service,
+    guest_gateway: guest::gateway::Service,
+    delivery: Delivery,
+    attachments: Attachments,
+    private: Option<private_services::Gateway>,
+    ingress: Option<ServiceTask>,
+    peer: Option<PeerIngress>,
+}
+
+impl Services {
+    async fn start(
+        root: &Path,
+        mode: RuntimeMode,
+        paths: DriverPaths,
+        network_options: NetworkOptions,
+        network: Option<Network>,
+        connectivity: Connectivity,
+    ) -> Result<Self> {
+        let secrets = secret_environment::Source::create(root.to_owned())?;
+        let egress = egress_authority::Authority::start(root.to_owned())?;
+        let workspace_gateway = workspace::gateway::Service::start(
+            root.to_owned(),
+            mode,
+            workspace::gateway::Endpoint::Worker,
+        );
+        let guest_gateway =
+            guest::gateway::Service::start(root.to_owned(), mode, guest::gateway::Endpoint::Worker);
+        let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
+        drop(kvm.create_vm().map_err(kvm_unavailable)?);
+        let mut worker = Worker::open(root.to_owned(), mode, paths)?;
+        worker.configure_network(network_options)?;
+        worker.configure_workspace_gateway(workspace_gateway.handle());
+        worker.configure_guest_gateway(guest_gateway.handle());
+        if connectivity.ingress() {
+            worker.configure_private_relay(private_services::socket(root));
         }
 
-        if let Ok(member) = load_membership(&root) {
-            record.certificate_sha256 = member.certificate.member.certificate_sha256;
-            record.certificate_expires_at = member.certificate.member.expires_at;
-        }
-
-        if label(&record.state) != previous {
-            previous = label(&record.state);
-            eprintln!("worker {}: {previous}", record.node);
-        }
-
-        record.renewal_error = client.renewal_error.clone();
-        record.execution_error=secret_source.error().or_else(||execution.error());
-        host::atomic_json(&status_path, &record)?;
-        tokio::select! {_=terminate.recv()=>break,_=interrupt.recv()=>break,_=tokio::time::sleep(Duration::from_secs(2))=>{}}
+        let worker = Runtime::start(
+            worker,
+            Authority {
+                secrets: Some(secrets.clone()),
+                egress: Some(egress.source()),
+            },
+        )?;
+        let delivery = Delivery::start(root.to_owned())?;
+        let attachments = Attachments::start(root.to_owned(), worker.management());
+        let private = if connectivity.ingress() {
+            Some(private_services::Gateway::start(root.to_owned())?)
+        } else {
+            None
+        };
+        let ingress = match connectivity {
+            Connectivity::Direct(endpoint) => Some(
+                ingress::listen(
+                    root.to_owned(),
+                    endpoint,
+                    Some(attachments.direct(worker.management())),
+                    private.as_ref().map(private_services::Gateway::context),
+                )
+                .await?,
+            ),
+            _ => None,
+        };
+        let peer = network
+            .map(|network| {
+                PeerIngress::start(
+                    root.to_owned(),
+                    network,
+                    matches!(connectivity, Connectivity::Libp2p)
+                        .then(|| attachments.direct(worker.management())),
+                    private.as_ref().map(private_services::Gateway::context),
+                )
+            })
+            .transpose()?;
+        Ok(Self {
+            worker,
+            secrets,
+            egress,
+            workspace_gateway,
+            guest_gateway,
+            delivery,
+            attachments,
+            private,
+            ingress,
+            peer,
+        })
     }
 
-    client.disconnect().await;
-    record.state = State::Stopped;
-    Ok(host::atomic_json(&status_path, &record)?)
-    }.await;
-    let execution_result = execution.shutdown().await;
-    workspace_gateway.shutdown().await;
-    guest_gateway.shutdown().await;
-    let attachments_result = attachments.shutdown().await;
-    let ingress_result = match ingress {
-        Some(ingress) => ingress.shutdown().await,
-        None => Ok(()),
-    };
+    fn check(&self) -> Result<()> {
+        if let Some(ingress) = &self.ingress {
+            ingress.check()?;
+        }
 
-    let private_result = match private {
-        Some(private) => private.shutdown().await,
-        None => Ok(()),
-    };
-    let peer_result = match peer {
-        Some(task) => task.shutdown().await,
-        None => Ok(()),
-    };
-    result
-        .and(egress.shutdown().await)
-        .and(execution_result)
-        .and(attachments_result)
-        .and(ingress_result)
-        .and(private_result)
-        .and(peer_result)
+        if let Some(private) = &self.private {
+            private.check()?;
+        }
+
+        if let Some(peer) = &self.peer {
+            peer.check()?;
+        }
+        self.egress.check()
+    }
+
+    fn update(&self, ack: Option<&Ack>) {
+        let session = ack.map(|ack| ack.session);
+        self.delivery.update(ack.map(|ack| Assignment {
+            session: ack.session,
+            volumes: ack.volumes,
+        }));
+        self.attachments.update(session);
+        self.secrets.update(session);
+        self.egress.source().update(session);
+        self.workspace_gateway.update(session);
+        self.guest_gateway.update(session);
+        if let Some(private) = &self.private {
+            private.update(session);
+        }
+    }
+
+    fn execution_error(&self) -> Option<String> {
+        self.secrets.error().or_else(|| self.delivery.error())
+    }
+
+    async fn shutdown(self) -> Result<()> {
+        let delivery = self.delivery.shutdown().await;
+        self.workspace_gateway.shutdown().await;
+        self.guest_gateway.shutdown().await;
+        let attachments = self.attachments.shutdown().await;
+        let ingress = match self.ingress {
+            Some(ingress) => ingress.shutdown().await,
+            None => Ok(()),
+        };
+        let private = match self.private {
+            Some(private) => private.shutdown().await,
+            None => Ok(()),
+        };
+        let peer = match self.peer {
+            Some(peer) => peer.shutdown().await,
+            None => Ok(()),
+        };
+        delivery
+            .and(attachments)
+            .and(ingress)
+            .and(self.egress.shutdown().await)
+            .and(private)
+            .and(peer)
+    }
 }
 
 #[cfg(test)]

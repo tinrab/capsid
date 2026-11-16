@@ -28,11 +28,11 @@ use super::{Poll, Snapshot};
 use crate::{
     client::Stream,
     cluster::{
-        self, Role, attachments, connectivity, ingress,
+        Role, attachments, connectivity, ingress,
         membership::{self, Membership},
         now,
-        p2p::{self, Network},
-        peers::{self, DATA_PROTOCOL},
+        p2p::{self, Network, PeerTraffic},
+        peers::DATA_PROTOCOL,
         pki, private_read, private_services,
         transport::{self, Route},
     },
@@ -280,10 +280,10 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
         .validate()?;
     }
 
-    let _lock = membership::lock(root)?;
-    if root.recovery_pending().try_exists()? || root.join("proxy-definition.json").try_exists()? {
+    let _lock = membership::lock_node(root)?;
+    if root.join("proxy-definition.json").try_exists()? {
         return Err(Error::conflict(
-            "finish pending recovery and use a separate identity from service proxy state",
+            "use a separate identity from service proxy state",
         ));
     }
 
@@ -299,10 +299,11 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
         host::atomic_json(&definition, &connectivity)?;
     }
 
-    let mut network = match connectivity {
-        Connectivity::Libp2p => Network::start_data(root, &member_of(root)?.cluster)?,
-        Connectivity::Tcp { .. } => Network::start(root, &member_of(root)?.cluster)?,
+    let traffic = match connectivity {
+        Connectivity::Libp2p => PeerTraffic::Data,
+        Connectivity::Tcp { .. } => PeerTraffic::Control,
     };
+    let mut network = membership::start_peer(root, Role::Proxy, traffic).await?;
     let data_limit = match connectivity {
         Connectivity::Libp2p => network
             .as_ref()
@@ -310,14 +311,6 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
             .require_data()?,
         Connectivity::Tcp { .. } => 0,
     };
-    if cluster::present(&root.renewal_pending())? {
-        membership::renew_as_locked(root, Role::Proxy).await?;
-    }
-
-    if network.is_some() {
-        peers::bind_locked(root, Role::Proxy).await?;
-    }
-
     let destination = match connectivity {
         Connectivity::Tcp { advertise, .. } => Destination::Tcp {
             endpoint: advertise,

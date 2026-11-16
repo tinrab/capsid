@@ -32,7 +32,7 @@ use crate::{
         attachments::Broker,
         controllers::{self, artifacts},
         digest, now,
-        p2p::{self, Network},
+        p2p::{self, Network, PeerTraffic},
         peers, pki,
         registry::Registry,
     },
@@ -88,7 +88,7 @@ impl Listener {
             .run(move || Ok(Replicated::open_registry(&controller)?))
             .await?;
         protection::publish(&root, [], None)?;
-        let network = Network::start(&root, &identity.info)?;
+        let network = Network::start(&root, &identity.info, PeerTraffic::Control)?;
         let acceptor = TlsAcceptor::from(Arc::new(pki::server(&identity, now()?)?));
         let tcp = if identity.info.control_transport == ControlTransport::Libp2p {
             None

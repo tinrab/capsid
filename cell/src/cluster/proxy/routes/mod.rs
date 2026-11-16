@@ -42,6 +42,11 @@ pub(crate) struct Poll {
     pub observation: Observation,
 }
 
+// The controller's acknowledgement that a proxy actor released its listeners.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Released {}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Close {
@@ -406,7 +411,7 @@ pub(crate) fn close(registry: &mut Registry<'_>, peer: &str, request: Close) -> 
         let newer = request.agent.generation > record.agent.generation;
         if !newer && record.agent != request.agent {
             if record.closed {
-                return Ok(b"{}".to_vec());
+                return Ok(serde_json::to_vec(&Released {})?);
             }
             return Err(Error::conflict(
                 "proxy close belongs to another assignment or agent",
@@ -428,7 +433,7 @@ pub(crate) fn close(registry: &mut Registry<'_>, peer: &str, request: Close) -> 
     }
 
     tx.commit()?;
-    Ok(b"{}".to_vec())
+    Ok(serde_json::to_vec(&Released {})?)
 }
 
 #[cfg(test)]
