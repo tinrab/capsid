@@ -1,3 +1,5 @@
+mod common;
+
 use std::{
     collections::BTreeSet,
     io,
@@ -6,6 +8,7 @@ use std::{
 };
 
 use cell_p2p::{Config, Identity, Incoming, Limits, Multiaddr, Peer, PeerId, RelayLimits, Runtime};
+use common::Result;
 use libp2p::multiaddr::Protocol;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -14,35 +17,22 @@ use tokio::{
     time::Instant,
 };
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
-
 fn permission(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
-    Peer {
-        id,
-        addresses,
-        protocols: BTreeSet::from(["echo-v1".into()]),
-        gossip: false,
-    }
+    common::peer(id, addresses)
 }
 
 fn config(peers: Vec<Peer>) -> Config {
     Config {
-        network: "relay-budget-tests".into(),
         listen: vec![],
-        advertise: vec![],
-        peers,
-        protocols: BTreeSet::from(["echo-v1".into()]),
-        management: None,
         topics: BTreeSet::new(),
-        relays: vec![],
-        relay_server: None,
         limits: Limits {
             connections: 8,
             streams: 4,
-            operation_seconds: 15,
+            operation_timeout: Duration::from_secs(15),
             bulk_bytes_per_second: 1024 * 1024 * 1024,
             ..Limits::default()
         },
+        ..common::config("relay-budget-tests", peers)
     }
 }
 
@@ -144,7 +134,7 @@ async fn test_relay_transit_bandwidth_is_shared_across_independent_circuits() ->
         2,
         RelayLimits {
             bytes_per_second: 32 * 1024,
-            idle_seconds: 10,
+            idle_timeout: Duration::from_secs(10),
             ..RelayLimits::default()
         },
     )
@@ -229,7 +219,7 @@ async fn test_idle_relay_circuit_fails_pending_response_and_recovers_new_operati
     let mut fixture = Fixture::start(
         1,
         RelayLimits {
-            idle_seconds: 1,
+            idle_timeout: Duration::from_secs(1),
             ..RelayLimits::default()
         },
     )
@@ -301,7 +291,7 @@ async fn test_bidirectional_progress_extends_relay_idle_deadline() -> Result {
     let mut fixture = Fixture::start(
         1,
         RelayLimits {
-            idle_seconds: 1,
+            idle_timeout: Duration::from_secs(1),
             ..RelayLimits::default()
         },
     )
@@ -356,14 +346,14 @@ fn test_relay_rejects_zero_or_unbounded_rate_and_idle_limits() -> Result {
     ] {
         settings.relay_server = Some(RelayLimits {
             bytes_per_second,
-            idle_seconds,
+            idle_timeout: Duration::from_secs(idle_seconds),
             ..RelayLimits::default()
         });
         assert!(settings.validate().is_err());
     }
     settings.relay_server = Some(RelayLimits {
         bytes_per_second: 50,
-        idle_seconds: 1,
+        idle_timeout: Duration::from_secs(1),
         ..RelayLimits::default()
     });
     settings.validate()?;
@@ -376,7 +366,7 @@ async fn test_new_relay_circuit_communicates_while_another_circuit_fills_its_bud
         2,
         RelayLimits {
             bytes_per_second: 32 * 1024,
-            idle_seconds: 10,
+            idle_timeout: Duration::from_secs(10),
             ..RelayLimits::default()
         },
     )

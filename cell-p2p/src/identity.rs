@@ -95,9 +95,8 @@ impl IdentityStore {
 impl Drop for IdentityStore {
     fn drop(&mut self) {
         // Release the lock even if a fork temporarily retains the description.
-        if let Err(error) = rustix::fs::flock(&self.lock, rustix::fs::FlockOperation::Unlock) {
-            eprintln!("peer identity lock release: {error}");
-        }
+        // Closing the descriptor releases it too, so a failed unlock changes nothing.
+        let _ = rustix::fs::flock(&self.lock, rustix::fs::FlockOperation::Unlock);
     }
 }
 

@@ -4,18 +4,21 @@ pub(crate) mod streams;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use libp2p::{
-    Swarm, SwarmBuilder, allow_block_list, connection_limits, gossipsub, identify, noise, ping,
-    relay,
+    Swarm, SwarmBuilder, allow_block_list, connection_limits, gossipsub, identify,
+    identity::Keypair,
+    multiaddr::Protocol,
+    noise, ping, relay,
     swarm::{NetworkBehaviour, behaviour::toggle::Toggle},
     tcp,
 };
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Identity, Result,
+    Config, Error, Identity, Result,
     config::Validated,
     memory::{GOSSIP_CONTROL_BYTES, INTERNAL_STREAMS},
-    muxer::Config,
+    muxer::Config as MuxerConfig,
     relay::Budget,
 };
 
@@ -48,170 +51,67 @@ mod derived {
     }
 }
 
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
+
+const IDLE_CONNECTION: Duration = Duration::from_secs(60);
+
+const GOSSIP_DUPLICATE_CACHE: Duration = Duration::from_secs(30);
+
+const GOSSIP_HEARTBEAT: Duration = Duration::from_secs(1);
+
+const GOSSIP_ENVELOPE_BYTES: usize = 1024;
+
+const MAX_SUBSCRIPTIONS_PER_REQUEST: usize = 16;
+
+const MAX_CONNECTIONS_PER_PEER: u32 = 2;
+
+const MAX_CIRCUITS_PER_PEER: usize = 4;
+
+const EVENT_BUFFER: usize = 8;
+
 pub(crate) fn build(
     identity: Identity,
     validated: &Validated,
-    cancelled: tokio_util::sync::CancellationToken,
+    cancelled: CancellationToken,
     relay_budget: Option<Arc<Budget>>,
 ) -> Result<Swarm<Behaviour>> {
     let config = &validated.config;
     let maximum_streams = config.limits.streams + config.limits.management_streams;
-    let yamux_config = || Config::new(&config.limits, relay_budget.clone());
-    let mut swarm = SwarmBuilder::with_existing_identity(identity.key)
+    let yamux_config = || MuxerConfig::new(&config.limits, relay_budget.clone());
+    let gossip = gossip_behaviour(config, &identity.key)?;
+    let Ok(builder) = SwarmBuilder::with_existing_identity(identity.key)
         .with_tokio()
         .with_tcp(
             tcp::Config::default().nodelay(true),
             noise::Config::new,
             yamux_config,
-        )
-        .map_err(std::io::Error::other)?
-        .with_relay_client(noise::Config::new, yamux_config)
-        .map_err(std::io::Error::other)?
-        .with_behaviour(|key, relay_client| {
-            let network = config.network.clone();
-            let mut gossip_config = gossipsub::ConfigBuilder::default();
-            gossip_config
-                .protocol_id_prefix(format!("/cell/application/{network}/gossip/1"))
-                .validation_mode(gossipsub::ValidationMode::Strict)
-                .validate_messages()
-                .max_transmit_size(config.limits.gossip_bytes + 1024)
-                .max_control_message_size(GOSSIP_CONTROL_BYTES)
-                .max_publish_messages(config.limits.gossip_per_second as usize)
-                .connection_handler_queue_len(config.limits.commands)
-                .max_control_messages_sent(config.limits.events)
-                .max_ihave_messages_heartbeat(config.limits.gossip_per_second as usize)
-                .duplicate_cache_time(Duration::from_secs(30))
-                .heartbeat_interval(Duration::from_secs(1))
-                .message_id_fn(move |message| {
-                    let mut digest = Sha256::new();
-                    digest.update(b"cell-gossip-v1\0");
-                    digest.update(network.as_bytes());
-                    digest.update([0]);
-                    digest.update(message.topic.as_str().as_bytes());
-                    digest.update([0]);
-                    if let Some(source) = message.source {
-                        digest.update(source.to_bytes());
-                    }
-
-                    digest.update([0]);
-                    // Forwarded copies share an ID. An intentional new publication
-                    // has a fresh signed sequence, even when it announces the same object.
-                    if let Some(sequence) = message.sequence_number {
-                        digest.update(sequence.to_be_bytes());
-                    }
-
-                    digest.update([0]);
-                    digest.update(&message.data);
-                    gossipsub::MessageId::from(digest.finalize().to_vec())
-                });
-            let filter = SubscriptionFilter {
-                filter: gossipsub::WhitelistSubscriptionFilter(HashSet::from_iter(
-                    config
-                        .topics
-                        .iter()
-                        .map(|name| gossipsub::IdentTopic::new(config.topic(name)).hash()),
-                )),
-                max_subscribed_topics: config.topics.len(),
-                max_subscriptions_per_request: 16,
-            };
-            let mut gossip = Gossip::new_with_subscription_filter_and_transform(
-                gossipsub::MessageAuthenticity::Signed(key.clone()),
-                gossip_config.build().map_err(std::io::Error::other)?,
-                filter,
-                gossip::Admission::new(config),
-            )
-            .map_err(std::io::Error::other)?;
-            let mut allow = allow_block_list::Behaviour::default();
-            for peer in &config.peers {
-                allow.allow_peer(peer.id);
-                if peer.gossip {
-                    gossip.add_explicit_peer(&peer.id);
-                }
-            }
-
-            let maximum = config.limits.connections;
-            let limits = connection_limits::ConnectionLimits::default()
-                .with_max_established(Some(maximum))
-                .with_max_established_per_peer(Some(2))
-                .with_max_pending_incoming(Some(maximum))
-                .with_max_pending_outgoing(Some(maximum));
-            let application_limits = config
-                .management
-                .as_ref()
-                .filter(|_| config.has_priority())
-                .map(|management| {
-                    let reserved = (config.limits.management_reserved as u32).min(maximum);
-                    let mut limits = connection_limits::Behaviour::new(
-                        connection_limits::ConnectionLimits::default()
-                            .with_max_established(Some(maximum - reserved))
-                            .with_max_pending_outgoing(Some(maximum - reserved)),
-                    );
-                    for peer in &config.peers {
-                        if !peer.protocols.is_disjoint(&management.priority_protocols) {
-                            limits.bypass_peer_id(&peer.id);
-                            for address in &peer.addresses {
-                                for part in address.iter() {
-                                    if let libp2p::multiaddr::Protocol::P2p(id) = part {
-                                        limits.bypass_peer_id(&id);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    for address in &config.relays {
-                        if let Some(libp2p::multiaddr::Protocol::P2p(id)) = address.iter().last() {
-                            limits.bypass_peer_id(&id);
-                        }
-                    }
-                    limits
-                });
-            let relay_server = config.relay_server.as_ref().map(|limits| {
-                relay::Behaviour::new(
-                    key.public().to_peer_id(),
-                    relay::Config {
-                        max_reservations: limits.reservations,
-                        max_reservations_per_peer: 1,
-                        reservation_duration: Duration::from_secs(limits.reservation_seconds),
-                        max_circuits: limits.circuits,
-                        max_circuits_per_peer: limits.circuits.min(4),
-                        max_circuit_duration: Duration::from_secs(limits.circuit_seconds),
-                        max_circuit_bytes: limits.circuit_bytes,
-                        ..relay::Config::default()
-                    },
-                )
-            });
-            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Behaviour {
-                allow,
-                limits: connection_limits::Behaviour::new(limits),
-                application_limits: application_limits.into(),
-                streams: streams::Behaviour::new(
-                    validated.protocols.values().cloned().collect(),
-                    maximum_streams,
-                    cancelled,
-                ),
-                ping: ping::Behaviour::new(
-                    ping::Config::new().with_timeout(Duration::from_secs(10)),
-                ),
-                identify: identify::Behaviour::new(
-                    identify::Config::new(
-                        format!("/cell/{}/identify/1", config.network),
-                        key.public(),
-                    )
+        )?
+        .with_relay_client(noise::Config::new, yamux_config)?
+        .with_behaviour(|key, relay_client| Behaviour {
+            allow: allow_list(config),
+            limits: connection_limits::Behaviour::new(established_limits(config)),
+            application_limits: application_limits(config).into(),
+            streams: streams::Behaviour::new(
+                validated.protocols.values().cloned().collect(),
+                maximum_streams,
+                cancelled,
+            ),
+            ping: ping::Behaviour::new(ping::Config::new().with_timeout(PING_TIMEOUT)),
+            identify: identify::Behaviour::new(
+                identify::Config::new(format!("/cell/{}/identify/1", config.network), key.public())
                     .with_agent_version(format!("cell-p2p/{}", crate::VERSION))
                     .with_cache_size(0),
-                ),
-                gossip: (!config.topics.is_empty()).then_some(gossip).into(),
-                relay_client,
-                relay_server: relay_server.into(),
-            })
-        })
-        .map_err(std::io::Error::other)?
-        .with_swarm_config(|config| {
-            config
-                .with_idle_connection_timeout(Duration::from_secs(60))
+            ),
+            gossip: gossip.into(),
+            relay_client,
+            relay_server: relay_server(config, key).into(),
+        });
+    let mut swarm = builder
+        .with_swarm_config(|swarm| {
+            swarm
+                .with_idle_connection_timeout(IDLE_CONNECTION)
                 .with_max_negotiating_inbound_streams(maximum_streams + INTERNAL_STREAMS)
-                .with_per_connection_event_buffer_size(8)
+                .with_per_connection_event_buffer_size(EVENT_BUFFER)
         })
         .build();
     for peer in &config.peers {
@@ -224,4 +124,138 @@ pub(crate) fn build(
         swarm.add_external_address(address.clone());
     }
     Ok(swarm)
+}
+
+fn allow_list(config: &Config) -> allow_block_list::Behaviour<allow_block_list::AllowedPeers> {
+    let mut allow = allow_block_list::Behaviour::default();
+    for peer in &config.peers {
+        allow.allow_peer(peer.id);
+    }
+    allow
+}
+
+fn gossip_behaviour(config: &Config, key: &Keypair) -> Result<Option<Gossip>> {
+    if config.topics.is_empty() {
+        return Ok(None);
+    }
+
+    let limits = &config.limits;
+    let network = config.network.clone();
+    let settings = gossipsub::ConfigBuilder::default()
+        .protocol_id_prefix(format!("/cell/application/{network}/gossip/1"))
+        .validation_mode(gossipsub::ValidationMode::Strict)
+        .validate_messages()
+        .max_transmit_size(limits.gossip_bytes + GOSSIP_ENVELOPE_BYTES)
+        .max_control_message_size(GOSSIP_CONTROL_BYTES)
+        .max_publish_messages(limits.gossip_per_second as usize)
+        .connection_handler_queue_len(limits.commands)
+        .max_control_messages_sent(limits.events)
+        .max_ihave_messages_heartbeat(limits.gossip_per_second as usize)
+        .duplicate_cache_time(GOSSIP_DUPLICATE_CACHE)
+        .heartbeat_interval(GOSSIP_HEARTBEAT)
+        .message_id_fn(move |message| message_id(&network, message))
+        .build()?;
+    let filter = SubscriptionFilter {
+        filter: gossipsub::WhitelistSubscriptionFilter(HashSet::from_iter(
+            config
+                .topics
+                .iter()
+                .map(|name| gossipsub::IdentTopic::new(config.topic(name)).hash()),
+        )),
+        max_subscribed_topics: config.topics.len(),
+        max_subscriptions_per_request: MAX_SUBSCRIPTIONS_PER_REQUEST,
+    };
+    let mut gossip = Gossip::new_with_subscription_filter_and_transform(
+        gossipsub::MessageAuthenticity::Signed(key.clone()),
+        settings,
+        filter,
+        gossip::Admission::new(config),
+    )
+    .map_err(Error::Configuration)?;
+    for peer in config.peers.iter().filter(|peer| peer.gossip) {
+        gossip.add_explicit_peer(&peer.id);
+    }
+    Ok(Some(gossip))
+}
+
+fn message_id(network: &str, message: &gossipsub::Message) -> gossipsub::MessageId {
+    let mut digest = Sha256::new();
+    digest.update(b"cell-gossip-v1\0");
+    digest.update(network.as_bytes());
+    digest.update([0]);
+    digest.update(message.topic.as_str().as_bytes());
+    digest.update([0]);
+    if let Some(source) = message.source {
+        digest.update(source.to_bytes());
+    }
+
+    digest.update([0]);
+    // Forwarded copies share an ID. An intentional new publication has a fresh
+    // signed sequence, even when it announces the same object.
+    if let Some(sequence) = message.sequence_number {
+        digest.update(sequence.to_be_bytes());
+    }
+
+    digest.update([0]);
+    digest.update(&message.data);
+    gossipsub::MessageId::from(digest.finalize().to_vec())
+}
+
+fn established_limits(config: &Config) -> connection_limits::ConnectionLimits {
+    let maximum = config.limits.connections;
+    connection_limits::ConnectionLimits::default()
+        .with_max_established(Some(maximum))
+        .with_max_established_per_peer(Some(MAX_CONNECTIONS_PER_PEER))
+        .with_max_pending_incoming(Some(maximum))
+        .with_max_pending_outgoing(Some(maximum))
+}
+
+fn application_limits(config: &Config) -> Option<connection_limits::Behaviour> {
+    let management = config
+        .management
+        .as_ref()
+        .filter(|_| config.has_priority())?;
+    let maximum = config.limits.connections;
+    let reserved = (config.limits.management_reserved as u32).min(maximum);
+    let mut limits = connection_limits::Behaviour::new(
+        connection_limits::ConnectionLimits::default()
+            .with_max_established(Some(maximum - reserved))
+            .with_max_pending_outgoing(Some(maximum - reserved)),
+    );
+    let control_peers = config
+        .peers
+        .iter()
+        .filter(|peer| !peer.protocols.is_disjoint(&management.priority_protocols));
+    for peer in control_peers {
+        limits.bypass_peer_id(&peer.id);
+        for address in &peer.addresses {
+            for part in address.iter() {
+                if let Protocol::P2p(id) = part {
+                    limits.bypass_peer_id(&id);
+                }
+            }
+        }
+    }
+
+    for address in &config.relays {
+        if let Some(Protocol::P2p(id)) = address.iter().last() {
+            limits.bypass_peer_id(&id);
+        }
+    }
+    Some(limits)
+}
+
+fn relay_server(config: &Config, key: &Keypair) -> Option<relay::Behaviour> {
+    let limits = config.relay_server.as_ref()?;
+    let settings = relay::Config {
+        max_reservations: limits.reservations,
+        max_reservations_per_peer: 1,
+        reservation_duration: limits.reservation_lifetime,
+        max_circuits: limits.circuits,
+        max_circuits_per_peer: limits.circuits.min(MAX_CIRCUITS_PER_PEER),
+        max_circuit_duration: limits.circuit_lifetime,
+        max_circuit_bytes: limits.circuit_bytes,
+        ..relay::Config::default()
+    };
+    Some(relay::Behaviour::new(key.public().to_peer_id(), settings))
 }

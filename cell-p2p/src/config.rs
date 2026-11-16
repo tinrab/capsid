@@ -9,6 +9,43 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
+const MAX_PEERS: usize = 128;
+
+const MAX_LISTEN: usize = 8;
+
+const MAX_ADVERTISE: usize = 8;
+
+const MAX_RELAYS: usize = 4;
+
+const MAX_PROTOCOLS: usize = 16;
+
+const MAX_TOPICS: usize = 16;
+
+const MAX_MANAGEMENT_PROTOCOLS: usize = 4;
+
+const MAX_PEER_ADDRESSES: usize = 8;
+
+const MAX_PEER_PROTOCOLS: usize = 16;
+
+const MAX_NAME_BYTES: usize = 64;
+
+const MAX_STREAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+const MAX_BYTES_PER_SECOND: u64 = 1024 * 1024 * 1024;
+
+const MAX_DURATION: Duration = Duration::from_secs(3600);
+
+const MIN_RELAY_DURATION: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StreamClass {
+    Application,
+
+    Bulk,
+
+    Priority,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -30,7 +67,8 @@ pub struct Limits {
 
     pub bulk_bytes_per_second: u64,
 
-    pub operation_seconds: u64,
+    #[serde(rename = "operation_timeout_ms", with = "crate::millis")]
+    pub operation_timeout: Duration,
 
     pub gossip_bytes: usize,
 
@@ -51,11 +89,35 @@ impl Default for Limits {
             frame_bytes: 1024 * 1024,
             stream_bytes: 256 * 1024 * 1024,
             bulk_bytes_per_second: 8 * 1024 * 1024,
-            operation_seconds: 300,
+            operation_timeout: Duration::from_secs(300),
             gossip_bytes: 16 * 1024,
             gossip_per_second: 8,
             validations: 8,
         }
+    }
+}
+
+impl Limits {
+    fn check(&self) -> Result<()> {
+        let valid = (1..=128).contains(&self.connections)
+            && (1..=256).contains(&self.streams)
+            && (1..=32).contains(&self.management_streams)
+            && self.management_reserved <= 32
+            && (1..=256).contains(&self.commands)
+            && (1..=1024).contains(&self.events)
+            && (1..=1024 * 1024).contains(&self.frame_bytes)
+            && (1..=MAX_STREAM_BYTES).contains(&self.stream_bytes)
+            && (50..=MAX_BYTES_PER_SECOND).contains(&self.bulk_bytes_per_second)
+            && (Duration::from_secs(1)..=MAX_DURATION).contains(&self.operation_timeout)
+            && (1..=64 * 1024).contains(&self.gossip_bytes)
+            && (1..=64).contains(&self.gossip_per_second)
+            && (1..=32).contains(&self.validations);
+        if !valid {
+            return Err(Error::Configuration(
+                "resource limit outside supported bounds",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -64,30 +126,49 @@ impl Default for Limits {
 pub struct RelayLimits {
     pub reservations: usize,
 
-    pub reservation_seconds: u64,
+    #[serde(rename = "reservation_lifetime_ms", with = "crate::millis")]
+    pub reservation_lifetime: Duration,
 
     pub circuits: usize,
 
-    pub circuit_seconds: u64,
+    #[serde(rename = "circuit_lifetime_ms", with = "crate::millis")]
+    pub circuit_lifetime: Duration,
 
     pub circuit_bytes: u64,
 
     pub bytes_per_second: u64,
 
-    pub idle_seconds: u64,
+    #[serde(rename = "idle_timeout_ms", with = "crate::millis")]
+    pub idle_timeout: Duration,
 }
 
 impl Default for RelayLimits {
     fn default() -> Self {
         Self {
             reservations: 16,
-            reservation_seconds: 600,
+            reservation_lifetime: Duration::from_secs(600),
             circuits: 16,
-            circuit_seconds: 600,
+            circuit_lifetime: Duration::from_secs(600),
             circuit_bytes: 512 * 1024 * 1024,
             bytes_per_second: 64 * 1024 * 1024,
-            idle_seconds: 60,
+            idle_timeout: Duration::from_secs(60),
         }
+    }
+}
+
+impl RelayLimits {
+    fn check(&self) -> Result<()> {
+        let valid = (1..=128).contains(&self.reservations)
+            && (MIN_RELAY_DURATION..=MAX_DURATION).contains(&self.reservation_lifetime)
+            && (1..=128).contains(&self.circuits)
+            && (MIN_RELAY_DURATION..=MAX_DURATION).contains(&self.circuit_lifetime)
+            && (1024..=MAX_STREAM_BYTES).contains(&self.circuit_bytes)
+            && (50..=MAX_BYTES_PER_SECOND).contains(&self.bytes_per_second)
+            && (Duration::from_secs(1)..=MAX_DURATION).contains(&self.idle_timeout);
+        if !valid {
+            return Err(Error::Configuration("relay limit outside supported bounds"));
+        }
+        Ok(())
     }
 }
 
@@ -150,7 +231,6 @@ pub(crate) struct Validated {
     pub config: Config,
     pub peers: BTreeMap<PeerId, Peer>,
     pub protocols: BTreeMap<String, StreamProtocol>,
-    pub management_protocols: BTreeSet<String>,
 }
 
 impl Config {
@@ -176,10 +256,14 @@ impl Config {
             .is_some_and(|management| !management.priority_protocols.is_empty())
     }
 
-    pub(crate) fn priority(&self, protocol: &str) -> bool {
-        self.management
-            .as_ref()
-            .is_some_and(|management| management.priority_protocols.contains(protocol))
+    pub(crate) fn class(&self, protocol: &str) -> StreamClass {
+        match &self.management {
+            Some(management) if management.priority_protocols.contains(protocol) => {
+                StreamClass::Priority
+            }
+            Some(management) if management.protocols.contains(protocol) => StreamClass::Bulk,
+            _ => StreamClass::Application,
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -187,91 +271,80 @@ impl Config {
     }
 
     pub(crate) fn validated(self) -> Result<Validated> {
-        name(&self.network)?;
-        if self.peers.len() > 128
-            || self.listen.len() > 8
-            || self.advertise.len() > 8
-            || self.relays.len() > 4
-            || self.protocols.len() > 16
-            || self.topics.len() > 16
-        {
-            return Err(Error::Configuration("too many configured entries"));
-        }
-
-        let limits = &self.limits;
-        if !(1..=128).contains(&limits.connections)
-            || !(1..=256).contains(&limits.streams)
-            || !(1..=32).contains(&limits.management_streams)
-            || limits.management_reserved > 32
-            || !(1..=256).contains(&limits.commands)
-            || !(1..=1024).contains(&limits.events)
-            || !(1..=1024 * 1024).contains(&limits.frame_bytes)
-            || !(1..=4 * 1024 * 1024 * 1024).contains(&limits.stream_bytes)
-            || !(50..=1024 * 1024 * 1024).contains(&limits.bulk_bytes_per_second)
-            || !(1..=3600).contains(&limits.operation_seconds)
-            || !(1..=64 * 1024).contains(&limits.gossip_bytes)
-            || !(1..=64).contains(&limits.gossip_per_second)
-            || !(1..=32).contains(&limits.validations)
-        {
-            return Err(Error::Configuration(
-                "resource limit outside supported bounds",
-            ));
-        }
-
-        if let Some(relay) = &self.relay_server
-            && (!(1..=128).contains(&relay.reservations)
-                || !(10..=3600).contains(&relay.reservation_seconds)
-                || !(1..=128).contains(&relay.circuits)
-                || !(10..=3600).contains(&relay.circuit_seconds)
-                || !(1024..=4 * 1024 * 1024 * 1024).contains(&relay.circuit_bytes)
-                || !(50..=1024 * 1024 * 1024).contains(&relay.bytes_per_second)
-                || !(1..=3600).contains(&relay.idle_seconds))
-        {
-            return Err(Error::Configuration("relay limit outside supported bounds"));
-        }
-
-        if self.relay_server.is_some() && self.advertise.is_empty() {
-            return Err(Error::Configuration(
-                "relay server requires an advertised reservation address",
-            ));
+        self.check_counts()?;
+        self.limits.check()?;
+        if let Some(relay) = &self.relay_server {
+            relay.check()?;
+            if self.advertise.is_empty() {
+                return Err(Error::Configuration(
+                    "relay server requires an advertised reservation address",
+                ));
+            }
         }
 
         for address in &self.listen {
-            tcp_address(address, true)?;
+            tcp_address(address, Port::AnyOrZero)?;
         }
 
         for address in &self.advertise {
-            tcp_address(address, false)?;
+            tcp_address(address, Port::Explicit)?;
         }
 
-        let management_protocols = if let Some(management) = &self.management {
-            name(&management.domain)?;
-            if management.protocols.is_empty()
-                || management.protocols.len() > 4
-                || !management.protocols.is_disjoint(&self.protocols)
-                || !management
-                    .priority_protocols
-                    .is_subset(&management.protocols)
-                || !management.priority_protocols.is_empty()
-                    && (limits.management_reserved == 0
-                        || limits.management_reserved > limits.management_streams)
-            {
-                return Err(Error::Configuration(
-                    "invalid or overlapping management protocols",
-                ));
-            }
-            management.protocols.clone()
-        } else {
-            BTreeSet::new()
+        let peers = self.permissions(&self.management_protocols()?)?;
+        self.check_relays(&peers)?;
+        for topic in &self.topics {
+            name(topic)?;
+        }
+        Ok(Validated {
+            protocols: self.wire_protocols()?,
+            config: self,
+            peers,
+        })
+    }
+
+    fn check_counts(&self) -> Result<()> {
+        name(&self.network)?;
+        if self.peers.len() > MAX_PEERS
+            || self.listen.len() > MAX_LISTEN
+            || self.advertise.len() > MAX_ADVERTISE
+            || self.relays.len() > MAX_RELAYS
+            || self.protocols.len() > MAX_PROTOCOLS
+            || self.topics.len() > MAX_TOPICS
+        {
+            return Err(Error::Configuration("too many configured entries"));
+        }
+        Ok(())
+    }
+
+    fn management_protocols(&self) -> Result<BTreeSet<String>> {
+        let Some(management) = &self.management else {
+            return Ok(BTreeSet::new());
         };
-        let all_protocols = self
-            .protocols
-            .union(&management_protocols)
-            .cloned()
-            .collect();
+        name(&management.domain)?;
+        let reserved = self.limits.management_reserved;
+        if management.protocols.is_empty()
+            || management.protocols.len() > MAX_MANAGEMENT_PROTOCOLS
+            || !management.protocols.is_disjoint(&self.protocols)
+            || !management
+                .priority_protocols
+                .is_subset(&management.protocols)
+            || !management.priority_protocols.is_empty()
+                && (reserved == 0 || reserved > self.limits.management_streams)
+        {
+            return Err(Error::Configuration(
+                "invalid or overlapping management protocols",
+            ));
+        }
+        Ok(management.protocols.clone())
+    }
+
+    fn permissions(&self, management: &BTreeSet<String>) -> Result<BTreeMap<PeerId, Peer>> {
+        let known: BTreeSet<_> = self.protocols.union(management).cloned().collect();
         let mut peers = BTreeMap::new();
         for peer in &self.peers {
-            if peer.addresses.len() > 8 || peer.protocols.len() > 16 {
+            if peer.addresses.len() > MAX_PEER_ADDRESSES
+                || peer.protocols.len() > MAX_PEER_PROTOCOLS
+            {
                 return Err(Error::Configuration(
                     "too many peer addresses or permissions",
                 ));
@@ -281,16 +354,20 @@ impl Config {
                 dial_address(address, peer.id)?;
             }
 
-            if !peer.protocols.is_subset(&all_protocols) {
+            if !peer.protocols.is_subset(&known) {
                 return Err(Error::Configuration(
                     "peer permission names an unknown protocol",
                 ));
             }
+
             if peers.insert(peer.id, peer.clone()).is_some() {
                 return Err(Error::Configuration("duplicate peer identity"));
             }
         }
+        Ok(peers)
+    }
 
+    fn check_relays(&self, peers: &BTreeMap<PeerId, Peer>) -> Result<()> {
         for address in &self.relays {
             let Some(Protocol::P2p(peer)) = address.iter().last() else {
                 return Err(Error::Configuration(
@@ -305,43 +382,37 @@ impl Config {
                 ));
             }
         }
+        Ok(())
+    }
 
-        let mut protocols = BTreeMap::new();
-        for protocol in &self.protocols {
-            name(protocol)?;
-            let wire = format!("/cell/application/{}/{protocol}/1", self.network);
-            protocols.insert(
-                protocol.clone(),
-                StreamProtocol::try_from_owned(wire)
-                    .map_err(|_| Error::Configuration("invalid protocol"))?,
-            );
-        }
-
-        if let Some(management) = &self.management {
-            for protocol in &management.protocols {
+    fn wire_protocols(&self) -> Result<BTreeMap<String, StreamProtocol>> {
+        let application = self.protocols.iter().map(|protocol| {
+            (
+                protocol,
+                format!("/cell/application/{}/{protocol}/1", self.network),
+            )
+        });
+        let management = self.management.iter().flat_map(|management| {
+            management.protocols.iter().map(|protocol| {
+                (
+                    protocol,
+                    format!("/cell/management/{}/{protocol}/1", management.domain),
+                )
+            })
+        });
+        application
+            .chain(management)
+            .map(|(protocol, wire)| {
                 name(protocol)?;
-                let wire = format!("/cell/management/{}/{protocol}/1", management.domain);
-                protocols.insert(
-                    protocol.clone(),
-                    StreamProtocol::try_from_owned(wire)
-                        .map_err(|_| Error::Configuration("invalid management protocol"))?,
-                );
-            }
-        }
-
-        for topic in &self.topics {
-            name(topic)?;
-        }
-        Ok(Validated {
-            config: self,
-            peers,
-            protocols,
-            management_protocols,
-        })
+                let wire = StreamProtocol::try_from_owned(wire)
+                    .map_err(|_| Error::Configuration("invalid protocol"))?;
+                Ok((protocol.clone(), wire))
+            })
+            .collect()
     }
 
     pub(crate) fn deadline(&self) -> Duration {
-        Duration::from_secs(self.limits.operation_seconds)
+        self.limits.operation_timeout
     }
 
     pub(crate) fn topic(&self, name: &str) -> String {
@@ -349,9 +420,16 @@ impl Config {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Port {
+    AnyOrZero,
+
+    Explicit,
+}
+
 fn name(value: &str) -> Result<()> {
     if value.is_empty()
-        || value.len() > 64
+        || value.len() > MAX_NAME_BYTES
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
@@ -363,10 +441,10 @@ fn name(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn tcp_address(address: &Multiaddr, allow_zero: bool) -> Result<()> {
+fn tcp_address(address: &Multiaddr, port: Port) -> Result<()> {
     let mut parts = address.iter();
     if !matches!(parts.next(), Some(Protocol::Ip4(_) | Protocol::Ip6(_)))
-        || !matches!(parts.next(), Some(Protocol::Tcp(port)) if allow_zero || port != 0)
+        || !matches!(parts.next(), Some(Protocol::Tcp(number)) if matches!(port, Port::AnyOrZero) || number != 0)
         || parts.next().is_some()
     {
         return Err(Error::Configuration(
@@ -390,5 +468,5 @@ fn dial_address(address: &Multiaddr, expected: PeerId) -> Result<()> {
             return Err(Error::Configuration("relay path requires relay PeerId"));
         }
     }
-    tcp_address(&address, false)
+    tcp_address(&address, Port::Explicit)
 }

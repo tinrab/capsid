@@ -16,7 +16,7 @@ use tokio_util::{
     sync::CancellationToken,
 };
 
-use crate::{admission::Permits, traffic::Traffic};
+use crate::{Limits, admission::Permits, traffic::Traffic};
 
 pub struct Stream {
     inner: Compat<libp2p::Stream>,
@@ -34,7 +34,7 @@ impl Stream {
         deadline: Instant,
         cancellation: CancellationToken,
         permit: Permits,
-        limits: &crate::Limits,
+        limits: &Limits,
         traffic: Option<Arc<Traffic>>,
     ) -> Self {
         Self {
@@ -49,25 +49,24 @@ impl Stream {
     }
 
     pub async fn write_frame(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if bytes.len() > self.frame_bytes {
+        if bytes.is_empty() || bytes.len() > self.frame_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "frame exceeds configured limit",
+                "frame is empty or exceeds the configured limit",
             ));
         }
 
-        let length = u32::try_from(bytes.len()).map_err(io::Error::other)?;
-        self.write_u32(length).await?;
+        self.write_u32(bytes.len() as u32).await?;
         self.write_all(bytes).await?;
         self.flush().await
     }
 
     pub async fn read_frame(&mut self) -> io::Result<Vec<u8>> {
         let length = self.read_u32().await? as usize;
-        if length > self.frame_bytes {
+        if length == 0 || length > self.frame_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "frame exceeds configured limit",
+                "frame is empty or exceeds the configured limit",
             ));
         }
 
@@ -76,26 +75,19 @@ impl Stream {
         Ok(bytes)
     }
 
-    fn allowance(
-        &mut self,
-        maximum: usize,
-        cx: &mut Context<'_>,
-        read: bool,
-    ) -> Poll<io::Result<usize>> {
-        let guard = if read {
-            &mut self.read
-        } else {
-            &mut self.write
-        };
-        guard.allowance(self.traffic.as_deref(), maximum, cx)
-    }
-
     fn refund(&self, bytes: usize) -> io::Result<()> {
         if let Some(traffic) = &self.traffic {
             traffic.refund(bytes)?;
         }
         Ok(())
     }
+}
+
+fn exhausted() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::QuotaExceeded,
+        "peer stream byte budget exhausted",
+    )
 }
 
 // Split readers and writers may belong to different tasks. Keep their timer
@@ -156,60 +148,62 @@ impl Guard {
 
 impl AsyncRead for Stream {
     fn poll_read(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.read.check(cx)?;
+        let this = self.get_mut();
+        this.read.check(cx)?;
         if buffer.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
 
-        if self.remaining == 0 {
-            return Poll::Ready(Err(io::Error::other("peer stream byte budget exhausted")));
+        if this.remaining == 0 {
+            return Poll::Ready(Err(exhausted()));
         }
 
-        let maximum = usize::try_from(self.remaining)
+        let maximum = usize::try_from(this.remaining)
             .unwrap_or(usize::MAX)
             .min(buffer.remaining());
-        let maximum = task::ready!(self.allowance(maximum, cx, true))?;
+        let maximum = task::ready!(this.read.allowance(this.traffic.as_deref(), maximum, cx))?;
         let mut limited = ReadBuf::new(buffer.initialize_unfilled_to(maximum));
-        let result = Pin::new(&mut self.inner).poll_read(cx, &mut limited);
+        let result = Pin::new(&mut this.inner).poll_read(cx, &mut limited);
         let read = limited.filled().len();
-        self.refund(maximum - read)?;
+        this.refund(maximum - read)?;
         buffer.advance(read);
-        self.remaining -= read as u64;
+        this.remaining -= read as u64;
         result
     }
 }
 
 impl AsyncWrite for Stream {
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.write.check(cx)?;
+        let this = self.get_mut();
+        this.write.check(cx)?;
         if bytes.is_empty() {
             return Poll::Ready(Ok(0));
         }
 
-        if self.remaining == 0 {
-            return Poll::Ready(Err(io::Error::other("peer stream byte budget exhausted")));
+        if this.remaining == 0 {
+            return Poll::Ready(Err(exhausted()));
         }
 
-        let maximum = usize::try_from(self.remaining)
+        let maximum = usize::try_from(this.remaining)
             .unwrap_or(usize::MAX)
             .min(bytes.len());
-        let maximum = task::ready!(self.allowance(maximum, cx, false))?;
-        match Pin::new(&mut self.inner).poll_write(cx, &bytes[..maximum]) {
+        let maximum = task::ready!(this.write.allowance(this.traffic.as_deref(), maximum, cx))?;
+        match Pin::new(&mut this.inner).poll_write(cx, &bytes[..maximum]) {
             Poll::Ready(Ok(written)) => {
-                self.refund(maximum - written)?;
-                self.remaining -= written as u64;
+                this.refund(maximum - written)?;
+                this.remaining -= written as u64;
                 Poll::Ready(Ok(written))
             }
             other => {
-                self.refund(maximum)?;
+                this.refund(maximum)?;
                 other
             }
         }

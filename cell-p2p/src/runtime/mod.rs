@@ -3,7 +3,6 @@ mod driver;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
-    io,
     pin::Pin,
     sync::Arc,
     time::Duration,
@@ -23,15 +22,22 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    Config, Error, Identity, Result, Stream,
+    Config, Error, FailureKind, Identity, Limits, Management, MemoryReservation, Peer, RelayStatus,
+    Result, Stream,
     admission::{Permits, Pools},
     behaviour::{self, Behaviour},
-    config::Validated,
+    config::{StreamClass, Validated},
     diagnostics::Counters,
     memory,
     relay::Budget,
     traffic::Traffic,
 };
+
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+
+const MAX_RETRY: Duration = Duration::from_secs(30);
 
 pub type Validator =
     Arc<dyn Fn(GossipMessage) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
@@ -57,7 +63,7 @@ pub enum Event {
     Failure {
         peer: Option<PeerId>,
 
-        category: crate::FailureKind,
+        category: FailureKind,
 
         reason: String,
     },
@@ -89,13 +95,13 @@ pub struct Status {
 
     pub network: String,
 
-    pub management: Option<crate::Management>,
+    pub management: Option<Management>,
 
     pub listen: Vec<Multiaddr>,
 
     pub advertise: Vec<Multiaddr>,
 
-    pub peers: Vec<crate::Peer>,
+    pub peers: Vec<Peer>,
 
     pub protocols: BTreeSet<String>,
 
@@ -103,21 +109,47 @@ pub struct Status {
 
     pub reservations: BTreeSet<PeerId>,
 
-    pub relay_server: Option<crate::RelayStatus>,
+    pub relay_server: Option<RelayStatus>,
 
     pub subscriptions: BTreeSet<String>,
 
     pub retries: Vec<RetryStatus>,
 
-    pub limits: crate::Limits,
+    pub limits: Limits,
 
-    pub memory_reservation: crate::MemoryReservation,
+    pub memory_reservation: MemoryReservation,
 
     pub last_error: Option<String>,
 
-    pub failures: BTreeMap<crate::FailureKind, u64>,
+    pub failures: BTreeMap<FailureKind, u64>,
 
     pub stopped: bool,
+}
+
+impl Status {
+    fn initial(peer: PeerId, validated: &Validated) -> Self {
+        let config = &validated.config;
+        Self {
+            peer,
+            generation: Uuid::new_v4(),
+            network: config.network.clone(),
+            management: config.management.clone(),
+            listen: Vec::new(),
+            advertise: config.advertise.clone(),
+            peers: config.peers.clone(),
+            protocols: validated.protocols.keys().cloned().collect(),
+            connections: Vec::new(),
+            reservations: BTreeSet::new(),
+            relay_server: config.relay_server.clone().map(RelayStatus::new),
+            subscriptions: BTreeSet::new(),
+            retries: Vec::new(),
+            limits: config.limits.clone(),
+            memory_reservation: memory::reservation(config),
+            last_error: None,
+            failures: BTreeMap::new(),
+            stopped: false,
+        }
+    }
 }
 
 pub struct Incoming {
@@ -136,12 +168,11 @@ enum Command {
         protocol: StreamProtocol,
         deadline: Instant,
         permit: Permits,
-        priority: bool,
+        class: StreamClass,
         reply: oneshot::Sender<Result<Stream>>,
     },
     Subscribe {
         topic: String,
-        enabled: bool,
         reply: oneshot::Sender<Result<()>>,
     },
     Publish {
@@ -176,8 +207,8 @@ impl Handle {
         self.config.config.has_priority()
     }
 
-    pub(crate) fn priority_protocol(&self, protocol: &str) -> bool {
-        self.config.config.priority(protocol)
+    pub(crate) fn class(&self, protocol: &str) -> StreamClass {
+        self.config.config.class(protocol)
     }
 
     pub fn cancel(&self) {
@@ -220,8 +251,7 @@ impl Handle {
             return Err(Error::Unauthorized);
         }
 
-        let management = self.config.management_protocols.contains(protocol);
-        let priority = self.config.config.priority(protocol);
+        let class = self.config.config.class(protocol);
         let protocol = self
             .config
             .protocols
@@ -229,13 +259,12 @@ impl Handle {
             .ok_or(Error::Unauthorized)?
             .clone();
         let deadline = Instant::now() + self.config.config.deadline();
-        let permit = if priority {
-            tokio::select! {
+        let permit = match class {
+            StreamClass::Priority => tokio::select! {
                 () = self.cancelled.cancelled() => return Err(Error::Closed),
                 result = self.pools.priority(deadline) => result?,
-            }
-        } else {
-            self.pools.try_acquire(management, false)?
+            },
+            StreamClass::Application | StreamClass::Bulk => self.pools.try_acquire(class)?,
         };
         let (reply, response) = oneshot::channel();
         let command = Command::Open {
@@ -243,18 +272,12 @@ impl Handle {
             protocol,
             deadline,
             permit,
-            priority,
+            class,
             reply,
         };
-        if management {
-            self.priority
-                .try_send(command)
-                .map_err(|error| match error {
-                    mpsc::error::TrySendError::Full(_) => Error::Overloaded,
-                    mpsc::error::TrySendError::Closed(_) => Error::Closed,
-                })?;
-        } else {
-            self.send(command)?;
+        match class {
+            StreamClass::Application => queue(&self.commands, command)?,
+            StreamClass::Bulk | StreamClass::Priority => queue(&self.priority, command)?,
         }
         tokio::time::timeout_at(deadline, response)
             .await
@@ -264,7 +287,7 @@ impl Handle {
 
     pub async fn request(&self, peer: PeerId, protocol: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         if bytes.len() > self.config.config.limits.frame_bytes {
-            self.failures.record(crate::FailureKind::Protocol);
+            self.failures.record(FailureKind::Protocol);
             return Err(Error::Protocol("request exceeds frame limit"));
         }
 
@@ -281,60 +304,58 @@ impl Handle {
         response
     }
 
-    pub async fn subscribe(&self, topic: &str, enabled: bool) -> Result<()> {
+    pub async fn subscribe(&self, topic: &str) -> Result<()> {
         if !self.config.config.topics.contains(topic) {
-            self.failures.record(crate::FailureKind::Authorization);
+            self.failures.record(FailureKind::Authorization);
             return Err(Error::Unauthorized);
         }
 
         let (reply, response) = oneshot::channel();
-        self.send(Command::Subscribe {
-            topic: topic.into(),
-            enabled,
-            reply,
-        })?;
+        queue(
+            &self.commands,
+            Command::Subscribe {
+                topic: topic.into(),
+                reply,
+            },
+        )?;
         response.await.map_err(|_| Error::Closed)?
     }
 
     pub async fn publish(&self, topic: &str, bytes: Vec<u8>) -> Result<()> {
         if !self.config.config.topics.contains(topic) {
-            self.failures.record(crate::FailureKind::Authorization);
+            self.failures.record(FailureKind::Authorization);
             return Err(Error::Unauthorized);
         }
 
         if bytes.len() > self.config.config.limits.gossip_bytes {
-            self.failures.record(crate::FailureKind::Protocol);
+            self.failures.record(FailureKind::Protocol);
             return Err(Error::Protocol("gossip payload exceeds limit"));
         }
 
         let (reply, response) = oneshot::channel();
-        self.send(Command::Publish {
-            topic: topic.into(),
-            bytes,
-            reply,
-        })?;
+        queue(
+            &self.commands,
+            Command::Publish {
+                topic: topic.into(),
+                bytes,
+                reply,
+            },
+        )?;
         response.await.map_err(|_| Error::Closed)?
     }
 
     pub async fn revoke(&self, peer: PeerId) -> Result<()> {
         let (reply, response) = oneshot::channel();
-        self.priority
-            .try_send(Command::Revoke { peer, reply })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => Error::Overloaded,
-                mpsc::error::TrySendError::Closed(_) => Error::Closed,
-            })?;
+        queue(&self.priority, Command::Revoke { peer, reply })?;
         response.await.map_err(|_| Error::Closed)?
     }
+}
 
-    fn send(&self, command: Command) -> Result<()> {
-        self.commands
-            .try_send(command)
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => Error::Overloaded,
-                mpsc::error::TrySendError::Closed(_) => Error::Closed,
-            })
-    }
+fn queue(sender: &mpsc::Sender<Command>, command: Command) -> Result<()> {
+    sender.try_send(command).map_err(|error| match error {
+        mpsc::error::TrySendError::Full(_) => Error::Overloaded,
+        mpsc::error::TrySendError::Closed(_) => Error::Closed,
+    })
 }
 
 pub struct Runtime {
@@ -354,7 +375,6 @@ impl Runtime {
         }
 
         let cancelled = CancellationToken::new();
-        let failures = Arc::new(Counters::default());
         let relay_budget = validated
             .config
             .relay_server
@@ -367,7 +387,7 @@ impl Runtime {
             relay_budget.clone(),
         )?;
         for address in &validated.config.listen {
-            swarm.listen_on(address.clone()).map_err(io::Error::other)?;
+            swarm.listen_on(address.clone())?;
         }
 
         let limits = &validated.config.limits;
@@ -375,32 +395,9 @@ impl Runtime {
         let (priority_tx, priority) = mpsc::channel(limits.management_streams);
         let (incoming_tx, incoming_rx) = mpsc::channel(limits.streams + limits.management_streams);
         let (events, _) = broadcast::channel(limits.events);
-        let (status_tx, status) = watch::channel(Status {
-            peer,
-            generation: Uuid::new_v4(),
-            network: validated.config.network.clone(),
-            management: validated.config.management.clone(),
-            listen: Vec::new(),
-            advertise: validated.config.advertise.clone(),
-            peers: validated.config.peers.clone(),
-            protocols: validated.protocols.keys().cloned().collect(),
-            connections: Vec::new(),
-            reservations: BTreeSet::new(),
-            relay_server: validated
-                .config
-                .relay_server
-                .clone()
-                .map(crate::RelayStatus::new),
-            subscriptions: BTreeSet::new(),
-            retries: Vec::new(),
-            limits: limits.clone(),
-            memory_reservation: memory::reservation(&validated.config),
-            last_error: None,
-            failures: BTreeMap::new(),
-            stopped: false,
-        });
+        let (status_tx, status) = watch::channel(Status::initial(peer, &validated));
         let pools = Pools::new(&validated);
-        let traffic = Arc::new(Traffic::new(limits.bulk_bytes_per_second));
+        let failures = Arc::new(Counters::default());
         let handle = Handle {
             config: Arc::clone(&validated),
             commands: command_tx,
@@ -411,22 +408,10 @@ impl Runtime {
             cancelled: cancelled.clone(),
             failures: Arc::clone(&failures),
         };
-        let relay_listeners = validated
-            .config
-            .relays
-            .iter()
-            .map(|address| {
-                (
-                    address.clone(),
-                    RelayListener {
-                        id: None,
-                        retry: Retry::default(),
-                    },
-                )
-            })
-            .collect();
         let task = tokio::spawn(
             Driver {
+                traffic: Arc::new(Traffic::new(limits.bulk_bytes_per_second)),
+                relay_listeners: relay_listeners(&validated.config),
                 validated,
                 swarm,
                 commands,
@@ -435,7 +420,6 @@ impl Runtime {
                 status: status_tx,
                 events,
                 pools,
-                traffic,
                 relay_budget,
                 cancelled,
                 failures,
@@ -444,7 +428,6 @@ impl Runtime {
                 validations: JoinSet::new(),
                 connections: BTreeMap::new(),
                 retries: BTreeMap::new(),
-                relay_listeners,
                 pending_opens: VecDeque::new(),
                 rates: BTreeMap::new(),
                 local_rate: Rate::default(),
@@ -471,10 +454,24 @@ impl Runtime {
     pub async fn shutdown(mut self) -> Result<()> {
         self.handle.cancelled.cancel();
         if let Some(task) = self.task.take() {
-            task.await.map_err(io::Error::other)??;
+            task.await??;
         }
         Ok(())
     }
+}
+
+fn relay_listeners(config: &Config) -> BTreeMap<Multiaddr, RelayListener> {
+    config
+        .relays
+        .iter()
+        .map(|address| {
+            let listener = RelayListener {
+                id: None,
+                retry: Retry::default(),
+            };
+            (address.clone(), listener)
+        })
+        .collect()
 }
 
 impl Drop for Runtime {
@@ -493,7 +490,7 @@ struct Rate {
 
 impl Rate {
     fn accept(&mut self, maximum: u32) -> bool {
-        if self.since.elapsed() >= Duration::from_secs(1) {
+        if self.since.elapsed() >= RATE_WINDOW {
             self.since = Instant::now();
             self.count = 0;
         }
@@ -525,7 +522,7 @@ impl Default for Retry {
     fn default() -> Self {
         Self {
             next: Instant::now(),
-            delay: Duration::from_secs(1),
+            delay: FIRST_RETRY,
         }
     }
 }
@@ -533,7 +530,7 @@ impl Default for Retry {
 impl Retry {
     fn failed(&mut self) {
         self.next = Instant::now() + self.delay;
-        self.delay = (self.delay * 2).min(Duration::from_secs(30));
+        self.delay = (self.delay * 2).min(MAX_RETRY);
     }
 }
 
@@ -578,6 +575,6 @@ struct PendingOpen {
     protocol: StreamProtocol,
     deadline: Instant,
     permit: Permits,
-    priority: bool,
+    class: StreamClass,
     reply: oneshot::Sender<Result<Stream>>,
 }

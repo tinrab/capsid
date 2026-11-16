@@ -248,7 +248,7 @@ def main():
             "topics": [],
             "relays": list(relays),
             "relay_server": relay_server,
-            "limits": {"operation_seconds": 600},
+            "limits": {"operation_timeout_ms": 600_000},
         }
         path = root / f"{name}.json"
         path.write_text(json.dumps(value))
@@ -1227,7 +1227,7 @@ def main():
             server = relay_status["status"]["relay_server"]
             assert server is not None
             assert server["limits"]["bytes_per_second"] == 64 * 1024 * 1024
-            assert server["limits"]["idle_seconds"] == 60
+            assert server["limits"]["idle_timeout_ms"] == 60_000
             assert set(server["reservations"]) == {identities[name] for name in roles}
             assert server["active_circuits"] > 0 and server["accepted_circuits"] > 0
             assert (

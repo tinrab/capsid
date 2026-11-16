@@ -1,64 +1,39 @@
+mod common;
+
 use std::{collections::BTreeSet, io, time::Duration};
 
-use cell_p2p::{Config, Identity, Limits, Management, Multiaddr, Peer, PeerId, Runtime, local};
-use libp2p::multiaddr::Protocol;
+use cell_p2p::{
+    Config, Error, Identity, Limits, LocalReply, LocalRequest, LocalServer, Management, Peer,
+    PeerId, Runtime, connect_control, connect_local, receive_local,
+};
+use common::{Result, listening};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
 
-type Result = std::result::Result<(), Box<dyn std::error::Error>>;
-
 fn permission(id: PeerId) -> Peer {
     Peer {
-        id,
-        addresses: vec![],
         protocols: BTreeSet::from(["echo-v1".into(), "data-v1".into(), "control-v1".into()]),
-        gossip: false,
+        ..common::peer(id, vec![])
     }
 }
 
 fn config(peers: Vec<Peer>) -> Config {
     Config {
-        network: "priority-tests".into(),
-        listen: vec![
-            Multiaddr::empty()
-                .with(Protocol::Ip4(std::net::Ipv4Addr::LOCALHOST))
-                .with(Protocol::Tcp(0)),
-        ],
-        advertise: vec![],
-        peers,
-        protocols: BTreeSet::from(["echo-v1".into()]),
         management: Some(Management {
             domain: "priority-tests".into(),
             protocols: BTreeSet::from(["data-v1".into(), "control-v1".into()]),
             priority_protocols: BTreeSet::from(["control-v1".into()]),
         }),
-        topics: BTreeSet::from(["objects".into()]),
-        relays: vec![],
-        relay_server: None,
         limits: Limits {
             streams: 1,
             management_streams: 4,
             management_reserved: 2,
             commands: 2,
-            operation_seconds: 5,
+            operation_timeout: Duration::from_secs(5),
             ..Limits::default()
         },
+        ..common::config("priority-tests", peers)
     }
-}
-
-async fn listening(
-    runtime: &Runtime,
-) -> std::result::Result<Multiaddr, Box<dyn std::error::Error>> {
-    Ok(tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let status = runtime.handle().status();
-            if let Some(address) = status.listen.first() {
-                break address.clone().with(Protocol::P2p(status.peer));
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?)
 }
 
 #[tokio::test]
@@ -80,11 +55,11 @@ async fn test_control_survives_full_outgoing_bulk_and_application_stream_pools()
     }
     assert!(matches!(
         a.handle().open(b_id, "data-v1").await,
-        Err(cell_p2p::Error::Overloaded)
+        Err(Error::Overloaded)
     ));
     assert!(matches!(
         a.handle().open(b_id, "echo-v1").await,
-        Err(cell_p2p::Error::Overloaded)
+        Err(Error::Overloaded)
     ));
     assert_eq!(
         a.handle()
@@ -133,25 +108,25 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
     let mut peer = permission(b_id);
     peer.addresses.push(listening(&b).await?);
     let a = Runtime::start(a, config(vec![peer]), None)?;
-    let server = local::Server::bind(a.handle(), &directory, local::Objects::default())?;
+    let server = LocalServer::bind(a.handle(), &directory)?;
     let stop = CancellationToken::new();
     let running = tokio::spawn(server.run(stop.clone()));
     let mut subscribers = Vec::new();
     for _ in 0..2 {
-        let mut stream = local::connect(
+        let mut stream = connect_local(
             &directory,
-            &local::Request::Subscribe {
+            &LocalRequest::Subscribe {
                 topic: "objects".into(),
             },
         )
         .await?;
-        let reply: local::Reply = local::receive(&mut stream).await?;
-        assert!(matches!(reply, local::Reply::Ok { .. }));
+        let reply: LocalReply = receive_local(&mut stream).await?;
+        assert!(matches!(reply, LocalReply::Ok { .. }));
         subscribers.push(stream);
     }
-    let mut inspection = local::connect(&directory, &local::Request::Inspect).await?;
-    let reply: local::Reply = local::receive(&mut inspection).await?;
-    assert!(matches!(reply, local::Reply::Ok { .. }));
+    let mut inspection = connect_local(&directory, &LocalRequest::Inspect).await?;
+    let reply: LocalReply = receive_local(&mut inspection).await?;
+    assert!(matches!(reply, LocalReply::Ok { .. }));
     let mut incoming = b.take_incoming()?;
     let serving = async {
         let mut control = incoming
@@ -163,18 +138,18 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
         control.stream.shutdown().await
     };
     let requesting = async {
-        let mut stream = local::connect_priority(
+        let mut stream = connect_control(
             &directory,
-            &local::Request::Request {
+            &LocalRequest::Request {
                 peer: b_id,
                 protocol: "control-v1".into(),
                 bytes: b"still-live".to_vec(),
             },
         )
         .await?;
-        let reply: local::Reply = local::receive(&mut stream).await?;
+        let reply: LocalReply = receive_local(&mut stream).await?;
         assert!(
-            matches!(reply, local::Reply::Ok { value } if value == serde_json::json!({"bytes":b"yes".as_slice()}))
+            matches!(reply, LocalReply::Ok { value } if value == serde_json::json!({"bytes":b"yes".as_slice()}))
         );
         Ok::<_, Box<dyn std::error::Error>>(())
     };
@@ -184,16 +159,16 @@ async fn test_private_control_and_inspection_survive_full_application_subscriber
     .await?;
     served?;
     requested?;
-    let mut denied = local::connect_priority(
+    let mut denied = connect_control(
         &directory,
-        &local::Request::Subscribe {
+        &LocalRequest::Subscribe {
             topic: "objects".into(),
         },
     )
     .await?;
     assert!(matches!(
-        local::receive::<local::Reply>(&mut denied).await?,
-        local::Reply::Error { .. }
+        receive_local::<LocalReply>(&mut denied).await?,
+        LocalReply::Error { .. }
     ));
     drop(subscribers);
     stop.cancel();
@@ -211,40 +186,41 @@ async fn test_closed_local_subscribers_release_capacity_without_another_message(
     let directory = root.path().join("a");
     let identity = Identity::create(&directory)?;
     let mut settings = config(vec![]);
-    settings.limits.operation_seconds = 30;
+    settings.limits.operation_timeout = Duration::from_secs(30);
     let runtime = Runtime::start(identity, settings, None)?;
-    let server = local::Server::bind(runtime.handle(), &directory, local::Objects::default())?;
+    let server = LocalServer::bind(runtime.handle(), &directory)?;
     let stop = CancellationToken::new();
     let serving = tokio::spawn(server.run(stop.clone()));
     let mut subscribers = Vec::new();
     for _ in 0..2 {
-        let mut stream = local::connect(
+        let mut stream = connect_local(
             &directory,
-            &local::Request::Subscribe {
+            &LocalRequest::Subscribe {
                 topic: "objects".into(),
             },
         )
         .await?;
         assert!(matches!(
-            local::receive::<local::Reply>(&mut stream).await?,
-            local::Reply::Ok { .. }
+            receive_local::<LocalReply>(&mut stream).await?,
+            LocalReply::Ok { .. }
         ));
         subscribers.push(stream);
     }
     drop(subscribers);
     let admitted = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let mut stream = local::connect(
+            let mut stream = connect_local(
                 &directory,
-                &local::Request::Fetch {
+                &LocalRequest::Request {
                     peer: runtime.handle().status().peer,
-                    digest: "invalid".into(),
+                    protocol: "echo-v1".into(),
+                    bytes: b"admitted".to_vec(),
                 },
             )
             .await?;
-            if let Ok(local::Reply::Error { message, .. }) = local::receive(&mut stream).await {
-                assert_eq!(message, "peer protocol failure: invalid object digest");
-                break Ok::<_, cell_p2p::Error>(());
+            if let Ok(LocalReply::Error { message, .. }) = receive_local(&mut stream).await {
+                assert_eq!(message, "peer or protocol is not authorized");
+                break Ok::<_, Error>(());
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -265,20 +241,20 @@ async fn test_closed_local_request_cancels_an_unanswered_peer_stream() -> Result
     let b = Identity::create(&root.path().join("b"))?;
     let (a_id, b_id) = (a.peer_id(), b.peer_id());
     let mut settings = config(vec![permission(a_id)]);
-    settings.limits.operation_seconds = 30;
+    settings.limits.operation_timeout = Duration::from_secs(30);
     let mut b = Runtime::start(b, settings, None)?;
     let mut remote = permission(b_id);
     remote.addresses.push(listening(&b).await?);
     let mut settings = config(vec![remote]);
-    settings.limits.operation_seconds = 30;
+    settings.limits.operation_timeout = Duration::from_secs(30);
     let a = Runtime::start(a, settings, None)?;
-    let server = local::Server::bind(a.handle(), &directory, local::Objects::default())?;
+    let server = LocalServer::bind(a.handle(), &directory)?;
     let stop = CancellationToken::new();
     let serving = tokio::spawn(server.run(stop.clone()));
     let mut incoming = b.take_incoming()?;
-    let client = local::connect(
+    let client = connect_local(
         &directory,
-        &local::Request::Request {
+        &LocalRequest::Request {
             peer: b_id,
             protocol: "echo-v1".into(),
             bytes: b"wait-for-response".to_vec(),
@@ -318,13 +294,13 @@ async fn test_local_request_write_half_close_preserves_the_response() -> Result 
     let mut remote = permission(b_id);
     remote.addresses.push(listening(&b).await?);
     let a = Runtime::start(a, config(vec![remote]), None)?;
-    let server = local::Server::bind(a.handle(), &directory, local::Objects::default())?;
+    let server = LocalServer::bind(a.handle(), &directory)?;
     let stop = CancellationToken::new();
     let serving = tokio::spawn(server.run(stop.clone()));
     let mut incoming = b.take_incoming()?;
-    let mut client = local::connect(
+    let mut client = connect_local(
         &directory,
-        &local::Request::Request {
+        &LocalRequest::Request {
             peer: b_id,
             protocol: "echo-v1".into(),
             bytes: b"half-close".to_vec(),
@@ -344,11 +320,11 @@ async fn test_local_request_write_half_close_preserves_the_response() -> Result 
     request.shutdown().await?;
     let reply = tokio::time::timeout(
         Duration::from_secs(2),
-        local::receive::<local::Reply>(&mut client),
+        receive_local::<LocalReply>(&mut client),
     )
     .await??;
     assert!(
-        matches!(reply, local::Reply::Ok { value } if value == serde_json::json!({"bytes":b"response\0\xff".as_slice()}))
+        matches!(reply, LocalReply::Ok { value } if value == serde_json::json!({"bytes":b"response\0\xff".as_slice()}))
     );
     drop(request);
     stop.cancel();
@@ -369,7 +345,7 @@ async fn test_bulk_rate_limit_does_not_delay_control_requests() -> Result {
     peer.addresses.push(listening(&b).await?);
     let mut settings = config(vec![peer]);
     settings.limits.bulk_bytes_per_second = 8 * 1024;
-    settings.limits.operation_seconds = 1;
+    settings.limits.operation_timeout = Duration::from_secs(1);
     let a = Runtime::start(a, settings, None)?;
     let mut incoming = b.take_incoming()?;
     let mut data = a.handle().open(b_id, "data-v1").await?;
@@ -464,7 +440,7 @@ async fn test_control_waiters_are_bounded_and_cancellation_releases_capacity() -
     .await?;
     assert!(matches!(
         a.handle().open(b_id, "control-v1").await,
-        Err(cell_p2p::Error::Overloaded)
+        Err(Error::Overloaded)
     ));
     waiters.abort_all();
     while let Some(result) = waiters.join_next().await {
@@ -517,7 +493,7 @@ async fn test_application_connections_leave_room_for_a_new_control_peer() -> Res
         }]);
         settings.management = None;
         settings.topics.clear();
-        settings.limits.operation_seconds = 1;
+        settings.limits.operation_timeout = Duration::from_secs(1);
         clients.push(Runtime::start(identity, settings, None)?);
     }
     let mut held = Vec::new();
@@ -666,8 +642,8 @@ async fn test_full_gossip_validation_pool_leaves_control_requests_usable() -> Re
     settings.limits.gossip_per_second = 64;
     let a = Runtime::start(a, settings, None)?;
     let mut events = b.handle().events();
-    a.handle().subscribe("objects", true).await?;
-    b.handle().subscribe("objects", true).await?;
+    a.handle().subscribe("objects").await?;
+    b.handle().subscribe("objects").await?;
     tokio::time::timeout(Duration::from_secs(5), async {
         while a
             .handle()
@@ -742,14 +718,14 @@ async fn test_local_shutdown_reports_replaced_socket_without_deleting_its_replac
     let root = tempfile::tempdir()?;
     let directory = root.path().join("peer");
     let runtime = Runtime::start(Identity::create(&directory)?, config(vec![]), None)?;
-    let server = local::Server::bind(runtime.handle(), &directory, local::Objects::default())?;
+    let server = LocalServer::bind(runtime.handle(), &directory)?;
     std::fs::remove_file(directory.join("control.sock"))?;
     std::fs::write(directory.join("control.sock"), b"replacement-owner-data")?;
     let cancellation = CancellationToken::new();
     cancellation.cancel();
     let result = server.run(cancellation).await;
     assert!(
-        matches!(result, Err(cell_p2p::Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
+        matches!(result, Err(Error::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists)
     );
     assert!(!directory.join("peer.sock").exists());
     assert_eq!(

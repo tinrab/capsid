@@ -46,7 +46,7 @@ fn profile(listen: Multiaddr, peers: Vec<Peer>) -> Config {
         relays: vec![],
         relay_server: None,
         limits: Limits {
-            operation_seconds: 10,
+            operation_timeout: Duration::from_secs(10),
             ..Limits::default()
         },
     }

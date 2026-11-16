@@ -78,18 +78,16 @@ pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
     };
     let runtime = if member.cluster.libp2p.is_some() {
         let query = async {
-            let mut socket = cell_p2p::local::connect_priority(
-                &root.join("peer"),
-                &cell_p2p::local::Request::Inspect,
-            )
-            .await
-            .map_err(io::Error::other)?;
-            cell_p2p::local::receive::<cell_p2p::local::Reply>(&mut socket)
+            let mut socket =
+                cell_p2p::connect_control(&root.join("peer"), &cell_p2p::LocalRequest::Inspect)
+                    .await
+                    .map_err(io::Error::other)?;
+            cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket)
                 .await
                 .map_err(io::Error::other)
         };
         match tokio::time::timeout(Duration::from_secs(3), query).await {
-            Ok(Ok(cell_p2p::local::Reply::Ok { value })) => {
+            Ok(Ok(cell_p2p::LocalReply::Ok { value })) => {
                 if value["status"]["peer"] != serde_json::json!(local_peer)
                     || value["status"]["management"]["domain"]
                         != serde_json::json!(member.cluster.id.to_string())
@@ -99,7 +97,7 @@ pub async fn inspect(root: &Path, role: Role) -> io::Result<serde_json::Value> {
                     value
                 }
             }
-            Ok(Ok(cell_p2p::local::Reply::Error { .. })) => {
+            Ok(Ok(cell_p2p::LocalReply::Error { .. })) => {
                 serde_json::json!({"available": false, "reason": "runtime rejected inspection"})
             }
             Ok(Err(error)) => {

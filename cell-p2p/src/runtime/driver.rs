@@ -1,22 +1,40 @@
-use std::{io, mem, sync::Arc, time::Duration};
+use std::{mem, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use libp2p::{
-    PeerId, gossipsub,
+    Multiaddr, PeerId,
+    core::transport::ListenerId,
+    gossipsub, identify,
     multiaddr::Protocol,
     relay,
     swarm::{
-        SwarmEvent,
+        ConnectionId, SwarmEvent,
         dial_opts::{DialOpts, PeerCondition},
     },
 };
-use tokio::time::Instant;
+use tokio::{sync::oneshot, time::Instant};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     Command, Connection, Driver, Event, GossipMessage, Incoming, PendingOpen, RetryStatus,
     Validation,
 };
-use crate::{Error, FailureKind, Result, Stream, behaviour::BehaviourEvent};
+use crate::{
+    Error, FailureKind, Result, Stream,
+    behaviour::{BehaviourEvent, streams},
+    config::StreamClass,
+    traffic::Traffic,
+};
+
+const MAINTENANCE: Duration = Duration::from_millis(250);
+
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(2);
+
+const DIAL_RETRY: Duration = Duration::from_secs(30);
+
+const MAX_LISTEN_ADDRESSES: usize = 16;
+
+const MAX_REPORTED_RETRIES: usize = 128;
 
 impl Driver {
     pub(crate) async fn run(mut self) -> Result<()> {
@@ -49,34 +67,33 @@ impl Driver {
     }
 
     async fn drive(&mut self) -> Result<()> {
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut tick = tokio::time::interval(MAINTENANCE);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::select! {
+            let command = tokio::select! {
                 () = self.cancelled.cancelled() => return Ok(()),
                 Some(result) = self.opens.join_next(), if !self.opens.is_empty() => {
-                    result.map_err(io::Error::other)?;
+                    result?;
+                    continue;
                 }
                 Some(result) = self.validations.join_next(), if !self.validations.is_empty() => {
-                    let validation = result.map_err(io::Error::other)?;
-                    self.validated_message(validation);
+                    self.validated_message(result?);
+                    continue;
                 }
-                command = self.commands.recv() => {
-                    match command {
-                        Some(command) => self.command(command),
-                        None => return Ok(()),
-                    }
-                }
-                command = self.priority.recv() => {
-                    match command {
-                        Some(command) => self.command(command),
-                        None => return Ok(()),
-                    }
-                }
+                command = self.commands.recv() => command,
+                command = self.priority.recv() => command,
                 event = self.swarm.next() => {
                     self.swarm_event(event.ok_or(Error::Closed)?)?;
+                    continue;
                 }
-                _ = tick.tick() => self.maintain(),
+                _ = tick.tick() => {
+                    self.maintain();
+                    continue;
+                }
+            };
+            match command {
+                Some(command) => self.command(command),
+                None => return Ok(()),
             }
         }
     }
@@ -88,158 +105,130 @@ impl Driver {
                 protocol,
                 deadline,
                 permit,
-                priority,
+                class,
                 reply,
-            } => {
-                while let Some(result) = self.opens.try_join_next() {
-                    if result.is_err() {
-                        self.failure(None, FailureKind::Task, "stream opener task stopped");
-                        self.cancelled.cancel();
-                        let _ = reply.send(Err(Error::Closed));
-                        return;
-                    }
-                }
-
-                // Every pending open owns a pool permit. Completed task records
-                // must not reject a protected open whose permit is available.
-                self.open(PendingOpen {
-                    peer,
-                    protocol,
-                    deadline,
-                    permit,
-                    priority,
-                    reply,
-                });
-            }
-            Command::Subscribe {
-                topic,
-                enabled,
+            } => self.open_command(PendingOpen {
+                peer,
+                protocol,
+                deadline,
+                permit,
+                class,
                 reply,
-            } => {
-                let wire = gossipsub::IdentTopic::new(self.validated.config.topic(&topic));
-                let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() else {
-                    let _ = reply.send(Err(Error::Unauthorized));
-                    return;
-                };
-                let result = if enabled {
-                    gossip
-                        .subscribe(&wire)
-                        .map(|_| ())
-                        .map_err(|_| Error::Protocol("topic subscription failed"))
-                } else {
-                    gossip.unsubscribe(&wire);
-                    Ok(())
-                };
-                if result.is_ok() {
-                    self.status.send_modify(|status| {
-                        if enabled {
-                            status.subscriptions.insert(topic);
-                        } else {
-                            status.subscriptions.remove(&topic);
-                        }
-                    });
-                }
-
-                let _ = reply.send(result);
+            }),
+            Command::Subscribe { topic, reply } => {
+                let _ = reply.send(self.subscribe(topic));
             }
             Command::Publish {
                 topic,
                 bytes,
                 reply,
             } => {
-                let result = if !self
-                    .local_rate
-                    .accept(self.validated.config.limits.gossip_per_second)
-                {
-                    Err(Error::Overloaded)
-                } else {
-                    let topic = gossipsub::IdentTopic::new(self.validated.config.topic(&topic));
-                    let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() else {
-                        let _ = reply.send(Err(Error::Unauthorized));
-                        return;
-                    };
-                    gossip
-                        .publish(topic, bytes)
-                        .map(|_| ())
-                        .map_err(|error| match error {
-                            gossipsub::PublishError::Duplicate => {
-                                Error::Protocol("duplicate gossip message")
-                            }
-                            gossipsub::PublishError::NoPeersSubscribedToTopic => {
-                                Error::Protocol("no peers subscribed to topic")
-                            }
-                            gossipsub::PublishError::AllQueuesFull(_) => Error::Overloaded,
-                            gossipsub::PublishError::MessageTooLarge => {
-                                Error::Protocol("gossip message too large")
-                            }
-                            gossipsub::PublishError::SigningError(_) => {
-                                Error::Protocol("gossip signing failed")
-                            }
-                            gossipsub::PublishError::TransformFailed(_) => {
-                                Error::Protocol("gossip publication rejected")
-                            }
-                        })
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(self.publish(&topic, bytes));
             }
             Command::Revoke { peer, reply } => {
-                self.swarm.behaviour_mut().allow.disallow_peer(peer);
-                self.swarm.behaviour_mut().streams.revoke(peer);
-                if let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() {
-                    gossip.remove_explicit_peer(&peer);
-                }
-
-                let _ = self.swarm.disconnect_peer_id(peer);
-                self.retries.remove(&peer);
+                self.revoke(peer);
                 let _ = reply.send(Ok(()));
             }
         }
     }
 
+    fn open_command(&mut self, open: PendingOpen) {
+        while let Some(result) = self.opens.try_join_next() {
+            if result.is_err() {
+                self.failure(None, FailureKind::Task, "stream opener task stopped");
+                self.cancelled.cancel();
+                let _ = open.reply.send(Err(Error::Closed));
+                return;
+            }
+        }
+
+        // Every pending open owns a pool permit. Completed task records must
+        // not reject a protected open whose permit is available.
+        self.open(open);
+    }
+
+    fn subscribe(&mut self, topic: String) -> Result<()> {
+        let wire = gossipsub::IdentTopic::new(self.validated.config.topic(&topic));
+        let gossip = self
+            .swarm
+            .behaviour_mut()
+            .gossip
+            .as_mut()
+            .ok_or(Error::Unauthorized)?;
+        gossip
+            .subscribe(&wire)
+            .map_err(|_| Error::Protocol("topic subscription failed"))?;
+        self.status.send_modify(|status| {
+            status.subscriptions.insert(topic);
+        });
+        Ok(())
+    }
+
+    fn publish(&mut self, topic: &str, bytes: Vec<u8>) -> Result<()> {
+        if !self
+            .local_rate
+            .accept(self.validated.config.limits.gossip_per_second)
+        {
+            return Err(Error::Overloaded);
+        }
+
+        let topic = gossipsub::IdentTopic::new(self.validated.config.topic(topic));
+        let gossip = self
+            .swarm
+            .behaviour_mut()
+            .gossip
+            .as_mut()
+            .ok_or(Error::Unauthorized)?;
+        gossip.publish(topic, bytes).map_err(publish_error)?;
+        Ok(())
+    }
+
+    fn revoke(&mut self, peer: PeerId) {
+        let behaviour = self.swarm.behaviour_mut();
+        behaviour.allow.disallow_peer(peer);
+        behaviour.streams.revoke(peer);
+        if let Some(gossip) = behaviour.gossip.as_mut() {
+            gossip.remove_explicit_peer(&peer);
+        }
+
+        let _ = self.swarm.disconnect_peer_id(peer);
+        self.retries.remove(&peer);
+    }
+
     fn open(&mut self, open: PendingOpen) {
+        if open.reply.is_closed() {
+            return;
+        }
+
+        if open.deadline <= Instant::now() {
+            let _ = open.reply.send(Err(Error::Timeout));
+            return;
+        }
+
+        if !self.allowed(&open.peer) {
+            let _ = open.reply.send(Err(Error::Unauthorized));
+            return;
+        }
+
+        let Some(connection) = self.verified_connection(open.peer) else {
+            self.pending_opens.push_back(open);
+            return;
+        };
         let PendingOpen {
             peer,
             protocol,
             deadline,
             permit,
-            priority,
+            class,
             mut reply,
         } = open;
-        if reply.is_closed() {
-            return;
-        }
-
-        if deadline <= Instant::now() {
-            let _ = reply.send(Err(Error::Timeout));
-            return;
-        }
-
-        if !self.swarm.behaviour().allow.allowed_peers().contains(&peer) {
-            let _ = reply.send(Err(Error::Unauthorized));
-            return;
-        }
-
-        let connection = self.connections.iter().find_map(|(id, connection)| {
-            (connection.peer == peer && connection.network_verified).then_some(*id)
-        });
-        let Some(connection) = connection else {
-            self.pending_opens.push_back(PendingOpen {
-                peer,
-                protocol,
-                deadline,
-                permit,
-                priority,
-                reply,
-            });
-            return;
-        };
-        let (sender, response) = tokio::sync::oneshot::channel();
+        let (sender, response) = oneshot::channel();
         self.swarm
             .behaviour_mut()
             .streams
             .open(peer, connection, protocol, sender);
         let limits = self.validated.config.limits.clone();
-        let traffic = (!priority).then(|| Arc::clone(&self.traffic));
+        let traffic = self.traffic_for(class);
         self.opens.spawn(async move {
             let result = tokio::select! {
                 () = reply.closed() => return,
@@ -259,14 +248,14 @@ impl Driver {
         protocol: String,
         peer: PeerId,
         stream: libp2p::Stream,
-        cancellation: tokio_util::sync::CancellationToken,
+        cancellation: CancellationToken,
     ) {
-        let allowed = self
+        let permitted = self
             .validated
             .peers
             .get(&peer)
             .is_some_and(|permission| permission.protocols.contains(&protocol));
-        if !allowed || !self.swarm.behaviour().allow.allowed_peers().contains(&peer) {
+        if !permitted || !self.allowed(&peer) {
             self.failure(
                 Some(peer),
                 FailureKind::Authorization,
@@ -275,9 +264,8 @@ impl Driver {
             return;
         }
 
-        let management = self.validated.management_protocols.contains(&protocol);
-        let priority = self.validated.config.priority(&protocol);
-        let Ok(permit) = self.pools.try_acquire(management, priority) else {
+        let class = self.validated.config.class(&protocol);
+        let Ok(permit) = self.pools.try_acquire(class) else {
             self.failure(
                 Some(peer),
                 FailureKind::Capacity,
@@ -291,18 +279,15 @@ impl Driver {
             cancellation,
             permit,
             &self.validated.config.limits,
-            (!priority).then(|| Arc::clone(&self.traffic)),
+            self.traffic_for(class),
         );
-        if self
-            .incoming_tx
-            .try_send(Incoming {
-                protocol,
-                management,
-                peer,
-                stream,
-            })
-            .is_err()
-        {
+        let incoming = Incoming {
+            protocol,
+            management: class != StreamClass::Application,
+            peer,
+            stream,
+        };
+        if self.incoming_tx.try_send(incoming).is_err() {
             self.failure(
                 Some(peer),
                 FailureKind::Capacity,
@@ -311,34 +296,43 @@ impl Driver {
         }
     }
 
+    fn traffic_for(&self, class: StreamClass) -> Option<Arc<Traffic>> {
+        (class != StreamClass::Priority).then(|| Arc::clone(&self.traffic))
+    }
+
+    fn allowed(&self, peer: &PeerId) -> bool {
+        self.swarm.behaviour().allow.allowed_peers().contains(peer)
+    }
+
+    fn verified_connection(&self, peer: PeerId) -> Option<ConnectionId> {
+        self.connections.iter().find_map(|(id, connection)| {
+            (connection.peer == peer && connection.network_verified).then_some(*id)
+        })
+    }
+
     fn swarm_event(&mut self, event: SwarmEvent<BehaviourEvent>) -> Result<()> {
         match event {
-            SwarmEvent::NewListenAddr { address, .. } => {
-                self.status.send_modify(|status| {
-                    if !status.listen.contains(&address) && status.listen.len() < 16 {
-                        status.listen.push(address);
-                    }
-                });
-            }
-            SwarmEvent::ExpiredListenAddr { address, .. } => {
-                self.status
-                    .send_modify(|status| status.listen.retain(|current| current != &address));
-            }
+            SwarmEvent::NewListenAddr { address, .. } => self.status.send_modify(|status| {
+                if !status.listen.contains(&address) && status.listen.len() < MAX_LISTEN_ADDRESSES {
+                    status.listen.push(address);
+                }
+            }),
+            SwarmEvent::ExpiredListenAddr { address, .. } => self
+                .status
+                .send_modify(|status| status.listen.retain(|current| current != &address)),
             SwarmEvent::ConnectionEstablished {
                 peer_id,
                 connection_id,
                 endpoint,
                 ..
             } => {
-                self.connections.insert(
-                    connection_id,
-                    Connection {
-                        peer: peer_id,
-                        address: endpoint.get_remote_address().clone(),
-                        relayed: endpoint.is_relayed(),
-                        network_verified: false,
-                    },
-                );
+                let connection = Connection {
+                    peer: peer_id,
+                    address: endpoint.get_remote_address().clone(),
+                    relayed: endpoint.is_relayed(),
+                    network_verified: false,
+                };
+                self.connections.insert(connection_id, connection);
                 self.retries.remove(&peer_id);
                 self.update_connections();
             }
@@ -369,114 +363,119 @@ impl Driver {
                 FailureKind::Connection,
                 "incoming connection rejected",
             ),
-            SwarmEvent::ListenerClosed { listener_id, .. } => {
-                let mut relay = false;
-                for (address, listener) in &mut self.relay_listeners {
-                    if listener.id == Some(listener_id) {
-                        listener.id = None;
-                        listener.retry.failed();
-                        for protocol in address.iter() {
-                            if let Protocol::P2p(peer) = protocol {
-                                self.status.send_modify(|status| {
-                                    status.reservations.remove(&peer);
-                                });
-                            }
-                        }
-
-                        relay = true;
-                    }
-                }
-
-                if !relay {
-                    return Err(Error::Protocol("TCP listener closed"));
-                }
-
-                self.failure(
-                    None,
-                    FailureKind::Relay,
-                    "relay reservation listener closed",
-                );
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::Streams(incoming)) => {
-                let identified = self.connections.values().any(|connection| {
-                    connection.peer == incoming.peer && connection.network_verified
-                });
-                if !identified {
-                    self.failure(
-                        Some(incoming.peer),
-                        FailureKind::Protocol,
-                        "stream arrived before network identity was verified",
-                    );
-                    return Ok(());
-                }
-
-                let name =
-                    self.validated.protocols.iter().find_map(|(name, wire)| {
-                        (wire == &incoming.protocol).then(|| name.clone())
-                    });
-                if let Some(name) = name {
-                    self.accept(name, incoming.peer, incoming.stream, incoming.cancellation);
-                }
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::Gossip(gossipsub::Event::Message {
-                propagation_source,
-                message_id,
-                message,
-            })) => self.validate_message(propagation_source, message_id, message),
-            SwarmEvent::Behaviour(BehaviourEvent::RelayClient(
-                relay::client::Event::ReservationReqAccepted { relay_peer_id, .. },
-            )) => {
-                self.status.send_modify(|status| {
-                    status.reservations.insert(relay_peer_id);
-                });
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::RelayServer(event)) => {
-                self.status.send_modify(|status| {
-                    if let Some(relay) = &mut status.relay_server {
-                        relay.event(event);
-                    }
-                });
-            }
-            SwarmEvent::Behaviour(BehaviourEvent::Identify(
-                libp2p::identify::Event::Received {
-                    connection_id,
-                    peer_id,
-                    info,
-                },
-            )) => {
-                if info.protocol_version
-                    == format!("/cell/{}/identify/1", self.validated.config.network)
-                    && self
-                        .connections
-                        .get(&connection_id)
-                        .is_some_and(|connection| connection.peer == peer_id)
-                {
-                    if let Some(connection) = self.connections.get_mut(&connection_id) {
-                        connection.network_verified = true;
-                    }
-
-                    self.update_connections();
-                } else {
-                    let pending = mem::take(&mut self.pending_opens);
-                    for open in pending {
-                        if open.peer == peer_id {
-                            let _ = open.reply.send(Err(Error::Unsupported));
-                        } else {
-                            self.pending_opens.push_back(open);
-                        }
-                    }
-
-                    let _ = self.swarm.disconnect_peer_id(peer_id);
-                    self.failure(
-                        Some(peer_id),
-                        FailureKind::Protocol,
-                        "peer network domain mismatch",
-                    );
-                }
-            }
+            SwarmEvent::ListenerClosed { listener_id, .. } => self.listener_closed(listener_id)?,
+            SwarmEvent::Behaviour(event) => self.behaviour_event(event),
             _ => {}
         }
         Ok(())
+    }
+
+    fn behaviour_event(&mut self, event: BehaviourEvent) {
+        match event {
+            BehaviourEvent::Streams(incoming) => self.incoming_stream(incoming),
+            BehaviourEvent::Gossip(gossipsub::Event::Message {
+                propagation_source,
+                message_id,
+                message,
+            }) => self.validate_message(propagation_source, message_id, message),
+            BehaviourEvent::RelayClient(relay::client::Event::ReservationReqAccepted {
+                relay_peer_id,
+                ..
+            }) => self.status.send_modify(|status| {
+                status.reservations.insert(relay_peer_id);
+            }),
+            BehaviourEvent::RelayServer(event) => self.status.send_modify(|status| {
+                if let Some(relay) = &mut status.relay_server {
+                    relay.event(event);
+                }
+            }),
+            BehaviourEvent::Identify(identify::Event::Received {
+                connection_id,
+                peer_id,
+                info,
+            }) => self.identified(connection_id, peer_id, &info),
+            _ => {}
+        }
+    }
+
+    fn listener_closed(&mut self, listener_id: ListenerId) -> Result<()> {
+        let mut relay = false;
+        for (address, listener) in &mut self.relay_listeners {
+            if listener.id != Some(listener_id) {
+                continue;
+            }
+
+            listener.id = None;
+            listener.retry.failed();
+            relay = true;
+            self.status.send_modify(|status| {
+                for peer in relay_peers(address) {
+                    status.reservations.remove(&peer);
+                }
+            });
+        }
+
+        if !relay {
+            return Err(Error::Protocol("TCP listener closed"));
+        }
+
+        self.failure(
+            None,
+            FailureKind::Relay,
+            "relay reservation listener closed",
+        );
+        Ok(())
+    }
+
+    fn incoming_stream(&mut self, incoming: streams::Incoming) {
+        if self.verified_connection(incoming.peer).is_none() {
+            self.failure(
+                Some(incoming.peer),
+                FailureKind::Protocol,
+                "stream arrived before network identity was verified",
+            );
+            return;
+        }
+
+        let name = self
+            .validated
+            .protocols
+            .iter()
+            .find_map(|(name, wire)| (wire == &incoming.protocol).then(|| name.clone()));
+        if let Some(name) = name {
+            self.accept(name, incoming.peer, incoming.stream, incoming.cancellation);
+        }
+    }
+
+    fn identified(&mut self, connection_id: ConnectionId, peer_id: PeerId, info: &identify::Info) {
+        let expected = format!("/cell/{}/identify/1", self.validated.config.network);
+        let connection = self
+            .connections
+            .get_mut(&connection_id)
+            .filter(|connection| connection.peer == peer_id);
+        if let Some(connection) = connection
+            && info.protocol_version == expected
+        {
+            connection.network_verified = true;
+            self.update_connections();
+            return;
+        }
+
+        let pending = mem::take(&mut self.pending_opens);
+        for open in pending {
+            if open.peer == peer_id {
+                let _ = open.reply.send(Err(Error::Unsupported));
+            } else {
+                self.pending_opens.push_back(open);
+            }
+        }
+
+        let _ = self.swarm.disconnect_peer_id(peer_id);
+        self.failure(
+            Some(peer_id),
+            FailureKind::Protocol,
+            "peer network domain mismatch",
+        );
     }
 
     fn validate_message(
@@ -488,67 +487,37 @@ impl Driver {
         let Some(source) = message.source else {
             return;
         };
-        let topic = self
-            .validated
-            .config
+        let config = &self.validated.config;
+        let topic = config
             .topics
             .iter()
-            .find(|topic| {
-                gossipsub::IdentTopic::new(self.validated.config.topic(topic)).hash()
-                    == message.topic
-            })
+            .find(|topic| gossipsub::IdentTopic::new(config.topic(topic)).hash() == message.topic)
             .cloned();
-        let allowed = self
-            .validated
-            .peers
-            .get(&source)
-            .is_some_and(|peer| peer.gossip)
-            && self
-                .validated
+        let gossips = |peer: &PeerId| {
+            self.validated
                 .peers
-                .get(&via)
-                .is_some_and(|peer| peer.gossip)
-            && self
-                .swarm
-                .behaviour()
-                .allow
-                .allowed_peers()
-                .contains(&source)
-            && self.swarm.behaviour().allow.allowed_peers().contains(&via);
-        let capacity = self.validations.len() < self.validated.config.limits.validations;
+                .get(peer)
+                .is_some_and(|permission| permission.gossip)
+        };
+        let allowed =
+            gossips(&source) && gossips(&via) && self.allowed(&source) && self.allowed(&via);
+        let capacity = self.validations.len() < config.limits.validations;
+        let oversized = message.data.len() > config.limits.gossip_bytes;
         let rate = allowed
             && self
                 .rates
                 .entry(via)
                 .or_default()
                 .accept(self.validated.config.limits.gossip_per_second);
-        if !allowed
-            || !capacity
-            || !rate
-            || topic.is_none()
-            || message.data.len() > self.validated.config.limits.gossip_bytes
-            || self.validator.is_none()
-        {
-            if let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() {
-                gossip.report_message_validation_result(
-                    &id,
-                    &via,
-                    gossipsub::MessageAcceptance::Reject,
-                );
-            }
-
+        let (Some(topic), Some(validator), true, true, false) =
+            (topic, self.validator.clone(), rate, capacity, oversized)
+        else {
+            self.report(&id, &via, gossipsub::MessageAcceptance::Reject);
             self.failure(
                 Some(via),
                 FailureKind::Validation,
                 "gossip validation or capacity rejected",
             );
-            return;
-        }
-
-        let Some(topic) = topic else {
-            return;
-        };
-        let Some(validator) = self.validator.clone() else {
             return;
         };
         let message = GossipMessage {
@@ -562,40 +531,36 @@ impl Driver {
         self.validations.spawn(async move {
             let accepted = tokio::select! {
                 () = cancellation.cancelled() => false,
-                result = tokio::time::timeout(Duration::from_secs(2), async { validator(message.clone()).await }) => result.unwrap_or(false),
+                result = tokio::time::timeout(VALIDATION_TIMEOUT, validator(message.clone())) => result.unwrap_or(false),
             };
             Validation { message, id, via, accepted }
         });
     }
 
     fn validated_message(&mut self, validation: Validation) {
-        let allowed = self
-            .swarm
-            .behaviour()
-            .allow
-            .allowed_peers()
-            .contains(&validation.message.source)
-            && self
-                .swarm
-                .behaviour()
-                .allow
-                .allowed_peers()
-                .contains(&validation.via);
-        let accepted = validation.accepted && allowed;
-        if !accepted {
-            self.failures.record(FailureKind::Validation);
-        }
-
+        let accepted = validation.accepted
+            && self.allowed(&validation.message.source)
+            && self.allowed(&validation.via);
         let result = if accepted {
             gossipsub::MessageAcceptance::Accept
         } else {
+            self.failures.record(FailureKind::Validation);
             gossipsub::MessageAcceptance::Reject
         };
-        if let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() {
-            gossip.report_message_validation_result(&validation.id, &validation.via, result);
-        }
+        self.report(&validation.id, &validation.via, result);
         if accepted {
             let _ = self.events.send(Event::Gossip(validation.message));
+        }
+    }
+
+    fn report(
+        &mut self,
+        id: &gossipsub::MessageId,
+        via: &PeerId,
+        result: gossipsub::MessageAcceptance,
+    ) {
+        if let Some(gossip) = self.swarm.behaviour_mut().gossip.as_mut() {
+            gossip.report_message_validation_result(id, via, result);
         }
     }
 
@@ -605,6 +570,29 @@ impl Driver {
             self.open(open);
         }
 
+        self.dial_peers();
+        self.listen_on_relays();
+        let now = Instant::now();
+        let retries = self
+            .retries
+            .iter()
+            .take(MAX_REPORTED_RETRIES)
+            .map(|(peer, retry)| RetryStatus {
+                peer: *peer,
+                after_ms: u64::try_from(retry.next.saturating_duration_since(now).as_millis())
+                    .unwrap_or(u64::MAX),
+            })
+            .collect();
+        self.status.send_modify(|status| {
+            status.retries = retries;
+            status.failures = self.failures.snapshot();
+            if let (Some(relay), Some(budget)) = (&mut status.relay_server, &self.relay_budget) {
+                relay.traffic = budget.snapshot();
+            }
+        });
+    }
+
+    fn dial_peers(&mut self) {
         for (peer, config) in &self.validated.peers {
             if config.addresses.is_empty()
                 || self.swarm.is_connected(peer)
@@ -618,7 +606,7 @@ impl Driver {
                 continue;
             }
 
-            retry.next = Instant::now() + Duration::from_secs(30);
+            retry.next = Instant::now() + DIAL_RETRY;
             let options = DialOpts::peer_id(*peer)
                 .condition(PeerCondition::DisconnectedAndNotDialing)
                 .addresses(config.addresses.clone())
@@ -627,7 +615,9 @@ impl Driver {
                 retry.failed();
             }
         }
+    }
 
+    fn listen_on_relays(&mut self) {
         for (address, listener) in &mut self.relay_listeners {
             if listener.id.is_none() && listener.retry.next <= Instant::now() {
                 match self
@@ -639,29 +629,6 @@ impl Driver {
                 }
             }
         }
-
-        let retries = self
-            .retries
-            .iter()
-            .take(128)
-            .map(|(peer, retry)| RetryStatus {
-                peer: *peer,
-                after_ms: u64::try_from(
-                    retry
-                        .next
-                        .saturating_duration_since(Instant::now())
-                        .as_millis(),
-                )
-                .unwrap_or(u64::MAX),
-            })
-            .collect();
-        self.status.send_modify(|status| {
-            status.retries = retries;
-            status.failures = self.failures.snapshot();
-            if let (Some(relay), Some(budget)) = (&mut status.relay_server, &self.relay_budget) {
-                relay.traffic = budget.snapshot();
-            }
-        });
     }
 
     fn update_connections(&mut self) {
@@ -680,5 +647,27 @@ impl Driver {
             category: kind,
             reason: reason.into(),
         });
+    }
+}
+
+fn relay_peers(address: &Multiaddr) -> impl Iterator<Item = PeerId> + '_ {
+    address.iter().filter_map(|protocol| match protocol {
+        Protocol::P2p(peer) => Some(peer),
+        _ => None,
+    })
+}
+
+fn publish_error(error: gossipsub::PublishError) -> Error {
+    match error {
+        gossipsub::PublishError::Duplicate => Error::Protocol("duplicate gossip message"),
+        gossipsub::PublishError::NoPeersSubscribedToTopic => {
+            Error::Protocol("no peers subscribed to topic")
+        }
+        gossipsub::PublishError::AllQueuesFull(_) => Error::Overloaded,
+        gossipsub::PublishError::MessageTooLarge => Error::Protocol("gossip message too large"),
+        gossipsub::PublishError::SigningError(_) => Error::Protocol("gossip signing failed"),
+        gossipsub::PublishError::TransformFailed(_) => {
+            Error::Protocol("gossip publication rejected")
+        }
     }
 }

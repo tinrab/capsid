@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Config, Result, local::LOCAL_FRAME_BYTES};
+use crate::{Config, Result, local::MAX_LOCAL_FRAME_BYTES};
 
 pub(crate) const MIB: u64 = 1024 * 1024;
 pub(crate) const INTERNAL_STREAMS: usize = 16;
@@ -46,7 +46,7 @@ pub(crate) fn reservation(config: &Config) -> MemoryReservation {
         } else {
             0
         };
-    let local = clients as u64 * LOCAL_FRAME_BYTES as u64 * 4;
+    let local = clients as u64 * MAX_LOCAL_FRAME_BYTES as u64 * 4;
     let frames = streams * (2 * limits.frame_bytes as u64 + MIB);
     let commands = limits.commands as u64 * limits.gossip_bytes as u64;
     // Both incoming gossip and local publication have a separate global rate.

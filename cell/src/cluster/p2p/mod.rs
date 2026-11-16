@@ -9,10 +9,7 @@ use std::{
 };
 
 pub(crate) use authority::{Origin, with_authority};
-use cell_p2p::{
-    Config, Identity, Incoming, Management, Runtime,
-    local::{Objects, Server},
-};
+use cell_p2p::{Config, Identity, Incoming, LocalServer, Management, Runtime};
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 pub(crate) use worker::Task as WorkerTask;
@@ -40,22 +37,22 @@ pub(crate) async fn connect(
     peer: cell_p2p::PeerId,
     protocol: &str,
 ) -> io::Result<Attachment> {
-    let request = cell_p2p::local::Request::Open {
+    let request = cell_p2p::LocalRequest::Open {
         peer,
         protocol: protocol.into(),
     };
     let mut stream = if protocol == CONTROL_PROTOCOL {
-        cell_p2p::local::connect_priority(directory, &request).await
+        cell_p2p::connect_control(directory, &request).await
     } else {
-        cell_p2p::local::connect(directory, &request).await
+        cell_p2p::connect_local(directory, &request).await
     }
     .map_err(io::Error::other)?;
-    match cell_p2p::local::receive(&mut stream)
+    match cell_p2p::receive_local(&mut stream)
         .await
         .map_err(io::Error::other)?
     {
-        cell_p2p::local::Reply::Ok { .. } => Ok(Box::new(cell_p2p::local::Tunnel::new(stream))),
-        cell_p2p::local::Reply::Error { message, .. } => Err(io::Error::other(format!(
+        cell_p2p::LocalReply::Ok { .. } => Ok(Box::new(cell_p2p::Tunnel::new(stream))),
+        cell_p2p::LocalReply::Error { message, .. } => Err(io::Error::other(format!(
             "selected libp2p transport: {message}"
         ))),
     }
@@ -324,20 +321,20 @@ impl Network {
         let identity = Identity::load(&directory)?;
         let connection = tokio::time::timeout(
             Duration::from_secs(3),
-            cell_p2p::local::connect_priority(&directory, &cell_p2p::local::Request::Inspect),
+            cell_p2p::connect_control(&directory, &cell_p2p::LocalRequest::Inspect),
         )
         .await
         .map_err(io::Error::other)?;
         match connection {
             Ok(mut stream) => {
-                let reply: cell_p2p::local::Reply = tokio::time::timeout(
+                let reply: cell_p2p::LocalReply = tokio::time::timeout(
                     Duration::from_secs(3),
-                    cell_p2p::local::receive(&mut stream),
+                    cell_p2p::receive_local(&mut stream),
                 )
                 .await
                 .map_err(io::Error::other)?
                 .map_err(io::Error::other)?;
-                let cell_p2p::local::Reply::Ok { value } = reply else {
+                let cell_p2p::LocalReply::Ok { value } = reply else {
                     return Err(io::Error::other("local peer runtime rejected inspection"));
                 };
                 if value["status"]["peer"].as_str() != Some(identity.peer_id().to_string().as_str())
@@ -415,7 +412,7 @@ impl Network {
         let mut runtime = Runtime::start(identity, config, None).map_err(io::Error::other)?;
         let handle = runtime.handle();
         let incoming = runtime.take_incoming().map_err(io::Error::other)?;
-        let server = Server::bind(handle.clone(), &directory, Objects::default())?;
+        let server = LocalServer::bind(handle.clone(), &directory)?;
         let stop = CancellationToken::new();
         let cancelled = stop.clone();
         let mut api = JoinSet::new();

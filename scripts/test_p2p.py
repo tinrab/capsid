@@ -332,7 +332,7 @@ def run(fixture):
             "topics": ["objects"] if name != "relay" else [],
             "relays": [],
             "relay_server": {} if name == "relay" else None,
-            "limits": {"operation_seconds": 30},
+            "limits": {"operation_timeout_ms": 30_000},
         }
     fixture.configs["relay"]["peers"] = [peer("a", [], False), peer("b", [], False)]
     fixture.configs["a"]["peers"] = [

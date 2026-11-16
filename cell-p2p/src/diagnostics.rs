@@ -58,9 +58,15 @@ impl FailureKind {
             {
                 Self::Protocol
             }
-            Error::Closed | Error::Io(_) => Self::Connection,
-            Error::Configuration(_) | Error::Unsupported | Error::Protocol(_) => Self::Protocol,
+            Error::Closed | Error::Io(_) | Error::Listen(_) => Self::Connection,
+            Error::Configuration(_)
+            | Error::Unsupported
+            | Error::Protocol(_)
+            | Error::Noise(_)
+            | Error::Gossip(_)
+            | Error::Message(_) => Self::Protocol,
             Error::Uncertain(_) => Self::Uncertain,
+            Error::Task(_) => Self::Task,
         }
     }
 }

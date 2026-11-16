@@ -5,7 +5,10 @@ use tokio::{
     time::Instant,
 };
 
-use crate::{Error, Result, config::Validated};
+use crate::{
+    Error, Result,
+    config::{StreamClass, Validated},
+};
 
 pub(crate) struct Permits {
     _stream: OwnedSemaphorePermit,
@@ -54,20 +57,18 @@ impl Pools {
         self.management_limit - self.waiting.available_permits()
     }
 
-    pub fn try_acquire(&self, management: bool, priority: bool) -> Result<Permits> {
-        let bulk = if management && !priority {
-            Some(
+    pub fn try_acquire(&self, class: StreamClass) -> Result<Permits> {
+        let bulk = match class {
+            StreamClass::Bulk => Some(
                 Arc::clone(&self.bulk)
                     .try_acquire_owned()
                     .map_err(|_| Error::Overloaded)?,
-            )
-        } else {
-            None
+            ),
+            StreamClass::Application | StreamClass::Priority => None,
         };
-        let pool = if management {
-            &self.management
-        } else {
-            &self.applications
+        let pool = match class {
+            StreamClass::Application => &self.applications,
+            StreamClass::Bulk | StreamClass::Priority => &self.management,
         };
         let stream = Arc::clone(pool)
             .try_acquire_owned()

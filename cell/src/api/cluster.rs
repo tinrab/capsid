@@ -38,16 +38,14 @@ pub(crate) async fn cluster_networking(
     let info = state.cluster.info((*state.root).clone()).await?;
     let bindings = state.cluster.peer_bindings((*state.root).clone()).await?;
     let query = async {
-        let mut socket = cell_p2p::local::connect_priority(
-            &state.root.join("peer"),
-            &cell_p2p::local::Request::Inspect,
-        )
-        .await?;
-        cell_p2p::local::receive::<cell_p2p::local::Reply>(&mut socket).await
+        let mut socket =
+            cell_p2p::connect_control(&state.root.join("peer"), &cell_p2p::LocalRequest::Inspect)
+                .await?;
+        cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
     };
     let runtime = if info.libp2p.is_some() {
         match tokio::time::timeout(Duration::from_secs(3), query).await {
-            Ok(Ok(cell_p2p::local::Reply::Ok { value }))
+            Ok(Ok(cell_p2p::LocalReply::Ok { value }))
                 if value["status"]["peer"] == serde_json::json!(info.libp2p)
                     && value["status"]["management"]["domain"]
                         == serde_json::json!(info.id.to_string()) =>
