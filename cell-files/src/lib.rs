@@ -5,7 +5,7 @@ mod transfer;
 
 use std::collections::BTreeMap;
 
-use cell_protocol::ContentDigest;
+use cell_protocol::{ContentDigest, copy::MAX_PATH};
 use serde::{Deserialize, Serialize};
 
 pub use error::{Error, Result};
@@ -15,8 +15,6 @@ pub use snapshot::{Publication, Snapshot};
 pub const MAX_ENTRIES: usize = 4096;
 
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
-
-pub const MAX_PATH: usize = cell_protocol::copy::MAX_PATH;
 
 pub const MAX_DEPTH: usize = 64;
 
