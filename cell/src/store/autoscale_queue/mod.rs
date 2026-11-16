@@ -1,6 +1,10 @@
-use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, params};
 
-use super::{ControllerStore, StoreError, autoscale, workloads};
+use super::{
+    ControllerStore, StoreError, autoscale, find_instance,
+    receipts::{self, RequestKind},
+    records, workloads,
+};
 use crate::{
     autoscale::{
         Control, Decision, Mode, Source,
@@ -10,25 +14,27 @@ use crate::{
     workload::{Lifecycle, MAX_REPLICAS, PublicationTarget, Workload},
 };
 
-fn read(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM autoscale_queues WHERE workload=?1",
-            [id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
-        .map(Option::unwrap_or_default)
+const PUT: &str = "
+    INSERT INTO autoscale_queues (workload, record) VALUES (?1, ?2)
+    ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
+
+const PENDING: &str = "
+    SELECT workload FROM autoscale_queues
+    WHERE json_extract(record, '$.retirement.phase.kind')
+        IN ('quiescing', 'idle', 'cancelling', 'retiring')
+    ORDER BY workload";
+
+fn state(connection: &Connection, id: WorkloadId) -> Result<State, StoreError> {
+    Ok(records::get(
+        connection,
+        "SELECT record FROM autoscale_queues WHERE workload = ?1",
+        [id],
+    )?
+    .unwrap_or_default())
 }
 
-fn save(connection: &Connection, id: WorkloadId, state: &State) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO autoscale_queues(workload,record) VALUES(?1,?2) ON
-        CONFLICT(workload) DO UPDATE SET record=excluded.record",
-        params![id, serde_json::to_string(state)?],
-    )?;
+fn put(connection: &Connection, id: WorkloadId, state: &State) -> Result<(), StoreError> {
+    connection.execute(PUT, params![id, records::encode(state)?])?;
     Ok(())
 }
 
@@ -37,20 +43,20 @@ pub(crate) fn supersede(
     id: WorkloadId,
     reason: &str,
 ) -> Result<(), StoreError> {
-    let mut state = read(connection, id)?;
+    let mut state = state(connection, id)?;
     if let Some(retirement) = &mut state.retirement
         && matches!(retirement.phase, Phase::Quiescing { .. } | Phase::Idle)
     {
         retirement.phase = Phase::Cancelling {
             reason: reason.into(),
         };
-        save(connection, id, &state)?;
+        put(connection, id, &state)?;
     }
     Ok(())
 }
 
 fn queue_control(connection: &Connection, workload: &Workload) -> Result<Control, StoreError> {
-    let control = autoscale::read(connection, workload.id)?
+    let control = autoscale::get(connection, workload.id)?
         .ok_or_else(|| StoreError::Conflict("service has no autoscale policy".into()))?;
     if workload.state != Lifecycle::Active || !matches!(control.policy.source, Source::Queue { .. })
     {
@@ -89,7 +95,7 @@ fn current_target(
         return Ok(false);
     }
 
-    let instance = super::find_instance(connection, target.instance)?;
+    let instance = find_instance(connection, target.instance)?;
     Ok(instance.attempt == target.attempt && instance.desired == DesiredState::Running)
 }
 
@@ -113,17 +119,9 @@ fn selected<'a>(
 
 impl ControllerStore {
     pub(crate) fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<(), StoreError> {
-        let pending = self
-            .connection
-            .prepare(
-                "SELECT workload FROM autoscale_queues WHERE
-            json_extract(record,'$.retirement.phase.kind') IN
-            ('quiescing','idle','cancelling','retiring') ORDER BY workload",
-            )?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for target in pending {
-            let workload = self.workload(&target)?;
+        let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
+        for id in pending {
+            let workload = self.workload(id)?;
             let control = self.autoscale(workload.id)?;
             self.reconcile_queue_retirement(&workload, control.as_ref(), now)?;
         }
@@ -135,16 +133,14 @@ impl ControllerStore {
         workload: WorkloadId,
         reason: &str,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         supersede(&tx, workload, reason)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn autoscale_queue(&self, workload: WorkloadId) -> Result<State, StoreError> {
-        read(&self.connection, workload)
+        state(&self.connection, workload)
     }
 
     pub fn mutate_autoscale_queue(
@@ -153,10 +149,10 @@ impl ControllerStore {
         mutation: &Mutation,
         now: &BootTime,
     ) -> Result<State, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = workloads::request(&tx, mutation.request_id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) =
+            receipts::get::<workloads::Request>(&tx, RequestKind::Workload, mutation.request_id)?
+        {
             return match old {
                 workloads::Request::Queue {
                     target: original,
@@ -175,7 +171,7 @@ impl ControllerStore {
         }
 
         let workload = workloads::find(&tx, target)?;
-        let mut state = read(&tx, workload.id)?;
+        let mut state = state(&tx, workload.id)?;
         match &mutation.operation {
             Operation::Register { reporter } | Operation::Replace { reporter, .. } => {
                 let control = queue_control(&tx, &workload)?;
@@ -292,18 +288,17 @@ impl ControllerStore {
             }
         }
 
-        save(&tx, workload.id, &state)?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-            params![
-                mutation.request_id,
-                serde_json::to_string(&workloads::Request::Queue {
-                    target: target.into(),
-                    workload: workload.id,
-                    operation: Box::new(mutation.operation.clone()),
-                    result: Box::new(state.clone())
-                })?
-            ],
+        put(&tx, workload.id, &state)?;
+        receipts::insert(
+            &tx,
+            RequestKind::Workload,
+            mutation.request_id,
+            &workloads::Request::Queue {
+                target: target.into(),
+                workload: workload.id,
+                operation: Box::new(mutation.operation.clone()),
+                result: Box::new(state.clone()),
+            },
         )?;
         tx.commit()?;
         Ok(state)
@@ -315,12 +310,10 @@ impl ControllerStore {
         report: &Report,
         now: &BootTime,
     ) -> Result<State, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let workload = workloads::find(&tx, target)?;
         let control = queue_control(&tx, &workload)?;
-        let mut state = read(&tx, workload.id)?;
+        let mut state = state(&tx, workload.id)?;
         if state.authority.as_ref() != Some(&report.authority)
             || report.authority.policy_generation != control.generation
             || control.mode != Mode::Active
@@ -404,7 +397,7 @@ impl ControllerStore {
             received_at: now.clone(),
             observer,
         });
-        save(&tx, workload.id, &state)?;
+        put(&tx, workload.id, &state)?;
         tx.commit()?;
         Ok(state)
     }
@@ -416,10 +409,8 @@ impl ControllerStore {
         target: &PublicationTarget,
         now: &BootTime,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = workloads::find(&tx, &workload.id.to_string())?;
+        let tx = self.connection.write()?;
+        let current = workloads::find_by_id(&tx, workload.id)?;
         let owner = queue_control(&tx, &current)?;
         if owner.generation != control.generation
             || current.generation != workload.generation
@@ -438,7 +429,7 @@ impl ControllerStore {
         else {
             return Err(StoreError::Conflict("queue policy changed".into()));
         };
-        let mut state = read(&tx, current.id)?;
+        let mut state = state(&tx, current.id)?;
         no_barrier(&state)?;
         let authority = state
             .authority
@@ -455,7 +446,7 @@ impl ControllerStore {
                 deadline: now.after(idle_timeout_ms),
             },
         });
-        save(&tx, current.id, &state)?;
+        put(&tx, current.id, &state)?;
         tx.commit()?;
         Ok(())
     }
@@ -466,10 +457,8 @@ impl ControllerStore {
         control: Option<&Control>,
         now: &BootTime,
     ) -> Result<State, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut state = read(&tx, workload.id)?;
+        let tx = self.connection.write()?;
+        let mut state = state(&tx, workload.id)?;
         let old = state.clone();
         if let Some(operation) = &mut state.retirement {
             match &operation.phase {
@@ -494,7 +483,7 @@ impl ControllerStore {
                     }
                 }
                 Phase::Retiring { .. } => {
-                    let instance = super::find_instance(&tx, operation.target.instance)?;
+                    let instance = find_instance(&tx, operation.target.instance)?;
                     if instance.attempt != operation.target.attempt
                         || instance.observed == ObservedState::Removed
                     {
@@ -507,7 +496,7 @@ impl ControllerStore {
                 operation.phase,
                 Phase::Quiescing { .. } | Phase::Idle | Phase::Cancelling { .. }
             ) {
-                let instance = super::find_instance(&tx, operation.target.instance)?;
+                let instance = find_instance(&tx, operation.target.instance)?;
                 if instance.attempt != operation.target.attempt
                     || matches!(
                         instance.observed,
@@ -522,7 +511,7 @@ impl ControllerStore {
         }
 
         if state != old {
-            save(&tx, workload.id, &state)?;
+            put(&tx, workload.id, &state)?;
         }
 
         tx.commit()?;
@@ -536,7 +525,7 @@ pub(crate) fn commit_retirement(
     control: &Control,
     decision: &Decision,
 ) -> Result<(), StoreError> {
-    let mut state = read(tx, workload.id)?;
+    let mut state = state(tx, workload.id)?;
     let operation = state
         .retirement
         .as_mut()
@@ -555,7 +544,7 @@ pub(crate) fn commit_retirement(
     operation.phase = Phase::Retiring {
         decision: decision.request_id,
     };
-    save(tx, workload.id, &state)
+    put(tx, workload.id, &state)
 }
 
 #[cfg(test)]

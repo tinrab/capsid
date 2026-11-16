@@ -1,16 +1,16 @@
 use std::num::NonZeroU64;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{StoreError, WorkerJournal};
+use super::{StoreError, Transactions, WorkerJournal};
 use crate::domain::{AgentId, AgentTag};
 
 pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), StoreError> {
     let row: Option<(i64, Option<String>, i64)> = connection
         .query_row(
-            "SELECT generation,agent,controller_epoch FROM agent_state WHERE id=1",
+            "SELECT generation, agent, controller_epoch FROM agent_state WHERE id = 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     match row {
@@ -55,9 +55,7 @@ impl WorkerJournal {
         &mut self,
         role: crate::cluster::Role,
     ) -> Result<(AgentTag, u64), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if super::node::read_role(&tx)? != role {
             return Err(StoreError::Conflict(
                 "node role cannot run the requested agent".into(),
@@ -82,7 +80,7 @@ impl WorkerJournal {
             generation,
         };
         tx.execute(
-            "UPDATE agent_state SET agent=?1,generation=?2 WHERE id=1",
+            "UPDATE agent_state SET agent = ?1, generation = ?2 WHERE id = 1",
             params![
                 tag.id,
                 i64::try_from(generation.get()).map_err(|_| StoreError::Conflict(
@@ -95,16 +93,14 @@ impl WorkerJournal {
     }
 
     pub(crate) fn accept_controller_epoch(&mut self, epoch: NonZeroU64) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let (agent, current) = read(&tx)?;
         if agent.is_none() || epoch.get() < current || epoch.get() > i64::MAX as u64 {
             return Err(StoreError::Conflict("controller epoch moved backwards or is invalid; restore accepted controller history".into()));
         }
 
         tx.execute(
-            "UPDATE agent_state SET controller_epoch=?1 WHERE id=1",
+            "UPDATE agent_state SET controller_epoch = ?1 WHERE id = 1",
             [i64::try_from(epoch.get()).map_err(|_| StoreError::Corrupt("controller epoch"))?],
         )?;
         tx.commit()?;

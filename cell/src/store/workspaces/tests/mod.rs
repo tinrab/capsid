@@ -280,8 +280,8 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
     let mut client = f.client.clone();
     client.attempt = attempt;
     f.store.connection.execute_unreplicated(
-        "UPDATE instances SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(&client)?, client.id],
+        "UPDATE instances SET record = ?1 WHERE id = ?2",
+        params![records::encode(&client)?, client.id],
     )?;
     assert!(
         f.store
@@ -360,19 +360,13 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
     let value = f
         .store
         .attach_workspace("shared", f.input(Access::ReadWrite)?)?;
-    let tx = f
-        .store
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let record = serde_json::to_string(&Receipt::Remove {
+    let tx = f.store.connection.write()?;
+    let receipt = Receipt::Remove {
         target: "retained".into(),
         workspace: f.workspace.id,
-    })?;
+    };
     for _ in 2..workspace::MAX_NEW_REQUESTS {
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workspace',?1,?2)",
-            params![RequestId::new().to_string(), record],
-        )?;
+        receipts::insert(&tx, RequestKind::Workspace, RequestId::new(), &receipt)?;
     }
     tx.commit()?;
     let mut next = f.input(Access::ReadOnly)?;

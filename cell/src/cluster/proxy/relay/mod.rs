@@ -3,7 +3,7 @@ mod runtime;
 use std::{collections::BTreeMap, io, num::NonZeroU64};
 
 pub use runtime::{Connectivity, Status, serve, status};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::super::{
@@ -134,9 +134,7 @@ pub(crate) fn execute(
         ));
     }
 
-    let tx = registry
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = registry.connection.write()?;
     let member = authorize_proxy(&tx, peer, now()?)?;
     if let Destination::Libp2p {
         peer: transport_peer,

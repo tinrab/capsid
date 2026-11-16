@@ -1,6 +1,6 @@
 use std::{io, num::NonZeroU64};
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Registry, conflict, digest, invalid, load, now};
@@ -101,12 +101,11 @@ fn record_sha(tx: &Transaction<'_>, node: NodeId) -> io::Result<String> {
 }
 
 pub(crate) fn inspect(registry: &mut Registry<'_>, node: NodeId) -> io::Result<Ownership> {
-    let tx = registry.connection.transaction()?;
+    let tx = registry.connection.snapshot()?;
     let revoked = proxy(&tx, node)?;
     let sha256 = record_sha(&tx, node)?;
     let record = load(&tx, node)?.ok_or_else(|| io::Error::other("proxy ownership disappeared"))?;
     let fence = receipt(&tx, node)?.map(|(_, receipt)| receipt);
-    tx.commit()?;
     Ok(Ownership {
         node,
         workload: record.workload,
@@ -140,9 +139,7 @@ pub(crate) fn fence(
     }
 
     let request_sha = digest(&serde_json::to_vec(&request).map_err(io::Error::other)?);
-    let tx = registry
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = registry.connection.write()?;
     proxy(&tx, node)?;
     if let Some((previous, receipt)) = receipt(&tx, node)? {
         if previous != request_sha {

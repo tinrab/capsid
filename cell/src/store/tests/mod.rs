@@ -12,6 +12,7 @@ use crate::{
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
     runs::RunSource,
+    volume::VolumeSpec,
     worker::{CleanupState, WorkerRecord},
 };
 

@@ -574,7 +574,7 @@ fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Re
     assert!(!evented.has_changed()?);
     appended.mark_unchanged();
     // An event is written inside another transaction; it signals on commit.
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     record_event(&tx, "events", json!("rollout"), 1)?;
     assert!(!evented.has_changed()?);
     tx.commit()?;

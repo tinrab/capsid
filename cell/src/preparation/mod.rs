@@ -41,7 +41,8 @@ use crate::{
         systemd,
     },
     pruning::Roots,
-    pull, store,
+    pull,
+    store::{self, Database},
     supervisor::{self, ProcessState, RuntimeMode},
     worker::{CleanupState, DriverPaths},
 };
@@ -210,19 +211,7 @@ impl ImageJobs {
     ) -> io::Result<Self> {
         host::private_directory(&root.join("preparations"))?;
         host::private_directory(&root.join("conversions"))?;
-        let connection = store::open_version(&root.join("images.db"), 3)?;
-        connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS preparations(id TEXT PRIMARY KEY, cache_key
-            TEXT NOT NULL, record TEXT NOT NULL); CREATE INDEX IF NOT EXISTS
-            preparation_cache ON preparations(cache_key); CREATE TABLE IF NOT EXISTS
-            imports(request TEXT PRIMARY KEY, spec TEXT NOT NULL, preparation TEXT
-            NOT NULL REFERENCES preparations(id)); CREATE TABLE IF NOT EXISTS
-            image_names(name TEXT NOT NULL, runtime TEXT NOT NULL, preparation TEXT NOT
-            NULL REFERENCES preparations(id), PRIMARY KEY(name, runtime)); PRAGMA
-            user_version=3;",
-            )
-            .map_err(io::Error::other)?;
+        let connection = store::open(&root.join("images.db"), Database::Images)?;
         Ok(Self {
             root,
             connection,

@@ -1,10 +1,17 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use std::str::FromStr;
+
+use rusqlite::{
+    Connection, ToSql, params,
+    types::{ToSqlOutput, Value},
+};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
-    ControllerStore, Resource, StoreError, find_instance, request_in_transaction, workloads,
-    workspaces,
+    ControllerStore, OPERATION_BY_REQUEST, Resource, StoreError, find_instance,
+    receipts::{self, RequestKind},
+    records::{self, Named},
+    request_in_transaction, workloads, workspaces,
 };
 use crate::{
     checkpoint::{CreateRequest, Record, State},
@@ -41,28 +48,65 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT record FROM checkpoints WHERE id=?1 OR name=?1",
-            [target],
-            |row| row.get(0),
-        )
-        .optional()?;
-    serde_json::from_str(&value.ok_or_else(|| StoreError::not_found(Resource::Checkpoint, target))?)
-        .map_err(StoreError::from)
+const CATALOG_BUSY: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM checkpoints
+        WHERE json_extract(record, '$.state.kind') IN ('creating', 'captured', 'restoring', 'deleting')
+    )";
+
+const PINS_INSTANCE: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM checkpoints
+        WHERE instance = ?1 AND json_extract(record, '$.state.kind') <> 'deleted'
+    )";
+
+const OPERATION_BUSY: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM checkpoints
+        WHERE instance = ?1
+            AND json_extract(record, '$.state.kind') IN ('creating', 'captured', 'restoring', 'deleting')
+    )";
+
+const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
+
+const UPDATE_OPERATION: &str = "UPDATE operations SET record = ?1 WHERE id = ?2";
+
+const UPDATE_INSTANCE: &str = "UPDATE instances SET record = ?1 WHERE id = ?2";
+
+pub(crate) struct CheckpointId(Uuid);
+
+impl FromStr for CheckpointId {
+    type Err = uuid::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(value).map(Self)
+    }
 }
 
-fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='checkpoint' AND request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|text| serde_json::from_str(&text).map_err(StoreError::from))
-        .transpose()
+impl ToSql for CheckpointId {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::Owned(Value::Text(self.0.to_string())))
+    }
+}
+
+impl Named for Record {
+    type Id = CheckpointId;
+
+    const RESOURCE: Resource = Resource::Checkpoint;
+
+    const BY_ID: &'static str = "SELECT record FROM checkpoints WHERE id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM checkpoints WHERE name = ?1";
+}
+
+fn find(connection: &Connection, id: Uuid) -> Result<Record, StoreError> {
+    records::find(
+        connection,
+        Record::BY_ID,
+        [CheckpointId(id)],
+        Resource::Checkpoint,
+        id,
+    )
 }
 
 fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
@@ -72,20 +116,25 @@ fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
         record.name.as_deref()
     };
     connection.execute(
-        "UPDATE checkpoints SET record=?1,name=?3 WHERE id=?2",
-        params![serde_json::to_string(record)?, record.id.to_string(), name],
+        "UPDATE checkpoints SET record = ?1, name = ?3 WHERE id = ?2",
+        params![records::encode(record)?, record.id.to_string(), name],
     )?;
     Ok(())
 }
 
-fn catalog_busy(connection: &Connection) -> Result<bool, StoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE
-        json_extract(record,'$.state.kind') IN
-        ('creating','captured','restoring','deleting'))",
-        [],
-        |row| row.get(0),
-    )?)
+fn fail_operation(
+    connection: &Connection,
+    request: RequestId,
+    reason: String,
+) -> Result<(), StoreError> {
+    let value: String = connection.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;
+    let mut operation: Operation = records::decode(&value)?;
+    operation.state = OperationState::Failed { code: None, reason };
+    connection.execute(
+        UPDATE_OPERATION,
+        params![records::encode(&operation)?, operation.id],
+    )?;
+    Ok(())
 }
 
 enum MutationKind {
@@ -99,8 +148,11 @@ fn mutation_target(
     request: RequestId,
     kind: MutationKind,
 ) -> Result<Record, StoreError> {
-    match (kind, receipt(connection, request)?) {
-        (_, None) => lookup(connection, target),
+    match (
+        kind,
+        receipts::get::<Receipt>(connection, RequestKind::Checkpoint, request)?,
+    ) {
+        (_, None) => records::find_named(connection, target),
         (
             MutationKind::Restore,
             Some(Receipt::Restore {
@@ -115,50 +167,25 @@ fn mutation_target(
                 checkpoint,
                 selector,
             }),
-        ) if target == selector || target == checkpoint.to_string() => {
-            lookup(connection, &checkpoint.to_string())
-        }
+        ) if target == selector || target == checkpoint.to_string() => find(connection, checkpoint),
         _ => Err(StoreError::Conflict(
             "request ID belongs to another checkpoint operation or target".into(),
         )),
     }
 }
 
-fn save_receipt(
-    connection: &Connection,
-    request: RequestId,
-    receipt: &Receipt,
-) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO requests(kind,request,record) VALUES('checkpoint',?1,?2)",
-        params![request, serde_json::to_string(receipt)?],
-    )?;
-    Ok(())
-}
-
 pub(crate) fn pins_instance(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND
-        json_extract(record,'$.state.kind') <> 'deleted')",
-        [instance],
-        |row| row.get(0),
-    )?)
+    records::exists(connection, PINS_INSTANCE, [instance])
 }
 
 pub(crate) fn operation_busy(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE instance=?1 AND
-        json_extract(record,'$.state.kind') IN
-        ('creating','captured','restoring','deleting'))",
-        [instance],
-        |row| row.get(0),
-    )?)
+    records::exists(connection, OPERATION_BUSY, [instance])
 }
 
 impl ControllerStore {
@@ -182,7 +209,11 @@ impl ControllerStore {
         &self,
         request: &CreateRequest,
     ) -> Result<Option<Record>, StoreError> {
-        match receipt(&self.connection, request.request_id)? {
+        match receipts::get::<Receipt>(
+            &self.connection,
+            RequestKind::Checkpoint,
+            request.request_id,
+        )? {
             None => Ok(None),
             Some(Receipt::Create {
                 checkpoint,
@@ -190,7 +221,7 @@ impl ControllerStore {
                 name,
                 ..
             }) if selector == request.instance && name == request.name => {
-                lookup(&self.connection, &checkpoint.to_string()).map(Some)
+                find(&self.connection, checkpoint).map(Some)
             }
             _ => Err(StoreError::Conflict(
                 "request ID belongs to another checkpoint operation".into(),
@@ -199,15 +230,15 @@ impl ControllerStore {
     }
 
     pub fn checkpoints(&self) -> Result<Vec<Record>, StoreError> {
-        self.connection
-            .prepare("SELECT record FROM checkpoints ORDER BY rowid")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM checkpoints ORDER BY rowid",
+            [],
+        )
     }
 
     pub fn checkpoint(&self, target: &str) -> Result<Record, StoreError> {
-        lookup(&self.connection, target)
+        records::find_named(&self.connection, target)
     }
 
     pub fn checkpoint_busy(&self, instance: InstanceId) -> Result<bool, StoreError> {
@@ -247,30 +278,24 @@ impl ControllerStore {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request.request_id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) =
+            receipts::get::<Receipt>(&tx, RequestKind::Checkpoint, request.request_id)?
+        {
             return match old {
                 Receipt::Create {
                     checkpoint,
                     instance: old_instance,
                     name,
                     ..
-                } if old_instance == instance.id && name == request.name => {
-                    lookup(&tx, &checkpoint.to_string())
-                }
+                } if old_instance == instance.id && name == request.name => find(&tx, checkpoint),
                 _ => Err(StoreError::Conflict(
                     "request ID belongs to another checkpoint operation".into(),
                 )),
             };
         }
 
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE request=?1)",
-            [request.request_id],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if records::exists(&tx, OPERATION_EXISTS, [request.request_id])? {
             return Err(StoreError::Conflict(
                 "request ID belongs to an existing instance operation".into(),
             ));
@@ -345,7 +370,7 @@ impl ControllerStore {
             ));
         }
 
-        if catalog_busy(&tx)? {
+        if records::exists(&tx, CATALOG_BUSY, [])? {
             return Err(StoreError::Busy(
                 "another checkpoint operation is still in progress",
             ));
@@ -370,16 +395,17 @@ impl ControllerStore {
             restores: Vec::new(),
         };
         tx.execute(
-            "INSERT INTO checkpoints VALUES(?1,?2,?3,?4)",
+            "INSERT INTO checkpoints (id, name, instance, record) VALUES (?1, ?2, ?3, ?4)",
             params![
                 record.id.to_string(),
                 record.name,
                 record.instance,
-                serde_json::to_string(&record)?
+                records::encode(&record)?
             ],
         )?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Checkpoint,
             request.request_id,
             &Receipt::Create {
                 selector: request.instance.clone(),
@@ -397,11 +423,9 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Record, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut record = mutation_target(&tx, target, request, MutationKind::Restore)?;
-        if let Some(old) = receipt(&tx, request)? {
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Checkpoint, request)? {
             return match old {
                 Receipt::Restore { checkpoint, .. } if checkpoint == record.id => Ok(record),
                 _ => Err(StoreError::Conflict(
@@ -410,11 +434,7 @@ impl ControllerStore {
             };
         }
 
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE request=?1)",
-            [request],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if records::exists(&tx, OPERATION_EXISTS, [request])? {
             return Err(StoreError::Conflict(
                 "request ID belongs to an existing instance operation".into(),
             ));
@@ -426,7 +446,7 @@ impl ControllerStore {
             ));
         }
 
-        if catalog_busy(&tx)? {
+        if records::exists(&tx, CATALOG_BUSY, [])? {
             return Err(StoreError::Busy(
                 "another checkpoint operation is still in progress",
             ));
@@ -452,8 +472,9 @@ impl ControllerStore {
             attempt: instance.attempt,
         };
         save(&tx, &record)?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Checkpoint,
             request,
             &Receipt::Restore {
                 selector: target.into(),
@@ -470,11 +491,9 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Record, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut record = mutation_target(&tx, target, request, MutationKind::Remove)?;
-        if let Some(old) = receipt(&tx, request)? {
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Checkpoint, request)? {
             return match old {
                 Receipt::Remove { checkpoint, .. } if checkpoint == record.id => Ok(record),
                 _ => Err(StoreError::Conflict(
@@ -489,7 +508,7 @@ impl ControllerStore {
             ));
         }
 
-        if catalog_busy(&tx)? {
+        if records::exists(&tx, CATALOG_BUSY, [])? {
             return Err(StoreError::Busy(
                 "another checkpoint operation is still in progress",
             ));
@@ -500,8 +519,9 @@ impl ControllerStore {
             save(&tx, &record)?;
         }
 
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Checkpoint,
             request,
             &Receipt::Remove {
                 selector: target.into(),
@@ -513,10 +533,8 @@ impl ControllerStore {
     }
 
     pub(crate) fn observe_checkpoint(&mut self, record: &Record) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = lookup(&tx, &record.id.to_string())?;
+        let tx = self.connection.write()?;
+        let old = find(&tx, record.id)?;
         if old.instance != record.instance
             || old.source_attempt != record.source_attempt
             || old.create_request != record.create_request
@@ -529,20 +547,7 @@ impl ControllerStore {
 
         save(&tx, record)?;
         if let State::Failed { error, .. } = &record.state {
-            let value: String = tx.query_row(
-                "SELECT record FROM operations WHERE request=?1",
-                [record.create_request],
-                |row| row.get(0),
-            )?;
-            let mut operation: Operation = serde_json::from_str(&value)?;
-            operation.state = OperationState::Failed {
-                code: None,
-                reason: error.clone(),
-            };
-            tx.execute(
-                "UPDATE operations SET record=?1 WHERE id=?2",
-                params![serde_json::to_string(&operation)?, operation.id],
-            )?;
+            fail_operation(&tx, record.create_request, error.clone())?;
         }
 
         if let State::Failed {
@@ -563,8 +568,8 @@ impl ControllerStore {
                     }
                 };
                 tx.execute(
-                    "UPDATE instances SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&instance)?, instance.id],
+                    UPDATE_INSTANCE,
+                    params![records::encode(&instance)?, instance.id],
                 )?;
             }
         }
@@ -581,22 +586,13 @@ impl ControllerStore {
                 instance.desired = DesiredState::Stopped;
                 instance.restart.phase = Phase::Suspended;
                 tx.execute(
-                    "UPDATE instances SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&instance)?, instance.id],
+                    UPDATE_INSTANCE,
+                    params![records::encode(&instance)?, instance.id],
                 )?;
-                let value: String = tx.query_row(
-                    "SELECT record FROM operations WHERE request=?1",
-                    [request_id],
-                    |row| row.get(0),
-                )?;
-                let mut operation: Operation = serde_json::from_str(&value)?;
-                operation.state = OperationState::Failed {
-                    code: None,
-                    reason: record.last_error.clone().unwrap_or_default(),
-                };
-                tx.execute(
-                    "UPDATE operations SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&operation)?, operation.id],
+                fail_operation(
+                    &tx,
+                    request_id,
+                    record.last_error.clone().unwrap_or_default(),
                 )?;
             }
         }

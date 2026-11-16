@@ -24,8 +24,7 @@ use crate::{
     controllers::Status,
     domain::LedgerId,
     ledger::Commits,
-    store::{authority::group::Proposal, open_version},
-    versions,
+    store::{authority::group::Proposal, schema},
 };
 
 pub(crate) struct Connection {
@@ -80,13 +79,12 @@ impl Connection {
         let mut connection = Self::open_named(path, CONTROLLER)?;
         if history(&connection.projection)?.is_none() && connection.leader() {
             let epoch = connection.shared.epoch.0.to_string();
-            let transaction =
-                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            transaction.execute(
-                &format!("INSERT OR IGNORE INTO {HISTORY_TABLE}(id,epoch) VALUES(1,?1)"),
+            let tx = connection.write()?;
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO {HISTORY_TABLE} (id, epoch) VALUES (1, ?1)"),
                 [epoch],
             )?;
-            transaction.commit()?;
+            tx.commit()?;
         }
         Ok(connection)
     }
@@ -206,7 +204,7 @@ impl Connection {
 
     fn open_named(path: &Path, database: &'static str) -> Result<Self, StoreError> {
         let shared = shared(path)?;
-        let projection = open_version(&shared.paths[database], versions::STATE)?;
+        let projection = schema::connect(&shared.paths[database])?;
         let permit = Arc::new(AtomicBool::new(false));
         let allowed = Arc::clone(&permit);
         let failed = Arc::clone(&shared.poisoned);
@@ -233,10 +231,7 @@ impl Connection {
         })
     }
 
-    pub(crate) fn transaction_with_behavior(
-        &mut self,
-        behavior: TransactionBehavior,
-    ) -> Result<Transaction<'_>, StoreError> {
+    pub(crate) fn write(&mut self) -> Result<Transaction<'_>, StoreError> {
         let permit = MutationPermit::new(&self.permit);
         let mut session = Session::new(&self.projection)?;
         for table in replicated_tables(&self.projection)? {
@@ -247,7 +242,8 @@ impl Connection {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.shared.settle()?;
-        let transaction = rusqlite::Transaction::new_unchecked(&self.projection, behavior)?;
+        let transaction =
+            rusqlite::Transaction::new_unchecked(&self.projection, TransactionBehavior::Immediate)?;
         Ok(Transaction {
             transaction,
             session,
@@ -263,8 +259,11 @@ impl Connection {
         Arc::clone(&self.shared.commits)
     }
 
-    pub(crate) fn transaction(&mut self) -> Result<Transaction<'_>, StoreError> {
-        self.transaction_with_behavior(TransactionBehavior::Deferred)
+    pub(crate) fn snapshot(&self) -> Result<rusqlite::Transaction<'_>, StoreError> {
+        Ok(rusqlite::Transaction::new_unchecked(
+            &self.projection,
+            TransactionBehavior::Deferred,
+        )?)
     }
 
     // Damaged-state fixtures deliberately bypass consensus.

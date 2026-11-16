@@ -1,10 +1,14 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError};
+use super::{ControllerStore, StoreError, records};
 use crate::{
     domain::{NodeId, RequestId, restart::BootTime},
     failure::{self, Loss, Phase},
 };
+
+const PUT_LOSS: &str = "
+    INSERT INTO worker_losses (node, record) VALUES (?1, ?2)
+    ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -14,15 +18,11 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 }
 
 pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM worker_losses WHERE node=?1",
-            [node],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-        .transpose()
+    records::get(
+        connection,
+        "SELECT record FROM worker_losses WHERE node = ?1",
+        [node],
+    )
 }
 
 pub(crate) fn unavailable(
@@ -48,13 +48,11 @@ pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreEr
 
 impl ControllerStore {
     pub(crate) fn worker_losses(&self) -> Result<Vec<Loss>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM worker_losses ORDER BY node")?;
-        statement
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|r| Ok(serde_json::from_str(&r?)?))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM worker_losses ORDER BY node",
+            [],
+        )
     }
 
     pub(crate) fn worker_unavailable(
@@ -70,9 +68,7 @@ impl ControllerStore {
         now: &BootTime,
         nodes: &[crate::cluster::Node],
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut changed = false;
         for node in nodes
             .iter()
@@ -81,7 +77,7 @@ impl ControllerStore {
             let current = loss(&tx, node.id)?;
             if node.availability == crate::cluster::Availability::Online {
                 if current.is_some() {
-                    tx.execute("DELETE FROM worker_losses WHERE node=?1", [node.id])?;
+                    tx.execute("DELETE FROM worker_losses WHERE node = ?1", [node.id])?;
                     changed = true;
                 }
 
@@ -112,11 +108,7 @@ impl ControllerStore {
                 next.phase = Phase::Unavailable;
             }
             if current.as_ref() != Some(&next) {
-                tx.execute(
-                    "INSERT INTO worker_losses VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
-                    record=excluded.record",
-                    params![node.id, serde_json::to_string(&next)?],
-                )?;
+                tx.execute(PUT_LOSS, params![node.id, records::encode(&next)?])?;
                 changed = true;
             }
         }

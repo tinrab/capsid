@@ -1,15 +1,23 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
-use super::{ControllerStore, StoreError};
+use super::{
+    ControllerStore, StoreError,
+    receipts::{self, RequestKind},
+    records,
+};
 use crate::{
     domain::{RequestId, SECRET_NAME, SecretBindings, SecretReference},
     secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Metadata, Value},
 };
 
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
+
+const PUT_SECRET: &str = "
+    INSERT INTO managed_secrets (id, name, revision) VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -42,7 +50,7 @@ fn key_context(authority: Uuid) -> Result<Context, StoreError> {
 fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<bool, StoreError> {
     let envelope = connection
         .query_row(
-            "SELECT envelope FROM managed_secret_key WHERE id=1",
+            "SELECT envelope FROM managed_secret_key WHERE id = 1",
             [],
             |row| row.get::<_, Vec<u8>>(0),
         )
@@ -55,9 +63,7 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
         }
         Ok(true)
     } else {
-        let count: i64 =
-            connection.query_row("SELECT count(*) FROM managed_secrets", [], |row| row.get(0))?;
-        if count != 0 {
+        if records::count(connection, "SELECT COUNT(*) FROM managed_secrets", [])? != 0 {
             return Err(StoreError::Conflict(
                 "managed secret key binding is missing".into(),
             ));
@@ -69,7 +75,7 @@ fn check_key(connection: &Connection, key: &HostKey, authority: Uuid) -> Result<
 fn metadata(connection: &Connection, name: &str) -> Result<Option<Metadata>, StoreError> {
     let row = connection
         .query_row(
-            "SELECT id,revision FROM managed_secrets WHERE name=?1",
+            "SELECT id, revision FROM managed_secrets WHERE name = ?1",
             [name],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
         )
@@ -99,7 +105,7 @@ fn resolve(
 ) -> Result<Value, StoreError> {
     let envelope = connection
         .query_row(
-            "SELECT envelope FROM managed_secret_revisions WHERE secret=?1 AND revision=?2",
+            "SELECT envelope FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2",
             params![reference.id.to_string(), sql_revision(reference)?],
             |row| row.get::<_, Vec<u8>>(0),
         )
@@ -170,7 +176,7 @@ impl ControllerStore {
     pub fn secrets(&self) -> Result<Vec<Metadata>, StoreError> {
         let mut statement = self
             .connection
-            .prepare("SELECT name,id,revision FROM managed_secrets ORDER BY name")?;
+            .prepare("SELECT name, id, revision FROM managed_secrets ORDER BY name")?;
         let rows = statement
             .query_map([], |row| {
                 Ok((
@@ -199,19 +205,9 @@ impl ControllerStore {
         }
 
         let authority = self.authority_epoch()?.0;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let bound = check_key(&tx, key, authority)?;
-        let receipt = tx
-            .query_row(
-                "SELECT record FROM requests WHERE kind='managed_secret' AND request=?1",
-                [request],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(receipt) = receipt {
-            let receipt: Receipt = serde_json::from_str(&receipt)?;
+        if let Some(receipt) = receipts::get::<Receipt>(&tx, RequestKind::ManagedSecret, request)? {
             if receipt.result.name != name
                 || receipt.expected != expected
                 || aws_lc_rs::constant_time::verify_slices_are_equal(
@@ -258,30 +254,21 @@ impl ControllerStore {
         let envelope = key.seal(Context::create(authority, id, revision)?, plaintext)?;
         if !bound {
             tx.execute(
-                "INSERT INTO managed_secret_key VALUES(1,?1)",
+                "INSERT INTO managed_secret_key VALUES (1, ?1)",
                 [key.seal(key_context(authority)?, KEY_CHECK)?],
             )?;
         }
 
+        tx.execute(PUT_SECRET, params![id.to_string(), name, stored_revision])?;
         tx.execute(
-            "INSERT INTO managed_secrets(id,name,revision) VALUES(?1,?2,?3)
-            ON CONFLICT(id) DO UPDATE SET revision=excluded.revision",
-            params![id.to_string(), name, stored_revision],
-        )?;
-        tx.execute(
-            "INSERT INTO managed_secret_revisions VALUES(?1,?2,?3)",
+            "INSERT INTO managed_secret_revisions VALUES (?1, ?2, ?3)",
             params![id.to_string(), stored_revision, envelope],
         )?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('managed_secret',?1,?2)",
-            params![
-                request,
-                serde_json::to_string(&Receipt {
-                    expected,
-                    result: result.clone()
-                })?
-            ],
-        )?;
+        let receipt = Receipt {
+            expected,
+            result: result.clone(),
+        };
+        receipts::insert(&tx, RequestKind::ManagedSecret, request, &receipt)?;
         tx.commit()?;
         Ok(result)
     }

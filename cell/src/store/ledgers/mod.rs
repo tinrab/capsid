@@ -1,10 +1,14 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{ControllerStore, Resource, StoreError, find_instance};
+use super::{
+    ControllerStore, Resource, StoreError, find_instance,
+    receipts::{self, RequestKind},
+    records::{self, Named},
+};
 use crate::{
     domain::{
         DesiredState, Instance, LedgerId, NAME, RequestId,
@@ -19,29 +23,87 @@ use crate::{
 
 const EVENTS_KEPT: u64 = 1000;
 
+const LIVE_LEDGERS: &str = "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL";
+
+const INSERT_ENTRY: &str =
+    "INSERT INTO ledger_entries (ledger, position, bytes, record) VALUES (?1, ?2, ?3, ?4)";
+
+const PUT_SNAPSHOT: &str = "
+    INSERT INTO ledger_snapshots (ledger, record) VALUES (?1, ?2)
+    ON CONFLICT(ledger) DO UPDATE SET record = excluded.record";
+
+const READ_ENTRIES: &str = "
+    SELECT bytes, record FROM ledger_entries
+    WHERE ledger = ?1 AND position >= ?2
+    ORDER BY position
+    LIMIT ?3";
+
+const BINDINGS: &str = "
+    SELECT
+        (SELECT COUNT(*) FROM instances, json_each(instances.record, '$.spec.ledgers')
+            WHERE json_extract(json_each.value, '$.ledger') = ?1
+                AND json_extract(instances.record, '$.observed.kind') <> 'removed')
+        + (SELECT COUNT(*) FROM run_intents, json_each(run_intents.record, '$.run.ledgers')
+            WHERE json_extract(json_each.value, '$.name') = ?2
+                AND json_extract(run_intents.record, '$.state.kind') = 'pending')
+        + (SELECT COUNT(*) FROM workload_revisions r
+            JOIN workloads w ON w.id = r.workload,
+            json_each(r.record, '$.spec.ledgers')
+            WHERE w.name IS NOT NULL AND json_extract(json_each.value, '$.name') = ?2)";
+
+impl Named for Ledger {
+    type Id = LedgerId;
+
+    const RESOURCE: Resource = Resource::Ledger;
+
+    const BY_ID: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM ledgers WHERE name IS NOT NULL AND name = ?1";
+}
+
+fn ensure_ledger_capacity(connection: &Connection) -> Result<(), StoreError> {
+    records::ensure_capacity(
+        connection,
+        LIVE_LEDGERS,
+        [],
+        MAX_LEDGERS as u64,
+        StoreError::Busy("ledger catalogue is full"),
+    )
+}
+
+fn insert(connection: &Connection, ledger: &Ledger) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO ledgers (id, name, record) VALUES (?1, ?2, ?3)",
+        params![ledger.id, ledger.name, records::encode(ledger)?],
+    )?;
+    Ok(())
+}
+
+fn released_bytes(
+    connection: &Connection,
+    sql: &str,
+    ledger: LedgerId,
+    position: i64,
+) -> Result<u64, StoreError> {
+    let released: i64 = connection.query_row(sql, params![ledger, position], |row| row.get(0))?;
+    Ok(released as u64)
+}
+
 pub(crate) fn events_name(workload: &str) -> String {
     format!("{workload}-events")
 }
 
 pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), StoreError> {
     NAME.validate(name)?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name=?1)",
+    if records::exists(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1)",
         [name],
-        |row| row.get(0),
-    )?;
-    if exists {
+    )? {
         return Ok(());
     }
 
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL",
-        [],
-        |row| row.get(0),
-    )?;
-    if count >= MAX_LEDGERS as i64 {
-        return Err(StoreError::Busy("ledger catalogue is full"));
-    }
+    ensure_ledger_capacity(connection)?;
 
     let ledger = Ledger {
         id: LedgerId::new(),
@@ -53,11 +115,7 @@ pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), S
         state: State::Active,
         lease: None,
     };
-    connection.execute(
-        "INSERT INTO ledgers(id,name,record) VALUES(?1,?2,?3)",
-        params![ledger.id, ledger.name, serde_json::to_string(&ledger)?],
-    )?;
-    Ok(())
+    insert(connection, &ledger)
 }
 
 pub(crate) fn record_event(
@@ -66,7 +124,7 @@ pub(crate) fn record_event(
     data: Value,
     now_ms: u64,
 ) -> Result<(), StoreError> {
-    let mut ledger = match find(connection, name) {
+    let mut ledger = match records::find_named::<Ledger>(connection, name) {
         Ok(ledger) if ledger.state == State::Active => ledger,
         Ok(_) | Err(StoreError::NotFound { .. }) => return Ok(()),
         Err(error) => return Err(error),
@@ -76,16 +134,16 @@ pub(crate) fn record_event(
     if ledger.entries() >= kept || ledger.bytes + size > ledger.limits.bytes {
         // Keep the newest half and record where the dropped events ended.
         let cut = ledger.next - kept / 2;
-        let id = ledger.id.to_string();
         let position = i64::try_from(cut).unwrap_or(i64::MAX);
-        let released: i64 = connection.query_row(
-            "SELECT COALESCE(SUM(bytes),0) FROM ledger_entries WHERE ledger=?1 AND position<?2",
-            params![id, position],
-            |row| row.get(0),
+        let released = released_bytes(
+            connection,
+            "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position < ?2",
+            ledger.id,
+            position,
         )?;
         connection.execute(
-            "DELETE FROM ledger_entries WHERE ledger=?1 AND position<?2",
-            params![id, position],
+            "DELETE FROM ledger_entries WHERE ledger = ?1 AND position < ?2",
+            params![ledger.id, position],
         )?;
         let snapshot = Snapshot {
             index: cut - 1,
@@ -94,12 +152,11 @@ pub(crate) fn record_event(
             data: json!({ "kind": "truncated" }),
         };
         connection.execute(
-            "INSERT INTO ledger_snapshots(ledger,record) VALUES(?1,?2)
-             ON CONFLICT(ledger) DO UPDATE SET record=excluded.record",
-            params![id, serde_json::to_string(&snapshot)?],
+            PUT_SNAPSHOT,
+            params![ledger.id, records::encode(&snapshot)?],
         )?;
         ledger.first = ledger.first.max(cut);
-        ledger.bytes = ledger.bytes.saturating_sub(released as u64);
+        ledger.bytes = ledger.bytes.saturating_sub(released);
     }
 
     let entry = Entry {
@@ -110,13 +167,13 @@ pub(crate) fn record_event(
         data,
     };
     connection.execute(
-        "INSERT INTO ledger_entries(ledger,position,bytes,record) VALUES(?1,?2,?3,?4)",
+        INSERT_ENTRY,
         params![
             ledger.id,
             i64::try_from(entry.index)
                 .map_err(|_| StoreError::Busy("ledger index limit reached"))?,
             size as i64,
-            serde_json::to_string(&entry)?
+            records::encode(&entry)?
         ],
     )?;
     ledger.next += 1;
@@ -165,60 +222,24 @@ enum Receipt {
     },
 }
 
-fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='ledger' AND request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
-}
-
-fn save_receipt(
-    connection: &Connection,
-    request: RequestId,
-    receipt: &Receipt,
-) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO requests(kind,request,record) VALUES('ledger',?1,?2)",
-        params![request, serde_json::to_string(receipt)?],
-    )?;
-    Ok(())
-}
-
 fn reused() -> StoreError {
     StoreError::Conflict("ledger request ID was already used with different input".into())
 }
 
-pub(crate) fn find(connection: &Connection, target: &str) -> Result<Ledger, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM ledgers WHERE name IS NOT NULL AND (id=?1 OR name=?1)",
-            [target],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .unwrap_or_else(|| Err(StoreError::not_found(Resource::Ledger, target)))
-}
-
 fn load(connection: &Connection, id: LedgerId) -> Result<Ledger, StoreError> {
-    let record: String = connection
-        .query_row("SELECT record FROM ledgers WHERE id=?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::Ledger, id.to_string()))?;
-    Ok(serde_json::from_str(&record)?)
+    records::find(
+        connection,
+        "SELECT record FROM ledgers WHERE id = ?1",
+        [id],
+        Resource::Ledger,
+        id,
+    )
 }
 
 fn save(connection: &Connection, ledger: &Ledger) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE ledgers SET record=?2 WHERE id=?1",
-        params![ledger.id, serde_json::to_string(ledger)?],
+        "UPDATE ledgers SET record = ?2 WHERE id = ?1",
+        params![ledger.id, records::encode(ledger)?],
     )?;
     Ok(())
 }
@@ -233,33 +254,23 @@ fn input_digest(request: &AppendRequest, data: &[u8]) -> String {
 impl ControllerStore {
     pub fn create_ledger(&mut self, request: RequestId, spec: Spec) -> Result<Ledger, StoreError> {
         spec.validate()?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request)? {
             return match old {
                 Receipt::Create { spec: old, ledger } if old == spec => Ok(ledger),
                 _ => Err(reused()),
             };
         }
 
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name=?1)",
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name = ?1)",
             [spec.name.as_str()],
-            |row| row.get(0),
-        )?;
-        if exists {
+        )? {
             return Err(StoreError::Conflict("ledger name is already in use".into()));
         }
 
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM ledgers WHERE name IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )?;
-        if count >= MAX_LEDGERS as i64 {
-            return Err(StoreError::Busy("ledger catalogue is full"));
-        }
+        ensure_ledger_capacity(&tx)?;
 
         let ledger = Ledger {
             id: LedgerId::new(),
@@ -271,12 +282,10 @@ impl ControllerStore {
             state: State::Active,
             lease: None,
         };
-        tx.execute(
-            "INSERT INTO ledgers(id,name,record) VALUES(?1,?2,?3)",
-            params![ledger.id, ledger.name, serde_json::to_string(&ledger)?],
-        )?;
-        save_receipt(
+        insert(&tx, &ledger)?;
+        receipts::insert(
             &tx,
+            RequestKind::Ledger,
             request,
             &Receipt::Create {
                 spec,
@@ -288,20 +297,15 @@ impl ControllerStore {
     }
 
     pub fn ledgers(&self) -> Result<Vec<Ledger>, StoreError> {
-        let mut query = self
-            .connection
-            .prepare("SELECT record FROM ledgers WHERE name IS NOT NULL ORDER BY name")?;
-        let records = query
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        records
-            .iter()
-            .map(|record| serde_json::from_str(record).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM ledgers WHERE name IS NOT NULL ORDER BY name",
+            [],
+        )
     }
 
     pub fn ledger(&self, target: &str) -> Result<Ledger, StoreError> {
-        find(&self.connection, target)
+        records::find_named(&self.connection, target)
     }
 
     pub fn remove_ledger(
@@ -309,10 +313,8 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Ledger, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request)? {
             return match old {
                 Receipt::Remove {
                     target: old,
@@ -322,25 +324,29 @@ impl ControllerStore {
             };
         }
 
-        let mut ledger = find(&tx, target)?;
+        let mut ledger: Ledger = records::find_named(&tx, target)?;
         if bound(&tx, &ledger)? {
             return Err(StoreError::Conflict(
                 "ledger is still bound by a retained sandbox, pending run, or workload".into(),
             ));
         }
 
-        tx.execute("DELETE FROM ledger_entries WHERE ledger=?1", [ledger.id])?;
-        tx.execute("DELETE FROM ledger_snapshots WHERE ledger=?1", [ledger.id])?;
+        tx.execute("DELETE FROM ledger_entries WHERE ledger = ?1", [ledger.id])?;
+        tx.execute(
+            "DELETE FROM ledger_snapshots WHERE ledger = ?1",
+            [ledger.id],
+        )?;
         ledger.state = State::Removed;
         ledger.first = ledger.next;
         ledger.bytes = 0;
         ledger.lease = None;
         tx.execute(
-            "UPDATE ledgers SET name=NULL, record=?2 WHERE id=?1",
-            params![ledger.id, serde_json::to_string(&ledger)?],
+            "UPDATE ledgers SET name = NULL, record = ?2 WHERE id = ?1",
+            params![ledger.id, records::encode(&ledger)?],
         )?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Ledger,
             request,
             &Receipt::Remove {
                 target: target.into(),
@@ -360,10 +366,8 @@ impl ControllerStore {
     ) -> Result<Appended, StoreError> {
         let data = request.encoded()?;
         let input = input_digest(request, &data);
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request.request_id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request.request_id)? {
             return match old {
                 Receipt::Append {
                     ledger: old,
@@ -409,20 +413,21 @@ impl ControllerStore {
             data: request.data.clone(),
         };
         tx.execute(
-            "INSERT INTO ledger_entries(ledger,position,bytes,record) VALUES(?1,?2,?3,?4)",
+            INSERT_ENTRY,
             params![
                 ledger,
                 i64::try_from(entry.index)
                     .map_err(|_| StoreError::Busy("ledger index limit reached"))?,
                 data.len() as i64,
-                serde_json::to_string(&entry)?
+                records::encode(&entry)?
             ],
         )?;
         current.next += 1;
         current.bytes += size;
         save(&tx, &current)?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Ledger,
             request.request_id,
             &Receipt::Append {
                 ledger,
@@ -495,10 +500,8 @@ impl ControllerStore {
         hasher.update(request.index.to_be_bytes());
         hasher.update(&data);
         let input = format!("{:x}", hasher.finalize());
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request.request_id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Ledger, request.request_id)? {
             return match old {
                 Receipt::Snapshot {
                     ledger: old,
@@ -530,13 +533,14 @@ impl ControllerStore {
         }
 
         let position = i64::try_from(request.index).unwrap_or(i64::MAX);
-        let released: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(bytes),0) FROM ledger_entries WHERE ledger=?1 AND position<=?2",
-            params![ledger, position],
-            |row| row.get(0),
+        let released = released_bytes(
+            &tx,
+            "SELECT COALESCE(SUM(bytes), 0) FROM ledger_entries WHERE ledger = ?1 AND position <= ?2",
+            ledger,
+            position,
         )?;
         tx.execute(
-            "DELETE FROM ledger_entries WHERE ledger=?1 AND position<=?2",
+            "DELETE FROM ledger_entries WHERE ledger = ?1 AND position <= ?2",
             params![ledger, position],
         )?;
         let snapshot = Snapshot {
@@ -545,16 +549,13 @@ impl ControllerStore {
             committed_ms: now_ms,
             data: request.data.clone(),
         };
-        tx.execute(
-            "INSERT INTO ledger_snapshots(ledger,record) VALUES(?1,?2)
-             ON CONFLICT(ledger) DO UPDATE SET record=excluded.record",
-            params![ledger, serde_json::to_string(&snapshot)?],
-        )?;
+        tx.execute(PUT_SNAPSHOT, params![ledger, records::encode(&snapshot)?])?;
         current.first = current.first.max(request.index + 1);
-        current.bytes = current.bytes.saturating_sub(released as u64);
+        current.bytes = current.bytes.saturating_sub(released);
         save(&tx, &current)?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Ledger,
             request.request_id,
             &Receipt::Snapshot {
                 ledger,
@@ -580,9 +581,7 @@ impl ControllerStore {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut current = load(&tx, ledger)?;
         if current.state != State::Active {
             return Err(StoreError::not_found(Resource::Ledger, ledger.to_string()));
@@ -630,10 +629,7 @@ impl ControllerStore {
         }
 
         let limit = query.limit.clamp(1, MAX_READ_ENTRIES);
-        let mut statement = self.connection.prepare(
-            "SELECT bytes, record FROM ledger_entries WHERE ledger=?1 AND position>=?2
-             ORDER BY position LIMIT ?3",
-        )?;
+        let mut statement = self.connection.prepare_cached(READ_ENTRIES)?;
         let rows = statement
             .query_map(
                 params![
@@ -652,7 +648,7 @@ impl ControllerStore {
             }
 
             bytes += size;
-            entries.push(serde_json::from_str::<Entry>(&record)?);
+            entries.push(records::decode::<Entry>(&record)?);
         }
 
         let next = entries
@@ -668,15 +664,11 @@ impl ControllerStore {
 }
 
 fn snapshot(connection: &Connection, ledger: LedgerId) -> Result<Option<Snapshot>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM ledger_snapshots WHERE ledger=?1",
-            [ledger],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    records::get(
+        connection,
+        "SELECT record FROM ledger_snapshots WHERE ledger = ?1",
+        [ledger],
+    )
 }
 
 fn check_lease(ledger: &Ledger, token: Option<LeaseToken>, now_ms: u64) -> Result<(), StoreError> {
@@ -704,7 +696,7 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool, StoreError> {
 pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(), StoreError> {
     Binding::validate_all(bindings)?;
     for binding in bindings {
-        let ledger = find(connection, &binding.name)?;
+        let ledger: Ledger = records::find_named(connection, &binding.name)?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {
             return Err(StoreError::Conflict(format!(
                 "ledger {} no longer names its pinned ledger",
@@ -722,21 +714,7 @@ pub(crate) fn check(connection: &Connection, bindings: &[Binding]) -> Result<(),
 }
 
 fn bound(connection: &Connection, ledger: &Ledger) -> Result<bool, StoreError> {
-    let count: i64 = connection.query_row(
-        "SELECT
-            (SELECT COUNT(*) FROM instances, json_each(instances.record,'$.spec.ledgers')
-              WHERE json_extract(json_each.value,'$.ledger')=?1
-                AND json_extract(instances.record,'$.observed.kind')<>'removed')
-          + (SELECT COUNT(*) FROM run_intents, json_each(run_intents.record,'$.run.ledgers')
-              WHERE json_extract(json_each.value,'$.name')=?2
-                AND json_extract(run_intents.record,'$.state.kind')='pending')
-          + (SELECT COUNT(*) FROM workload_revisions r JOIN workloads w ON w.id=r.workload,
-                json_each(r.record,'$.spec.ledgers')
-              WHERE w.name IS NOT NULL AND json_extract(json_each.value,'$.name')=?2)",
-        params![ledger.id, ledger.name],
-        |row| row.get(0),
-    )?;
-    Ok(count != 0)
+    Ok(records::count(connection, BINDINGS, params![ledger.id, ledger.name])? != 0)
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError};
@@ -12,6 +12,10 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     )?;
     Ok(())
 }
+
+const PUT_LOGIN: &str = "
+    INSERT INTO registry_logins (registry, username, secret) VALUES (?1, ?2, ?3)
+    ON CONFLICT(registry) DO UPDATE SET username = excluded.username, secret = excluded.secret";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,13 +43,9 @@ impl ControllerStore {
             )));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         tx.execute(
-            "INSERT INTO registry_logins(registry,username,secret) VALUES(?1,?2,?3)
-            ON CONFLICT(registry) DO UPDATE SET username=excluded.username,
-            secret=excluded.secret",
+            PUT_LOGIN,
             params![login.registry, login.username, login.secret],
         )?;
         tx.commit()?;
@@ -53,10 +53,11 @@ impl ControllerStore {
     }
 
     pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let removed = tx.execute("DELETE FROM registry_logins WHERE registry=?1", [registry])?;
+        let tx = self.connection.write()?;
+        let removed = tx.execute(
+            "DELETE FROM registry_logins WHERE registry = ?1",
+            [registry],
+        )?;
         tx.commit()?;
         Ok(removed > 0)
     }
@@ -64,7 +65,7 @@ impl ControllerStore {
     pub fn registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
         let mut statement = self
             .connection
-            .prepare("SELECT registry,username,secret FROM registry_logins ORDER BY registry")?;
+            .prepare("SELECT registry, username, secret FROM registry_logins ORDER BY registry")?;
         let rows = statement.query_map([], |row| {
             Ok(RegistryLogin {
                 registry: row.get(0)?,
@@ -83,7 +84,7 @@ impl ControllerStore {
         let login = self
             .connection
             .query_row(
-                "SELECT username,secret FROM registry_logins WHERE registry=?1",
+                "SELECT username, secret FROM registry_logins WHERE registry = ?1",
                 [registry],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )

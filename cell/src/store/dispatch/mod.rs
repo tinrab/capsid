@@ -4,10 +4,10 @@ use std::{
     num::NonZeroU64,
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError};
+use super::{ControllerStore, StoreError, records};
 use crate::{
     domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
@@ -17,6 +17,26 @@ use crate::{
     versions,
     worker::{CleanupState, WorkerRecord},
 };
+
+const REFERENCED_IMAGES: &str = "
+    SELECT json_extract(record, '$.spec.image') FROM instances
+    UNION
+    SELECT json_extract(record, '$.state.resolved.image') FROM workload_sources
+    WHERE json_extract(record, '$.state.kind') = 'ready'
+    UNION
+    SELECT json_extract(record, '$.intent.runtime_image') FROM remote_management
+    WHERE json_extract(record, '$.state.kind') <> 'released'";
+
+const NODE_INSTANCES: &str = "
+    SELECT record FROM instances WHERE json_extract(record, '$.worker') = ?1 ORDER BY rowid";
+
+const SAVE_ASSIGNMENT: &str = "
+    INSERT INTO execution_assignments VALUES (?1, ?2)
+    ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
+
+const SAVE_CHANNEL: &str = "
+    INSERT INTO execution_channels VALUES (?1, ?2)
+    ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,28 +101,23 @@ fn fingerprint(
 }
 
 fn assignment(connection: &Connection, id: InstanceId) -> Result<Option<Assignment>, StoreError> {
-    let row: Option<String> = connection
-        .query_row(
-            "SELECT record FROM execution_assignments WHERE instance=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    row.map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-        .transpose()
+    records::get(
+        connection,
+        "SELECT record FROM execution_assignments WHERE instance = ?1",
+        [id],
+    )
+}
+
+fn channel(connection: &Connection, node: NodeId) -> Result<Option<Channel>, StoreError> {
+    records::get(
+        connection,
+        "SELECT record FROM execution_channels WHERE node = ?1",
+        [node],
+    )
 }
 
 pub(crate) fn referenced_images(connection: &Connection) -> Result<BTreeSet<String>, StoreError> {
-    let mut statement = connection.prepare(
-        "SELECT json_extract(record,'$.spec.image') FROM instances
-         UNION SELECT json_extract(record,'$.state.resolved.image') FROM workload_sources
-         WHERE json_extract(record,'$.state.kind')='ready'
-         UNION SELECT json_extract(record,'$.intent.runtime_image') FROM remote_management
-         WHERE json_extract(record,'$.state.kind')<>'released'",
-    )?;
-    let images = statement
-        .query_map([], |row| row.get::<_, Option<String>>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
+    let images: Vec<Option<String>> = records::values(connection, REFERENCED_IMAGES, [])?;
     Ok(images
         .into_iter()
         .flatten()
@@ -172,18 +187,7 @@ impl ControllerStore {
 
         let assignment = assignment(&self.connection, id)?
             .ok_or_else(|| StoreError::Conflict("secret delivery has no assignment".into()))?;
-        let row: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT record FROM execution_channels WHERE node=?1",
-                [node],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let channel: Channel = row
-            .map(|row| serde_json::from_str(&row))
-            .transpose()?
-            .unwrap_or_default();
+        let channel = channel(&self.connection, node)?.unwrap_or_default();
         if assignment.command != command
             || channel
                 .accepted
@@ -202,20 +206,8 @@ impl ControllerStore {
         node: NodeId,
         received: Option<&Receipt>,
     ) -> Result<Option<Command>, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<String> = tx
-            .query_row(
-                "SELECT record FROM execution_channels WHERE node=?1",
-                [node],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let mut channel: Channel = row
-            .map(|r| serde_json::from_str(&r))
-            .transpose()?
-            .unwrap_or_default();
+        let tx = self.connection.write()?;
+        let mut channel = channel(&tx, node)?.unwrap_or_default();
         if let Some(pending) = &channel.pending {
             let receipt = command_receipt(pending)?;
             if received == Some(&receipt) {
@@ -229,24 +221,14 @@ impl ControllerStore {
         }
 
         if channel.pending.is_none() {
-            let mut query = tx.prepare(
-                "SELECT record FROM instances WHERE json_extract(record,'$.worker')=?1
-                ORDER BY rowid",
-            )?;
-            let rows = query
-                .query_map([node.to_string()], |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            drop(query);
-            for row in rows {
-                let instance: Instance = serde_json::from_str(&row)?;
+            let instances: Vec<Instance> = records::list(&tx, NODE_INSTANCES, [node])?;
+            for instance in instances {
                 let old = assignment(&tx, instance.id)?;
-                let mut statement =
-                    tx.prepare("SELECT record FROM attempt_history WHERE instance=?1")?;
-                let mut attempts = statement
-                    .query_map([instance.id.to_string()], |r| r.get::<_, String>(0))?
-                    .map(|r| Ok(serde_json::from_str(&r?)?))
-                    .collect::<Result<Vec<Attempt>, StoreError>>()?;
-                drop(statement);
+                let mut attempts: Vec<Attempt> = records::list(
+                    &tx,
+                    "SELECT record FROM attempt_history WHERE instance = ?1",
+                    [instance.id],
+                )?;
                 attempts.push(Attempt {
                     id: instance.attempt,
                     instance: instance.id,
@@ -290,9 +272,8 @@ impl ControllerStore {
                     observation: old.and_then(|a| a.observation),
                 };
                 tx.execute(
-                    "INSERT INTO execution_assignments VALUES(?1,?2) ON CONFLICT(instance) DO
-                    UPDATE SET record=excluded.record",
-                    params![instance.id, serde_json::to_string(&entry)?],
+                    SAVE_ASSIGNMENT,
+                    params![instance.id, records::encode(&entry)?],
                 )?;
                 super::management::publish(&tx, instance.id, sequence)?;
                 let command = Command {
@@ -314,11 +295,7 @@ impl ControllerStore {
             }
         }
 
-        tx.execute(
-            "INSERT INTO execution_channels VALUES(?1,?2) ON CONFLICT(node) DO UPDATE
-            SET record=excluded.record",
-            params![node, serde_json::to_string(&channel)?],
-        )?;
+        tx.execute(SAVE_CHANNEL, params![node, records::encode(&channel)?])?;
         tx.commit()?;
         Ok(channel.pending)
     }
@@ -337,12 +314,8 @@ impl ControllerStore {
             ));
         }
 
-        let channel: String = self.connection.query_row(
-            "SELECT record FROM execution_channels WHERE node=?1",
-            [node],
-            |r| r.get(0),
-        )?;
-        let channel: Channel = serde_json::from_str(&channel)?;
+        let channel =
+            channel(&self.connection, node)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         if channel
             .accepted
             .as_ref()
@@ -430,14 +403,11 @@ impl ControllerStore {
                 continue;
             }
 
-            let record: Option<String> = self
-                .connection
-                .query_row(
-                    "SELECT record FROM attempt_history WHERE id=?1 AND instance=?2",
-                    params![proof.attempt, id],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let record: Option<Attempt> = records::get(
+                &self.connection,
+                "SELECT record FROM attempt_history WHERE id = ?1 AND instance = ?2",
+                params![proof.attempt, id],
+            )?;
             if !granted {
                 if record.is_some()
                     || current.attempt == proof.attempt
@@ -451,12 +421,7 @@ impl ControllerStore {
                 continue;
             }
 
-            collection_updates.push((
-                proof.attempt,
-                record
-                    .map(|record| serde_json::from_str::<Attempt>(&record))
-                    .transpose()?,
-            ));
+            collection_updates.push((proof.attempt, record));
         }
 
         let management = super::management::validate_observations(
@@ -532,13 +497,11 @@ impl ControllerStore {
         }
 
         assigned.observation = Some((observation.sequence, hash, retained));
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         super::management::apply_observations(&tx, &management)?;
         tx.execute(
-            "UPDATE execution_assignments SET record=?1 WHERE instance=?2",
-            params![serde_json::to_string(&assigned)?, id],
+            "UPDATE execution_assignments SET record = ?1 WHERE instance = ?2",
+            params![records::encode(&assigned)?, id],
         )?;
         tx.commit()?;
         Ok(())

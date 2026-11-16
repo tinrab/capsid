@@ -5,7 +5,7 @@ use std::{io, path::Path, time::Duration};
 pub(crate) use activation::check_start as check_activation;
 pub use activation::{Activation, activate, configure_profile};
 use cell_p2p::{Identity as PeerIdentity, PeerId};
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -517,9 +517,7 @@ impl Registry<'_> {
 
         let encoded = serde_json::to_vec(request).map_err(io::Error::other)?;
         let hash = digest(&serde_json::to_vec(&(replace, &encoded)).map_err(io::Error::other)?);
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         // Recheck enrollment after taking the write transaction. Revocation can race
         // the cryptographic preflight, but must never race binding acceptance.
         let actual = match member.role {

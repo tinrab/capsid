@@ -1,8 +1,8 @@
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
 use super::{
-    ControllerStore, StoreError, accepts_attachment, attachment, attachments, find, instance, save,
-    save_attachment,
+    ControllerStore, StoreError, accepts_attachment, attachment, attachments, find, find_instance,
+    records, save, save_attachment,
 };
 use crate::{
     domain::{
@@ -12,8 +12,16 @@ use crate::{
     workspace::{Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
 
+const TERMINATED_ATTACHMENTS: &str = "
+    SELECT record FROM workspace_attachments
+    WHERE (instance = ?1 AND json_extract(record, '$.execution.attempt') = ?2)
+    OR (
+        workspace IN (SELECT id FROM workspaces WHERE storage = ?1)
+        AND json_extract(record, '$.execution.grant.storage_attempt') = ?2
+    )";
+
 fn current_execution(connection: &Connection, value: &Attachment) -> Result<bool, StoreError> {
-    let client = instance(connection, &value.instance.to_string())?;
+    let client = find_instance(connection, value.instance)?;
     Ok(accepts_attachment(&client) && client.attempt == value.execution.attempt)
 }
 
@@ -22,7 +30,7 @@ fn current_storage(
     workspace: &Workspace,
     attempt: AttemptId,
 ) -> Result<bool, StoreError> {
-    let storage = instance(connection, &workspace.storage.to_string())?;
+    let storage = find_instance(connection, workspace.storage)?;
     Ok(accepts_attachment(&storage) && storage.attempt == attempt)
 }
 
@@ -41,22 +49,10 @@ impl ControllerStore {
         id: InstanceId,
         attempt: AttemptId,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let records = {
-            let mut query = tx.prepare(
-                "SELECT record FROM workspace_attachments WHERE
-                (instance=?1 AND json_extract(record,'$.execution.attempt')=?2)
-                OR (workspace IN (SELECT id FROM workspaces WHERE storage=?1)
-                    AND json_extract(record,'$.execution.grant.storage_attempt')=?2)",
-            )?;
-            query
-                .query_map(params![id, attempt], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for record in records {
-            let mut value: Attachment = serde_json::from_str(&record)?;
+        let tx = self.connection.write()?;
+        let values: Vec<Attachment> =
+            records::list(&tx, TERMINATED_ATTACHMENTS, params![id, attempt])?;
+        for mut value in values {
             let previous = value.clone();
             if value.instance == id && value.execution.attempt == attempt {
                 value.execution.mount = MountState::Detached;
@@ -92,9 +88,7 @@ impl ControllerStore {
         expected: Grant,
         message: String,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
         if value.execution.id == grant && value.execution.grant == expected {
             let message: String = reason::truncate(&message);
@@ -115,12 +109,9 @@ impl ControllerStore {
         attempt: AttemptId,
         message: String,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = find(&tx, &id.to_string())?;
-        if value.state != *expected || instance(&tx, &value.storage.to_string())?.attempt != attempt
-        {
+        if value.state != *expected || find_instance(&tx, value.storage)?.attempt != attempt {
             return Ok(());
         }
 
@@ -139,9 +130,7 @@ impl ControllerStore {
         id: WorkspaceId,
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = find(&tx, &id.to_string())?;
         if value.state != State::Creating || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
@@ -160,9 +149,7 @@ impl ControllerStore {
         request: RequestId,
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = find(&tx, &id.to_string())?;
         if value.state != (State::Deleting { request }) || !current_storage(&tx, &value, attempt)? {
             return Ok(false);
@@ -190,9 +177,7 @@ impl ControllerStore {
         grant: WorkspaceGrantId,
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
         let workspace = find(&tx, &value.workspace.to_string())?;
         if value.execution.id != grant
@@ -220,9 +205,7 @@ impl ControllerStore {
         attempt: AttemptId,
         revoked: bool,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
         if value.execution.id != grant || storage_attempt(&value.execution.grant) != Some(attempt) {
             return Ok(false);
@@ -264,9 +247,7 @@ impl ControllerStore {
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
         if value.execution.id != grant
             || value.intent != Intent::Attached
@@ -305,9 +286,7 @@ impl ControllerStore {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
         if value.execution.id != grant
             || value.execution.attempt != attempt
@@ -352,9 +331,7 @@ impl ControllerStore {
         id: WorkspaceAttachmentId,
         grant: WorkspaceGrantId,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
         if value.execution.id != grant {
             return Ok(false);
@@ -383,11 +360,9 @@ impl ControllerStore {
         previous: WorkspaceGrantId,
         attempt: AttemptId,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = attachment(&tx, id)?;
-        let client = instance(&tx, &value.instance.to_string())?;
+        let client = find_instance(&tx, value.instance)?;
         if value.execution.id != previous
             || value.intent != Intent::Attached
             || value.execution.grant != Grant::Revoked

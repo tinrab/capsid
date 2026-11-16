@@ -228,17 +228,17 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
 }
 
 fn probe(path: &Path) -> std::result::Result<Connection, StoreError> {
-    let raw = super::super::open_version(path, versions::STATE)?;
+    let raw = crate::store::schema::connect(path)?;
     raw.execute_batch(
         "CREATE TABLE IF NOT EXISTS probe(id INTEGER PRIMARY KEY,value TEXT NOT NULL)",
     )?;
-    raw.pragma_update(None, "user_version", versions::STATE)?;
+    raw.pragma_update(None, "user_version", crate::store::SCHEMA_VERSION)?;
     drop(raw);
     Connection::open(path)
 }
 
 fn rows(connection: &Connection) -> std::result::Result<i64, StoreError> {
-    Ok(connection.query_row("SELECT count(*) FROM probe", [], |row| row.get(0))?)
+    Ok(connection.query_row("SELECT COUNT(*) FROM probe", [], |row| row.get(0))?)
 }
 
 #[test]
@@ -249,8 +249,8 @@ fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
     let mut store = probe(&path)?;
     save_database(&store, &saved)?;
     for id in 0..260 {
-        let tx = store.transaction()?;
-        tx.execute("INSERT INTO probe VALUES(?1,'retained')", [id])?;
+        let tx = store.write()?;
+        tx.execute("INSERT INTO probe VALUES (?1, 'retained')", [id])?;
         tx.commit()?;
     }
     let purged = store.shared.group.raft.metrics().borrow().purged;
@@ -269,13 +269,13 @@ fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() 
     assert!(
         store
             .projection
-            .execute("INSERT INTO probe VALUES(99,'unrecorded')", [])
+            .execute("INSERT INTO probe VALUES (99, 'unrecorded')", [])
             .is_err()
     );
-    let tx = store.transaction()?;
+    let tx = store.write()?;
     tx.execute_batch(
-        "INSERT INTO probe VALUES(1,'retained'); SAVEPOINT discarded; INSERT INTO
-        probe VALUES(2,'discarded'); ROLLBACK TO discarded; RELEASE discarded;",
+        "INSERT INTO probe VALUES (1, 'retained'); SAVEPOINT discarded; INSERT INTO
+        probe VALUES (2, 'discarded'); ROLLBACK TO discarded; RELEASE discarded;",
     )?;
     tx.commit()?;
     drop(store);
@@ -291,8 +291,8 @@ fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Re
     let saved = root.path().join("old.db");
     let mut store = probe(&path)?;
     save_database(&store, &saved)?;
-    let tx = store.transaction()?;
-    tx.execute("INSERT INTO probe VALUES(1,'accepted')", [])?;
+    let tx = store.write()?;
+    tx.execute("INSERT INTO probe VALUES (1, 'accepted')", [])?;
     tx.commit()?;
     drop(store);
     check_recovery_projection(&Sqlite::open(&path)?, &path)?;
@@ -312,8 +312,8 @@ fn test_crash_child() -> Result {
     let path = PathBuf::from(path);
     let boundary = std::env::var("CELL_AUTHORITY_TEST_BOUNDARY")?;
     let mut store = probe(&path)?;
-    let tx = store.transaction()?;
-    tx.execute("INSERT INTO probe VALUES(1,'accepted')", [])?;
+    let tx = store.write()?;
+    tx.execute("INSERT INTO probe VALUES (1, 'accepted')", [])?;
     if boundary == "after_acceptance" {
         tx.commit()?;
     } else {

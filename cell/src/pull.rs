@@ -29,7 +29,7 @@ use crate::{
     pruning::Roots,
     secrets::HostKey,
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
-    store::{self, ControllerStore},
+    store::{self, ControllerStore, Database},
     worker::Worker,
 };
 
@@ -146,15 +146,7 @@ pub(crate) struct PullJobs {
 
 impl PullJobs {
     pub fn open(root: &Path, options: RegistryOptions) -> io::Result<Self> {
-        let connection = store::open_version(&root.join("pulls.db"), 2)?;
-        connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS pulls(request TEXT PRIMARY KEY, record TEXT
-            NOT NULL); CREATE TABLE IF NOT EXISTS registry_names(name TEXT PRIMARY
-            KEY, request TEXT NOT NULL REFERENCES pulls(request)); PRAGMA
-            user_version=2;",
-            )
-            .map_err(io::Error::other)?;
+        let connection = store::open(&root.join("pulls.db"), Database::Pulls)?;
         Ok(Self {
             root: root.to_owned(),
             connection,

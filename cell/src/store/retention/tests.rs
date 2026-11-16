@@ -65,7 +65,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         } else {
             RequestId::internal()
         };
-        let tx = store.connection.transaction()?;
+        let tx = store.connection.write()?;
         let operation = super::super::request_in_transaction(
             &tx,
             id,

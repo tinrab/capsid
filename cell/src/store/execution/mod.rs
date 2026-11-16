@@ -1,9 +1,9 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
-use super::{StoreError, WorkerJournal, agent, node};
+use super::{StoreError, Transactions, WorkerJournal, agent, node, records};
 use crate::{
     domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState},
     execution::{self, Completion, Delivery, Observation, Receipt},
@@ -13,7 +13,42 @@ use crate::{
     worker::{CleanupState, WorkerRecord},
 };
 
-const MAX_ACTIVE: i64 = execution::ACTIVE_CAPACITY;
+const PROJECTION_TABLES: &str = "
+    SELECT COUNT(*) FROM sqlite_schema
+    WHERE type = 'table' AND name IN (
+        'execution_head',
+        'execution_intents',
+        'execution_attempts',
+        'execution_outbox',
+        'execution_retired_attempts'
+    )";
+
+const SAVE_INTENT: &str = "
+    INSERT INTO execution_intents VALUES (?1, ?2)
+    ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
+
+const SAVE_OUTBOX: &str = "
+    INSERT INTO execution_outbox VALUES (?1, ?2)
+    ON CONFLICT(instance) DO UPDATE SET record = excluded.record";
+
+const FORGET_REMOVED: &str = "
+    DELETE FROM attempts
+    WHERE id = ?1 AND json_extract(record, '$.cleanup') = 'resources_removed'";
+
+const ACTIVE_INTENTS: &str = "
+    SELECT COUNT(*) FROM execution_intents
+    WHERE json_extract(record, '$.instance.observed.kind') <> 'removed'";
+
+const PRIOR_OWNERSHIP: &str = "
+    SELECT EXISTS(SELECT 1 FROM attempts WHERE id = ?1)
+    OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt = ?1)
+    OR EXISTS(SELECT 1 FROM execution_management WHERE id = ?1)";
+
+const COLLECTIONS: &str = "
+    SELECT record FROM execution_intents
+    WHERE json_array_length(record, '$.collect') > 0
+    ORDER BY instance <= ?1, instance
+    LIMIT ?2";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,19 +65,14 @@ pub(crate) struct Intent {
 }
 
 pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreError> {
-    let tables: i64 = connection.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
-            ('execution_head','execution_intents','execution_attempts','execution_outbox','execution_retired_attempts')",
-        [], |r| r.get(0),
-    )?;
-    if tables != 5 {
+    if records::count(connection, PROJECTION_TABLES, [])? != 5 {
         return Err(StoreError::Conflict(
             "worker execution projection is incomplete".into(),
         ));
     }
 
     let (sequence, digest): (i64, Option<String>) = connection.query_row(
-        "SELECT sequence,digest FROM execution_head WHERE id=1",
+        "SELECT sequence, digest FROM execution_head WHERE id = 1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -91,26 +121,43 @@ pub(crate) fn next(sequence: NonZeroU64) -> Result<NonZeroU64, StoreError> {
         .ok_or_else(|| StoreError::Conflict("worker execution sequence exhausted".into()))
 }
 
-pub(crate) fn intent(connection: &Connection, id: InstanceId) -> Result<Intent, StoreError> {
-    let record: String = connection.query_row(
-        "SELECT record FROM execution_intents WHERE instance=?1",
+fn get_intent(connection: &Connection, id: InstanceId) -> Result<Option<Intent>, StoreError> {
+    records::get(
+        connection,
+        "SELECT record FROM execution_intents WHERE instance = ?1",
         [id],
-        |r| r.get(0),
-    )?;
-    let value: Intent = serde_json::from_str(&record)?;
+    )
+}
+
+pub(crate) fn intent(connection: &Connection, id: InstanceId) -> Result<Intent, StoreError> {
+    let value = get_intent(connection, id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
     if value.instance.id != id {
         return Err(StoreError::Corrupt("worker intent identity"));
     }
     Ok(value)
 }
 
+fn proof(connection: &Connection, attempt: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
+    records::get(
+        connection,
+        "SELECT record FROM attempts WHERE id = ?1",
+        [attempt],
+    )
+}
+
+fn owner(connection: &Connection, attempt: AttemptId) -> Result<Option<InstanceId>, StoreError> {
+    Ok(connection
+        .query_row(
+            "SELECT instance FROM execution_attempts WHERE attempt = ?1",
+            [attempt],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<(), StoreError> {
-    let id = value.instance.id.to_string();
-    connection.execute(
-        "INSERT INTO execution_intents VALUES(?1,?2) ON CONFLICT(instance) DO
-            UPDATE SET record=excluded.record",
-        params![id, serde_json::to_string(value)?],
-    )?;
+    let id = value.instance.id;
+    connection.execute(SAVE_INTENT, params![id, records::encode(value)?])?;
     let observation = Observation {
         management: super::management::worker_observations(connection, value.instance.id)?,
         collected: value.collected.clone(),
@@ -120,20 +167,16 @@ pub(crate) fn save(connection: &Connection, value: &Intent) -> Result<(), StoreE
         ownership: value.ownership.clone(),
         completion: value.completion.clone(),
     };
-    connection.execute(
-        "INSERT INTO execution_outbox VALUES(?1,?2) ON CONFLICT(instance) DO
-            UPDATE SET record=excluded.record",
-        params![id, serde_json::to_string(&observation)?],
-    )?;
+    connection.execute(SAVE_OUTBOX, params![id, records::encode(&observation)?])?;
     Ok(())
 }
 
 fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
-    connection
-        .prepare("SELECT record FROM execution_attempts WHERE instance=?1 ORDER BY attempt")?
-        .query_map([id.to_string()], |r| r.get::<_, String>(0))?
-        .map(|row| serde_json::from_str(&row?).map_err(StoreError::from))
-        .collect()
+    records::list(
+        connection,
+        "SELECT record FROM execution_attempts WHERE instance = ?1 ORDER BY attempt",
+        [id],
+    )
 }
 
 impl WorkerJournal {
@@ -154,9 +197,7 @@ impl WorkerJournal {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let cluster = node::read_cluster(&tx)?;
         let (agent, epoch) = agent::read(&tx)?;
         if cluster.as_ref().map(|v| v.0) != Some(delivery.cluster)
@@ -231,14 +272,7 @@ impl WorkerJournal {
             ));
         }
 
-        let existing: Option<String> = tx
-            .query_row(
-                "SELECT record FROM execution_intents WHERE instance=?1",
-                [incoming.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let previous: Option<Intent> = existing.map(|r| serde_json::from_str(&r)).transpose()?;
+        let previous = get_intent(&tx, incoming.id)?;
         if let Some(old) = &previous {
             if old.instance.worker != incoming.worker
                 || old.instance.job_group != incoming.job_group
@@ -258,15 +292,7 @@ impl WorkerJournal {
 
             let retained = attempts(&tx, incoming.id)?;
             if old.instance.attempt != incoming.attempt {
-                let proof = tx
-                    .query_row(
-                        "SELECT record FROM attempts WHERE id=?1",
-                        [old.instance.attempt],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?;
-                let proof: Option<WorkerRecord> =
-                    proof.map(|r| serde_json::from_str(&r)).transpose()?;
+                let proof = proof(&tx, old.instance.attempt)?;
                 // An unknown outcome is fine once termination is confirmed:
                 // the controller retries one only under `unless_stopped`.
                 if retained.iter().any(|a| a.id == incoming.attempt)
@@ -292,16 +318,7 @@ impl WorkerJournal {
             }
             for attempt in retained {
                 if !ids.contains(&attempt.id) {
-                    let proof: Option<String> = tx
-                        .query_row(
-                            "SELECT record FROM attempts WHERE id=?1",
-                            [attempt.id],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    let proof: Option<WorkerRecord> =
-                        proof.map(|r| serde_json::from_str(&r)).transpose()?;
-                    if proof.is_none_or(|p| {
+                    if proof(&tx, attempt.id)?.is_none_or(|p| {
                         p.instance != incoming.id || p.cleanup != CleanupState::ResourcesRemoved
                     }) {
                         return Err(StoreError::Conflict(
@@ -310,32 +327,24 @@ impl WorkerJournal {
                     }
 
                     tx.execute(
-                        "DELETE FROM execution_attempts WHERE attempt=?1",
+                        "DELETE FROM execution_attempts WHERE attempt = ?1",
                         [attempt.id],
                     )?;
                     tx.execute(
-                        "INSERT OR IGNORE INTO execution_retired_attempts VALUES(?1,?2)",
+                        "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
                         params![attempt.id, incoming.id],
                     )?;
-                    tx.execute(
-                        "DELETE FROM attempts WHERE id=?1 AND
-                        json_extract(record,'$.cleanup')='resources_removed'",
-                        [attempt.id],
-                    )?;
+                    tx.execute(FORGET_REMOVED, [attempt.id])?;
                 }
             }
         } else {
-            let active: i64 = tx.query_row(
-                "SELECT count(*) FROM execution_intents WHERE
-                json_extract(record,'$.instance.observed.kind')<>'removed'",
+            records::ensure_capacity(
+                &tx,
+                ACTIVE_INTENTS,
                 [],
-                |r| r.get(0),
+                execution::ACTIVE_CAPACITY as u64,
+                StoreError::Busy("worker accepted instance capacity reached"),
             )?;
-            if active >= MAX_ACTIVE {
-                return Err(StoreError::Busy(
-                    "worker accepted instance capacity reached",
-                ));
-            }
             if incoming.previous_attempt.is_some() || command.attempts.len() != 1 {
                 return Err(StoreError::Conflict(
                     "new worker intent cannot adopt an unknown disk or attempt history".into(),
@@ -345,39 +354,22 @@ impl WorkerJournal {
 
         super::management::accept(&tx, command)?;
         for attempt in &command.attempts {
-            let owner: Option<String> = tx
-                .query_row(
-                    "SELECT instance FROM execution_attempts WHERE attempt=?1",
-                    [attempt.id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if owner
-                .as_ref()
-                .is_some_and(|id| id != &incoming.id.to_string())
-            {
+            let owner = owner(&tx, attempt.id)?;
+            if owner.is_some_and(|id| id != incoming.id) {
                 return Err(StoreError::Conflict(
                     "attempt already belongs to another instance".into(),
                 ));
             }
 
-            if owner.is_none()
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1
-                            FROM execution_retired_attempts WHERE attempt=?1) OR EXISTS(SELECT 1
-                            FROM execution_management WHERE id=?1)",
-                    [attempt.id],
-                    |r| r.get::<_, bool>(0),
-                )?
-            {
+            if owner.is_none() && records::exists(&tx, PRIOR_OWNERSHIP, [attempt.id])? {
                 return Err(StoreError::Conflict(
                     "execution attempt already has prior worker ownership".into(),
                 ));
             }
 
             tx.execute(
-                "INSERT OR IGNORE INTO execution_attempts VALUES(?1,?2,?3)",
-                params![attempt.id, incoming.id, serde_json::to_string(attempt)?],
+                "INSERT OR IGNORE INTO execution_attempts VALUES (?1, ?2, ?3)",
+                params![attempt.id, incoming.id, records::encode(attempt)?],
             )?;
         }
 
@@ -421,7 +413,7 @@ impl WorkerJournal {
         };
         save(&tx, &value)?;
         tx.execute(
-            "UPDATE execution_head SET sequence=?1,digest=?2 WHERE id=1",
+            "UPDATE execution_head SET sequence = ?1, digest = ?2 WHERE id = 1",
             params![
                 i64::try_from(receipt.sequence.get())
                     .map_err(|_| StoreError::Corrupt("worker execution sequence"))?,
@@ -433,11 +425,12 @@ impl WorkerJournal {
     }
 
     pub fn execution_instances(&self) -> Result<Vec<Instance>, StoreError> {
-        self.connection
-            .prepare("SELECT record FROM execution_intents ORDER BY instance")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str::<Intent>(&row?)?.instance))
-            .collect()
+        let intents: Vec<Intent> = records::list(
+            &self.connection,
+            "SELECT record FROM execution_intents ORDER BY instance",
+            [],
+        )?;
+        Ok(intents.into_iter().map(|intent| intent.instance).collect())
     }
 
     pub fn execution_instance(&self, id: InstanceId) -> Result<Instance, StoreError> {
@@ -469,21 +462,16 @@ impl WorkerJournal {
         &self,
         after: Option<InstanceId>,
     ) -> Result<Vec<Attempt>, StoreError> {
-        let mut query = self.connection.prepare(
-            "SELECT record FROM execution_intents WHERE
-            json_array_length(record,'$.collect')>0 ORDER BY instance<=?1,instance
-            LIMIT ?2",
-        )?;
-        let records = query.query_map(
+        let intents: Vec<Intent> = records::list(
+            &self.connection,
+            COLLECTIONS,
             params![
                 after.map(|id| id.to_string()).unwrap_or_default(),
                 COLLECTION_BATCH as i64
             ],
-            |r| r.get::<_, String>(0),
         )?;
         let mut pending = Vec::new();
-        for row in records {
-            let value: Intent = serde_json::from_str(&row?)?;
+        for value in intents {
             for attempt in attempts(&self.connection, value.instance.id)? {
                 if value.collect.contains(&attempt.id)
                     && !value.collected.iter().any(|r| r.attempt == attempt.id)
@@ -501,9 +489,7 @@ impl WorkerJournal {
     }
 
     pub(crate) fn collected_execution(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = intent(&tx, record.instance)?;
         if !value.collect.contains(&record.attempt) {
             return Ok(());
@@ -518,12 +504,7 @@ impl WorkerJournal {
             ));
         }
 
-        let proof: String = tx.query_row(
-            "SELECT record FROM attempts WHERE id=?1",
-            [record.attempt],
-            |r| r.get(0),
-        )?;
-        let proof: WorkerRecord = serde_json::from_str(&proof)?;
+        let proof = proof(&tx, record.attempt)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         if proof.instance != record.instance || proof.cleanup != CleanupState::ResourcesRemoved {
             return Err(StoreError::Conflict(
                 "cleanup has no durable local removal proof".into(),
@@ -546,9 +527,7 @@ impl WorkerJournal {
         attempt: AttemptId,
         state: ObservedState,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = intent(&tx, id)?;
         if value.instance.observed == state
             || !crate::domain::accepts_observation(&value.instance, attempt, &state)
@@ -565,18 +544,18 @@ impl WorkerJournal {
             observed: state,
         };
         tx.execute(
-            "UPDATE execution_attempts SET record=?1 WHERE attempt=?2 AND instance=?3",
-            params![serde_json::to_string(&record)?, attempt, id],
+            "UPDATE execution_attempts SET record = ?1 WHERE attempt = ?2 AND instance = ?3",
+            params![records::encode(&record)?, attempt, id],
         )?;
         Ok(tx.commit()?)
     }
 
     pub fn execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
-        self.connection
-            .prepare("SELECT record FROM execution_outbox ORDER BY instance")?
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|r| serde_json::from_str(&r?).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM execution_outbox ORDER BY instance",
+            [],
+        )
     }
 
     pub fn acknowledge_execution(
@@ -585,15 +564,13 @@ impl WorkerJournal {
         attempt: AttemptId,
         sequence: NonZeroU64,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = intent(&tx, id)?;
         if value.instance.attempt != attempt || value.observation != sequence {
             return Ok(false);
         }
 
-        let changed = tx.execute("DELETE FROM execution_outbox WHERE instance=?1", [id])?;
+        let changed = tx.execute("DELETE FROM execution_outbox WHERE instance = ?1", [id])?;
         if changed != 0 {
             super::management::confirmed(&tx, id)?;
         }
@@ -601,8 +578,8 @@ impl WorkerJournal {
         if value.instance.observed == ObservedState::Removed {
             value.completion = None;
             tx.execute(
-                "UPDATE execution_intents SET record=?1 WHERE instance=?2",
-                params![serde_json::to_string(&value)?, id],
+                "UPDATE execution_intents SET record = ?1 WHERE instance = ?2",
+                params![records::encode(&value)?, id],
             )?;
         }
 
@@ -619,9 +596,7 @@ impl WorkerJournal {
     ) -> Result<(), StoreError> {
         application.validate()?;
         serial.validate()?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut value = intent(&tx, id)?;
         if value.instance.attempt != attempt
             || !(value.instance.spec.auto_remove || value.instance.worker.is_some())
@@ -655,15 +630,7 @@ impl WorkerJournal {
                 continue;
             }
 
-            let owner: Option<String> = self
-                .connection
-                .query_row(
-                    "SELECT instance FROM execution_attempts WHERE attempt=?1",
-                    [record.attempt],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if owner != Some(record.instance.to_string()) {
+            if owner(&self.connection, record.attempt)? != Some(record.instance) {
                 return Err(StoreError::Conflict(
                     "unrecognized worker execution; restore accepted intent before starting this agent".into(),
                 ));
@@ -677,15 +644,9 @@ pub(crate) fn ownership_changed(
     connection: &Connection,
     record: &WorkerRecord,
 ) -> Result<(), StoreError> {
-    let row: Option<String> = connection
-        .query_row(
-            "SELECT record FROM execution_intents WHERE instance=?1",
-            [record.instance],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(row) = row else { return Ok(()) };
-    let mut value: Intent = serde_json::from_str(&row)?;
+    let Some(mut value) = get_intent(connection, record.instance)? else {
+        return Ok(());
+    };
     if value.instance.attempt == record.attempt && value.ownership.as_ref() != Some(record) {
         value.ownership = Some(record.clone());
         value.observation = next(value.observation)?;

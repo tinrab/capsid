@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    ControllerStore, Resource, StoreError,
+    ControllerStore, Resource, StoreError, records,
     workloads::{deploy_with_source, find, owner, request, revision},
 };
 use crate::{
@@ -24,6 +24,22 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+const CHILDREN: &str = "
+    SELECT c.name, w.record FROM guest_children c
+    JOIN workloads w ON w.id = c.workload
+    WHERE c.parent = ?1
+    ORDER BY c.name";
+
+const ACTIVE_CHILDREN: &str = "
+    SELECT c.workload, i.record FROM guest_children c
+    JOIN workloads w ON w.id = c.workload
+    LEFT JOIN instances i ON i.id = c.parent
+    WHERE json_extract(w.record, '$.state.kind') = 'active'";
+
+const INSERT_CHILD: &str = "
+    INSERT INTO guest_children (workload, parent, name) VALUES (?1, ?2, ?3)
+    ON CONFLICT(workload) DO NOTHING";
+
 fn workload_name(parent: InstanceId, name: &str) -> String {
     let parent = parent.to_string();
     format!("{name}-{}", &parent[..8])
@@ -33,17 +49,14 @@ fn current(
     connection: &Connection,
     parent: InstanceId,
 ) -> Result<Vec<(String, Workload)>, StoreError> {
-    let mut statement = connection.prepare(
-        "SELECT c.name, w.record FROM guest_children c JOIN workloads w ON w.id=c.workload
-         WHERE c.parent=?1 ORDER BY c.name",
-    )?;
-    let rows = statement
-        .query_map([parent.to_string()], |row| {
+    let rows = connection
+        .prepare_cached(CHILDREN)?
+        .query_map([parent], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(name, record)| Ok((name, serde_json::from_str::<Workload>(&record)?)))
+        .map(|(name, record)| Ok((name, records::decode::<Workload>(&record)?)))
         .filter(|child| !matches!(child, Ok((_, workload)) if workload.state == Lifecycle::Removed))
         .collect()
 }
@@ -71,17 +84,15 @@ fn charge(template: &Template, replicas: u16) -> (u32, u32) {
 fn depth(connection: &Connection, mut instance: InstanceId) -> Result<usize, StoreError> {
     let mut depth = 0;
     while let Some(workload) = owner(connection, instance)? {
-        let parent: Option<String> = connection
+        let parent: Option<InstanceId> = connection
             .query_row(
-                "SELECT parent FROM guest_children WHERE workload=?1",
+                "SELECT parent FROM guest_children WHERE workload = ?1",
                 [workload.id],
                 |row| row.get(0),
             )
             .optional()?;
         let Some(parent) = parent else { break };
-        instance = parent
-            .parse()
-            .map_err(|_| StoreError::Corrupt("child parent"))?;
+        instance = parent;
         depth += 1;
         if depth > MAX_DEPTH {
             break;
@@ -177,9 +188,7 @@ impl ControllerStore {
         }
 
         spec.template.name = workload_name(parent.id, &name);
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if request(&tx, request_id)?.is_none() {
             let budget = parent.spec.children.as_ref().ok_or_else(|| {
                 StoreError::Denied("this sandbox declares no children budget".into())
@@ -216,11 +225,7 @@ impl ControllerStore {
         }
 
         let workload = deploy_with_source(&tx, request_id, spec, None)?;
-        tx.execute(
-            "INSERT INTO guest_children(workload,parent,name) VALUES(?1,?2,?3)
-             ON CONFLICT(workload) DO NOTHING",
-            params![workload.id, parent.id, name],
-        )?;
+        tx.execute(INSERT_CHILD, params![workload.id, parent.id, name])?;
         tx.commit()?;
         Ok((name, workload))
     }
@@ -236,7 +241,7 @@ impl ControllerStore {
         let id: Option<String> = self
             .connection
             .query_row(
-                "SELECT workload FROM guest_children WHERE parent=?1 AND name=?2",
+                "SELECT workload FROM guest_children WHERE parent = ?1 AND name = ?2",
                 params![parent, name],
                 |row| row.get(0),
             )
@@ -246,15 +251,14 @@ impl ControllerStore {
     }
 
     pub(crate) fn orphaned_children(&self) -> Result<Vec<WorkloadId>, StoreError> {
-        let mut statement = self.connection.prepare(
-            "SELECT c.workload, c.parent, i.record FROM guest_children c
-             JOIN workloads w ON w.id=c.workload
-             LEFT JOIN instances i ON i.id=c.parent
-             WHERE json_extract(w.record,'$.state.kind')='active'",
-        )?;
-        let rows = statement
+        let rows = self
+            .connection
+            .prepare_cached(ACTIVE_CHILDREN)?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(2)?))
+                Ok((
+                    row.get::<_, WorkloadId>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let mut orphaned = BTreeSet::new();
@@ -262,7 +266,7 @@ impl ControllerStore {
             let ended = match parent {
                 None => true,
                 Some(record) => {
-                    let parent: Instance = serde_json::from_str(&record)?;
+                    let parent: Instance = records::decode(&record)?;
                     parent.desired != DesiredState::Running
                         || matches!(
                             parent.observed,
@@ -273,11 +277,7 @@ impl ControllerStore {
                 }
             };
             if ended {
-                orphaned.insert(
-                    workload
-                        .parse()
-                        .map_err(|_| StoreError::Corrupt("child workload"))?,
-                );
+                orphaned.insert(workload);
             }
         }
         Ok(orphaned.into_iter().collect())

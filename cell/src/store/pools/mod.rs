@@ -1,6 +1,12 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, Resource, Selector, StoreError, find_instance, templates};
+use super::{
+    ControllerStore, Resource, Selector, StoreError, find_instance,
+    receipts::{self, RequestKind},
+    records::{self, Named},
+    templates,
+};
 use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, LeaseId, ObservedState,
@@ -13,63 +19,84 @@ use crate::{
     runs::{RunSource, RunStage, RunState},
 };
 
+const TEMPLATE_CONSUMERS: &str = "
+    SELECT id FROM sandbox_pools
+    WHERE json_extract(record, '$.template') = ?1
+        AND json_extract(record, '$.state') <> 'removed'
+    ORDER BY id";
+
+const OWNING_MEMBER: &str = "
+    SELECT m.record FROM pool_members m
+    JOIN instances i ON i.creation_request = m.request
+    WHERE i.id = ?1";
+
+const WAITING_CLAIMS: &str =
+    "SELECT COUNT(*) FROM pool_claims WHERE json_extract(record, '$.state.kind') = 'waiting'";
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    pool: PoolId,
+    input: String,
+}
+
+impl Named for Record {
+    type Id = PoolId;
+
+    const RESOURCE: Resource = Resource::Pool;
+
+    const BY_ID: &'static str = "SELECT record FROM sandbox_pools WHERE id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM sandbox_pools WHERE name = ?1";
+}
+
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch("CREATE TABLE IF NOT EXISTS sandbox_pools(id TEXT PRIMARY KEY,name TEXT UNIQUE,record TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pool_members(request TEXT PRIMARY KEY,pool TEXT NOT NULL REFERENCES sandbox_pools(id),record TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS pool_members_owner ON pool_members(pool);
         CREATE TABLE IF NOT EXISTS pool_claims(request TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,pool TEXT NOT NULL REFERENCES sandbox_pools(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS pool_claims_owner ON pool_claims(pool);
-        CREATE TABLE IF NOT EXISTS pool_requests(request TEXT PRIMARY KEY,pool TEXT NOT NULL REFERENCES sandbox_pools(id),input TEXT NOT NULL);")?;
+        CREATE INDEX IF NOT EXISTS pool_claims_owner ON pool_claims(pool);")?;
     Ok(())
 }
 
-fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT record FROM sandbox_pools WHERE id=?1 OR name=?1",
-            [target],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let value = value.ok_or_else(|| StoreError::not_found(Resource::Pool, target))?;
-    Ok(serde_json::from_str(&value)?)
+fn find_pool(connection: &Connection, id: PoolId) -> Result<Record, StoreError> {
+    records::find(connection, Record::BY_ID, [id], Resource::Pool, id)
 }
 
 fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE sandbox_pools SET name=?2,record=?3 WHERE id=?1",
+        "UPDATE sandbox_pools SET name = ?2, record = ?3 WHERE id = ?1",
         params![
             record.id,
             (record.state != State::Removed).then_some(&record.spec.name),
-            serde_json::to_string(record)?
+            records::encode(record)?
         ],
     )?;
     Ok(())
 }
 
 fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>, StoreError> {
-    connection
-        .prepare("SELECT record FROM pool_members WHERE pool=?1 ORDER BY rowid")?
-        .query_map([pool.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| serde_json::from_str(&row?).map_err(Into::into))
-        .collect()
+    records::list(
+        connection,
+        "SELECT record FROM pool_members WHERE pool = ?1 ORDER BY rowid",
+        [pool],
+    )
 }
 
 fn save_member(connection: &Connection, member: &Member) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE pool_members SET record=?2 WHERE request=?1",
-        params![member.run_request, serde_json::to_string(member)?],
+        "UPDATE pool_members SET record = ?2 WHERE request = ?1",
+        params![member.run_request, records::encode(member)?],
     )?;
     Ok(())
 }
 
 fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Result<(), StoreError> {
     let changed = connection.execute(
-        "UPDATE pool_members SET record=?2 WHERE request=?1 AND record=?3",
+        "UPDATE pool_members SET record = ?2 WHERE request = ?1 AND record = ?3",
         params![
             old.run_request,
-            serde_json::to_string(next)?,
-            serde_json::to_string(old)?
+            records::encode(next)?,
+            records::encode(old)?
         ],
     )?;
     if changed != 1 {
@@ -81,76 +108,63 @@ fn compare_member(connection: &Connection, old: &Member, next: &Member) -> Resul
 }
 
 fn member(connection: &Connection, request: RequestId) -> Result<Member, StoreError> {
-    let value: String = connection.query_row(
-        "SELECT record FROM pool_members WHERE request=?1",
+    let record: String = connection.query_row(
+        "SELECT record FROM pool_members WHERE request = ?1",
         [request],
         |row| row.get(0),
     )?;
-    Ok(serde_json::from_str(&value)?)
+    records::decode(&record)
 }
 
-fn optional_claim(connection: &Connection, target: &str) -> Result<Option<Claim>, StoreError> {
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT record FROM pool_claims WHERE request=?1 OR id=?1",
-            [target],
-            |row| row.get(0),
-        )
-        .optional()?;
-    value
-        .map(|text| serde_json::from_str(&text).map_err(Into::into))
-        .transpose()
+fn get_claim(connection: &Connection, target: &str) -> Result<Option<Claim>, StoreError> {
+    let Ok(id) = target.parse::<RequestId>() else {
+        return Ok(None);
+    };
+    records::get(
+        connection,
+        "SELECT record FROM pool_claims WHERE request = ?1 OR id = ?1",
+        [id],
+    )
 }
 
-fn claim(connection: &Connection, target: &str) -> Result<Claim, StoreError> {
-    optional_claim(connection, target)?.ok_or_else(|| StoreError::not_found(Resource::Pool, target))
+fn find_claim(connection: &Connection, target: &str) -> Result<Claim, StoreError> {
+    get_claim(connection, target)?.ok_or_else(|| StoreError::not_found(Resource::Pool, target))
 }
 
 fn save_claim(connection: &Connection, claim: &Claim) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE pool_claims SET record=?2 WHERE request=?1",
-        params![claim.request.request_id, serde_json::to_string(claim)?],
+        "UPDATE pool_claims SET record = ?2 WHERE request = ?1",
+        params![claim.request.request_id, records::encode(claim)?],
     )?;
     Ok(())
 }
 
 fn budget(connection: &Connection) -> Result<(), StoreError> {
-    let count: u32 = connection.query_row(
-        "SELECT (SELECT COUNT(*) FROM pool_requests)+(SELECT COUNT(*) FROM pool_claims)",
-        [],
-        |row| row.get(0),
-    )?;
-    if count >= pool::MAX_REQUESTS {
+    let claims = records::count(connection, "SELECT COUNT(*) FROM pool_claims", [])?;
+    if receipts::count(connection, RequestKind::Pool)? + claims >= u64::from(pool::MAX_REQUESTS) {
         return Err(StoreError::Busy("pool receipt catalogue is full"));
     }
     Ok(())
 }
 
-fn replay(
+fn previous(
     connection: &Connection,
     request: RequestId,
     input: &str,
 ) -> Result<Option<Record>, StoreError> {
-    let old: Option<(String, String)> = connection
-        .query_row(
-            "SELECT pool,input FROM pool_requests WHERE request=?1",
-            [request],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((pool, previous)) = old {
-        if previous != input {
+    if let Some(receipt) = receipts::get::<Receipt>(connection, RequestKind::Pool, request)? {
+        if receipt.input != input {
             return Err(StoreError::Conflict(
                 "pool request ID already has different input".into(),
             ));
         }
-        return lookup(connection, &pool).map(Some);
+        return find_pool(connection, receipt.pool).map(Some);
     }
 
-    if connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request=?1)",
+    if records::exists(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM pool_claims WHERE request = ?1)",
         [request],
-        |row| row.get::<_, bool>(0),
     )? {
         return Err(StoreError::Conflict(
             "request ID already belongs to a pool claim".into(),
@@ -159,40 +173,20 @@ fn replay(
     Ok(None)
 }
 
-fn receipt(
-    connection: &Connection,
-    request: RequestId,
-    pool: PoolId,
-    input: &str,
-) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO pool_requests(request,pool,input) VALUES(?1,?2,?3)",
-        params![request, pool, input],
-    )?;
-    Ok(())
-}
-
 pub(crate) fn template_consumers(
     connection: &Connection,
     template: TemplateId,
 ) -> Result<Vec<PoolId>, StoreError> {
-    connection
-        .prepare(
-            "SELECT id FROM sandbox_pools WHERE json_extract(record,'$.template')=?1
-        AND json_extract(record,'$.state')<>'removed' ORDER BY id",
-        )?
-        .query_map([template], |row| row.get::<_, PoolId>(0))?
-        .map(|row| Ok(row?))
-        .collect()
+    records::values(connection, TEMPLATE_CONSUMERS, [template])
 }
 
 pub(crate) fn launch_source(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<(RunSpec, RunSource)>, StoreError> {
-    let owner: Option<String> = connection
+    let owner: Option<PoolId> = connection
         .query_row(
-            "SELECT pool FROM pool_members WHERE request=?1",
+            "SELECT pool FROM pool_members WHERE request = ?1",
             [request],
             |row| row.get(0),
         )
@@ -200,7 +194,7 @@ pub(crate) fn launch_source(
     let Some(owner) = owner else {
         return Ok(None);
     };
-    let record = lookup(connection, &owner)?;
+    let record = find_pool(connection, owner)?;
     let mut run = record.spec.run();
     run.launch.source = Source::Template(record.template.to_string());
     run.name = format!("pool-{request}");
@@ -221,18 +215,9 @@ pub(crate) fn access(
     instance: InstanceId,
     lifecycle: bool,
 ) -> Result<(), StoreError> {
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT m.record FROM pool_members m JOIN instances i ON
-        i.creation_request=m.request WHERE i.id=?1",
-            [instance],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(value) = value else {
+    let Some(owned) = records::get::<Member>(connection, OWNING_MEMBER, [instance])? else {
         return Ok(());
     };
-    let owned: Member = serde_json::from_str(&value)?;
     if lifecycle {
         return Err(StoreError::Conflict(
             "pool owns instance lifecycle; release its lease or remove the pool".into(),
@@ -244,7 +229,7 @@ pub(crate) fn access(
             "pool member has no active caller lease".into(),
         ));
     };
-    let selected = claim(connection, &request.to_string())?;
+    let selected = find_claim(connection, &request.to_string())?;
     if let ClaimState::Active { selection } = selected.state {
         let current = find_instance(connection, instance)?;
         if selection.instance == instance
@@ -273,7 +258,7 @@ fn assign(
     now: &BootTime,
     wall_ms: u64,
 ) -> Result<bool, StoreError> {
-    let record = lookup(connection, &value.pool.to_string())?;
+    let record = find_pool(connection, value.pool)?;
     if record.state != State::Active {
         return Ok(false);
     }
@@ -292,17 +277,14 @@ fn assign(
         .into_iter()
         .filter(|member| member.state == MemberState::Ready)
     {
-        let instance: Option<String> = connection
-            .query_row(
-                "SELECT record FROM instances WHERE creation_request=?1",
-                [owned.run_request],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(instance) = instance else {
+        let Some(instance) = records::get::<Instance>(
+            connection,
+            "SELECT record FROM instances WHERE creation_request = ?1",
+            [owned.run_request],
+        )?
+        else {
             continue;
         };
-        let instance: Instance = serde_json::from_str(&instance)?;
         if instance.desired != DesiredState::Running
             || !matches!(instance.observed, ObservedState::Running { application_ready, .. } if application_ready || instance.spec.process.readiness.is_none())
         {
@@ -342,26 +324,25 @@ impl ControllerStore {
     }
 
     pub fn pools(&self) -> Result<Vec<Record>, StoreError> {
-        self.connection
-            .prepare("SELECT record FROM sandbox_pools ORDER BY rowid")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| serde_json::from_str(&row?).map_err(Into::into))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM sandbox_pools ORDER BY rowid",
+            [],
+        )
     }
 
     pub fn pool(&self, target: impl Selector) -> Result<Record, StoreError> {
-        let target = &*target.selector();
-        lookup(&self.connection, target)
+        records::find_named(&self.connection, &target.selector())
     }
 
-    pub(crate) fn pool_create_replay(
+    pub(crate) fn created_pool(
         &self,
         request: &pool::CreateRequest,
     ) -> Result<Option<Record>, StoreError> {
-        replay(
+        previous(
             &self.connection,
             request.request_id,
-            &serde_json::to_string(&request.spec)?,
+            &records::encode(&request.spec)?,
         )
     }
 
@@ -373,20 +354,20 @@ impl ControllerStore {
         sandbox: InstanceSpec,
     ) -> Result<Record, StoreError> {
         request.spec.validate()?;
-        let input = serde_json::to_string(&request.spec)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(record) = replay(&tx, request.request_id, &input)? {
+        let input = records::encode(&request.spec)?;
+        let tx = self.connection.write()?;
+        if let Some(record) = previous(&tx, request.request_id, &input)? {
             return Ok(record);
         }
 
         budget(&tx)?;
-        let count: u32 =
-            tx.query_row("SELECT COUNT(*) FROM sandbox_pools", [], |row| row.get(0))?;
-        if count >= pool::MAX_POOLS {
-            return Err(StoreError::Busy("pool catalogue is full"));
-        }
+        records::ensure_capacity(
+            &tx,
+            "SELECT COUNT(*) FROM sandbox_pools",
+            [],
+            u64::from(pool::MAX_POOLS),
+            StoreError::Busy("pool catalogue is full"),
+        )?;
 
         let source = RunSource::Template {
             template,
@@ -394,10 +375,10 @@ impl ControllerStore {
             spec: Box::new(sandbox.clone()),
         };
         templates::admit_source(&tx, &source)?;
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name=?1)",
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM sandbox_pools WHERE name = ?1)",
             [&request.spec.name],
-            |row| row.get::<_, bool>(0),
         )? {
             return Err(StoreError::Conflict("pool name is already owned".into()));
         }
@@ -416,10 +397,14 @@ impl ControllerStore {
             blocked: None,
         };
         tx.execute(
-            "INSERT INTO sandbox_pools(id,name,record) VALUES(?1,?2,?3)",
-            params![record.id, record.spec.name, serde_json::to_string(&record)?],
+            "INSERT INTO sandbox_pools (id, name, record) VALUES (?1, ?2, ?3)",
+            params![record.id, record.spec.name, records::encode(&record)?],
         )?;
-        receipt(&tx, request.request_id, record.id, &input)?;
+        let receipt = Receipt {
+            pool: record.id,
+            input,
+        };
+        receipts::insert(&tx, RequestKind::Pool, request.request_id, &receipt)?;
         tx.commit()?;
         Ok(record)
     }
@@ -429,16 +414,14 @@ impl ControllerStore {
         target: &str,
         request: pool::ChangeRequest,
     ) -> Result<Record, StoreError> {
-        let input = serde_json::to_string(&(target, &request.change))?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(record) = replay(&tx, request.request_id, &input)? {
+        let input = records::encode(&(target, &request.change))?;
+        let tx = self.connection.write()?;
+        if let Some(record) = previous(&tx, request.request_id, &input)? {
             return Ok(record);
         }
 
         budget(&tx)?;
-        let mut record = lookup(&tx, target)?;
+        let mut record: Record = records::find_named(&tx, target)?;
         if matches!(record.state, State::Removing | State::Removed)
             && !matches!(request.change, Change::Remove { .. })
         {
@@ -470,7 +453,11 @@ impl ControllerStore {
         }
 
         save(&tx, &record)?;
-        receipt(&tx, request.request_id, record.id, &input)?;
+        let receipt = Receipt {
+            pool: record.id,
+            input,
+        };
+        receipts::insert(&tx, RequestKind::Pool, request.request_id, &receipt)?;
         tx.commit()?;
         Ok(record)
     }
@@ -484,10 +471,8 @@ impl ControllerStore {
         pool: PoolId,
         now: &BootTime,
     ) -> Result<Option<Member>, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let record = lookup(&tx, &pool.to_string())?;
+        let tx = self.connection.write()?;
+        let record = find_pool(&tx, pool)?;
         if record.state != State::Active
             || record.failures >= 5
             || record
@@ -513,10 +498,13 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let count: u32 = tx.query_row("SELECT COUNT(*) FROM pool_members", [], |row| row.get(0))?;
-        if count >= pool::MAX_HISTORY {
-            return Err(StoreError::Busy("pool member history is full"));
-        }
+        records::ensure_capacity(
+            &tx,
+            "SELECT COUNT(*) FROM pool_members",
+            [],
+            u64::from(pool::MAX_HISTORY),
+            StoreError::Busy("pool member history is full"),
+        )?;
 
         let member = Member {
             pool,
@@ -527,8 +515,8 @@ impl ControllerStore {
             ready_deadline: None,
         };
         tx.execute(
-            "INSERT INTO pool_members(request,pool,record) VALUES(?1,?2,?3)",
-            params![member.run_request, pool, serde_json::to_string(&member)?],
+            "INSERT INTO pool_members (request, pool, record) VALUES (?1, ?2, ?3)",
+            params![member.run_request, pool, records::encode(&member)?],
         )?;
         tx.commit()?;
         Ok(Some(member))
@@ -548,9 +536,7 @@ impl ControllerStore {
     ) -> Result<(), StoreError> {
         let mut next = old.clone();
         next.state = state;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         compare_member(&tx, old, &next)?;
         tx.commit()?;
         Ok(())
@@ -566,9 +552,7 @@ impl ControllerStore {
             next.ready_deadline = Some(deadline);
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         compare_member(&tx, old, &next)?;
         tx.commit()?;
         Ok(next)
@@ -637,16 +621,15 @@ impl ControllerStore {
     }
 
     pub fn pool_claim(&self, target: impl Selector) -> Result<Claim, StoreError> {
-        let target = &*target.selector();
-        claim(&self.connection, target)
+        find_claim(&self.connection, &target.selector())
     }
 
     pub(crate) fn pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
-        self.connection
-            .prepare("SELECT record FROM pool_claims WHERE pool=?1 ORDER BY rowid")?
-            .query_map([pool.to_string()], |row| row.get::<_, String>(0))?
-            .map(|row| serde_json::from_str(&row?).map_err(Into::into))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM pool_claims WHERE pool = ?1 ORDER BY rowid",
+            [pool],
+        )
     }
 
     pub fn claim_pool(
@@ -656,11 +639,9 @@ impl ControllerStore {
         now: &BootTime,
         wall_ms: u64,
     ) -> Result<Claim, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = optional_claim(&tx, &request.request_id.to_string())? {
-            let owner = lookup(&tx, &old.pool.to_string())?;
+        let tx = self.connection.write()?;
+        if let Some(old) = get_claim(&tx, &request.request_id.to_string())? {
+            let owner = find_pool(&tx, old.pool)?;
             if old.request != request
                 || (target != owner.spec.name && target != owner.id.to_string())
             {
@@ -672,17 +653,13 @@ impl ControllerStore {
         }
 
         budget(&tx)?;
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pool_requests WHERE request=?1)",
-            [request.request_id],
-            |row| row.get::<_, bool>(0),
-        )? {
+        if receipts::get::<Receipt>(&tx, RequestKind::Pool, request.request_id)?.is_some() {
             return Err(StoreError::Conflict(
                 "request ID belongs to another pool action".into(),
             ));
         }
 
-        let record = lookup(&tx, target)?;
+        let record: Record = records::find_named(&tx, target)?;
         let lease_ms = request.lease_ms.unwrap_or(record.spec.lease_ms);
         if request.wait_ms > pool::MAX_WAIT_MS
             || lease_ms == 0
@@ -713,24 +690,22 @@ impl ControllerStore {
                 return Err(StoreError::Busy("pool has no ready member"));
             }
 
-            let waiters: u32 = tx.query_row(
-                "SELECT COUNT(*) FROM pool_claims WHERE
-                json_extract(record,'$.state.kind')='waiting'",
+            records::ensure_capacity(
+                &tx,
+                WAITING_CLAIMS,
                 [],
-                |row| row.get(0),
+                u64::from(pool::MAX_WAITERS),
+                StoreError::Busy("pool claim waiting queue is full"),
             )?;
-            if waiters >= pool::MAX_WAITERS {
-                return Err(StoreError::Busy("pool claim waiting queue is full"));
-            }
         }
 
         tx.execute(
-            "INSERT INTO pool_claims(request,id,pool,record) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO pool_claims (request, id, pool, record) VALUES (?1, ?2, ?3, ?4)",
             params![
                 value.request.request_id,
                 value.id,
                 value.pool,
-                serde_json::to_string(&value)?
+                records::encode(&value)?
             ],
         )?;
         tx.commit()?;
@@ -743,10 +718,8 @@ impl ControllerStore {
         now: &BootTime,
         wall_ms: u64,
     ) -> Result<Claim, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = claim(&tx, &request.to_string())?;
+        let tx = self.connection.write()?;
+        let mut value = find_claim(&tx, &request.to_string())?;
         if let ClaimState::Waiting { ref deadline } = value.state {
             if deadline.boot_id != now.boot_id || deadline.reached_by(now) {
                 value.state = ClaimState::Ended {
@@ -765,14 +738,12 @@ impl ControllerStore {
     }
 
     pub(crate) fn activate_pool_claim(&mut self, request: RequestId) -> Result<Claim, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = claim(&tx, &request.to_string())?;
+        let tx = self.connection.write()?;
+        let mut value = find_claim(&tx, &request.to_string())?;
         if let ClaimState::Reserved { selection } = value.state.clone() {
             let owned = member(&tx, selection.member)?;
             if owned.state != (MemberState::Assigned { claim: request })
-                || lookup(&tx, &value.pool.to_string())?.state != State::Active
+                || find_pool(&tx, value.pool)?.state != State::Active
             {
                 return Err(StoreError::Conflict(
                     "claim reservation is no longer active".into(),
@@ -800,10 +771,8 @@ impl ControllerStore {
         reason: End,
         expected: Option<AttemptId>,
     ) -> Result<Claim, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = claim(&tx, target)?;
+        let tx = self.connection.write()?;
+        let mut value = find_claim(&tx, target)?;
         let captured = match &value.state {
             ClaimState::Reserved { selection }
             | ClaimState::Active { selection }
@@ -858,10 +827,8 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut value = claim(&tx, &request.to_string())?;
+        let tx = self.connection.write()?;
+        let mut value = find_claim(&tx, &request.to_string())?;
         if let ClaimState::Retiring { selection, reason } = value.state.clone() {
             if member(&tx, selection.member)?.state != MemberState::Removed {
                 return Ok(());
@@ -879,11 +846,8 @@ impl ControllerStore {
     }
 
     pub(crate) fn observe_pool(&mut self, old: &Record, next: &Record) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if serde_json::to_string(&lookup(&tx, &old.id.to_string())?)? != serde_json::to_string(old)?
-        {
+        let tx = self.connection.write()?;
+        if records::encode(&find_pool(&tx, old.id)?)? != records::encode(old)? {
             return Err(StoreError::Conflict(
                 "pool observation was superseded".into(),
             ));

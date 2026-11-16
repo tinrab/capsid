@@ -12,7 +12,7 @@ use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
 
 use super::{AuthorityEpoch, StoreError};
-use crate::{host::StateLayout, ledger::Commits, versions};
+use crate::{host::StateLayout, ledger::Commits};
 
 pub(crate) const FIRST_MEMBER: NodeId = 1;
 
@@ -242,7 +242,7 @@ fn prepare(
     fresh: bool,
     migrate: impl FnOnce(&Sqlite) -> Result<(), StoreError>,
 ) -> Result<Sqlite, StoreError> {
-    let projection = super::open_version(path, versions::STATE)?;
+    let projection = super::schema::connect(path)?;
     if fresh && applied_index(&projection)?.is_some() {
         return Err(StoreError::Authority(
             "controller log is missing; refusing to replace accepted history".into(),
@@ -252,7 +252,7 @@ fn prepare(
     // Schema is identical on every member, so it is not replicated.
     migrate(&projection)?;
     let schema: u32 = projection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if schema != versions::STATE {
+    if schema != super::SCHEMA_VERSION {
         return Err(StoreError::Authority(
             "migration did not produce the target controller schema".into(),
         ));

@@ -1,6 +1,6 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError};
+use super::{ControllerStore, StoreError, records};
 use crate::{domain::WorkloadId, publication::wire::Route, versions, workload::PublicationTarget};
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -11,17 +11,9 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn read(connection: &Connection, workload: WorkloadId) -> Result<Option<Route>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM publication_routes WHERE workload=?1",
-            [workload],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
-}
+const PUT_ROUTE: &str = "
+    INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)
+    ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
 
 impl ControllerStore {
     pub(crate) fn publish_route(
@@ -30,10 +22,12 @@ impl ControllerStore {
         mut targets: Vec<PublicationTarget>,
     ) -> Result<Route, StoreError> {
         targets.sort_by_key(|target| (target.instance, target.attempt, target.revision));
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let old = read(&tx, workload)?;
+        let tx = self.connection.write()?;
+        let old: Option<Route> = records::get(
+            &tx,
+            "SELECT record FROM publication_routes WHERE workload = ?1",
+            [workload],
+        )?;
         if let Some(old) = old.as_ref().filter(|old| old.targets == targets) {
             return Ok(old.clone());
         }
@@ -52,11 +46,7 @@ impl ControllerStore {
             return Err(StoreError::Conflict("invalid publisher route set".into()));
         }
 
-        tx.execute(
-            "INSERT INTO publication_routes VALUES(?1,?2)
-             ON CONFLICT(workload) DO UPDATE SET record=excluded.record",
-            params![workload, serde_json::to_string(&route)?],
-        )?;
+        tx.execute(PUT_ROUTE, params![workload, records::encode(&route)?])?;
         tx.commit()?;
         Ok(route)
     }

@@ -20,12 +20,15 @@ mod node;
 mod pools;
 mod private_network;
 mod publications;
+mod receipts;
+mod records;
 mod registry;
 mod registry_logins;
 mod remote_logs;
 mod restarts;
 mod retention;
 mod runs;
+mod schema;
 mod secrets;
 mod sql;
 mod templates;
@@ -34,9 +37,7 @@ mod workload_sources;
 pub(crate) mod workloads;
 mod workspaces;
 
-use std::{
-    borrow::Cow, fmt, fs, io::ErrorKind, path::Path, str::FromStr, sync::Arc, time::Duration,
-};
+use std::{borrow::Cow, fmt, fs, io::ErrorKind, path::Path, str::FromStr, sync::Arc};
 
 pub(crate) use authority::{
     Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
@@ -50,8 +51,10 @@ use migrations::migrate_controller;
 pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
 pub use registry_logins::RegistryLogin;
 pub(crate) use runs::has_local_instances;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
+pub(crate) use schema::{Database, VERSION as SCHEMA_VERSION, open};
 pub use sql::Selector;
+pub(crate) use sql::Transactions;
 
 use crate::{
     controllers::Status,
@@ -68,8 +71,7 @@ use crate::{
     restart::Origin,
     retention::HISTORY_CAPACITY,
     runs::{RunIntent, RunState},
-    versions,
-    volume::{Volume, VolumeSpec, VolumeState},
+    volume::{Volume, VolumeState},
     workload::{Lifecycle, State, UpdateStrategy},
 };
 
@@ -227,25 +229,6 @@ impl fmt::Display for Resource {
     }
 }
 
-pub(crate) fn open(path: &Path) -> Result<Connection, StoreError> {
-    open_version(path, 1)
-}
-
-pub(crate) fn open_version(path: &Path, maximum: u32) -> Result<Connection, StoreError> {
-    let connection = Connection::open(path)?;
-    connection.busy_timeout(Duration::from_secs(5))?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "FULL")?;
-    connection.pragma_update(None, "foreign_keys", true)?;
-    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > maximum {
-        return Err(StoreError::Conflict(format!(
-            "unsupported database schema {version}"
-        )));
-    }
-    Ok(connection)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AuthorityEpoch(uuid::Uuid);
 
@@ -275,7 +258,7 @@ fn worker_authority(connection: &Connection) -> Result<Option<AuthorityEpoch>, S
     let missing = || StoreError::Authority("worker authority binding is missing".to_owned());
     connection
         .query_row(
-            "SELECT epoch FROM controller_authority WHERE id=1",
+            "SELECT epoch FROM controller_authority WHERE id = 1",
             [],
             |row| row.get::<_, Option<String>>(0),
         )
@@ -306,7 +289,7 @@ pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
         return Ok(());
     }
 
-    if version != versions::STATE {
+    if version != SCHEMA_VERSION {
         return Err(StoreError::Conflict(format!(
             "unsupported worker database schema {version}"
         )));
@@ -328,34 +311,28 @@ pub struct ControllerStore {
     connection: authority::Connection,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum VolumeRequest {
-    Create {
-        spec: VolumeSpec,
-        volume: VolumeId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        worker: Option<NodeId>,
-    },
-    Remove {
-        volume: VolumeId,
-        target: String,
-    },
+impl records::Named for Instance {
+    type Id = InstanceId;
+
+    const RESOURCE: Resource = Resource::Instance;
+
+    const BY_ID: &'static str = "SELECT record FROM instances WHERE id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM instances WHERE name = ?1";
+}
+
+impl records::Named for Volume {
+    type Id = VolumeId;
+
+    const RESOURCE: Resource = Resource::Volume;
+
+    const BY_ID: &'static str = "SELECT record FROM volumes WHERE id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM volumes WHERE name = ?1";
 }
 
 pub(crate) fn find_volume(connection: &Connection, target: &str) -> Result<Volume, StoreError> {
-    let query = if target.parse::<VolumeId>().is_ok() {
-        "SELECT record FROM volumes WHERE id=?1"
-    } else {
-        "SELECT record FROM volumes WHERE name=?1"
-    };
-    let record = connection
-        .query_row(query, [target], |row| row.get::<_, String>(0))
-        .optional()?;
-    record
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()?
-        .ok_or_else(|| StoreError::not_found(Resource::Volume, target.to_owned()))
+    records::find_named(connection, target)
 }
 
 fn resolve_mounts(
@@ -414,6 +391,51 @@ fn validate_mounts(
     Ok(())
 }
 
+const INSTANCE_BY_CREATION: &str = "SELECT record FROM instances WHERE creation_request = ?1";
+
+const OPERATION_BY_REQUEST: &str = "SELECT record FROM operations WHERE request = ?1";
+
+const PENDING_OPERATIONS: &str = "
+    SELECT record FROM operations
+    WHERE json_extract(record, '$.instance') = ?1
+        AND json_extract(record, '$.state.kind') = 'pending'";
+
+const TRIM_COMPLETION_LOGS: &str = "
+    DELETE FROM completion_logs WHERE rowid NOT IN (
+        SELECT rowid FROM completion_logs ORDER BY rowid DESC LIMIT ?1
+    )";
+
+fn save_completion(
+    connection: &Connection,
+    instance: &mut Instance,
+    application: &RetainedLog,
+    serial: &RetainedLog,
+) -> Result<(), StoreError> {
+    for log in [application, serial] {
+        log.validate()?;
+    }
+
+    instance.completion = Some(Completion {
+        attempt: Attempt {
+            id: instance.attempt,
+            instance: instance.id,
+            observed: instance.observed.clone(),
+        },
+        application_end: application.end,
+        serial_end: serial.end,
+    });
+    connection.execute(
+        "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
+        params![instance.id, &application.bytes, &serial.bytes],
+    )?;
+    connection.execute(TRIM_COMPLETION_LOGS, [COMPLETION_RETENTION as i64])?;
+    connection.execute(
+        "UPDATE instances SET record = ?1 WHERE id = ?2",
+        params![records::encode(&*instance)?, instance.id],
+    )?;
+    Ok(())
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Creation {
     pub instance: Instance,
@@ -443,17 +465,9 @@ fn find_creation(
         }
     }
 
-    let old = connection
-        .query_row(
-            "SELECT record FROM instances WHERE creation_request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    let Some(old) = old else {
+    let Some(old) = records::get::<Instance>(connection, INSTANCE_BY_CREATION, [request])? else {
         return Ok(None);
     };
-    let old: Instance = serde_json::from_str(&old)?;
     let matches = match (&old.creation_input, input) {
         (None, CreationLookup::Resolved(spec)) => &old.spec == spec,
         (Some(original), CreationLookup::Named(input)) => &original.run == input,
@@ -465,14 +479,11 @@ fn find_creation(
         ));
     }
 
-    let operation = connection.query_row(
-        "SELECT record FROM operations WHERE request=?1",
-        [request],
-        |row| row.get::<_, String>(0),
-    )?;
+    let operation: String =
+        connection.query_row(OPERATION_BY_REQUEST, [request], |row| row.get(0))?;
     Ok(Some(Creation {
         instance: old,
-        operation: serde_json::from_str(&operation)?,
+        operation: records::decode(&operation)?,
     }))
 }
 
@@ -480,32 +491,28 @@ fn find_intent(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<RunIntent>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM run_intents WHERE request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    records::get(
+        connection,
+        "SELECT record FROM run_intents WHERE request = ?1",
+        [request],
+    )
 }
 
 fn find_instance(connection: &Connection, id: InstanceId) -> Result<Instance, StoreError> {
-    let record: String = connection
-        .query_row("SELECT record FROM instances WHERE id=?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
-    Ok(serde_json::from_str(&record)?)
+    records::find(
+        connection,
+        <Instance as records::Named>::BY_ID,
+        [id],
+        Resource::Instance,
+        id,
+    )
 }
 
 fn save_intent(connection: &Connection, intent: &RunIntent) -> Result<(), StoreError> {
     let name = matches!(intent.state, RunState::Pending { .. }).then_some(&intent.run.name);
     connection.execute(
-        "UPDATE run_intents SET name=?1,record=?2 WHERE request=?3",
-        params![name, serde_json::to_string(intent)?, intent.request_id],
+        "UPDATE run_intents SET name = ?1, record = ?2 WHERE request = ?3",
+        params![name, records::encode(intent)?, intent.request_id],
     )?;
     Ok(())
 }
@@ -554,54 +561,32 @@ impl ControllerStore {
         instance: InstanceId,
         action: &cell_protocol::copy::Action,
     ) -> Result<(), StoreError> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        bind_copy_in(&transaction, request, instance, action)?;
-        transaction.commit()?;
+        let tx = self.connection.write()?;
+        bind_copy_in(&tx, request, instance, action)?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn get(&self, target: impl Selector) -> Result<Instance, StoreError> {
-        let target = &*target.selector();
-        let record = self
-            .connection
-            .query_row(
-                "SELECT record FROM instances WHERE id=?1 OR name=?1",
-                [target],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        record
-            .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-            .transpose()?
-            .ok_or_else(|| StoreError::not_found(Resource::Instance, target.to_owned()))
+        records::find_named(&self.connection, &target.selector())
     }
 
     pub fn list(&self) -> Result<Vec<Instance>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM instances WHERE name IS NOT NULL ORDER BY name")?;
-        let records = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        records
-            .into_iter()
-            .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM instances WHERE name IS NOT NULL ORDER BY name",
+            [],
+        )
     }
 
     pub fn operation(&self, id: OperationId) -> Result<Operation, StoreError> {
-        let record = self
-            .connection
-            .query_row("SELECT record FROM operations WHERE id=?1", [id], |row| {
-                row.get::<_, String>(0)
-            })
-            .optional()?;
-        record
-            .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-            .transpose()?
-            .ok_or_else(|| StoreError::not_found(Resource::Operation, id.to_string()))
+        records::find(
+            &self.connection,
+            "SELECT record FROM operations WHERE id = ?1",
+            [id],
+            Resource::Operation,
+            id,
+        )
     }
 
     pub(crate) fn operation_for_request(
@@ -616,17 +601,8 @@ impl ControllerStore {
             ));
         }
 
-        let record = self
-            .connection
-            .query_row(
-                "SELECT record FROM operations WHERE request=?1",
-                [request],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        record
-            .map(|record| {
-                let operation: Operation = serde_json::from_str(&record)?;
+        records::get::<Operation>(&self.connection, OPERATION_BY_REQUEST, [request])?
+            .map(|operation| {
                 if operation.instance != instance || operation.action != action {
                     return Err(StoreError::Conflict(
                         "request ID was already used for another action or instance".into(),
@@ -660,17 +636,13 @@ impl ControllerStore {
     }
 
     pub(crate) fn execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
-        let instance = self.get(id)?;
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM attempt_history WHERE instance=?1 ORDER BY rowid")?;
-        let records = statement
-            .query_map([instance.id.to_string()], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut history = records
-            .into_iter()
-            .map(|record| serde_json::from_str(&record))
-            .collect::<Result<Vec<_>, _>>()?;
+        let tx = self.connection.snapshot()?;
+        let instance = find_instance(&tx, id)?;
+        let mut history: Vec<Attempt> = records::list(
+            &tx,
+            "SELECT record FROM attempt_history WHERE instance = ?1 ORDER BY rowid",
+            [instance.id],
+        )?;
         history.push(Attempt {
             id: instance.attempt,
             instance: instance.id,
@@ -697,12 +669,9 @@ impl ControllerStore {
         request: RequestId,
         action: OperationKind,
     ) -> Result<Operation, StoreError> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let operation =
-            request_in_transaction(&transaction, id, request, action, Origin::Operator)?;
-        transaction.commit()?;
+        let tx = self.connection.write()?;
+        let operation = request_in_transaction(&tx, id, request, action, Origin::Operator)?;
+        tx.commit()?;
         Ok(operation)
     }
 
@@ -726,43 +695,16 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        for log in [application, serial] {
-            log.validate()?;
-        }
-
-        instance.completion = Some(Completion {
-            attempt: Attempt {
-                id: attempt,
-                instance: id,
-                observed: instance.observed.clone(),
-            },
-            application_end: application.end,
-            serial_end: serial.end,
-        });
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "INSERT INTO completion_logs (instance, application, serial) VALUES (?1, ?2, ?3)",
-            params![id, &application.bytes, &serial.bytes],
-        )?;
-        transaction.execute(
-            "DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM
-            completion_logs ORDER BY rowid DESC LIMIT ?1)",
-            [COMPLETION_RETENTION as i64],
-        )?;
-        transaction.execute(
-            "UPDATE instances SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&instance)?, id],
-        )?;
+        let tx = self.connection.write()?;
+        save_completion(&tx, &mut instance, application, serial)?;
         request_in_transaction(
-            &transaction,
+            &tx,
             id,
             RequestId::new(),
             OperationKind::Remove,
             Origin::Operator,
         )?;
-        transaction.commit()?;
+        tx.commit()?;
         Ok(true)
     }
 
@@ -778,35 +720,8 @@ impl ControllerStore {
             return Ok(());
         }
 
-        for log in [application, serial] {
-            log.validate()?;
-        }
-
-        instance.completion = Some(Completion {
-            attempt: Attempt {
-                id: attempt,
-                instance: id,
-                observed: instance.observed.clone(),
-            },
-            application_end: application.end,
-            serial_end: serial.end,
-        });
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT INTO completion_logs(instance,application,serial) VALUES(?1,?2,?3)",
-            params![id, &application.bytes, &serial.bytes],
-        )?;
-        tx.execute(
-            "DELETE FROM completion_logs WHERE rowid NOT IN (SELECT rowid FROM
-            completion_logs ORDER BY rowid DESC LIMIT ?1)",
-            [COMPLETION_RETENTION as i64],
-        )?;
-        tx.execute(
-            "UPDATE instances SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&instance)?, id],
-        )?;
+        let tx = self.connection.write()?;
+        save_completion(&tx, &mut instance, application, serial)?;
         tx.commit()?;
         Ok(())
     }
@@ -826,9 +741,9 @@ impl ControllerStore {
             completion.application_end
         };
         let query = if serial {
-            "SELECT serial FROM completion_logs WHERE instance=?1"
+            "SELECT serial FROM completion_logs WHERE instance = ?1"
         } else {
-            "SELECT application FROM completion_logs WHERE instance=?1"
+            "SELECT application FROM completion_logs WHERE instance = ?1"
         };
         let bytes = self
             .connection
@@ -863,36 +778,25 @@ impl ControllerStore {
         }
 
         instance.observed = observed;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if observation == ObservedState::Removed {
-            transaction.execute("DELETE FROM attempt_history WHERE instance=?1", [id])?;
+            tx.execute("DELETE FROM attempt_history WHERE instance = ?1", [id])?;
         }
 
-        transaction.execute(
-            "UPDATE instances SET name=?1, record=?2 WHERE id=?3",
+        tx.execute(
+            "UPDATE instances SET name = ?1, record = ?2 WHERE id = ?3",
             params![
                 if instance.observed == ObservedState::Removed {
                     None
                 } else {
                     Some(&instance.spec.name)
                 },
-                serde_json::to_string(&instance)?,
+                records::encode(&instance)?,
                 id
             ],
         )?;
-        let records = {
-            let mut statement = transaction.prepare(
-                "SELECT record FROM operations WHERE json_extract(record,
-                '$.instance')=?1 AND json_extract(record, '$.state.kind')='pending'",
-            )?;
-            statement
-                .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        for record in records {
-            let mut operation: Operation = serde_json::from_str(&record)?;
+        let pending: Vec<Operation> = records::list(&tx, PENDING_OPERATIONS, [id])?;
+        for mut operation in pending {
             if operation
                 .attempt
                 .is_some_and(|selected| selected != attempt)
@@ -929,20 +833,20 @@ impl ControllerStore {
             };
             if let Some(state) = state {
                 operation.state = state;
-                transaction.execute(
-                    "UPDATE operations SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&operation)?, operation.id],
+                tx.execute(
+                    "UPDATE operations SET record = ?1 WHERE id = ?2",
+                    params![records::encode(&operation)?, operation.id],
                 )?;
             }
         }
 
-        transaction.commit()?;
+        tx.commit()?;
         Ok(true)
     }
 }
 
 fn request_in_transaction(
-    transaction: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     id: InstanceId,
     request: RequestId,
     action: OperationKind,
@@ -955,7 +859,7 @@ fn request_in_transaction(
     }
 
     if matches!(origin, Origin::Operator) {
-        pools::access(transaction, id, true)?;
+        pools::access(tx, id, true)?;
     }
 
     if matches!(origin, Origin::Operator) && request.is_internal() {
@@ -964,21 +868,13 @@ fn request_in_transaction(
         ));
     }
 
-    if find_intent(transaction, request)?.is_some() {
+    if find_intent(tx, request)?.is_some() {
         return Err(StoreError::Conflict(
             "request ID was already used for a run request".to_owned(),
         ));
     }
 
-    if let Some(old) = transaction
-        .query_row(
-            "SELECT record FROM operations WHERE request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-    {
-        let old: Operation = serde_json::from_str(&old)?;
+    if let Some(old) = records::get::<Operation>(tx, OPERATION_BY_REQUEST, [request])? {
         if old.source != origin.source() {
             return Err(StoreError::Conflict(
                 "request ID belongs to a different lifecycle operation source".into(),
@@ -993,28 +889,21 @@ fn request_in_transaction(
         };
     }
 
-    let record = transaction
-        .query_row("SELECT record FROM instances WHERE id=?1", [id], |row| {
-            row.get::<_, String>(0)
-        })
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
-    let mut instance: Instance = serde_json::from_str(&record)?;
-    if checkpoints::operation_busy(transaction, id)? || templates::operation_busy(transaction, id)?
-    {
+    let mut instance = find_instance(tx, id)?;
+    if checkpoints::operation_busy(tx, id)? || templates::operation_busy(tx, id)? {
         return Err(StoreError::Conflict(
             "instance is owned by an active checkpoint or template capture".into(),
         ));
     }
 
-    if action == OperationKind::Remove && checkpoints::pins_instance(transaction, id)? {
+    if action == OperationKind::Remove && checkpoints::pins_instance(tx, id)? {
         return Err(StoreError::Conflict(
             "remove retained checkpoints before removing their instance".into(),
         ));
     }
 
     if action == OperationKind::Remove {
-        workspaces::instance_removing(transaction, id)?;
+        workspaces::instance_removing(tx, id)?;
     }
 
     if instance.job_group.is_some()
@@ -1023,7 +912,7 @@ fn request_in_transaction(
             OperationKind::Stop => {
                 instance.desired == DesiredState::Absent
                     || instance.desired == DesiredState::Stopped
-                        && !jobs::needs_operator_stop(transaction, &instance)?
+                        && !jobs::needs_operator_stop(tx, &instance)?
             }
             OperationKind::Remove => instance.desired == DesiredState::Absent,
             _ => false,
@@ -1039,12 +928,12 @@ fn request_in_transaction(
         && matches!(origin, Origin::Operator)
         && let Some(node) = instance.worker
     {
-        drain::admit(transaction, node)?;
-        failure::admit(transaction, node)?;
+        drain::admit(tx, node)?;
+        failure::admit(tx, node)?;
     }
 
     if matches!(action, OperationKind::Start | OperationKind::Remove)
-        && management::busy(transaction, instance.id)?
+        && management::busy(tx, instance.id)?
     {
         return Err(StoreError::Busy(
             "instance disk is reserved by a management operation",
@@ -1053,7 +942,7 @@ fn request_in_transaction(
 
     if action == OperationKind::Start
         && !matches!(origin, Origin::Job { .. })
-        && workloads::owner(transaction, id)?.is_some_and(|workload| workload.job.is_some())
+        && workloads::owner(tx, id)?.is_some_and(|workload| workload.job.is_some())
     {
         return Err(StoreError::Conflict(
             "finite job instances require workload retry; direct start would bypass run results and retry budgets".into(),
@@ -1061,7 +950,7 @@ fn request_in_transaction(
     }
 
     if action == OperationKind::Start
-        && workloads::owner(transaction, id)?.is_some_and(|workload| {
+        && workloads::owner(tx, id)?.is_some_and(|workload| {
             workload.state != Lifecycle::Active
                 || !workload.replicas.iter().any(|replica| {
                     matches!(replica.state,State::Bound { instance: current } if current==id)
@@ -1100,7 +989,7 @@ fn request_in_transaction(
     }
 
     if action == OperationKind::Start {
-        if retention::history_count(transaction, id)? >= HISTORY_CAPACITY {
+        if retention::history_count(tx, id)? >= HISTORY_CAPACITY {
             return Err(StoreError::Busy(
                 "attempt history collection is pending; stop and removal remain available",
             ));
@@ -1133,16 +1022,16 @@ fn request_in_transaction(
             previous.observed = trigger.clone();
         }
 
-        transaction.execute(
+        tx.execute(
             "INSERT INTO attempt_history (id, instance, record) VALUES (?1, ?2, ?3)",
-            params![previous.id, id, serde_json::to_string(&previous)?],
+            params![previous.id, id, records::encode(&previous)?],
         )?;
         if !crate::restart::unallocated_admission(&instance) {
             instance.previous_attempt = Some(instance.attempt);
         }
 
         instance.attempt = AttemptId::new();
-        instance.startup_workspaces = workspaces::startup_mounts(transaction, id)?;
+        instance.startup_workspaces = workspaces::startup_mounts(tx, id)?;
         instance.observed = ObservedState::Pending {
             stage: StartupStage::Admission,
             reason: None,
@@ -1183,7 +1072,7 @@ fn request_in_transaction(
         OperationKind::Stop | OperationKind::Create => DesiredState::Stopped,
     };
     if action == OperationKind::Remove {
-        jobs::instance_removing(transaction, &instance)?;
+        jobs::instance_removing(tx, &instance)?;
         instance.observed = ObservedState::Deleting;
     }
 
@@ -1194,13 +1083,13 @@ fn request_in_transaction(
         instance.restart.phase = Phase::Suspended;
     }
 
-    transaction.execute(
-        "UPDATE instances SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(&instance)?, id],
+    tx.execute(
+        "UPDATE instances SET record = ?1 WHERE id = ?2",
+        params![records::encode(&instance)?, id],
     )?;
-    transaction.execute(
+    tx.execute(
         "INSERT INTO operations (id, request, record) VALUES (?1, ?2, ?3)",
-        params![operation.id, request, serde_json::to_string(&operation)?],
+        params![operation.id, request, records::encode(&operation)?],
     )?;
     Ok(operation)
 }
@@ -1211,19 +1100,19 @@ fn bind_copy_in(
     instance: InstanceId,
     action: &cell_protocol::copy::Action,
 ) -> Result<(), StoreError> {
-    let old: Option<(String, String)> = connection
+    let old: Option<(InstanceId, String)> = connection
         .query_row(
-            "SELECT instance,action FROM copy_requests WHERE request=?1",
+            "SELECT instance, action FROM copy_requests WHERE request = ?1",
             [request],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     if let Some((target, original)) = old {
-        if target != instance.to_string() {
+        if target != instance {
             return Err(StoreError::Conflict("copy request ID was already bound to a different instance; name reuse cannot retarget an upload".to_owned()));
         }
 
-        let original: cell_protocol::copy::Action = serde_json::from_str(&original)?;
+        let original: cell_protocol::copy::Action = records::decode(&original)?;
         if original != *action {
             return Err(StoreError::Conflict(
                 "copy request ID was already bound to different contents or destination".to_owned(),
@@ -1232,18 +1121,16 @@ fn bind_copy_in(
         return Ok(());
     }
 
-    let count: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM copy_requests WHERE instance=?1",
+    records::ensure_capacity(
+        connection,
+        "SELECT COUNT(*) FROM copy_requests WHERE instance = ?1",
         [instance],
-        |row| row.get(0),
+        cell_protocol::copy::MAX_HISTORY as u64,
+        StoreError::Conflict("copy request history limit reached for this instance; existing receipts remain available".to_owned()),
     )?;
-    if count >= cell_protocol::copy::MAX_HISTORY as i64 {
-        return Err(StoreError::Conflict("copy request history limit reached for this instance; existing receipts remain available".to_owned()));
-    }
-
     connection.execute(
-        "INSERT INTO copy_requests(request,instance,action) VALUES(?1,?2,?3)",
-        params![request, instance, serde_json::to_string(action)?],
+        "INSERT INTO copy_requests (request, instance, action) VALUES (?1, ?2, ?3)",
+        params![request, instance, records::encode(action)?],
     )?;
 
     Ok(())

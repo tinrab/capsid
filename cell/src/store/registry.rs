@@ -1,7 +1,6 @@
 use rusqlite::Connection;
 
 use super::StoreError;
-use crate::versions;
 
 pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -21,6 +20,6 @@ pub(crate) fn migrate(connection: &Connection) -> Result<(), StoreError> {
          CREATE TABLE IF NOT EXISTS retired_peer_keys(peer TEXT PRIMARY KEY,node TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS controllers(member INTEGER PRIMARY KEY CHECK(member>0),node TEXT UNIQUE NOT NULL,address TEXT NOT NULL,join_token TEXT UNIQUE);",
     )?;
-    connection.pragma_update(None, "user_version", versions::STATE)?;
+    connection.pragma_update(None, "user_version", super::SCHEMA_VERSION)?;
     Ok(())
 }

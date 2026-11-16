@@ -17,7 +17,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     } = owners;
     match action {
         Action::PoolCreate(request) => {
-            if let Some(record) = store.pool_create_replay(&request)? {
+            if let Some(record) = store.created_pool(&request)? {
                 return encode(store.inspect_pool(record.id)?);
             }
 

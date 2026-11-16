@@ -1,11 +1,28 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError};
+use super::{ControllerStore, StoreError, records};
 use crate::{
     domain::{AttemptId, InstanceId},
     execution::Completion,
     logs::{COMPLETION_RETENTION, RetainedLog},
 };
+
+const PUT_LOGS: &str = "
+    INSERT INTO remote_attempt_logs (attempt, instance, application, serial)
+    VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(attempt) DO UPDATE SET
+        application = excluded.application, serial = excluded.serial";
+
+const TRIM_LOGS: &str = "
+    DELETE FROM remote_attempt_logs WHERE rowid NOT IN (
+        SELECT rowid FROM remote_attempt_logs ORDER BY rowid DESC LIMIT ?1
+    )";
+
+const APPLICATION_LOG: &str =
+    "SELECT application FROM remote_attempt_logs WHERE instance = ?1 AND attempt = ?2";
+
+const SERIAL_LOG: &str =
+    "SELECT serial FROM remote_attempt_logs WHERE instance = ?1 AND attempt = ?2";
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -26,24 +43,17 @@ impl ControllerStore {
     ) -> Result<(), StoreError> {
         completion.application.validate()?;
         completion.serial.validate()?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         tx.execute(
-            "INSERT INTO remote_attempt_logs VALUES(?1,?2,?3,?4) ON CONFLICT(attempt)
-            DO UPDATE SET application=excluded.application,serial=excluded.serial",
+            PUT_LOGS,
             params![
                 attempt,
                 instance,
-                serde_json::to_string(&completion.application)?,
-                serde_json::to_string(&completion.serial)?
+                records::encode(&completion.application)?,
+                records::encode(&completion.serial)?
             ],
         )?;
-        tx.execute(
-            "DELETE FROM remote_attempt_logs WHERE rowid NOT IN (SELECT rowid FROM
-            remote_attempt_logs ORDER BY rowid DESC LIMIT ?1)",
-            [COMPLETION_RETENTION as i64],
-        )?;
+        tx.execute(TRIM_LOGS, [COMPLETION_RETENTION as i64])?;
         tx.commit()?;
         Ok(())
     }
@@ -54,24 +64,13 @@ impl ControllerStore {
         attempt: AttemptId,
         serial: bool,
     ) -> Result<Option<RetainedLog>, StoreError> {
-        let column = if serial { "serial" } else { "application" };
-        let record: Option<String> = self
-            .connection
-            .query_row(
-                &format!(
-                    "SELECT {column} FROM remote_attempt_logs WHERE instance=?1 AND attempt=?2"
-                ),
-                params![instance, attempt],
-                |r| r.get(0),
-            )
-            .optional()?;
-        record
-            .map(|record| {
-                let log: RetainedLog = serde_json::from_str(&record)?;
-                log.validate()?;
-                Ok(log)
-            })
-            .transpose()
+        let query = if serial { SERIAL_LOG } else { APPLICATION_LOG };
+        let log: Option<RetainedLog> =
+            records::get(&self.connection, query, params![instance, attempt])?;
+        if let Some(log) = &log {
+            log.validate()?;
+        }
+        Ok(log)
     }
 }
 

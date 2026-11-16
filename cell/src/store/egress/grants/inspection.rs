@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, execution, load, operation, policy, resolve};
+use super::{ControllerStore, StoreError, execution, load, operation, policy, records, resolve};
 use crate::{
     domain::{EgressGrantId, RequestId},
     egress::{
@@ -38,14 +38,11 @@ fn page(
         }
     }
 
-    let mut query = connection.prepare(&operation_query(filter))?;
-    let mut operations = query
-        .query_map(
-            params![grant, after.map(|id| id.to_string()).unwrap_or_default()],
-            |row| row.get::<_, String>(0),
-        )?
-        .map(|record| Ok(serde_json::from_str::<Reservation>(&record?)?))
-        .collect::<Result<Vec<_>, StoreError>>()?;
+    let mut operations: Vec<Reservation> = records::list(
+        connection,
+        &operation_query(filter),
+        params![grant, after.map(|id| id.to_string()).unwrap_or_default()],
+    )?;
     let next = if operations.len() > 64 {
         operations.truncate(64);
         operations.last().map(|operation| operation.id)
@@ -76,8 +73,10 @@ pub(crate) fn operation_query(filter: OperationFilter) -> String {
     // Do not let ORDER BY choose a full history scan for the sparse open set.
     // There are at most 64 outstanding operations to sort.
     format!(
-        "SELECT record FROM egress_operations INDEXED BY {index} WHERE
-            grant_id=?1 AND id>?2 AND {predicate} ORDER BY id LIMIT 65"
+        "SELECT record FROM egress_operations INDEXED BY {index}
+        WHERE grant_id = ?1 AND id > ?2 AND {predicate}
+        ORDER BY id
+        LIMIT 65"
     )
 }
 
@@ -93,7 +92,7 @@ impl ControllerStore {
             ));
         }
 
-        let tx = self.connection.unchecked_transaction()?;
+        let tx = self.connection.snapshot()?;
         let grant = load(&tx, id)?;
         let policy = policy(&tx, &grant)?;
         let authorization = if matches!(grant.state, State::Revoked { .. }) {
@@ -143,7 +142,6 @@ impl ControllerStore {
             ));
         }
 
-        tx.commit()?;
         Ok(Inspection {
             grant,
             inspected_millis: now_millis,
@@ -161,10 +159,8 @@ impl ControllerStore {
         filter: OperationFilter,
         after: Option<RequestId>,
     ) -> Result<OperationPage, StoreError> {
-        let tx = self.connection.unchecked_transaction()?;
+        let tx = self.connection.snapshot()?;
         load(&tx, id)?;
-        let result = page(&tx, id, filter, after)?;
-        tx.commit()?;
-        Ok(result)
+        page(&tx, id, filter, after)
     }
 }

@@ -1,28 +1,43 @@
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, workloads};
+use super::{ControllerStore, StoreError, records, workloads};
 use crate::{
     domain::{RequestId, RevisionId, Source},
     runs::RunSource,
     workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision},
 };
 
-pub(crate) fn read(
+const MAX_PENDING_ACQUISITIONS: u64 = 128;
+
+const PENDING: &str = "
+    SELECT COUNT(*) FROM workload_sources s
+    JOIN workload_revisions r ON r.id = s.revision
+    JOIN workloads w ON w.id = r.workload
+    WHERE w.name IS NOT NULL
+        AND json_extract(s.record, '$.state.kind') IN ('queued', 'acquiring')";
+
+const LIVE: &str = "
+    SELECT s.record FROM workload_sources s
+    JOIN workload_revisions r ON r.id = s.revision
+    JOIN workloads w ON w.id = r.workload
+    WHERE w.name IS NOT NULL
+    ORDER BY s.rowid";
+
+pub(crate) fn find(
     connection: &Connection,
     revision: RevisionId,
 ) -> Result<Acquisition, StoreError> {
-    let record: String = connection.query_row(
-        "SELECT record FROM workload_sources WHERE revision=?1",
+    records::decode(&connection.query_row(
+        "SELECT record FROM workload_sources WHERE revision = ?1",
         [revision],
-        |row| row.get(0),
-    )?;
-    Ok(serde_json::from_str(&record)?)
+        |row| row.get::<_, String>(0),
+    )?)
 }
 
 fn save(connection: &Connection, source: &Acquisition) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE workload_sources SET record=?1 WHERE revision=?2",
-        params![serde_json::to_string(source)?, source.revision],
+        "UPDATE workload_sources SET record = ?1 WHERE revision = ?2",
+        params![records::encode(source)?, source.revision],
     )?;
     Ok(())
 }
@@ -54,7 +69,7 @@ pub(crate) fn accept_template(
         ));
     }
 
-    let mut source = read(connection, revision.id)?;
+    let mut source = find(connection, revision.id)?;
     if source.state != AcquisitionState::Deferred {
         return Err(StoreError::Conflict(
             "revision source was already selected".into(),
@@ -78,43 +93,34 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
         state: AcquisitionState::Deferred,
     };
     connection.execute(
-        "INSERT INTO workload_sources(revision,record) VALUES(?1,?2)",
-        params![revision, serde_json::to_string(&source)?],
+        "INSERT INTO workload_sources (revision, record) VALUES (?1, ?2)",
+        params![revision, records::encode(&source)?],
     )?;
     Ok(())
 }
 
 impl ControllerStore {
     pub fn revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
-        read(&self.connection, revision)
+        find(&self.connection, revision)
     }
 
     pub(crate) fn request_revision_source(
         &mut self,
         revision: RevisionId,
     ) -> Result<Acquisition, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut source = read(&tx, revision)?;
+        let tx = self.connection.write()?;
+        let mut source = find(&tx, revision)?;
         if source.state == AcquisitionState::Deferred {
-            let definition: Revision = serde_json::from_str(&tx.query_row(
-                "SELECT record FROM workload_revisions WHERE id=?1",
-                [revision],
-                |row| row.get::<_, String>(0),
-            )?)?;
-            let workload = workloads::find(&tx, &definition.workload.to_string())?;
+            let definition = workloads::revision(&tx, revision)?;
+            let workload = workloads::find_by_id(&tx, definition.workload)?;
             if workload.state == Lifecycle::Active {
-                let pending: u32 = tx.query_row(
-                    "SELECT COUNT(*) FROM workload_sources s JOIN workload_revisions r ON
-                    r.id=s.revision JOIN workloads w ON w.id=r.workload WHERE w.name IS NOT
-                    NULL AND json_extract(s.record,'$.state.kind') IN ('queued','acquiring')",
+                records::ensure_capacity(
+                    &tx,
+                    PENDING,
                     [],
-                    |row| row.get(0),
+                    MAX_PENDING_ACQUISITIONS,
+                    StoreError::Busy("revision acquisition queue is full"),
                 )?;
-                if pending >= 128 {
-                    return Err(StoreError::Busy("revision acquisition queue is full"));
-                }
 
                 source.state = AcquisitionState::Queued;
                 save(&tx, &source)?;
@@ -130,15 +136,9 @@ impl ControllerStore {
         expected: &Acquisition,
         state: AcquisitionState,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let revision: Revision = serde_json::from_str(&tx.query_row(
-            "SELECT record FROM workload_revisions WHERE id=?1",
-            [expected.revision],
-            |row| row.get::<_, String>(0),
-        )?)?;
-        let workload = workloads::find(&tx, &revision.workload.to_string())?;
+        let tx = self.connection.write()?;
+        let revision = workloads::revision(&tx, expected.revision)?;
+        let workload = workloads::find_by_id(&tx, revision.workload)?;
         if let AcquisitionState::Ready { resolved, .. } = &state
             && resolved.egress != revision.spec.launch.egress
         {
@@ -147,7 +147,7 @@ impl ControllerStore {
             ));
         }
 
-        let mut current = read(&tx, expected.revision)?;
+        let mut current = find(&tx, expected.revision)?;
         if workload.state == Lifecycle::Active
             && &current == expected
             && !matches!(
@@ -164,15 +164,7 @@ impl ControllerStore {
     }
 
     pub(crate) fn revision_sources(&self) -> Result<Vec<Acquisition>, StoreError> {
-        self.connection
-            .prepare(
-                "SELECT s.record FROM workload_sources s JOIN workload_revisions r ON
-            r.id=s.revision JOIN workloads w ON w.id=r.workload WHERE w.name IS NOT
-            NULL ORDER BY s.rowid",
-            )?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| serde_json::from_str(&row?).map_err(StoreError::from))
-            .collect()
+        records::list(&self.connection, LIVE, [])
     }
 }
 

@@ -1,10 +1,16 @@
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, Resource, Selector, StoreError, find_instance, workloads};
+use super::{
+    ControllerStore, Resource, Selector, StoreError, find_instance,
+    receipts::{self, RequestKind},
+    records::{self, Named},
+    workloads,
+};
 use crate::{
     domain::{
-        DesiredState, InstanceId, ObservedState, RequestId, RevisionId, TemplateId, WorkloadId,
+        DesiredState, Instance, InstanceId, ObservedState, RequestId, RevisionId, TemplateId,
+        WorkloadId,
     },
     runs::RunSource,
     template::{
@@ -13,6 +19,65 @@ use crate::{
     },
     workload::AcquisitionState,
 };
+
+const OPERATION_BUSY: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM templates
+        WHERE instance = ?1
+            AND (json_extract(record, '$.state.kind') = 'creating'
+                OR (json_extract(record, '$.state.kind') = 'deleting'
+                    AND json_extract(record, '$.manifest') IS NULL))
+    )";
+
+const RESERVED_BYTES: &str = "
+    SELECT CAST(COALESCE(SUM(json_extract(record, '$.reserved_bytes')), 0) AS INTEGER)
+    FROM templates
+    WHERE json_extract(record, '$.state.kind') <> 'deleted'";
+
+const CONSUMERS: &str = "
+    SELECT r.request FROM run_intents r
+    LEFT JOIN instances i ON i.creation_request = r.request
+    WHERE json_extract(r.record, '$.source.kind') = 'template'
+        AND json_extract(r.record, '$.source.template') = ?1
+        AND (json_extract(r.record, '$.state.kind') = 'pending'
+            OR (i.id IS NOT NULL AND json_extract(i.record, '$.observed.kind') <> 'removed'))
+    ORDER BY r.request";
+
+const REVISION_CONSUMERS: &str = "
+    SELECT r.id, r.workload FROM workload_sources s
+    JOIN workload_revisions r ON r.id = s.revision
+    JOIN workloads w ON w.id = r.workload
+    WHERE json_extract(s.record, '$.state.template') = ?1
+        AND (w.name IS NOT NULL OR EXISTS(
+            SELECT 1 FROM workload_launches l
+            JOIN instances i ON i.creation_request = l.request
+            WHERE l.revision = r.id AND json_extract(i.record, '$.observed.kind') <> 'removed'
+        ))
+    ORDER BY r.id";
+
+const REVISION_INSTANCES: &str = "
+    SELECT i.id FROM workload_launches l
+    JOIN instances i ON i.creation_request = l.request
+    WHERE l.revision = ?1 AND json_extract(i.record, '$.observed.kind') <> 'removed'
+    ORDER BY i.id";
+
+const OPERATIONS: &str = "
+    SELECT record FROM templates
+    WHERE json_extract(record, '$.state.kind') IN ('creating', 'deleting')
+    ORDER BY rowid";
+
+const LIVE_TEMPLATES: &str =
+    "SELECT COUNT(*) FROM templates WHERE json_extract(record, '$.state.kind') <> 'deleted'";
+
+impl Named for Record {
+    type Id = TemplateId;
+
+    const RESOURCE: Resource = Resource::Template;
+
+    const BY_ID: &'static str = "SELECT record FROM templates WHERE id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM templates WHERE name = ?1";
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -34,54 +99,22 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn lookup(connection: &Connection, target: &str) -> Result<Record, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM templates WHERE id=?1 OR name=?1",
-            [target],
-            |row| row.get(0),
-        )
-        .optional()?;
-    serde_json::from_str(&record.ok_or_else(|| StoreError::not_found(Resource::Template, target))?)
-        .map_err(StoreError::from)
-}
-
-fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='template' AND request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+fn find_template(connection: &Connection, id: TemplateId) -> Result<Record, StoreError> {
+    records::find(connection, Record::BY_ID, [id], Resource::Template, id)
 }
 
 fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE templates SET name=?1,record=?2 WHERE id=?3",
+        "UPDATE templates SET name = ?1, record = ?2 WHERE id = ?3",
         params![
             if record.state == State::Deleted {
                 None
             } else {
                 record.name.as_deref()
             },
-            serde_json::to_string(record)?,
+            records::encode(record)?,
             record.id
         ],
-    )?;
-    Ok(())
-}
-
-fn save_receipt(
-    connection: &Connection,
-    request: RequestId,
-    record: &Receipt,
-) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO requests(kind,request,record) VALUES('template',?1,?2)",
-        params![request, serde_json::to_string(record)?],
     )?;
     Ok(())
 }
@@ -90,19 +123,12 @@ pub(crate) fn operation_busy(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<bool, StoreError> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM templates WHERE instance=?1 AND
-        (json_extract(record,'$.state.kind')='creating' OR
-        (json_extract(record,'$.state.kind')='deleting' AND
-        json_extract(record,'$.manifest') IS NULL)))",
-        [instance],
-        |row| row.get(0),
-    )?)
+    records::exists(connection, OPERATION_BUSY, [instance])
 }
 
 pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Result<(), StoreError> {
     if let RunSource::Template { template, spec, .. } = source {
-        let record = lookup(connection, &template.to_string())?;
+        let record = find_template(connection, *template)?;
         if record.state != State::Ready || spec.image != record.image {
             return Err(StoreError::Conflict(
                 "template no longer admits new consumers".into(),
@@ -113,31 +139,11 @@ pub(crate) fn admit_source(connection: &Connection, source: &RunSource) -> Resul
 }
 
 fn reserved(connection: &Connection) -> Result<u64, StoreError> {
-    Ok(connection
-        .query_row(
-            "SELECT CAST(COALESCE(SUM(json_extract(record,'$.reserved_bytes')),0) AS
-        INTEGER) FROM templates WHERE json_extract(record,'$.state.kind') <>
-        'deleted'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map(|value| value as u64)?)
+    Ok(connection.query_row(RESERVED_BYTES, [], |row| row.get::<_, i64>(0))? as u64)
 }
 
 fn consumers(connection: &Connection, template: TemplateId) -> Result<Vec<RequestId>, StoreError> {
-    connection
-        .prepare(
-            "SELECT r.request FROM run_intents r LEFT JOIN instances i ON
-        i.creation_request=r.request WHERE
-        json_extract(r.record,'$.source.kind')='template' AND
-        json_extract(r.record,'$.source.template')=?1 AND
-        (json_extract(r.record,'$.state.kind')='pending' OR (i.id IS NOT NULL
-        AND json_extract(i.record,'$.observed.kind') <> 'removed')) ORDER BY
-        r.request",
-        )?
-        .query_map([template], |row| row.get::<_, RequestId>(0))?
-        .map(|row| Ok(row?))
-        .collect()
+    records::values(connection, CONSUMERS, [template])
 }
 
 fn revision_consumers(
@@ -145,27 +151,13 @@ fn revision_consumers(
     template: TemplateId,
 ) -> Result<Vec<RevisionConsumer>, StoreError> {
     connection
-        .prepare(
-            "SELECT r.id,r.workload FROM workload_sources s JOIN workload_revisions r
-        ON r.id=s.revision JOIN workloads w ON w.id=r.workload WHERE
-        json_extract(s.record,'$.state.template')=?1 AND (w.name IS NOT NULL OR
-        EXISTS(SELECT 1 FROM workload_launches l JOIN instances i ON
-        i.creation_request=l.request WHERE l.revision=r.id AND
-        json_extract(i.record,'$.observed.kind')<>'removed')) ORDER BY r.id",
-        )?
+        .prepare(REVISION_CONSUMERS)?
         .query_map([template], |row| {
             Ok((row.get::<_, RevisionId>(0)?, row.get::<_, WorkloadId>(1)?))
         })?
         .map(|row| {
             let (revision, workload) = row?;
-            let instances = connection
-                .prepare(
-                    "SELECT i.id FROM workload_launches l JOIN instances i ON
-                i.creation_request=l.request WHERE l.revision=?1 AND
-                json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id",
-                )?
-                .query_map([revision], |row| row.get::<_, InstanceId>(0))?
-                .collect::<Result<_, _>>()?;
+            let instances = records::values(connection, REVISION_INSTANCES, [revision])?;
             Ok(RevisionConsumer {
                 workload,
                 revision,
@@ -177,27 +169,19 @@ fn revision_consumers(
 
 impl ControllerStore {
     pub fn templates(&self) -> Result<Vec<Record>, StoreError> {
-        self.connection
-            .prepare("SELECT record FROM templates ORDER BY rowid")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM templates ORDER BY rowid",
+            [],
+        )
     }
 
     pub(crate) fn template_operations(&self) -> Result<Vec<Record>, StoreError> {
-        self.connection
-            .prepare(
-                "SELECT record FROM templates WHERE json_extract(record,'$.state.kind')
-            IN ('creating','deleting') ORDER BY rowid",
-            )?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
+        records::list(&self.connection, OPERATIONS, [])
     }
 
     pub fn template(&self, target: impl Selector) -> Result<Record, StoreError> {
-        let target = &*target.selector();
-        lookup(&self.connection, target)
+        records::find_named(&self.connection, &target.selector())
     }
 
     pub fn inspect_template(&self, target: impl Selector) -> Result<Inspection, StoreError> {
@@ -225,11 +209,12 @@ impl ControllerStore {
         operation_busy(&self.connection, instance)
     }
 
-    pub(crate) fn template_create_replay(
+    pub(crate) fn created_template(
         &self,
         request: &CreateRequest,
     ) -> Result<Option<Record>, StoreError> {
-        match receipt(&self.connection, request.request_id)? {
+        match receipts::get::<Receipt>(&self.connection, RequestKind::Template, request.request_id)?
+        {
             None => Ok(None),
             Some(Receipt::Create {
                 selector,
@@ -249,7 +234,7 @@ impl ControllerStore {
         request: &CreateRequest,
         reservation: u64,
     ) -> Result<Record, StoreError> {
-        if let Some(record) = self.template_create_replay(request)? {
+        if let Some(record) = self.created_template(request)? {
             return Ok(record);
         }
 
@@ -269,14 +254,12 @@ impl ControllerStore {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if let Some(name) = &request.name
-            && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM templates WHERE name=?1)",
+            && records::exists(
+                &tx,
+                "SELECT EXISTS(SELECT 1 FROM templates WHERE name = ?1)",
                 [name],
-                |row| row.get::<_, bool>(0),
             )?
         {
             return Err(StoreError::Conflict(
@@ -284,15 +267,7 @@ impl ControllerStore {
             ));
         }
 
-        let value: String = tx
-            .query_row(
-                "SELECT record FROM instances WHERE id=?1 OR name=?1",
-                [&request.instance],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| StoreError::not_found(Resource::Instance, request.instance.clone()))?;
-        let instance: crate::domain::Instance = serde_json::from_str(&value)?;
+        let instance: Instance = records::find_named(&tx, &request.instance)?;
         crate::template::validate_source(&instance.spec)?;
         if instance.worker.is_some()
             || instance.desired != DesiredState::Stopped
@@ -317,17 +292,9 @@ impl ControllerStore {
             ));
         }
 
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM templates WHERE json_extract(record,'$.state.kind') <> 'deleted'",
-            [],
-            |row| row.get(0),
-        )?;
-        let requests: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM requests WHERE kind='template'",
-            [],
-            |row| row.get(0),
-        )?;
-        if count >= MAX_TEMPLATES as i64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as i64 {
+        let count = records::count(&tx, LIVE_TEMPLATES, [])?;
+        let requests = receipts::count(&tx, RequestKind::Template)?;
+        if count >= MAX_TEMPLATES as u64 || requests >= (MAX_REQUESTS - MAX_TEMPLATES) as u64 {
             return Err(StoreError::Busy(
                 "template catalogue or receipt capacity is full",
             ));
@@ -361,16 +328,17 @@ impl ControllerStore {
             deletion_request: None,
         };
         tx.execute(
-            "INSERT INTO templates(id,name,instance,record) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO templates (id, name, instance, record) VALUES (?1, ?2, ?3, ?4)",
             params![
                 record.id,
                 record.name,
                 record.instance,
-                serde_json::to_string(&record)?
+                records::encode(&record)?
             ],
         )?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Template,
             request.request_id,
             &Receipt::Create {
                 selector: request.instance.clone(),
@@ -387,15 +355,13 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Record, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::Template, request)? {
             return match old {
                 Receipt::Remove { selector, template }
                     if target == selector || target == template.to_string() =>
                 {
-                    lookup(&tx, &template.to_string())
+                    find_template(&tx, template)
                 }
                 _ => Err(StoreError::Conflict(
                     "request ID belongs to another template mutation or target".into(),
@@ -403,7 +369,7 @@ impl ControllerStore {
             };
         }
 
-        let mut record = lookup(&tx, target)?;
+        let mut record: Record = records::find_named(&tx, target)?;
         if record.deletion_request.is_some() {
             return Err(StoreError::Conflict(
                 "template deletion already accepted; retry its retained deletion request ID".into(),
@@ -413,8 +379,9 @@ impl ControllerStore {
         record.state = State::Deleting;
         record.deletion_request = Some(request);
         save(&tx, &record)?;
-        save_receipt(
+        receipts::insert(
             &tx,
+            RequestKind::Template,
             request,
             &Receipt::Remove {
                 selector: target.into(),
@@ -430,10 +397,8 @@ impl ControllerStore {
         expected: &Record,
         next: &Record,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if lookup(&tx, &expected.id.to_string())? != *expected {
+        let tx = self.connection.write()?;
+        if find_template(&tx, expected.id)? != *expected {
             return Ok(false);
         }
 
@@ -458,7 +423,7 @@ impl ControllerStore {
     ) -> Result<Option<TemplateId>, StoreError> {
         let instance = find_instance(&self.connection, instance)?;
         let request: RequestId = self.connection.query_row(
-            "SELECT creation_request FROM instances WHERE id=?1",
+            "SELECT creation_request FROM instances WHERE id = ?1",
             [instance.id],
             |row| row.get(0),
         )?;
@@ -472,7 +437,7 @@ impl ControllerStore {
         let revision: Option<RevisionId> = self
             .connection
             .query_row(
-                "SELECT revision FROM workload_launches WHERE request=?1",
+                "SELECT revision FROM workload_launches WHERE request = ?1",
                 [request],
                 |row| row.get(0),
             )

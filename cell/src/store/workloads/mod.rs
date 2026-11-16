@@ -1,6 +1,6 @@
 mod scaling;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use scaling::{
     desired, increment, reconcile_slots, start_rollout, validate_count, validate_template_change,
 };
@@ -8,15 +8,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    ControllerStore, Resource, Selector, StoreError, find_intent,
+    ControllerStore, Resource, Selector, StoreError, find_instance, find_intent, find_volume,
     ledgers::{ensure_events, events_name, record_event},
-    resolve_mounts, save_intent,
+    receipts::{self, RequestKind},
+    records::{self, Named},
+    resolve_mounts, save_intent, validate_mounts,
 };
 use crate::{
     autoscale::Action,
     domain::{
-        DesiredState, Instance, InstanceId, JobRunId, OperationKind, ReplicaId, RequestId,
-        RevisionId, Source, VolumeId, WorkloadId,
+        DesiredState, Instance, InstanceId, JobRunId, Operation, OperationKind, ReplicaId,
+        RequestId, RevisionId, Source, VolumeId, VolumeMount, WorkloadId,
     },
     drain::Mode,
     reason,
@@ -29,17 +31,62 @@ use crate::{
     },
 };
 
+const EVENTS_ENABLED: &str =
+    "SELECT json_extract(record, '$.spec.events') FROM workload_revisions WHERE id = ?1";
+
+const OWNER: &str = "
+    SELECT w.record FROM workloads w
+    JOIN workload_launches l ON l.workload = w.id
+    JOIN instances i ON i.creation_request = l.request
+    WHERE i.id = ?1";
+
+const LAUNCH_OWNER: &str = "
+    SELECT w.record FROM workloads w
+    JOIN workload_launches l ON l.workload = w.id
+    WHERE l.request = ?1";
+
+const CREATED: &str = "SELECT record FROM instances WHERE creation_request = ?1";
+
+const PUBLISHED_REVISIONS: &str = "
+    SELECT r.record FROM workloads w
+    JOIN workload_revisions r ON r.id = json_extract(w.record, '$.revision')
+    WHERE w.name IS NOT NULL
+        AND json_extract(w.record, '$.job') IS NULL
+        AND json_array_length(json_extract(r.record, '$.spec.published_ports')) > 0";
+
+const INSTANCES: &str = "
+    SELECT i.record FROM workload_launches l
+    JOIN instances i ON i.creation_request = l.request
+    WHERE l.workload = ?1 AND json_extract(i.record, '$.observed.kind') <> 'removed'
+    ORDER BY i.id";
+
+const IMAGES: &str = "
+    SELECT DISTINCT json_extract(i.record, '$.spec.image') FROM instances i
+    JOIN workload_launches l ON l.request = i.creation_request
+    JOIN workloads w ON w.id = l.workload
+    WHERE w.name IS NOT NULL";
+
+impl Named for Workload {
+    type Id = WorkloadId;
+
+    const RESOURCE: Resource = Resource::Workload;
+
+    const BY_ID: &'static str = "SELECT record FROM workloads WHERE id = ?1";
+
+    const BY_NAME: &'static str = "SELECT record FROM workloads WHERE name = ?1";
+}
+
 fn template_mounts(
     connection: &Connection,
     template: &Template,
-) -> Result<Vec<crate::domain::VolumeMount>, StoreError> {
+) -> Result<Vec<VolumeMount>, StoreError> {
     let mounts = resolve_mounts(connection, &template.launch.mounts)?;
     let target = match &template.placement {
         Placement::Local => None,
         Placement::Cluster { .. } => {
             if let Some(mount) = mounts.first() {
                 Some(
-                    super::find_volume(connection, &mount.volume.to_string())?
+                    find_volume(connection, &mount.volume.to_string())?
                         .worker
                         .ok_or_else(|| {
                             StoreError::Conflict(
@@ -52,7 +99,7 @@ fn template_mounts(
             }
         }
     };
-    super::validate_mounts(connection, &mounts, target)?;
+    validate_mounts(connection, &mounts, target)?;
     Ok(mounts)
 }
 
@@ -106,60 +153,37 @@ pub(crate) enum Request {
 }
 
 pub(crate) fn find(connection: &Connection, target: &str) -> Result<Workload, StoreError> {
-    let query = if target.parse::<WorkloadId>().is_ok() {
-        "SELECT record FROM workloads WHERE id=?1"
-    } else {
-        "SELECT record FROM workloads WHERE name=?1"
-    };
-    let record = connection
-        .query_row(query, [target], |row| row.get::<_, String>(0))
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::Workload, target.to_owned()))?;
-    Ok(serde_json::from_str(&record)?)
+    records::find_named(connection, target)
+}
+
+pub(crate) fn find_by_id(connection: &Connection, id: WorkloadId) -> Result<Workload, StoreError> {
+    records::find(connection, Workload::BY_ID, [id], Resource::Workload, id)
 }
 
 pub(crate) fn revision(connection: &Connection, id: RevisionId) -> Result<Revision, StoreError> {
-    let record: String = connection
-        .query_row(
-            "SELECT record FROM workload_revisions WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::Revision, id.to_string()))?;
-    Ok(serde_json::from_str(&record)?)
+    records::find(
+        connection,
+        "SELECT record FROM workload_revisions WHERE id = ?1",
+        [id],
+        Resource::Revision,
+        id,
+    )
 }
 
 pub(crate) fn request(
     connection: &Connection,
     id: RequestId,
 ) -> Result<Option<Request>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='workload' AND request=?1",
-            [id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    receipts::get(connection, RequestKind::Workload, id)
 }
 
 pub(crate) fn save(connection: &Connection, workload: &Workload) -> Result<(), StoreError> {
-    let old: Option<Workload> = connection
-        .query_row(
-            "SELECT record FROM workloads WHERE id=?1",
-            [workload.id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record))
-        .transpose()?;
+    let old: Option<Workload> = records::get(connection, Workload::BY_ID, [workload.id])?;
     connection.execute(
-        "UPDATE workloads SET name=?1,record=?2 WHERE id=?3",
+        "UPDATE workloads SET name = ?1, record = ?2 WHERE id = ?3",
         params![
             (workload.state != Lifecycle::Removed).then_some(&workload.name),
-            serde_json::to_string(workload)?,
+            records::encode(workload)?,
             workload.id,
         ],
     )?;
@@ -175,11 +199,7 @@ fn record_changes(
     new: &Workload,
 ) -> Result<(), StoreError> {
     let enabled: Option<bool> = connection
-        .query_row(
-            "SELECT json_extract(record,'$.spec.events') FROM workload_revisions WHERE id=?1",
-            [new.revision],
-            |row| row.get(0),
-        )
+        .query_row(EVENTS_ENABLED, [new.revision], |row| row.get(0))
         .optional()?
         .flatten();
     if enabled != Some(true) {
@@ -252,47 +272,21 @@ pub(crate) fn owner(
     connection: &Connection,
     instance: InstanceId,
 ) -> Result<Option<Workload>, StoreError> {
-    connection
-        .query_row(
-            "SELECT w.record FROM workloads w JOIN workload_launches l ON l.workload=w.id
-         JOIN instances i ON i.creation_request=l.request WHERE i.id=?1",
-            [instance],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    records::get(connection, OWNER, [instance])
 }
 
 pub(crate) fn publisher(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<WorkloadId>, StoreError> {
-    let record = connection
-        .query_row(
-            "SELECT w.record FROM workloads w JOIN workload_launches l ON
-        l.workload=w.id WHERE l.request=?1",
-            [request],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    record
-        .map(|record| {
-            serde_json::from_str::<Workload>(&record)
-                .map(|workload| workload.managed_publications().then_some(workload.id))
-                .map_err(StoreError::from)
-        })
-        .unwrap_or(Ok(None))
+    let workload: Option<Workload> = records::get(connection, LAUNCH_OWNER, [request])?;
+    Ok(workload.and_then(|workload| workload.managed_publications().then_some(workload.id)))
 }
 
 fn insert_revision(connection: &Connection, revision: &Revision) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
-        params![
-            revision.id,
-            revision.workload,
-            serde_json::to_string(revision)?
-        ],
+        "INSERT INTO workload_revisions (id, workload, record) VALUES (?1, ?2, ?3)",
+        params![revision.id, revision.workload, records::encode(revision)?],
     )?;
     super::workload_sources::insert(connection, revision.id)?;
     Ok(())
@@ -302,18 +296,9 @@ pub(crate) fn launch_allowed(
     connection: &Connection,
     request: RequestId,
 ) -> Result<bool, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT w.record FROM workloads w JOIN workload_launches l ON
-            l.workload=w.id WHERE l.request=?1",
-            [request],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(record) = record else {
+    let Some(workload) = records::get::<Workload>(connection, LAUNCH_OWNER, [request])? else {
         return Ok(true);
     };
-    let workload: Workload = serde_json::from_str(&record)?;
     Ok(workload.state == Lifecycle::Active
         && super::job_groups::admitted(connection, workload.id)?
         && workload.replicas.iter().any(|replica| {
@@ -329,16 +314,7 @@ pub(crate) fn created(
     connection: &Connection,
     request: RequestId,
 ) -> Result<Option<Instance>, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM instances WHERE creation_request=?1",
-            [request],
-            |row| row.get(0),
-        )
-        .optional()?;
-    record
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    records::get(connection, CREATED, [request])
 }
 
 fn insert_launch(
@@ -347,7 +323,7 @@ fn insert_launch(
     selected: &Selection,
 ) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO workload_launches(request,workload,revision) VALUES(?1,?2,?3)",
+        "INSERT INTO workload_launches (request, workload, revision) VALUES (?1, ?2, ?3)",
         params![selected.run_request, workload, selected.revision],
     )?;
     Ok(())
@@ -430,7 +406,7 @@ fn start_node_migration(
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = super::find_instance(connection, instance)?;
+        let instance = find_instance(connection, instance)?;
         let Some(node) = instance.worker else {
             continue;
         };
@@ -440,7 +416,7 @@ fn start_node_migration(
         let Some(policy) = super::drain::policy(connection, node)? else {
             continue;
         };
-        if matches!(policy.mode,Mode::Draining{deadline_ms} if now>=deadline_ms)
+        if matches!(policy.mode, Mode::Draining { deadline_ms } if now >= deadline_ms)
             || instance.desired != DesiredState::Running
             || instance.spec.has_exclusive_storage()
             || manual_stop(connection, &instance)?
@@ -485,12 +461,11 @@ fn start_node_migration(
 }
 
 fn manual_stop(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
-    let record: String = connection.query_row(
-        "SELECT record FROM operations WHERE id=?1",
+    let operation: Operation = records::decode(&connection.query_row(
+        "SELECT record FROM operations WHERE id = ?1",
         [instance.operation],
-        |row| row.get(0),
-    )?;
-    let operation: crate::domain::Operation = serde_json::from_str(&record)?;
+        |row| row.get::<_, String>(0),
+    )?)?;
     Ok(operation.source.is_operator()
         && matches!(
             operation.action,
@@ -499,24 +474,19 @@ fn manual_stop(connection: &Connection, instance: &Instance) -> Result<bool, Sto
 }
 
 fn cleanup_request(
-    connection: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     instance: InstanceId,
     request: RequestId,
     action: OperationKind,
-) -> Result<crate::domain::Operation, StoreError> {
-    let old: Option<String> = connection
-        .query_row(
-            "SELECT record FROM operations WHERE request=?1",
-            [request],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let operator = old
-        .map(|record| serde_json::from_str::<crate::domain::Operation>(&record))
-        .transpose()?
-        .is_some_and(|operation| operation.source.is_operator());
+) -> Result<Operation, StoreError> {
+    let old: Option<Operation> = records::get(
+        tx,
+        "SELECT record FROM operations WHERE request = ?1",
+        [request],
+    )?;
+    let operator = old.is_some_and(|operation| operation.source.is_operator());
     super::request_in_transaction(
-        connection,
+        tx,
         instance,
         request,
         action,
@@ -535,13 +505,13 @@ pub(crate) fn deploy_with_source(
     source: Option<&RunSource>,
 ) -> Result<Workload, StoreError> {
     spec.validate()?;
-    if let Some(old) = request(tx, id)? {
+    if let Some(old) = receipts::get::<Request>(tx, RequestKind::Workload, id)? {
         return match old {
             Request::Deploy {
                 spec: original,
                 workload,
                 ..
-            } if *original == spec => find(tx, &workload.to_string()),
+            } if *original == spec => find_by_id(tx, workload),
             _ => Err(StoreError::Conflict(
                 "workload request ID was already used with different input".into(),
             )),
@@ -621,14 +591,13 @@ pub(crate) fn deploy_with_source(
             resource: Resource::Workload,
             ..
         }) => {
-            let count: i64 = tx.query_row(
+            records::ensure_capacity(
+                tx,
                 "SELECT COUNT(*) FROM workloads WHERE name IS NOT NULL",
                 [],
-                |row| row.get(0),
+                MAX_WORKLOADS as u64,
+                StoreError::Busy("local workload capacity is full"),
             )?;
-            if count >= MAX_WORKLOADS as i64 {
-                return Err(StoreError::Busy("local workload capacity is full"));
-            }
 
             let workload = Workload {
                 failover: spec.failover,
@@ -644,12 +613,8 @@ pub(crate) fn deploy_with_source(
                 desired_replicas: spec.replicas,
             };
             tx.execute(
-                "INSERT INTO workloads(id,name,record) VALUES(?1,?2,?3)",
-                params![
-                    workload.id,
-                    workload.name,
-                    serde_json::to_string(&workload)?
-                ],
+                "INSERT INTO workloads (id, name, record) VALUES (?1, ?2, ?3)",
+                params![workload.id, workload.name, records::encode(&workload)?],
             )?;
             super::ledgers::check(tx, &spec.template.launch.ledgers)?;
             insert_revision(
@@ -672,7 +637,7 @@ pub(crate) fn deploy_with_source(
     };
     if let Some(source) = source {
         let revision = revision(tx, workload.revision)?;
-        let current = super::workload_sources::read(tx, workload.revision)?;
+        let current = super::workload_sources::find(tx, workload.revision)?;
         if current.state == AcquisitionState::Deferred {
             super::workload_sources::accept_template(tx, &revision, source)?;
         }
@@ -685,23 +650,22 @@ pub(crate) fn deploy_with_source(
     reconcile_slots(tx, &mut workload)?;
     start_rollout(tx, &mut workload)?;
     save(tx, &workload)?;
-    tx.execute(
-        "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-        params![
-            id,
-            serde_json::to_string(&Request::Deploy {
-                spec: Box::new(declared),
-                workload: workload.id,
-                selection: desired(&workload),
-                job: workload.job
-            })?
-        ],
+    receipts::insert(
+        tx,
+        RequestKind::Workload,
+        id,
+        &Request::Deploy {
+            spec: Box::new(declared),
+            workload: workload.id,
+            selection: desired(&workload),
+            job: workload.job,
+        },
     )?;
     Ok(workload)
 }
 
 pub(crate) fn retire_selected(
-    connection: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     workload: &mut Workload,
     target: &PublicationTarget,
 ) -> Result<(), StoreError> {
@@ -716,17 +680,17 @@ pub(crate) fn retire_selected(
                 && replica.revision == target.revision
         })
         .ok_or_else(|| StoreError::Conflict("selected idle replica is no longer current".into()))?;
-    let instance = super::find_instance(connection, target.instance)?;
+    let instance = find_instance(tx, target.instance)?;
     if instance.attempt != target.attempt || instance.desired != DesiredState::Running {
         return Err(StoreError::Conflict(
             "selected idle attempt is no longer current".into(),
         ));
     }
-    scaling::retire(connection, replica, workload.update.drain_timeout_ms)
+    scaling::retire(tx, replica, workload.update.drain_timeout_ms)
 }
 
 pub(crate) fn scale_in_transaction(
-    connection: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Transaction<'_>,
     workload: &mut Workload,
     replicas: u16,
 ) -> Result<(), StoreError> {
@@ -736,16 +700,16 @@ pub(crate) fn scale_in_transaction(
         ));
     }
 
-    let template = revision(connection, workload.revision)?;
+    let template = revision(tx, workload.revision)?;
     validate_count(replicas, template.spec.launch.has_exclusive_storage())?;
     if workload.desired_replicas != replicas {
         workload.generation = increment(workload.generation)?;
     }
 
     workload.desired_replicas = replicas;
-    reconcile_slots(connection, workload)?;
-    start_rollout(connection, workload)?;
-    save(connection, workload)?;
+    reconcile_slots(tx, workload)?;
+    start_rollout(tx, workload)?;
+    save(tx, workload)?;
     Ok(())
 }
 
@@ -759,36 +723,20 @@ impl ControllerStore {
         instance: InstanceId,
         request: RequestId,
         action: OperationKind,
-    ) -> Result<crate::domain::Operation, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ) -> Result<Operation, StoreError> {
+        let tx = self.connection.write()?;
         let operation = cleanup_request(&tx, instance, request, action)?;
         tx.commit()?;
         Ok(operation)
     }
 
     pub(crate) fn publication_memory_mib(&self) -> Result<u64, StoreError> {
-        let count: u32 = self.connection.query_row(
-            "SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON
-            r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND
-            json_extract(w.record,'$.job') IS NULL AND
-            json_array_length(json_extract(r.record,'$.spec.published_ports'))>0",
-            [],
-            |row| row.get(0),
-        )?;
-        let mut query = self.connection.prepare(
-            "SELECT r.record FROM workloads w JOIN workload_revisions r ON
-            r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND
-            json_extract(w.record,'$.job') IS NULL AND
-            json_array_length(json_extract(r.record,'$.spec.published_ports'))>0",
-        )?;
-        let mut additional = 0;
-        for record in query.query_map([], |row| row.get::<_, String>(0))? {
-            let revision: Revision = serde_json::from_str(&record?)?;
-            additional += revision.spec.http.as_ref().map_or(0, Http::memory_mib);
-        }
-        Ok(u64::from(count) * crate::publication::RESERVATION_MIB + additional)
+        let revisions: Vec<Revision> = records::list(&self.connection, PUBLISHED_REVISIONS, [])?;
+        let additional: u64 = revisions
+            .iter()
+            .map(|revision| revision.spec.http.as_ref().map_or(0, Http::memory_mib))
+            .sum();
+        Ok(revisions.len() as u64 * crate::publication::RESERVATION_MIB + additional)
     }
 
     pub(crate) fn workload_deployment(
@@ -796,14 +744,12 @@ impl ControllerStore {
         id: RequestId,
         spec: &Spec,
     ) -> Result<Option<Workload>, StoreError> {
-        match request(&self.connection, id)? {
+        match receipts::get::<Request>(&self.connection, RequestKind::Workload, id)? {
             Some(Request::Deploy {
                 spec: original,
                 workload,
                 ..
-            }) if original.as_ref() == spec => {
-                find(&self.connection, &workload.to_string()).map(Some)
-            }
+            }) if original.as_ref() == spec => find_by_id(&self.connection, workload).map(Some),
             Some(_) => Err(StoreError::Conflict(
                 "workload request ID was already used with different input".into(),
             )),
@@ -815,15 +761,17 @@ impl ControllerStore {
         &self,
         id: RequestId,
     ) -> Result<Option<DesiredSelection>, StoreError> {
-        Ok(match request(&self.connection, id)? {
-            Some(
-                Request::Deploy { selection, .. }
-                | Request::Rollback { selection, .. }
-                | Request::Scale { selection, .. }
-                | Request::AutomaticScale { selection, .. },
-            ) => Some(selection),
-            _ => None,
-        })
+        Ok(
+            match receipts::get::<Request>(&self.connection, RequestKind::Workload, id)? {
+                Some(
+                    Request::Deploy { selection, .. }
+                    | Request::Rollback { selection, .. }
+                    | Request::Scale { selection, .. }
+                    | Request::AutomaticScale { selection, .. },
+                ) => Some(selection),
+                _ => None,
+            },
+        )
     }
 
     pub(crate) fn workload_scaling(
@@ -832,7 +780,7 @@ impl ControllerStore {
         id: RequestId,
         replicas: u16,
     ) -> Result<Option<Workload>, StoreError> {
-        match request(&self.connection, id)? {
+        match receipts::get::<Request>(&self.connection, RequestKind::Workload, id)? {
             Some(Request::Scale {
                 target: original,
                 workload,
@@ -841,7 +789,7 @@ impl ControllerStore {
             }) if accepted == replicas
                 && (target == original || target == workload.to_string()) =>
             {
-                find(&self.connection, &workload.to_string()).map(Some)
+                find_by_id(&self.connection, workload).map(Some)
             }
             Some(_) => Err(StoreError::Conflict(
                 "workload request ID already used with different input".into(),
@@ -852,36 +800,19 @@ impl ControllerStore {
 
     pub fn workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
         let workload = find(&self.connection, target)?;
-        let mut query = self
-            .connection
-            .prepare("SELECT record FROM workload_revisions WHERE workload=?1 ORDER BY rowid")?;
-        query
-            .query_map([workload.id.to_string()], |row| row.get::<_, String>(0))?
-            .map(|record| serde_json::from_str(&record?).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM workload_revisions WHERE workload = ?1 ORDER BY rowid",
+            [workload.id],
+        )
     }
 
     pub(crate) fn workload_instances(&self, id: WorkloadId) -> Result<Vec<Instance>, StoreError> {
-        self.connection
-            .prepare(
-                "SELECT i.record FROM workload_launches l JOIN instances i ON
-            i.creation_request=l.request WHERE l.workload=?1 AND
-            json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id",
-            )?
-            .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-            .map(|record| Ok(serde_json::from_str(&record?)?))
-            .collect()
+        records::list(&self.connection, INSTANCES, [id])
     }
 
     pub(crate) fn workload_images(&self) -> Result<Vec<String>, StoreError> {
-        let mut query = self.connection.prepare(
-            "SELECT DISTINCT json_extract(i.record,'$.spec.image') FROM instances i
-            JOIN workload_launches l ON l.request=i.creation_request JOIN workloads
-            w ON w.id=l.workload WHERE w.name IS NOT NULL",
-        )?;
-        let mut images = query
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
+        let mut images: Vec<String> = records::values(&self.connection, IMAGES, [])?;
         for source in self.revision_sources()? {
             if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);
@@ -891,15 +822,11 @@ impl ControllerStore {
     }
 
     pub(crate) fn workload_launch(&self, id: RequestId) -> Result<bool, StoreError> {
-        Ok(self
-            .connection
-            .query_row(
-                "SELECT 1 FROM workload_launches WHERE request=?1",
-                [id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some())
+        records::exists(
+            &self.connection,
+            "SELECT EXISTS(SELECT 1 FROM workload_launches WHERE request = ?1)",
+            [id],
+        )
     }
 
     pub fn workload(&self, target: impl Selector) -> Result<Workload, StoreError> {
@@ -912,13 +839,11 @@ impl ControllerStore {
     }
 
     pub fn workloads(&self) -> Result<Vec<Workload>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM workloads WHERE name IS NOT NULL ORDER BY rowid")?;
-        statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| serde_json::from_str(&row?).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM workloads WHERE name IS NOT NULL ORDER BY rowid",
+            [],
+        )
     }
 
     pub fn deploy_workload(&mut self, id: RequestId, spec: Spec) -> Result<Workload, StoreError> {
@@ -931,9 +856,7 @@ impl ControllerStore {
         spec: Spec,
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let workload = deploy_with_source(&tx, id, spec, source.as_ref())?;
         tx.commit()?;
         Ok(workload)
@@ -945,10 +868,8 @@ impl ControllerStore {
         id: RequestId,
         replicas: u16,
     ) -> Result<Workload, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = request(&tx, id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::Workload, id)? {
             return match old {
                 Request::Scale {
                     target: original,
@@ -958,7 +879,7 @@ impl ControllerStore {
                 } if accepted == replicas
                     && (target == original || target == workload.to_string()) =>
                 {
-                    find(&tx, &workload.to_string())
+                    find_by_id(&tx, workload)
                 }
                 _ => Err(StoreError::Conflict(
                     "workload request ID already used with different input".into(),
@@ -969,17 +890,16 @@ impl ControllerStore {
         let mut workload = find(&tx, target)?;
         scale_in_transaction(&tx, &mut workload, replicas)?;
         super::autoscale::pause(&tx, workload.id, "manual scale")?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&Request::Scale {
-                    target: target.into(),
-                    workload: workload.id,
-                    replicas,
-                    selection: desired(&workload)
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Workload,
+            id,
+            &Request::Scale {
+                target: target.into(),
+                workload: workload.id,
+                replicas,
+                selection: desired(&workload),
+            },
         )?;
         tx.commit()?;
         Ok(workload)
@@ -991,10 +911,8 @@ impl ControllerStore {
         id: RequestId,
         selected: RevisionId,
     ) -> Result<Workload, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = request(&tx, id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::Workload, id)? {
             return match old {
                 Request::Rollback {
                     target: original,
@@ -1004,7 +922,7 @@ impl ControllerStore {
                 } if revision == selected
                     && (target == original || target == workload.to_string()) =>
                 {
-                    find(&tx, &workload.to_string())
+                    find_by_id(&tx, workload)
                 }
                 _ => Err(StoreError::Conflict(
                     "workload request ID already used with different input".into(),
@@ -1021,7 +939,7 @@ impl ControllerStore {
         }
 
         if !matches!(
-            super::workload_sources::read(&tx, prior.id)?.state,
+            super::workload_sources::find(&tx, prior.id)?.state,
             AcquisitionState::Ready { .. }
         ) {
             return Err(StoreError::Conflict(
@@ -1055,27 +973,24 @@ impl ControllerStore {
         reconcile_slots(&tx, &mut workload)?;
         start_rollout(&tx, &mut workload)?;
         save(&tx, &workload)?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&Request::Rollback {
-                    target: target.into(),
-                    workload: workload.id,
-                    revision: selected,
-                    selection: desired(&workload)
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Workload,
+            id,
+            &Request::Rollback {
+                target: target.into(),
+                workload: workload.id,
+                revision: selected,
+                selection: desired(&workload),
+            },
         )?;
         tx.commit()?;
         Ok(workload)
     }
 
     pub(crate) fn reconcile_workload(&mut self, id: WorkloadId) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut workload = find(&tx, &id.to_string())?;
+        let tx = self.connection.write()?;
+        let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active || workload.job.is_some() {
             return Ok(());
         }
@@ -1097,10 +1012,8 @@ impl ControllerStore {
         phase: UpdatePhase,
         promote: Option<InstanceId>,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut workload = find(&tx, &id.to_string())?;
+        let tx = self.connection.write()?;
+        let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active {
             return Ok(());
         }
@@ -1158,16 +1071,14 @@ impl ControllerStore {
     }
 
     pub fn remove_workload(&mut self, target: &str, id: RequestId) -> Result<Workload, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = request(&tx, id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::Workload, id)? {
             return match old {
                 Request::Remove {
                     target: original,
                     workload,
                 } if target == original || target == workload.to_string() => {
-                    find(&tx, &workload.to_string())
+                    find_by_id(&tx, workload)
                 }
                 _ => Err(StoreError::Conflict(
                     "workload request ID was already used for a different action or target".into(),
@@ -1218,15 +1129,14 @@ impl ControllerStore {
             }
         }
 
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&Request::Remove {
-                    target: target.to_owned(),
-                    workload: workload.id
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Workload,
+            id,
+            &Request::Remove {
+                target: target.to_owned(),
+                workload: workload.id,
+            },
         )?;
         tx.commit()?;
         Ok(workload)
@@ -1239,10 +1149,8 @@ impl ControllerStore {
         expected: &State,
         state: State,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut workload = find(&tx, &id.to_string())?;
+        let tx = self.connection.write()?;
+        let mut workload = find_by_id(&tx, id)?;
         if workload.state != Lifecycle::Active && state != State::Removed {
             return Ok(());
         }
@@ -1269,10 +1177,8 @@ impl ControllerStore {
         replica_id: ReplicaId,
         reason: Option<String>,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut workload = find(&tx, &id.to_string())?;
+        let tx = self.connection.write()?;
+        let mut workload = find_by_id(&tx, id)?;
         if workload.state == Lifecycle::Active
             && let Some(replica) = workload
                 .replicas
@@ -1292,10 +1198,8 @@ impl ControllerStore {
     }
 
     pub(crate) fn finish_workload_removal(&mut self, id: WorkloadId) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut workload = find(&tx, &id.to_string())?;
+        let tx = self.connection.write()?;
+        let mut workload = find_by_id(&tx, id)?;
         if workload.state == Lifecycle::Deleting
             && workload
                 .replicas

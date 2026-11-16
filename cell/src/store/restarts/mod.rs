@@ -1,6 +1,6 @@
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::params;
 
-use super::{ControllerStore, StoreError, request_in_transaction};
+use super::{ControllerStore, StoreError, records, request_in_transaction};
 use crate::{
     domain::{
         AttemptId, DesiredState, InstanceId, OperationKind,
@@ -18,9 +18,7 @@ impl ControllerStore {
         expected: &Control,
         control: Control,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut instance = super::find_instance(&tx, id)?;
         if instance.attempt != attempt
             || instance.desired == DesiredState::Absent
@@ -32,8 +30,8 @@ impl ControllerStore {
         if instance.restart != control {
             instance.restart = control;
             tx.execute(
-                "UPDATE instances SET record=?1 WHERE id=?2",
-                params![serde_json::to_string(&instance)?, id],
+                "UPDATE instances SET record = ?1 WHERE id = ?2",
+                params![records::encode(&instance)?, id],
             )?;
         }
 
@@ -46,9 +44,7 @@ impl ControllerStore {
         id: InstanceId,
         plan: &Plan,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let instance = super::find_instance(&tx, id)?;
         if instance.attempt == plan.attempt
             && matches!(&instance.restart.phase, Phase::Backoff { plan: current, .. } if current.as_ref() == plan)
@@ -76,9 +72,7 @@ impl ControllerStore {
         now: &BootTime,
         candidates: &[Candidate],
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let instance = super::find_instance(&tx, id)?;
         if decision(instance.spec.restart, &plan.previous) != Decision::Retry {
             return Err(StoreError::Conflict(

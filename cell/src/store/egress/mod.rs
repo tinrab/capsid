@@ -2,15 +2,40 @@ mod grants;
 
 use std::{mem, num::NonZeroU64};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{ControllerStore, StoreError};
+use super::{
+    ControllerStore, StoreError,
+    receipts::{self, RequestKind},
+    records,
+};
 use crate::{
     domain::{EgressPolicy, NAME, PolicyReference, RequestId},
     egress::access::{Definition, Entry, Policy},
 };
+
+const CURRENT: &str = "
+    SELECT r.record FROM egress_catalog c
+    JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
+    WHERE c.name = ?1";
+
+const ENTRIES: &str = "
+    SELECT r.record FROM egress_catalog c
+    JOIN egress_revisions r ON c.id = r.id AND c.revision = r.revision
+    WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name > ?1)
+    ORDER BY c.name
+    LIMIT 64";
+
+const SECRET_REVISION_EXISTS: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM managed_secret_revisions WHERE secret = ?1 AND revision = ?2
+    )";
+
+const PUT_CATALOG: &str = "
+    INSERT INTO egress_catalog VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -56,15 +81,12 @@ fn revision(reference: PolicyReference) -> Result<i64, StoreError> {
 }
 
 fn resolve(connection: &Connection, reference: PolicyReference) -> Result<Entry, StoreError> {
-    let record: String = connection
-        .query_row(
-            "SELECT record FROM egress_revisions WHERE id=?1 AND revision=?2",
-            params![reference.id.to_string(), revision(reference)?],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::Conflict("network catalogue revision unavailable".into()))?;
-    let entry: Entry = serde_json::from_str(&record)?;
+    let entry: Entry = records::get(
+        connection,
+        "SELECT record FROM egress_revisions WHERE id = ?1 AND revision = ?2",
+        params![reference.id.to_string(), revision(reference)?],
+    )?
+    .ok_or_else(|| StoreError::Conflict("network catalogue revision unavailable".into()))?;
     entry.definition.validate()?;
     if entry.reference != reference {
         return Err(StoreError::Conflict(
@@ -105,35 +127,17 @@ fn validate_brokers(connection: &Connection, policy: &Policy) -> Result<(), Stor
 }
 
 fn current(connection: &Connection, name: &str) -> Result<Option<Entry>, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT r.record FROM egress_catalog c JOIN egress_revisions r
-         ON c.id=r.id AND c.revision=r.revision WHERE c.name=?1",
-            [name],
-            |row| row.get(0),
-        )
-        .optional()?;
-    record
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    records::get(connection, CURRENT, [name])
 }
 
-fn replay(
+fn previous(
     connection: &Connection,
     request: RequestId,
     mutation: &Mutation,
 ) -> Result<Option<Entry>, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='egress' AND request=?1",
-            [request],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(record) = record else {
+    let Some(receipt) = receipts::get::<Receipt>(connection, RequestKind::Egress, request)? else {
         return Ok(None);
     };
-    let receipt: Receipt = serde_json::from_str(&record)?;
     if receipt.mutation != *mutation {
         return Err(StoreError::Conflict(
             "network request ID was used with different input".into(),
@@ -142,37 +146,9 @@ fn replay(
     Ok(Some(receipt.result))
 }
 
-fn record_receipt(
-    connection: &Connection,
-    request: RequestId,
-    mutation: Mutation,
-    result: &Entry,
-) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO requests(kind,request,record) VALUES('egress',?1,?2)",
-        params![
-            request,
-            serde_json::to_string(&Receipt {
-                mutation,
-                result: result.clone()
-            })?
-        ],
-    )?;
-    Ok(())
-}
-
 impl ControllerStore {
     pub fn egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
-        let mut query = self.connection.prepare(
-            "SELECT r.record FROM egress_catalog c JOIN egress_revisions r
-             ON c.id=r.id AND c.revision=r.revision
-             WHERE c.name IS NOT NULL AND (?1 IS NULL OR c.name>?1)
-             ORDER BY c.name LIMIT 64",
-        )?;
-        query
-            .query_map([after], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
+        records::list(&self.connection, ENTRIES, [after])
     }
 
     pub fn put_egress(
@@ -189,10 +165,8 @@ impl ControllerStore {
             expected,
             definition: Box::new(definition.clone()),
         };
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(result) = replay(&tx, request, &mutation)? {
+        let tx = self.connection.write()?;
+        if let Some(result) = previous(&tx, request, &mutation)? {
             return Ok(result);
         }
 
@@ -201,23 +175,16 @@ impl ControllerStore {
         }
 
         if let Definition::Broker(route) = &definition {
-            {
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM managed_secret_revisions WHERE secret=?1 AND
-                        revision=?2)",
-                    params![
-                        route.secret.id.to_string(),
-                        i64::try_from(route.secret.revision.get()).map_err(|_| {
-                            StoreError::Conflict("invalid broker secret revision".into())
-                        })?
-                    ],
-                    |row| row.get(0),
-                )?;
-                if !exists {
-                    return Err(StoreError::Conflict(
-                        "broker secret revision unavailable".into(),
-                    ));
-                }
+            let secret_revision = i64::try_from(route.secret.revision.get())
+                .map_err(|_| StoreError::Conflict("invalid broker secret revision".into()))?;
+            if !records::exists(
+                &tx,
+                SECRET_REVISION_EXISTS,
+                params![route.secret.id.to_string(), secret_revision],
+            )? {
+                return Err(StoreError::Conflict(
+                    "broker secret revision unavailable".into(),
+                ));
             }
         }
 
@@ -254,19 +221,22 @@ impl ControllerStore {
             definition,
         };
         tx.execute(
-            "INSERT INTO egress_catalog VALUES(?1,?2,?3)
-                    ON CONFLICT(id) DO UPDATE SET revision=excluded.revision",
+            PUT_CATALOG,
             params![reference.id.to_string(), name, revision(reference)?],
         )?;
         tx.execute(
-            "INSERT INTO egress_revisions VALUES(?1,?2,?3)",
+            "INSERT INTO egress_revisions VALUES (?1, ?2, ?3)",
             params![
                 reference.id.to_string(),
                 revision(reference)?,
-                serde_json::to_string(&entry)?
+                records::encode(&entry)?
             ],
         )?;
-        record_receipt(&tx, request, mutation, &entry)?;
+        let receipt = Receipt {
+            mutation,
+            result: entry.clone(),
+        };
+        receipts::insert(&tx, RequestKind::Egress, request, &receipt)?;
         tx.commit()?;
         Ok(entry)
     }
@@ -285,16 +255,14 @@ impl ControllerStore {
         reference: PolicyReference,
     ) -> Result<Entry, StoreError> {
         let mutation = Mutation::Remove { reference };
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(result) = replay(&tx, request, &mutation)? {
+        let tx = self.connection.write()?;
+        if let Some(result) = previous(&tx, request, &mutation)? {
             return Ok(result);
         }
 
         let entry = resolve(&tx, reference)?;
         let changed = tx.execute(
-            "UPDATE egress_catalog SET name=NULL WHERE id=?1 AND revision=?2 AND name IS NOT NULL",
+            "UPDATE egress_catalog SET name = NULL WHERE id = ?1 AND revision = ?2 AND name IS NOT NULL",
             params![reference.id.to_string(), revision(reference)?],
         )?;
         if changed != 1 {
@@ -303,7 +271,11 @@ impl ControllerStore {
             ));
         }
 
-        record_receipt(&tx, request, mutation, &entry)?;
+        let receipt = Receipt {
+            mutation,
+            result: entry.clone(),
+        };
+        receipts::insert(&tx, RequestKind::Egress, request, &receipt)?;
         tx.commit()?;
         Ok(entry)
     }

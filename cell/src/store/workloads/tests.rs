@@ -81,7 +81,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     second.run_request = RequestId::new();
     workload.desired_replicas = 2;
     workload.replicas.push(second.clone());
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     save(&tx, &workload)?;
     insert_launch(
         &tx,
@@ -677,12 +677,12 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
     let (first, second) = (InstanceId::new(), InstanceId::new());
     for instance in [first, second] {
         workload.replicas[0].state = State::Bound { instance };
-        let tx = store.connection.transaction()?;
+        let tx = store.connection.write()?;
         save(&tx, &workload)?;
         tx.commit()?;
     }
     workload.replicas.clear();
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     save(&tx, &workload)?;
     tx.commit()?;
     let entries = store.read_ledger(ledger.id, Query::default())?.entries;
@@ -719,7 +719,7 @@ fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing()
             },
         },
     )?;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     for index in 0..25 {
         record_event(&tx, "small", json!(index), 1)?;
     }

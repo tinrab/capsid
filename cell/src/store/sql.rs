@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use rusqlite::{
-    ToSql,
+    Connection, ToSql, Transaction, TransactionBehavior,
     types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, ValueRef},
 };
 
@@ -19,6 +19,22 @@ pub trait Selector {
 impl<T: AsRef<str> + ?Sized> Selector for T {
     fn selector(&self) -> Cow<'_, str> {
         Cow::Borrowed(self.as_ref())
+    }
+}
+
+pub(crate) trait Transactions {
+    fn write(&mut self) -> rusqlite::Result<Transaction<'_>>;
+
+    fn snapshot(&self) -> rusqlite::Result<Transaction<'_>>;
+}
+
+impl Transactions for Connection {
+    fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
+        self.transaction_with_behavior(TransactionBehavior::Immediate)
+    }
+
+    fn snapshot(&self) -> rusqlite::Result<Transaction<'_>> {
+        self.unchecked_transaction()
     }
 }
 

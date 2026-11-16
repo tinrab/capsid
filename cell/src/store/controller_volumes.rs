@@ -1,14 +1,62 @@
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
 use super::{
-    ControllerStore, Selector, StoreError, VolumeRequest, drain, failure, find_volume,
-    resolve_mounts,
+    ControllerStore, Selector, StoreError, drain, failure, find_volume,
+    receipts::{self, RequestKind},
+    records, resolve_mounts,
 };
 use crate::{
     domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest},
     remote_volumes::CAPACITY,
     volume::{Volume, VolumeSpec, VolumeState},
 };
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Receipt {
+    Create {
+        spec: VolumeSpec,
+        volume: VolumeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worker: Option<NodeId>,
+    },
+    Remove {
+        volume: VolumeId,
+        target: String,
+    },
+}
+
+const PROVISIONING: &str = "
+    SELECT COUNT(*) FROM volumes
+    WHERE json_extract(record, '$.state.kind') = 'creating'
+        AND json_extract(record, '$.worker') IS ?1";
+
+const RETAINED_ON_WORKER: &str =
+    "SELECT COUNT(*) FROM volumes WHERE json_extract(record, '$.worker') = ?1";
+
+fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
+    receipts::get(connection, RequestKind::Volume, request)
+}
+
+fn created(
+    connection: &Connection,
+    request: RequestId,
+    spec: &VolumeSpec,
+    worker: Option<NodeId>,
+) -> Result<Option<Volume>, StoreError> {
+    receipt(connection, request)?
+        .map(|receipt| match receipt {
+            Receipt::Create {
+                spec: old,
+                volume,
+                worker: original,
+            } if old == *spec && original == worker => find_volume(connection, &volume.to_string()),
+            _ => Err(StoreError::Conflict(
+                "volume request ID was already used with different input".into(),
+            )),
+        })
+        .transpose()
+}
 
 impl ControllerStore {
     pub fn volume(&self, target: impl Selector) -> Result<Volume, StoreError> {
@@ -17,15 +65,11 @@ impl ControllerStore {
     }
 
     pub fn volumes(&self) -> Result<Vec<Volume>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM volumes WHERE name IS NOT NULL ORDER BY name")?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM volumes WHERE name IS NOT NULL ORDER BY name",
+            [],
+        )
     }
 
     pub(crate) fn volume_creation(
@@ -34,28 +78,7 @@ impl ControllerStore {
         spec: &VolumeSpec,
         worker: Option<NodeId>,
     ) -> Result<Option<Volume>, StoreError> {
-        let record = self
-            .connection
-            .query_row(
-                "SELECT record FROM requests WHERE kind='volume' AND request=?1",
-                [request],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        record
-            .map(
-                |record| match serde_json::from_str::<VolumeRequest>(&record)? {
-                    VolumeRequest::Create {
-                        spec: old,
-                        volume,
-                        worker: original,
-                    } if old == *spec && original == worker => self.volume(volume),
-                    _ => Err(StoreError::Conflict(
-                        "volume request ID was already used with different input".into(),
-                    )),
-                },
-            )
-            .transpose()
+        created(&self.connection, request, spec, worker)
     }
 
     pub fn create_volume(
@@ -73,63 +96,38 @@ impl ControllerStore {
         worker: Option<NodeId>,
     ) -> Result<Volume, StoreError> {
         spec.validate()?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(record) = tx
-            .query_row(
-                "SELECT record FROM requests WHERE kind='volume' AND request=?1",
-                [request],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            return match serde_json::from_str::<VolumeRequest>(&record)? {
-                VolumeRequest::Create {
-                    spec: old,
-                    volume,
-                    worker: original,
-                } if old == spec && original == worker => find_volume(&tx, &volume.to_string()),
-                _ => Err(StoreError::Conflict(
-                    "volume request ID was already used with different input".into(),
-                )),
-            };
+        let tx = self.connection.write()?;
+        if let Some(volume) = created(&tx, request, &spec, worker)? {
+            return Ok(volume);
         }
 
-        if tx
-            .query_row("SELECT 1 FROM volumes WHERE name=?1", [&spec.name], |row| {
-                row.get::<_, u8>(0)
-            })
-            .optional()?
-            .is_some()
-        {
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM volumes WHERE name = ?1)",
+            [&spec.name],
+        )? {
             return Err(StoreError::Conflict("volume name is already in use".into()));
         }
 
-        let pending: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM volumes WHERE
-                json_extract(record,'$.state.kind')='creating' AND
-                json_extract(record,'$.worker') IS ?1",
+        records::ensure_capacity(
+            &tx,
+            PROVISIONING,
             [worker],
-            |row| row.get(0),
+            crate::volume::MAX_PROVISIONING_JOBS as u64,
+            StoreError::Busy("volume provisioning capacity is busy"),
         )?;
-        if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
-            return Err(StoreError::Busy("volume provisioning capacity is busy"));
-        }
-
         if let Some(node) = worker {
             drain::admit(&tx, node)?;
             failure::admit(&tx, node)?;
-            let retained: i64 = tx.query_row(
-                "SELECT count(*) FROM volumes WHERE json_extract(record,'$.worker')=?1",
+            records::ensure_capacity(
+                &tx,
+                RETAINED_ON_WORKER,
                 [node],
-                |row| row.get(0),
-            )?;
-            if retained >= CAPACITY as i64 {
-                return Err(StoreError::Busy(
+                CAPACITY as u64,
+                StoreError::Busy(
                     "worker volume catalogue is full, including retained removal records",
-                ));
-            }
+                ),
+            )?;
         }
 
         let volume = Volume {
@@ -141,19 +139,18 @@ impl ControllerStore {
             state: VolumeState::Creating,
         };
         tx.execute(
-            "INSERT INTO volumes(id,name,record) VALUES(?1,?2,?3)",
-            params![volume.id, volume.spec.name, serde_json::to_string(&volume)?],
+            "INSERT INTO volumes (id, name, record) VALUES (?1, ?2, ?3)",
+            params![volume.id, volume.spec.name, records::encode(&volume)?],
         )?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('volume',?1,?2)",
-            params![
-                request,
-                serde_json::to_string(&VolumeRequest::Create {
-                    spec: volume.spec.clone(),
-                    volume: volume.id,
-                    worker
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Volume,
+            request,
+            &Receipt::Create {
+                spec: volume.spec.clone(),
+                volume: volume.id,
+                worker,
+            },
         )?;
         tx.commit()?;
         Ok(volume)
@@ -196,17 +193,9 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Option<Volume>, StoreError> {
-        if let Some(record) = self
-            .connection
-            .query_row(
-                "SELECT record FROM requests WHERE kind='volume' AND request=?1",
-                [request],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-        {
-            return match serde_json::from_str::<VolumeRequest>(&record)? {
-                VolumeRequest::Remove {
+        if let Some(receipt) = receipt(&self.connection, request)? {
+            return match receipt {
+                Receipt::Remove {
                     volume,
                     target: original,
                 } if target == original || target == volume.to_string() => {
@@ -250,22 +239,19 @@ impl ControllerStore {
             volume.state = VolumeState::Deleting;
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         tx.execute(
-            "UPDATE volumes SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&volume)?, volume.id],
+            "UPDATE volumes SET record = ?1 WHERE id = ?2",
+            params![records::encode(&volume)?, volume.id],
         )?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('volume',?1,?2)",
-            params![
-                request,
-                serde_json::to_string(&VolumeRequest::Remove {
-                    volume: volume.id,
-                    target: target.to_owned()
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Volume,
+            request,
+            &Receipt::Remove {
+                volume: volume.id,
+                target: target.to_owned(),
+            },
         )?;
         tx.commit()?;
         Ok(volume)
@@ -288,22 +274,20 @@ impl ControllerStore {
         }
 
         volume.state = state;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "UPDATE volumes SET name=?1,record=?2 WHERE id=?3",
+        let tx = self.connection.write()?;
+        tx.execute(
+            "UPDATE volumes SET name = ?1, record = ?2 WHERE id = ?3",
             params![
                 if volume.state == VolumeState::Removed {
                     None
                 } else {
                     Some(&volume.spec.name)
                 },
-                serde_json::to_string(&volume)?,
+                records::encode(&volume)?,
                 id
             ],
         )?;
-        transaction.commit()?;
+        tx.commit()?;
         Ok(true)
     }
 }

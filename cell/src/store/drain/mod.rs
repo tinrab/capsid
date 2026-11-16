@@ -1,6 +1,10 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{ControllerStore, StoreError};
+use super::{
+    ControllerStore, StoreError,
+    receipts::{self, RequestKind},
+    records,
+};
 use crate::{
     domain::{DesiredState, NodeId, ObservedState, RequestId, WorkloadId},
     drain::{self, Blocker, Mode, Phase, Policy},
@@ -16,6 +20,15 @@ enum Mutation {
     Resume { node: NodeId },
 }
 
+const PUT_POLICY: &str = "
+    INSERT INTO node_policies (node, record) VALUES (?1, ?2)
+    ON CONFLICT(node) DO UPDATE SET record = excluded.record";
+
+const LAUNCH_OWNER: &str = "
+    SELECT l.workload, l.request FROM workload_launches l
+    JOIN instances i ON i.creation_request = l.request
+    WHERE i.id = ?1";
+
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS node_policies(node TEXT PRIMARY KEY,record TEXT NOT NULL);",
@@ -24,15 +37,11 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 }
 
 pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM node_policies WHERE node=?1",
-            [node],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-        .transpose()
+    records::get(
+        connection,
+        "SELECT record FROM node_policies WHERE node = ?1",
+        [node],
+    )
 }
 
 pub(crate) fn draining(
@@ -57,25 +66,16 @@ pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreEr
 }
 
 impl ControllerStore {
-    fn mutate_node_policy(
+    fn put_node_policy(
         &mut self,
         node: NodeId,
         request: RequestId,
         input: Mutation,
         now: u64,
     ) -> Result<drain::Inspection, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = tx
-            .query_row(
-                "SELECT record FROM requests WHERE kind='node_policy' AND request=?1",
-                [request],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()?;
-        if let Some(previous) = previous {
-            if serde_json::from_str::<Mutation>(&previous)? != input {
+        let tx = self.connection.write()?;
+        if let Some(previous) = receipts::get::<Mutation>(&tx, RequestKind::NodePolicy, request)? {
+            if previous != input {
                 return Err(StoreError::Conflict(
                     "node policy request ID was used with different input".into(),
                 ));
@@ -101,15 +101,8 @@ impl ControllerStore {
                 request_id: request,
                 mode,
             };
-            tx.execute(
-                "INSERT INTO node_policies VALUES(?1,?2) ON CONFLICT(node) DO UPDATE SET
-                record=excluded.record",
-                params![node, serde_json::to_string(&value)?],
-            )?;
-            tx.execute(
-                "INSERT INTO requests(kind,request,record) VALUES('node_policy',?1,?2)",
-                params![request, serde_json::to_string(&input)?],
-            )?;
+            tx.execute(PUT_POLICY, params![node, records::encode(&value)?])?;
+            receipts::insert(&tx, RequestKind::NodePolicy, request, &input)?;
         }
 
         tx.commit()?;
@@ -124,7 +117,7 @@ impl ControllerStore {
         request: drain::DrainRequest,
         now: u64,
     ) -> Result<drain::Inspection, StoreError> {
-        self.mutate_node_policy(
+        self.put_node_policy(
             node,
             request.request_id,
             Mutation::Drain {
@@ -141,17 +134,15 @@ impl ControllerStore {
         request: RequestId,
         now: u64,
     ) -> Result<drain::Inspection, StoreError> {
-        self.mutate_node_policy(node, request, Mutation::Resume { node }, now)
+        self.put_node_policy(node, request, Mutation::Resume { node }, now)
     }
 
     pub(crate) fn node_policies(&self) -> Result<Vec<Policy>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM node_policies ORDER BY node")?;
-        statement
-            .query_map([], |r| r.get::<_, String>(0))?
-            .map(|r| Ok(serde_json::from_str(&r?)?))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM node_policies ORDER BY node",
+            [],
+        )
     }
 
     pub(crate) fn node_drain(
@@ -186,22 +177,13 @@ impl ControllerStore {
                 continue;
             }
 
-            let owner: Option<(String, String)> = self
+            let owner: Option<(WorkloadId, RequestId)> = self
                 .connection
-                .query_row(
-                    "SELECT l.workload,l.request FROM workload_launches l JOIN instances i ON
-                i.creation_request=l.request WHERE i.id=?1",
-                    [instance.id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+                .query_row(LAUNCH_OWNER, [instance.id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
                 .optional()?;
-            let blocker = if let Some((owner, launch)) = owner {
-                let launch: RequestId = launch
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("launch owner"))?;
-                let id: WorkloadId = owner
-                    .parse()
-                    .map_err(|_| StoreError::Corrupt("workload owner"))?;
+            let blocker = if let Some((id, launch)) = owner {
                 let workload = self.workload(id)?;
                 if let Some(job) = workload.job {
                     let run = self.job_run(&workload.id.to_string(), job)?;

@@ -2,10 +2,14 @@ mod inspection;
 
 use std::collections::BTreeMap;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, StoreError, resolve};
+use super::{
+    ControllerStore, StoreError,
+    receipts::{self, RequestKind},
+    records, resolve,
+};
 use crate::{
     domain::{AttemptId, DesiredState, EgressGrantId, Instance, ObservedState, RequestId},
     egress::{
@@ -39,6 +43,19 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+const PUT_GRANT: &str = "
+    INSERT INTO egress_grants VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+
+const PUT_OPERATION: &str = "
+    INSERT INTO egress_operations VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+
+const PENDING_OPERATIONS: &str = "
+    SELECT record FROM egress_operations
+    WHERE grant_id = ?1 AND json_extract(record, '$.state.kind') != 'closed'
+    LIMIT 65";
+
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Change {
@@ -55,15 +72,13 @@ struct Receipt {
 }
 
 fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError> {
-    let record: String = connection
-        .query_row(
-            "SELECT record FROM egress_grants WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::EgressGrant, id.to_string()))?;
-    let grant: Grant = serde_json::from_str(&record)?;
+    let grant: Grant = records::find(
+        connection,
+        "SELECT record FROM egress_grants WHERE id = ?1",
+        [id],
+        Resource::EgressGrant,
+        id,
+    )?;
     if grant.id != id {
         return Err(StoreError::Conflict(
             "network grant identity mismatch".into(),
@@ -72,62 +87,60 @@ fn load(connection: &Connection, id: EgressGrantId) -> Result<Grant, StoreError>
     Ok(grant)
 }
 
+fn attempt_grant(
+    connection: &Connection,
+    attempt: AttemptId,
+) -> Result<Option<EgressGrantId>, StoreError> {
+    Ok(connection
+        .query_row(
+            "SELECT id FROM egress_grants WHERE attempt = ?1",
+            [attempt],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 fn save(connection: &Connection, grant: &Grant) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO egress_grants VALUES(?1,?2,?3,?4)
-        ON CONFLICT(id) DO UPDATE SET record=excluded.record",
+        PUT_GRANT,
         params![
             grant.id,
             grant.scope.instance,
             grant.scope.attempt,
-            serde_json::to_string(grant)?
+            records::encode(grant)?
         ],
     )?;
     Ok(())
 }
 
 fn operation(connection: &Connection, id: RequestId) -> Result<Option<Reservation>, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM egress_operations WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    record
-        .map(|record| serde_json::from_str(&record).map_err(StoreError::from))
-        .transpose()
+    records::get(
+        connection,
+        "SELECT record FROM egress_operations WHERE id = ?1",
+        [id],
+    )
 }
 
 fn save_operation(connection: &Connection, reservation: &Reservation) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO egress_operations VALUES(?1,?2,?3)
-        ON CONFLICT(id) DO UPDATE SET record=excluded.record",
+        PUT_OPERATION,
         params![
             reservation.id,
             reservation.grant,
-            serde_json::to_string(reservation)?
+            records::encode(reservation)?
         ],
     )?;
     Ok(())
 }
 
-fn replay(
+fn previous(
     connection: &Connection,
     id: RequestId,
     change: &Change,
 ) -> Result<Option<Grant>, StoreError> {
-    let record: Option<String> = connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='egress_grant' AND request=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(record) = record else {
+    let Some(receipt) = receipts::get::<Receipt>(connection, RequestKind::EgressGrant, id)? else {
         return Ok(None);
     };
-    let receipt: Receipt = serde_json::from_str(&record)?;
     if receipt.change != *change {
         return Err(StoreError::Conflict(
             "network grant request ID was used with different input".into(),
@@ -137,37 +150,23 @@ fn replay(
     Ok(Some(load(connection, receipt.grant)?))
 }
 
-fn receipt(
-    connection: &Connection,
-    id: RequestId,
-    change: Change,
-    grant: EgressGrantId,
-) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO requests(kind,request,record) VALUES('egress_grant',?1,?2)",
-        params![id, serde_json::to_string(&Receipt { change, grant })?],
-    )?;
-    Ok(())
-}
-
 fn execution(connection: &Connection, scope: &Scope) -> Result<Instance, StoreError> {
-    let terminated: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt=?1)",
+    if records::exists(
+        connection,
+        "SELECT EXISTS(SELECT 1 FROM egress_terminated WHERE attempt = ?1)",
         [scope.attempt],
-        |row| row.get(0),
-    )?;
-    if terminated {
+    )? {
         return Err(StoreError::Conflict(
             "network execution termination was confirmed".into(),
         ));
     }
 
     let record: String = connection.query_row(
-        "SELECT record FROM instances WHERE id=?1",
+        "SELECT record FROM instances WHERE id = ?1",
         [scope.instance],
         |row| row.get(0),
     )?;
-    let instance: Instance = serde_json::from_str(&record)?;
+    let instance: Instance = records::decode(&record)?;
     if instance.attempt != scope.attempt
         || instance.desired != DesiredState::Running
         || matches!(
@@ -340,22 +339,9 @@ impl ControllerStore {
         &self,
         attempt: AttemptId,
     ) -> Result<Option<Grant>, StoreError> {
-        let id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM egress_grants WHERE attempt=?1",
-                [attempt],
-                |row| row.get(0),
-            )
-            .optional()?;
-        id.map(|id| {
-            load(
-                &self.connection,
-                id.parse()
-                    .map_err(|_| StoreError::Conflict("invalid network grant identity".into()))?,
-            )
-        })
-        .transpose()
+        attempt_grant(&self.connection, attempt)?
+            .map(|id| load(&self.connection, id))
+            .transpose()
     }
 
     pub fn egress_request(
@@ -442,39 +428,24 @@ impl ControllerStore {
         owner: &Scope,
         now_millis: i64,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id: Option<String> = tx
-            .query_row(
-                "SELECT id FROM egress_grants WHERE attempt=?1",
-                [owner.attempt],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let old: Option<String> = tx
-            .query_row(
-                "SELECT record FROM egress_terminated WHERE attempt=?1",
-                [owner.attempt],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let tx = self.connection.write()?;
+        let id = attempt_grant(&tx, owner.attempt)?;
+        let old: Option<Scope> = records::get(
+            &tx,
+            "SELECT record FROM egress_terminated WHERE attempt = ?1",
+            [owner.attempt],
+        )?;
         let already_confirmed = old.is_some();
         if let Some(old) = old
-            && serde_json::from_str::<Scope>(&old)? != *owner
+            && old != *owner
         {
             return Err(StoreError::Conflict(
                 "terminated network grant scope mismatch".into(),
             ));
         }
 
-        if let Some(id) = &id {
-            let grant = load(
-                &tx,
-                id.parse().map_err(|_| {
-                    StoreError::Conflict("invalid retained network grant identity".into())
-                })?,
-            )?;
+        if let Some(id) = id {
+            let grant = load(&tx, id)?;
             if &grant.scope != owner {
                 return Err(StoreError::Conflict(
                     "terminated network grant scope mismatch".into(),
@@ -493,19 +464,14 @@ impl ControllerStore {
         }
 
         tx.execute(
-            "INSERT OR IGNORE INTO egress_terminated VALUES(?1,?2,?3)",
-            params![owner.attempt, owner.instance, serde_json::to_string(owner)?],
+            "INSERT OR IGNORE INTO egress_terminated VALUES (?1, ?2, ?3)",
+            params![owner.attempt, owner.instance, records::encode(owner)?],
         )?;
         let Some(id) = id else {
             tx.commit()?;
             return Ok(());
         };
-        let mut grant = load(
-            &tx,
-            id.parse().map_err(|_| {
-                StoreError::Conflict("invalid retained network grant identity".into())
-            })?,
-        )?;
+        let mut grant = load(&tx, id)?;
         if &grant.scope != owner {
             return Err(StoreError::Conflict(
                 "terminated network grant scope mismatch".into(),
@@ -518,23 +484,14 @@ impl ControllerStore {
             };
         }
 
-        let records = {
-            let mut statement = tx.prepare(
-                "SELECT record FROM egress_operations WHERE grant_id=?1 AND
-                json_extract(record,'$.state.kind') != 'closed' LIMIT 65",
-            )?;
-            statement
-                .query_map([id], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
-        };
-        if records.len() > 64 {
+        let pending: Vec<Reservation> = records::list(&tx, PENDING_OPERATIONS, [id])?;
+        if pending.len() > 64 {
             return Err(StoreError::Conflict(
                 "network handler accounting exceeds its bound".into(),
             ));
         }
 
-        for record in records {
-            let mut operation: Reservation = serde_json::from_str(&record)?;
+        for mut operation in pending {
             let outcome = match operation.state {
                 OperationState::Admitted => Outcome::Cancelled,
                 OperationState::Dispatched => Outcome::Uncertain,
@@ -577,18 +534,8 @@ impl ControllerStore {
         scope: Scope,
         now_millis: i64,
     ) -> Result<Grant, StoreError> {
-        let id: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT id FROM egress_grants WHERE attempt=?1",
-                [scope.attempt],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = id {
-            let grant = self.egress_grant(id.parse().map_err(|_| {
-                StoreError::Conflict("invalid retained network grant identity".into())
-            })?)?;
+        if let Some(id) = attempt_grant(&self.connection, scope.attempt)? {
+            let grant = self.egress_grant(id)?;
             let handle = Handle {
                 grant: grant.id,
                 scope,
@@ -648,10 +595,8 @@ impl ControllerStore {
         let change = Change::Issue {
             scope: request.scope.clone(),
         };
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(grant) = replay(&tx, request.request_id, &change)? {
+        let tx = self.connection.write()?;
+        if let Some(grant) = previous(&tx, request.request_id, &change)? {
             return Ok(grant);
         }
 
@@ -662,12 +607,11 @@ impl ControllerStore {
             ));
         };
         super::validate_selection(&tx, instance.spec.egress)?;
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt=?1)",
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM egress_grants WHERE attempt = ?1)",
             [request.scope.attempt],
-            |row| row.get(0),
-        )?;
-        if exists {
+        )? {
             return Err(StoreError::Conflict(
                 "attempt already owns a network grant; renew or revoke it".into(),
             ));
@@ -693,7 +637,11 @@ impl ControllerStore {
                 .collect(),
         };
         save(&tx, &grant)?;
-        receipt(&tx, request.request_id, change, grant.id)?;
+        let receipt = Receipt {
+            change,
+            grant: grant.id,
+        };
+        receipts::insert(&tx, RequestKind::EgressGrant, request.request_id, &receipt)?;
         tx.commit()?;
         Ok(grant)
     }
@@ -711,10 +659,8 @@ impl ControllerStore {
         let change = Change::Renew {
             handle: handle.clone(),
         };
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(grant) = replay(&tx, request, &change)? {
+        let tx = self.connection.write()?;
+        if let Some(grant) = previous(&tx, request, &change)? {
             return Ok(grant);
         }
 
@@ -723,7 +669,11 @@ impl ControllerStore {
         grant.deadline_millis = deadline(&tx, now_millis, &policy(&tx, &grant)?)?;
         grant.observed_millis = now_millis;
         save(&tx, &grant)?;
-        receipt(&tx, request, change, grant.id)?;
+        let receipt = Receipt {
+            change,
+            grant: grant.id,
+        };
+        receipts::insert(&tx, RequestKind::EgressGrant, request, &receipt)?;
         tx.commit()?;
         Ok(grant)
     }
@@ -735,10 +685,8 @@ impl ControllerStore {
         now_millis: i64,
     ) -> Result<Grant, StoreError> {
         let change = Change::Revoke { grant: id };
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(grant) = replay(&tx, request, &change)? {
+        let tx = self.connection.write()?;
+        if let Some(grant) = previous(&tx, request, &change)? {
             return Ok(grant);
         }
 
@@ -752,7 +700,8 @@ impl ControllerStore {
 
         grant.observed_millis = now_millis;
         save(&tx, &grant)?;
-        receipt(&tx, request, change, id)?;
+        let receipt = Receipt { change, grant: id };
+        receipts::insert(&tx, RequestKind::EgressGrant, request, &receipt)?;
         tx.commit()?;
         Ok(grant)
     }
@@ -764,9 +713,7 @@ impl ControllerStore {
         target: Target,
         now_millis: i64,
     ) -> Result<Reservation, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_millis, true)?;
         if let Some(old) = operation(&tx, id)? {
@@ -848,9 +795,7 @@ impl ControllerStore {
         now_millis: i64,
         partial: bool,
     ) -> Result<Reservation, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_millis, true)?;
         let mut reservation = owned_operation(&tx, id, handle)?;
@@ -917,9 +862,7 @@ impl ControllerStore {
         handle: &Handle,
         now_millis: i64,
     ) -> Result<Reservation, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         current(&tx, &grant, handle, now_millis, true)?;
         let mut reservation = owned_operation(&tx, id, handle)?;
@@ -949,9 +892,7 @@ impl ControllerStore {
         handle: &Handle,
         outcome: Outcome,
     ) -> Result<Reservation, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         // Cleanup is allowed after expiry or VM stop, but never for another owner.
         if grant.scope != handle.scope {
@@ -1001,9 +942,7 @@ impl ControllerStore {
         handle: &Handle,
         target: Target,
     ) -> Result<Reservation, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let mut grant = load(&tx, handle.grant)?;
         scope(&grant, handle)?;
         if let Some(reservation) = operation(&tx, id)? {

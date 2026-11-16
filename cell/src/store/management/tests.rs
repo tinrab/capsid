@@ -163,10 +163,9 @@ impl Fixture {
 fn test_offline_recovery_requires_management_release_after_vm_termination() -> Result {
     let mut f = Fixture::create()?;
     fs::write(f.root.path().join("daemon.lock"), b"")?;
-    let images = Connection::open(f.root.path().join("images.db"))?;
-    images.execute_batch(
-        "CREATE TABLE preparations(id TEXT PRIMARY KEY,record TEXT NOT NULL);
-        PRAGMA user_version=2;",
+    crate::store::open(
+        &f.root.path().join("images.db"),
+        crate::store::Database::Images,
     )?;
     assert!(crate::recovery::inspect(f.root.path())?.quiescent);
     let (_, lease) = f.grant()?;
@@ -321,7 +320,7 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
     assert!(f.source.begin_management(&request, &f.report).is_err());
     assert_eq!(
         f.source.connection.query_row(
-            "SELECT count(*) FROM copy_requests WHERE request=?1",
+            "SELECT COUNT(*) FROM copy_requests WHERE request = ?1",
             [request.request],
             |row| row.get::<_, i64>(0)
         )?,

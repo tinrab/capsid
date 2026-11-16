@@ -2,7 +2,7 @@ pub(crate) mod fencing;
 
 use std::{collections::BTreeMap, io, num::NonZeroU64, path::Path};
 
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::super::{
@@ -204,9 +204,7 @@ pub(crate) fn execute(
         return close(registry, peer, body);
     }
 
-    let tx = registry
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = registry.connection.write()?;
     let member = super::super::registry::authorize_proxy(&tx, peer, now()?)?;
     let relay: bool = tx
         .query_row(
@@ -430,9 +428,7 @@ fn close(registry: &mut Registry<'_>, peer: &str, body: &[u8]) -> io::Result<Vec
         return Err(invalid("unsupported proxy close version"));
     }
 
-    let tx = registry
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = registry.connection.write()?;
     if let Some(mut record) = load(&tx, certificate.member.node)? {
         if request.workload.is_some_and(|id| record.workload != id) {
             return Err(conflict("proxy close belongs to another assignment"));

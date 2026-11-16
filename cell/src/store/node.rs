@@ -2,7 +2,7 @@ use std::{fs, io::ErrorKind, path::Path};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{StoreError, WorkerJournal};
+use super::{StoreError, Transactions, WorkerJournal, records};
 use crate::{
     cluster::Role,
     domain::{ClusterId, NodeId},
@@ -11,7 +11,7 @@ use crate::{
 
 pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
     connection
-        .query_row("SELECT node FROM node_identity WHERE id=1", [], |row| {
+        .query_row("SELECT node FROM node_identity WHERE id = 1", [], |row| {
             row.get::<_, String>(0)
         })
         .optional()?
@@ -35,7 +35,7 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
          INSERT INTO node_role VALUES(1,'worker');",
     )?;
     connection.execute(
-        "INSERT INTO node_identity(id,node) VALUES(1,?1)",
+        "INSERT INTO node_identity (id, node) VALUES (1, ?1)",
         [NodeId::new().to_string()],
     )?;
     Ok(())
@@ -43,7 +43,9 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 
 pub(crate) fn read_role(connection: &Connection) -> Result<Role, StoreError> {
     let role: String =
-        connection.query_row("SELECT role FROM node_role WHERE id=1", [], |r| r.get(0))?;
+        connection.query_row("SELECT role FROM node_role WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
     role.parse().map_err(|_| StoreError::Corrupt("node role"))
 }
 
@@ -51,9 +53,11 @@ pub(crate) fn read_cluster(
     connection: &Connection,
 ) -> Result<Option<(ClusterId, String)>, StoreError> {
     let record: Option<(Option<String>, Option<String>)> = connection
-        .query_row("SELECT cluster,ca FROM node_cluster WHERE id=1", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT cluster, ca FROM node_cluster WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
         .optional()?;
     match record {
         Some((None, None)) => Ok(None),
@@ -97,9 +101,7 @@ impl WorkerJournal {
         ca: &str,
         role: Role,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if super::worker_authority(&tx)?.is_some() {
             return Err(StoreError::Conflict(
                 "standalone controller ownership cannot be merged into a worker".into(),
@@ -117,11 +119,11 @@ impl WorkerJournal {
             Some(_) => {}
             None => {
                 tx.execute(
-                    "UPDATE node_cluster SET cluster=?1,ca=?2 WHERE id=1",
+                    "UPDATE node_cluster SET cluster = ?1, ca = ?2 WHERE id = 1",
                     rusqlite::params![cluster, ca],
                 )?;
                 tx.execute(
-                    "UPDATE node_role SET role=?1 WHERE id=1",
+                    "UPDATE node_role SET role = ?1 WHERE id = 1",
                     [match role {
                         Role::Worker => "worker",
                         Role::Proxy => "proxy",
@@ -193,11 +195,7 @@ pub(crate) fn check_enrollment_state(
         ));
     }
 
-    let attempts: bool =
-        connection.query_row("SELECT EXISTS(SELECT 1 FROM attempts)", [], |row| {
-            row.get(0)
-        })?;
-    if attempts {
+    if records::exists(&connection, "SELECT EXISTS(SELECT 1 FROM attempts)", [])? {
         return Err(StoreError::Conflict(
             "worker execution journal is not empty".into(),
         ));

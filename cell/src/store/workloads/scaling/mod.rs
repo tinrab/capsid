@@ -7,8 +7,9 @@ use super::{
     save_intent,
 };
 use crate::{
-    domain::{ReplicaId, RequestId, restart::Phase},
+    domain::{DesiredState, ObservedState, OperationKind, ReplicaId, RequestId, restart::Phase},
     runs::RunState,
+    store::{failure, find_instance, records},
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
         Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
@@ -99,8 +100,8 @@ pub(crate) fn validate_template_change(
 
     for replica in &workload.replicas {
         if let State::Bound { instance } = replica.state {
-            let instance = super::super::find_instance(connection, instance)?;
-            if instance.desired == crate::domain::DesiredState::Absent {
+            let instance = find_instance(connection, instance)?;
+            if instance.desired == DesiredState::Absent {
                 return Err(StoreError::Conflict(
                     "serving instance is being removed".into(),
                 ));
@@ -124,20 +125,20 @@ pub(crate) fn validate_template_change(
 }
 
 pub(crate) fn retire_unavailable(
-    connection: &Transaction<'_>,
+    tx: &Transaction<'_>,
     workload: &mut Workload,
 ) -> Result<(), StoreError> {
-    let definition = revision(connection, workload.revision)?;
+    let definition = revision(tx, workload.revision)?;
     let mut room = MAX_OWNED_REPLICAS.saturating_sub(workload.replicas.len());
     for replica in &mut workload.replicas {
         let State::Bound { instance } = replica.state else {
             continue;
         };
-        let instance = super::super::find_instance(connection, instance)?;
+        let instance = find_instance(tx, instance)?;
         let Some(node) = instance.worker else {
             continue;
         };
-        let Some(cause) = super::super::failure::unavailable(connection, node)? else {
+        let Some(cause) = failure::unavailable(tx, node)? else {
             if replica.failure.take().is_some() {
                 replica.blocked = None;
             }
@@ -153,9 +154,7 @@ pub(crate) fn retire_unavailable(
             Some(
                 "worker unavailable: workspace writer requires confirmed fencing before replacement",
             )
-        } else if instance.desired != crate::domain::DesiredState::Running
-            || manual_stop(connection, &instance)?
-        {
+        } else if instance.desired != DesiredState::Running || manual_stop(tx, &instance)? {
             Some("worker unavailable: manually stopped or retained execution is not replaced")
         } else if !matches!(definition.spec.placement, Placement::Cluster { .. }) {
             Some("worker unavailable: explicit placement requires operator action")
@@ -181,7 +180,7 @@ pub(crate) fn retire_unavailable(
             continue;
         }
 
-        retire(connection, replica, workload.update.drain_timeout_ms)?;
+        retire(tx, replica, workload.update.drain_timeout_ms)?;
         replica.blocked = Some(
             "worker unavailable: replacement proceeds while old execution awaits removal proof"
                 .into(),
@@ -192,7 +191,7 @@ pub(crate) fn retire_unavailable(
 }
 
 pub(crate) fn retire(
-    connection: &Transaction<'_>,
+    tx: &Transaction<'_>,
     replica: &mut Replica,
     drain_timeout_ms: u64,
 ) -> Result<(), StoreError> {
@@ -203,40 +202,32 @@ pub(crate) fn retire(
         phase: RetirementPhase::Withdrawing,
     };
     for (request, stop, _) in replica.retirement_launches() {
-        if let Some(mut instance) = created(connection, request)? {
+        if let Some(mut instance) = created(tx, request)? {
             if !instance.spec.restart.is_never() {
                 instance.restart.phase = Phase::Suspended;
-                connection.execute(
-                    "UPDATE instances SET record=?1 WHERE id=?2",
-                    params![serde_json::to_string(&instance)?, instance.id],
+                tx.execute(
+                    "UPDATE instances SET record = ?1 WHERE id = ?2",
+                    params![records::encode(&instance)?, instance.id],
                 )?;
             }
-            if instance.desired != crate::domain::DesiredState::Absent
-                && !matches!(
-                    instance.observed,
-                    crate::domain::ObservedState::Running { .. }
-                )
+            if instance.desired != DesiredState::Absent
+                && !matches!(instance.observed, ObservedState::Running { .. })
             {
-                super::cleanup_request(
-                    connection,
-                    instance.id,
-                    stop,
-                    crate::domain::OperationKind::Stop,
-                )?;
+                super::cleanup_request(tx, instance.id, stop, OperationKind::Stop)?;
             }
         }
-        if let Some(mut intent) = find_intent(connection, request)?
+        if let Some(mut intent) = find_intent(tx, request)?
             && matches!(intent.state, RunState::Pending { .. })
         {
             intent.state = RunState::Cancelled;
-            save_intent(connection, &intent)?;
+            save_intent(tx, &intent)?;
         }
     }
     Ok(())
 }
 
 pub(crate) fn reconcile_slots(
-    connection: &Transaction<'_>,
+    tx: &Transaction<'_>,
     workload: &mut Workload,
 ) -> Result<(), StoreError> {
     if workload.job.is_none() {
@@ -249,7 +240,7 @@ pub(crate) fn reconcile_slots(
         if matches!(replica.state, State::Pending | State::Failed { .. })
             && replica.generation != workload.template_generation
         {
-            retire(connection, replica, workload.update.drain_timeout_ms)?;
+            retire(tx, replica, workload.update.drain_timeout_ms)?;
         }
     }
 
@@ -266,8 +257,8 @@ pub(crate) fn reconcile_slots(
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        let healthy = created(connection, replica.run_request)?
-            .is_some_and(|instance| instance.serves_traffic());
+        let healthy =
+            created(tx, replica.run_request)?.is_some_and(|instance| instance.serves_traffic());
         let stable = replica
             .rollout
             .as_ref()
@@ -281,7 +272,7 @@ pub(crate) fn reconcile_slots(
         .saturating_sub(usize::from(workload.desired_replicas));
     for (_, _, _, index) in candidates.into_iter().take(excess) {
         retire(
-            connection,
+            tx,
             &mut workload.replicas[index],
             workload.update.drain_timeout_ms,
         )?;
@@ -328,7 +319,7 @@ pub(crate) fn reconcile_slots(
             rollout: None,
         };
         insert_launch(
-            connection,
+            tx,
             workload.id,
             &Selection {
                 revision: replica.revision,
@@ -370,10 +361,8 @@ pub(crate) fn start_rollout(
             continue;
         }
         if let State::Bound { instance } = replica.state {
-            let instance = super::super::find_instance(connection, instance)?;
-            if instance.desired == crate::domain::DesiredState::Absent
-                || manual_stop(connection, &instance)?
-            {
+            let instance = find_instance(connection, instance)?;
+            if instance.desired == DesiredState::Absent || manual_stop(connection, &instance)? {
                 continue;
             }
 

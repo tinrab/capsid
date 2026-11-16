@@ -86,7 +86,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
         }
     )));
     for replica in &zero.replicas {
-        assert!(!super::super::launch_allowed(
+        assert!(!crate::store::workloads::launch_allowed(
             &store.connection,
             replica.run_request
         )?);

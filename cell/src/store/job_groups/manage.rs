@@ -1,7 +1,6 @@
-use rusqlite::TransactionBehavior;
-
 use super::{
-    ControllerStore, Request, StoreError, find, members, receipt, request, save, workloads,
+    ControllerStore, Request, StoreError, find, find_by_id, insert_receipt, members, save,
+    workloads,
 };
 use crate::{
     domain::{JobGroupId, OperationKind, RequestId},
@@ -9,7 +8,11 @@ use crate::{
     job_group::{Group, Inspection, Member, Progress, State},
     restart::Origin,
     runs::RunState,
-    store::{Selector, jobs, request_in_transaction},
+    store::{
+        Selector, find_intent, jobs,
+        receipts::{self, RequestKind},
+        request_in_transaction, save_intent,
+    },
     workload::{Lifecycle, State as ReplicaState},
 };
 
@@ -20,12 +23,13 @@ fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
 impl ControllerStore {
     pub fn inspect_job_group(&self, target: impl Selector) -> Result<Inspection, StoreError> {
         let target = &*target.selector();
-        let group = find(&self.connection, target)?;
+        let tx = self.connection.snapshot()?;
+        let group = find(&tx, target)?;
         let mut values = Vec::new();
-        for member in members(&self.connection, Some(group.id))? {
-            let workload = workloads::find(&self.connection, &member.workload.to_string())?;
-            let run = jobs::read(
-                &self.connection,
+        for member in members(&tx, Some(group.id))? {
+            let workload = workloads::find_by_id(&tx, member.workload)?;
+            let run = jobs::find(
+                &tx,
                 workload.job.ok_or_else(|| {
                     StoreError::Conflict("group member is not a finite job".into())
                 })?,
@@ -33,7 +37,7 @@ impl ControllerStore {
             let replica = workload
                 .job_replica()
                 .ok_or_else(|| StoreError::Conflict("group member lost its allocation".into()))?;
-            let instance = workloads::created(&self.connection, replica.run_request)?;
+            let instance = workloads::created(&tx, replica.run_request)?;
             let blocked = if matches!(run.state, JobState::Finished { .. }) && member.slot.is_none()
             {
                 None
@@ -137,15 +141,13 @@ impl ControllerStore {
     }
 
     pub fn cancel_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = request(&tx, id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::JobGroup, id)? {
             return match old {
                 Request::Cancel {
                     target: accepted,
                     group,
-                } if matches_target(target, &accepted, group) => find(&tx, &group.to_string()),
+                } if matches_target(target, &accepted, group) => find_by_id(&tx, group),
                 _ => Err(StoreError::Conflict(
                     "group request ID already used with different input".into(),
                 )),
@@ -165,8 +167,8 @@ impl ControllerStore {
         }
 
         for member in members(&tx, Some(group.id))? {
-            let mut workload = workloads::find(&tx, &member.workload.to_string())?;
-            let mut run = jobs::read(
+            let mut workload = workloads::find_by_id(&tx, member.workload)?;
+            let mut run = jobs::find(
                 &tx,
                 workload.job.ok_or_else(|| {
                     StoreError::Conflict("group member is not a finite job".into())
@@ -194,11 +196,11 @@ impl ControllerStore {
                     Origin::Job { previous: None },
                 )?;
             } else {
-                if let Some(mut intent) = super::super::find_intent(&tx, replica.run_request)?
+                if let Some(mut intent) = find_intent(&tx, replica.run_request)?
                     && matches!(intent.state, RunState::Pending { .. })
                 {
                     intent.state = RunState::Cancelled;
-                    super::super::save_intent(&tx, &intent)?;
+                    save_intent(&tx, &intent)?;
                 }
 
                 for replica in &mut workload.replicas {
@@ -216,7 +218,7 @@ impl ControllerStore {
             jobs::save(&tx, &run)?;
         }
 
-        receipt(
+        insert_receipt(
             &tx,
             id,
             &Request::Cancel {
@@ -229,15 +231,13 @@ impl ControllerStore {
     }
 
     pub fn remove_job_group(&mut self, target: &str, id: RequestId) -> Result<Group, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = request(&tx, id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Request>(&tx, RequestKind::JobGroup, id)? {
             return match old {
                 Request::Remove {
                     target: accepted,
                     group,
-                } if matches_target(target, &accepted, group) => find(&tx, &group.to_string()),
+                } if matches_target(target, &accepted, group) => find_by_id(&tx, group),
                 _ => Err(StoreError::Conflict(
                     "group request ID already used with different input".into(),
                 )),
@@ -246,8 +246,8 @@ impl ControllerStore {
 
         let mut group = find(&tx, target)?;
         for member in members(&tx, Some(group.id))? {
-            let workload = workloads::find(&tx, &member.workload.to_string())?;
-            let run = jobs::read(
+            let workload = workloads::find_by_id(&tx, member.workload)?;
+            let run = jobs::find(
                 &tx,
                 workload.job.ok_or_else(|| {
                     StoreError::Conflict("group member is not a finite job".into())
@@ -269,7 +269,7 @@ impl ControllerStore {
             save(&tx, &group)?;
         }
 
-        receipt(
+        insert_receipt(
             &tx,
             id,
             &Request::Remove {

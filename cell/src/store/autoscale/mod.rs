@@ -1,6 +1,10 @@
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, workloads};
+use super::{
+    ControllerStore, StoreError,
+    receipts::{self, RequestKind},
+    records, workloads,
+};
 use crate::{
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
     domain::{RequestId, WorkloadId, restart::BootTime},
@@ -19,24 +23,26 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub(crate) fn read(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, StoreError> {
-    connection
-        .query_row(
-            "SELECT record FROM autoscale_policies WHERE workload=?1",
-            [id],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|value| serde_json::from_str(&value).map_err(StoreError::from))
-        .transpose()
+const PUT: &str = "
+    INSERT INTO autoscale_policies (workload, record) VALUES (?1, ?2)
+    ON CONFLICT(workload) DO UPDATE SET record = excluded.record";
+
+const ACTIVE: &str = "
+    SELECT p.record FROM autoscale_policies p
+    JOIN workloads w ON w.id = p.workload
+    WHERE json_extract(w.record, '$.state.kind') = 'active'
+    ORDER BY p.workload";
+
+pub(crate) fn get(connection: &Connection, id: WorkloadId) -> Result<Option<Control>, StoreError> {
+    records::get(
+        connection,
+        "SELECT record FROM autoscale_policies WHERE workload = ?1",
+        [id],
+    )
 }
 
-pub(crate) fn save(connection: &Connection, value: &Control) -> Result<(), StoreError> {
-    connection.execute(
-        "INSERT INTO autoscale_policies(workload,record) VALUES(?1,?2) ON
-        CONFLICT(workload) DO UPDATE SET record=excluded.record",
-        params![value.workload, serde_json::to_string(value)?],
-    )?;
+pub(crate) fn put(connection: &Connection, control: &Control) -> Result<(), StoreError> {
+    connection.execute(PUT, params![control.workload, records::encode(control)?])?;
     Ok(())
 }
 
@@ -53,7 +59,7 @@ pub(crate) fn configured_count(
     initial: u16,
 ) -> Result<u16, StoreError> {
     Ok(
-        if let Some(current) = read(connection, workload.id)?
+        if let Some(current) = get(connection, workload.id)?
             && Some(&current.policy) == policy
         {
             // An unchanged declaration does not seize the scaler's count or undo a manual pause.
@@ -69,12 +75,12 @@ pub(crate) fn configure(
     workload: &Workload,
     policy: Option<&Policy>,
 ) -> Result<bool, StoreError> {
-    let old = read(connection, workload.id)?;
+    let old = get(connection, workload.id)?;
     let Some(policy) = policy else {
         if old.is_some() {
             super::autoscale_queue::supersede(connection, workload.id, "policy removed")?;
             connection.execute(
-                "DELETE FROM autoscale_policies WHERE workload=?1",
+                "DELETE FROM autoscale_policies WHERE workload = ?1",
                 [workload.id],
             )?;
             return Ok(true);
@@ -119,7 +125,7 @@ pub(crate) fn configure(
         observer: None,
         observer_started: None,
     };
-    save(connection, &control)?;
+    put(connection, &control)?;
     Ok(true)
 }
 
@@ -129,33 +135,25 @@ pub(crate) fn pause(
     reason: &str,
 ) -> Result<(), StoreError> {
     super::autoscale_queue::supersede(connection, id, reason)?;
-    if let Some(mut control) = read(connection, id)? {
+    if let Some(mut control) = get(connection, id)? {
         control.generation = increment(control.generation)?;
         control.mode = Mode::Paused {
             reason: reason.into(),
         };
         control.window = None;
         control.progress = Progress::Paused;
-        save(connection, &control)?;
+        put(connection, &control)?;
     }
     Ok(())
 }
 
 impl ControllerStore {
     pub fn autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
-        read(&self.connection, workload)
+        get(&self.connection, workload)
     }
 
     pub(crate) fn autoscale_controls(&self) -> Result<Vec<Control>, StoreError> {
-        self.connection
-            .prepare(
-                "SELECT p.record FROM autoscale_policies p JOIN workloads w ON
-            w.id=p.workload WHERE json_extract(w.record,'$.state.kind')='active'
-            ORDER BY p.workload",
-            )?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
-            .collect()
+        records::list(&self.connection, ACTIVE, [])
     }
 
     pub fn mutate_autoscale(
@@ -163,10 +161,10 @@ impl ControllerStore {
         target: &str,
         mutation: &Mutation,
     ) -> Result<Workload, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = workloads::request(&tx, mutation.request_id)? {
+        let tx = self.connection.write()?;
+        if let Some(old) =
+            receipts::get::<workloads::Request>(&tx, RequestKind::Workload, mutation.request_id)?
+        {
             return match old {
                 workloads::Request::Autoscale {
                     target: original,
@@ -175,7 +173,7 @@ impl ControllerStore {
                 } if mutation.action == action
                     && (target == original || target == workload.to_string()) =>
                 {
-                    workloads::find(&tx, &workload.to_string())
+                    workloads::find_by_id(&tx, workload)
                 }
                 _ => Err(StoreError::Conflict(
                     "workload request ID already belongs to another mutation or target".into(),
@@ -190,7 +188,7 @@ impl ControllerStore {
             ));
         }
 
-        let mut control = read(&tx, workload.id)?
+        let mut control = get(&tx, workload.id)?
             .ok_or_else(|| StoreError::Conflict("service has no autoscale policy".into()))?;
         match mutation.action {
             Action::Pause => pause(&tx, workload.id, "operator pause")?,
@@ -214,20 +212,19 @@ impl ControllerStore {
                 control.progress = Progress::Blocked {
                     reason: "waiting for fresh demand observations".into(),
                 };
-                save(&tx, &control)?;
+                put(&tx, &control)?;
             }
         }
 
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-            params![
-                mutation.request_id,
-                serde_json::to_string(&workloads::Request::Autoscale {
-                    target: target.into(),
-                    workload: workload.id,
-                    action: mutation.action
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Workload,
+            mutation.request_id,
+            &workloads::Request::Autoscale {
+                target: target.into(),
+                workload: workload.id,
+                action: mutation.action,
+            },
         )?;
         tx.commit()?;
         Ok(workload)
@@ -240,13 +237,11 @@ impl ControllerStore {
         target: Option<u16>,
         now: &BootTime,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(current) = read(&tx, next.workload)? else {
+        let tx = self.connection.write()?;
+        let Some(current) = get(&tx, next.workload)? else {
             return Ok(false);
         };
-        let mut workload = workloads::find(&tx, &next.workload.to_string())?;
+        let mut workload = workloads::find_by_id(&tx, next.workload)?;
         if workload.state != Lifecycle::Active
             || workload.generation != expected_workload
             || current.generation != next.generation
@@ -303,15 +298,14 @@ impl ControllerStore {
                 generation: workload.generation,
                 template_generation: workload.template_generation,
             };
-            tx.execute(
-                "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-                params![
-                    decision.request_id,
-                    serde_json::to_string(&workloads::Request::AutomaticScale {
-                        workload: workload.id,
-                        selection
-                    })?
-                ],
+            receipts::insert(
+                &tx,
+                RequestKind::Workload,
+                decision.request_id,
+                &workloads::Request::AutomaticScale {
+                    workload: workload.id,
+                    selection,
+                },
             )?;
             next.last_decision = Some(decision);
             next.cooldown_until = Some(now.after(next.policy.cooldown_ms));
@@ -320,7 +314,7 @@ impl ControllerStore {
         }
 
         if next != current {
-            save(&tx, &next)?;
+            put(&tx, &next)?;
         }
 
         tx.commit()?;

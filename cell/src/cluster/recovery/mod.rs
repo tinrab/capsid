@@ -1,7 +1,7 @@
 use std::{io, path::Path};
 
 use rcgen::KeyPair;
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -164,9 +164,7 @@ impl Registry<'_> {
             return Err(io::Error::other("invalid credential recovery request"));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let role: Option<String> = tx
             .query_row(
                 "SELECT role FROM nodes WHERE id=?1 AND revoked=0",

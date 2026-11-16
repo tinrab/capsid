@@ -33,7 +33,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     // No VM was ever needed to select and retain this image.
     workload.replicas.clear();
     workload.desired_replicas = 0;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     workloads::save(&tx, &workload)?;
     tx.commit()?;
     drop(store);
@@ -102,7 +102,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
             "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
             params![extra.id, extra.workload, serde_json::to_string(&extra)?],
         )?;
-        let tx = store.connection.transaction()?;
+        let tx = store.connection.write()?;
         insert(&tx, extra.id)?;
         tx.commit()?;
         store.request_revision_source(extra.id)?;
@@ -115,7 +115,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
         "INSERT INTO workload_revisions(id,workload,record) VALUES(?1,?2,?3)",
         params![extra.id, extra.workload, serde_json::to_string(&extra)?],
     )?;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     insert(&tx, extra.id)?;
     tx.commit()?;
     let deferred = store.revision_source(extra.id)?;

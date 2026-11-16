@@ -1,8 +1,12 @@
 use std::{collections::BTreeMap, net::Ipv4Addr};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{ControllerStore, Resource, StoreError};
+use super::{
+    ControllerStore, Resource, StoreError,
+    receipts::{self, RequestKind},
+    records::{self, Named},
+};
 use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
@@ -14,6 +18,42 @@ use crate::{
     },
     workload::{Lifecycle, State, Workload},
 };
+
+const WORKLOAD_OWNER: &str = "
+    SELECT w.record, i.creation_request FROM instances i
+    JOIN workload_launches l ON l.request = i.creation_request
+    JOIN workloads w ON w.id = l.workload
+    WHERE i.id = ?1";
+
+const ATTACHED_INSTANCES: &str = "
+    SELECT COUNT(*) FROM instances
+    WHERE json_extract(record, '$.spec.private_network.network') = ?1
+        AND json_extract(record, '$.observed.kind') <> 'removed'";
+
+const PENDING_RUNS: &str = "
+    SELECT COUNT(*) FROM run_intents
+    WHERE json_extract(record, '$.run.private_network.network') = ?1
+        AND json_extract(record, '$.state.kind') = 'pending'";
+
+const WORKLOAD_DECLARATIONS: &str = "
+    SELECT COUNT(*) FROM workload_revisions r
+    JOIN workloads w ON w.id = r.workload
+    WHERE w.name IS NOT NULL
+        AND json_extract(r.record, '$.spec.private_network.network') = ?1";
+
+const MAX_NETWORKS: u64 = 128;
+
+impl Named for Network {
+    type Id = NetworkId;
+
+    const RESOURCE: Resource = Resource::PrivateNetwork;
+
+    const BY_ID: &'static str =
+        "SELECT record FROM private_networks WHERE name IS NOT NULL AND id = ?1";
+
+    const BY_NAME: &'static str =
+        "SELECT record FROM private_networks WHERE name IS NOT NULL AND name = ?1";
+}
 
 #[derive(Clone, Copy, Default)]
 struct PrivateRole {
@@ -34,38 +74,13 @@ enum Receipt {
     Remove { target: String, network: Network },
 }
 
-fn receipt(connection: &Connection, request: RequestId) -> Result<Option<Receipt>, StoreError> {
-    let value = connection
-        .query_row(
-            "SELECT record FROM requests WHERE kind='private_network' AND request=?1",
-            [request],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?;
-    value
-        .map(|s| serde_json::from_str(&s).map_err(StoreError::from))
-        .transpose()
-}
-
-pub(crate) fn network(connection: &Connection, target: &str) -> Result<Network, StoreError> {
-    let value = connection
-        .query_row(
-            "SELECT record FROM private_networks WHERE name IS NOT NULL AND (id=?1 OR name=?1)",
-            [target],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?;
-    value
-        .map(|s| serde_json::from_str(&s).map_err(StoreError::from))
-        .unwrap_or_else(|| Err(StoreError::not_found(Resource::PrivateNetwork, target)))
-}
-
 pub(crate) fn validate_attachment(
     connection: &Connection,
     attachment: Option<&Attachment>,
 ) -> Result<(), StoreError> {
     if let Some(attachment) = attachment {
-        network(connection, &attachment.network.to_string())?.validate_attachment(attachment)?;
+        records::find_named::<Network>(connection, &attachment.network.to_string())?
+            .validate_attachment(attachment)?;
     }
     Ok(())
 }
@@ -74,13 +89,9 @@ impl ControllerStore {
     fn private_role(&self, instance: &Instance) -> Result<PrivateRole, StoreError> {
         let owner: Option<(String, String)> = self
             .connection
-            .query_row(
-                "SELECT w.record,i.creation_request FROM instances i JOIN
-                workload_launches l ON l.request=i.creation_request JOIN workloads w ON
-                w.id=l.workload WHERE i.id=?1",
-                [instance.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(WORKLOAD_OWNER, [instance.id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?;
         let Some((record, request)) = owner else {
             return Ok(PrivateRole {
@@ -88,7 +99,7 @@ impl ControllerStore {
                 may_serve: instance.publisher.is_none(),
             });
         };
-        let workload: Workload = serde_json::from_str(&record)?;
+        let workload: Workload = records::decode(&record)?;
         if workload.state != Lifecycle::Active {
             return Ok(PrivateRole::default());
         }
@@ -328,19 +339,15 @@ impl ControllerStore {
     }
 
     pub fn private_network(&self, target: &str) -> Result<Network, StoreError> {
-        network(&self.connection, target)
+        records::find_named(&self.connection, target)
     }
 
     pub fn private_networks(&self) -> Result<Vec<Network>, StoreError> {
-        let mut stmt = self
-            .connection
-            .prepare("SELECT record FROM private_networks WHERE name IS NOT NULL ORDER BY name")?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|s| serde_json::from_str(&s).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM private_networks WHERE name IS NOT NULL ORDER BY name",
+            [],
+        )
     }
 
     pub(crate) fn validate_private_attachment(
@@ -356,10 +363,8 @@ impl ControllerStore {
         spec: NetworkSpec,
     ) -> Result<Network, StoreError> {
         spec.validate()?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::PrivateNetwork, request)? {
             return match old {
                 Receipt::Create { spec: old, network } if old == spec => Ok(network),
                 _ => Err(StoreError::Conflict(
@@ -368,25 +373,23 @@ impl ControllerStore {
             };
         }
 
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name=?1)",
+        if records::exists(
+            &tx,
+            "SELECT EXISTS(SELECT 1 FROM private_networks WHERE name = ?1)",
             [spec.name.as_str()],
-            |r| r.get(0),
-        )?;
-        if exists {
+        )? {
             return Err(StoreError::Conflict(
                 "private network name is already in use".into(),
             ));
         }
 
-        let count: i64 = tx.query_row(
+        records::ensure_capacity(
+            &tx,
             "SELECT COUNT(*) FROM private_networks WHERE name IS NOT NULL",
             [],
-            |r| r.get(0),
+            MAX_NETWORKS,
+            StoreError::Busy("private network catalogue is full"),
         )?;
-        if count >= 128 {
-            return Err(StoreError::Busy("private network catalogue is full"));
-        }
 
         let mut ports = BTreeMap::<_, Vec<_>>::new();
         for port in &spec.services {
@@ -400,7 +403,7 @@ impl ControllerStore {
         for (name, mut ports) in ports {
             let id = ServiceId::new();
             tx.execute(
-                "INSERT INTO private_service_addresses(service) VALUES(?1)",
+                "INSERT INTO private_service_addresses (service) VALUES (?1)",
                 [id],
             )?;
             let number = tx.last_insert_rowid();
@@ -425,23 +428,14 @@ impl ControllerStore {
             services,
         };
         tx.execute(
-            "INSERT INTO private_networks(id,name,record) VALUES(?1,?2,?3)",
-            params![
-                network.id,
-                spec.name.as_str(),
-                serde_json::to_string(&network)?
-            ],
+            "INSERT INTO private_networks (id, name, record) VALUES (?1, ?2, ?3)",
+            params![network.id, spec.name.as_str(), records::encode(&network)?],
         )?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('private_network',?1,?2)",
-            params![
-                request,
-                serde_json::to_string(&Receipt::Create {
-                    spec,
-                    network: network.clone()
-                })?
-            ],
-        )?;
+        let receipt = Receipt::Create {
+            spec,
+            network: network.clone(),
+        };
+        receipts::insert(&tx, RequestKind::PrivateNetwork, request, &receipt)?;
         tx.commit()?;
         Ok(network)
     }
@@ -451,10 +445,8 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Network, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(old) = receipt(&tx, request)? {
+        let tx = self.connection.write()?;
+        if let Some(old) = receipts::get::<Receipt>(&tx, RequestKind::PrivateNetwork, request)? {
             return match old {
                 Receipt::Remove {
                     target: old,
@@ -466,28 +458,10 @@ impl ControllerStore {
             };
         }
 
-        let network = network(&tx, target)?;
-        let attached: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM instances WHERE
-            json_extract(record,'$.spec.private_network.network')=?1 AND
-            json_extract(record,'$.observed.kind')<>'removed'",
-            [network.id],
-            |r| r.get(0),
-        )?;
-        let pending: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM run_intents WHERE
-            json_extract(record,'$.run.private_network.network')=?1 AND
-            json_extract(record,'$.state.kind')='pending'",
-            [network.id],
-            |r| r.get(0),
-        )?;
-        let declarations: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM workload_revisions r JOIN workloads w ON
-            w.id=r.workload WHERE w.name IS NOT NULL AND
-            json_extract(r.record,'$.spec.private_network.network')=?1",
-            [network.id],
-            |r| r.get(0),
-        )?;
+        let network: Network = records::find_named(&tx, target)?;
+        let attached = records::count(&tx, ATTACHED_INSTANCES, [network.id])?;
+        let pending = records::count(&tx, PENDING_RUNS, [network.id])?;
+        let declarations = records::count(&tx, WORKLOAD_DECLARATIONS, [network.id])?;
         if attached + pending + declarations != 0 {
             return Err(StoreError::Conflict(
                 "private network is still referenced by a retained instance, pending run, or workload".into(),
@@ -495,19 +469,14 @@ impl ControllerStore {
         }
 
         tx.execute(
-            "UPDATE private_networks SET name=NULL WHERE id=?1",
+            "UPDATE private_networks SET name = NULL WHERE id = ?1",
             [network.id],
         )?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('private_network',?1,?2)",
-            params![
-                request,
-                serde_json::to_string(&Receipt::Remove {
-                    target: target.into(),
-                    network: network.clone()
-                })?
-            ],
-        )?;
+        let receipt = Receipt::Remove {
+            target: target.into(),
+            network: network.clone(),
+        };
+        receipts::insert(&tx, RequestKind::PrivateNetwork, request, &receipt)?;
         tx.commit()?;
         Ok(network)
     }

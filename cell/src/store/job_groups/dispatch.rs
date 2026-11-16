@@ -1,8 +1,8 @@
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::params;
 
 use super::{
     ControllerStore, Membership, StoreError, job_group, members, membership, next_order, ordinal,
-    save, workloads,
+    records, save, workloads,
 };
 use crate::{
     domain::{DesiredState, Instance, ObservedState, restart::BootTime},
@@ -33,20 +33,28 @@ fn same_instance(left: Option<&Instance>, right: Option<&Instance>) -> bool {
     }
 }
 
+const OCCUPIED: &str =
+    "SELECT COUNT(*) FROM job_group_members WHERE group_id = ?1 AND slot_run IS NOT NULL";
+
+const RELEASE: &str =
+    "UPDATE job_group_members SET slot_run = NULL, slot_order = NULL WHERE workload = ?1";
+
+const ADMIT: &str = "
+    UPDATE job_group_members SET slot_run = ?1, slot_order = ?2
+    WHERE workload = ?3 AND slot_run IS NULL";
+
 impl ControllerStore {
     pub(crate) fn reconcile_job_groups(
         &mut self,
         observations: &[Observation],
         now: &BootTime,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut groups = tx
-            .prepare("SELECT record FROM job_groups WHERE name IS NOT NULL")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|record| serde_json::from_str::<Group>(&record?).map_err(StoreError::from))
-            .collect::<Result<Vec<_>, _>>()?;
+        let tx = self.connection.write()?;
+        let mut groups: Vec<Group> = records::list(
+            &tx,
+            "SELECT record FROM job_groups WHERE name IS NOT NULL",
+            [],
+        )?;
         let mut eligible = Vec::new();
         for observation in observations {
             let Some(mut member) = membership(&tx, observation.member.workload)? else {
@@ -58,9 +66,9 @@ impl ControllerStore {
                 continue;
             }
 
-            let workload = workloads::find(&tx, &member.workload.to_string())?;
+            let workload = workloads::find_by_id(&tx, member.workload)?;
             if workload.job != Some(observation.run.id)
-                || jobs::read(&tx, observation.run.id)? != observation.run
+                || jobs::find(&tx, observation.run.id)? != observation.run
             {
                 continue;
             }
@@ -86,16 +94,13 @@ impl ControllerStore {
                 if matches!(observation.run.state, JobState::Retrying { .. }) {
                     let order = next_order(&tx)?;
                     tx.execute(
-                        "UPDATE job_group_members SET queue_order=?1 WHERE workload=?2",
+                        "UPDATE job_group_members SET queue_order = ?1 WHERE workload = ?2",
                         params![order, member.workload],
                     )?;
                     member.queue_order = ordinal(order)?;
                 }
 
-                tx.execute(
-                    "UPDATE job_group_members SET slot_run=NULL,slot_order=NULL WHERE workload=?1",
-                    [member.workload],
-                )?;
+                tx.execute(RELEASE, [member.workload])?;
                 member.slot = None;
                 member.slot_order = None;
             }
@@ -134,13 +139,8 @@ impl ControllerStore {
                     continue;
                 }
 
-                let occupied: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM job_group_members WHERE group_id=?1 AND slot_run IS
-                    NOT NULL",
-                    [group.id],
-                    |row| row.get(0),
-                )?;
-                if occupied >= i64::from(group.spec.concurrency.get()) {
+                let occupied = records::count(&tx, OCCUPIED, [group.id])?;
+                if occupied >= u64::from(group.spec.concurrency.get()) {
                     continue;
                 }
                 if let Some(candidate) = eligible
@@ -162,11 +162,7 @@ impl ControllerStore {
                 .ok_or_else(|| StoreError::Conflict("group dispatch order exhausted".into()))?;
             let order =
                 i64::try_from(last).map_err(|_| StoreError::Corrupt("group dispatch order"))?;
-            tx.execute(
-                "UPDATE job_group_members SET slot_run=?1,slot_order=?2 WHERE workload=?3
-                AND slot_run IS NULL",
-                params![run.to_string(), order, member.workload],
-            )?;
+            tx.execute(ADMIT, params![run, order, member.workload])?;
             groups[group].last_dispatch = last;
             save(&tx, &groups[group])?;
         }
@@ -176,8 +172,8 @@ impl ControllerStore {
             let mut all_finished = true;
             let mut all_removed = true;
             for member in &members {
-                let workload = workloads::find(&tx, &member.workload.to_string())?;
-                let run = jobs::read(
+                let workload = workloads::find_by_id(&tx, member.workload)?;
+                let run = jobs::find(
                     &tx,
                     workload.job.ok_or_else(|| {
                         StoreError::Conflict("group member is not a finite job".into())

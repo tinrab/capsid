@@ -1,12 +1,22 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    AuthorityEpoch, StoreError, agent, execution, management, node, open_version, volumes,
-    worker_authority,
+    AuthorityEpoch, SCHEMA_VERSION, StoreError, Transactions, agent, execution, management, node,
+    records, schema, volumes, worker_authority,
 };
-use crate::{domain::AttemptId, versions, worker::WorkerRecord};
+use crate::{domain::AttemptId, worker::WorkerRecord};
+
+const FORGET_REMOVED: &str = "
+    DELETE FROM attempts
+    WHERE id = ?1 AND json_extract(record, '$.cleanup') = 'resources_removed'";
+
+const ATTEMPT: &str = "SELECT record FROM attempts WHERE id = ?1";
+
+const UPSERT_ATTEMPT: &str = "
+    INSERT INTO attempts (id, record) VALUES (?1, ?2)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
 
 pub struct WorkerJournal {
     pub(crate) connection: Connection,
@@ -14,35 +24,30 @@ pub struct WorkerJournal {
 
 impl WorkerJournal {
     pub(crate) fn forget_removed(&mut self, id: AttemptId) -> Result<(), StoreError> {
-        self.connection.execute(
-            "DELETE FROM attempts WHERE id=?1 AND
-                json_extract(record,'$.cleanup')='resources_removed'",
-            [id],
-        )?;
+        self.connection.execute(FORGET_REMOVED, [id])?;
         Ok(())
     }
 
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let mut connection = open_version(path, versions::STATE)?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: u32 =
-            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let mut connection = schema::connect(path)?;
+        let tx = connection.write()?;
+        let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == 0 {
-            transaction.execute_batch(
+            tx.execute_batch(
                 "
                 CREATE TABLE attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
                 CREATE TABLE controller_authority(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT);
                 INSERT INTO controller_authority(id,epoch) VALUES(1,NULL);",
             )?;
-            node::initialize(&transaction)?;
-            agent::initialize(&transaction)?;
-            execution::initialize(&transaction)?;
-            management::initialize_worker(&transaction)?;
-            volumes::initialize(&transaction)?;
-            transaction.pragma_update(None, "user_version", versions::STATE)?;
+            node::initialize(&tx)?;
+            agent::initialize(&tx)?;
+            execution::initialize(&tx)?;
+            management::initialize_worker(&tx)?;
+            volumes::initialize(&tx)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
 
-        transaction.commit()?;
+        tx.commit()?;
         worker_authority(&connection)?;
         node::read_identity(&connection)?;
         node::read_cluster(&connection)?;
@@ -55,16 +60,14 @@ impl WorkerJournal {
     }
 
     pub(crate) fn bind_authority(&mut self, epoch: &AuthorityEpoch) -> Result<(), StoreError> {
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if node::read_cluster(&transaction)?.is_some() {
+        let tx = self.connection.write()?;
+        if node::read_cluster(&tx)?.is_some() {
             return Err(StoreError::Conflict(
                 "cluster-worker ownership cannot become standalone controller ownership".into(),
             ));
         }
 
-        match worker_authority(&transaction)? {
+        match worker_authority(&tx)? {
             Some(existing) if existing != *epoch => {
                 return Err(StoreError::Authority(
                     "bound controller authority differs from worker journal".to_owned(),
@@ -72,65 +75,42 @@ impl WorkerJournal {
             }
             Some(_) => {}
             None => {
-                transaction.execute(
-                    "UPDATE controller_authority SET epoch=?1 WHERE id=1 AND epoch IS NULL",
+                tx.execute(
+                    "UPDATE controller_authority SET epoch = ?1 WHERE id = 1 AND epoch IS NULL",
                     [epoch.0.to_string()],
                 )?;
             }
         }
 
-        transaction.commit()?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn save(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let bytes = serde_json::to_string(record)?;
+        let tx = self.connection.write()?;
+        let bytes = records::encode(record)?;
         let previous: Option<String> = tx
-            .query_row(
-                "SELECT record FROM attempts WHERE id=?1",
-                [record.attempt],
-                |r| r.get(0),
-            )
+            .query_row(ATTEMPT, [record.attempt], |row| row.get(0))
             .optional()?;
         if previous.as_ref() == Some(&bytes) {
             return Ok(());
         }
 
-        tx.execute(
-            "INSERT INTO attempts (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO
-            UPDATE SET record=excluded.record",
-            params![record.attempt, bytes],
-        )?;
+        tx.execute(UPSERT_ATTEMPT, params![record.attempt, bytes])?;
         execution::ownership_changed(&tx, record)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn get(&self, id: AttemptId) -> Result<Option<WorkerRecord>, StoreError> {
-        let record = self
-            .connection
-            .query_row("SELECT record FROM attempts WHERE id=?1", [id], |row| {
-                row.get::<_, String>(0)
-            })
-            .optional()?;
-        record
-            .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-            .transpose()
+        records::get(&self.connection, ATTEMPT, [id])
     }
 
     pub fn list(&self) -> Result<Vec<WorkerRecord>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM attempts ORDER BY id")?;
-        let records = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        records
-            .into_iter()
-            .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM attempts ORDER BY id",
+            [],
+        )
     }
 }

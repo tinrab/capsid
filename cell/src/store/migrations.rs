@@ -5,7 +5,6 @@ use super::{
     ledgers, management, pools, private_network, publications, registry_logins, remote_logs,
     secrets, templates, workspaces,
 };
-use crate::versions;
 
 pub(crate) fn migrate_controller(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -76,7 +75,7 @@ pub(crate) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     ledgers::initialize(connection)?;
     publications::initialize(connection)?;
     children::initialize(connection)?;
-    connection.pragma_update(None, "user_version", versions::STATE)?;
+    connection.pragma_update(None, "user_version", super::SCHEMA_VERSION)?;
     connection.execute_batch("COMMIT;")?;
     Ok(())
 }

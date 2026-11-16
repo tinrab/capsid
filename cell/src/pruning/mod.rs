@@ -19,7 +19,7 @@ use crate::{
     runs,
     runtime::docker,
     storage::{ArtifactCache, CacheLock, CacheUsage},
-    store::{self, ControllerStore},
+    store::{self, ControllerStore, Database},
     supervisor::SupervisorConfig,
     template::State,
     workload::sources,
@@ -106,13 +106,7 @@ pub(crate) struct Pruner {
 
 impl Pruner {
     pub fn open(root: &Path) -> io::Result<Self> {
-        let connection = store::open(&root.join("cache/prunes.db"))?;
-        connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS prunes(request TEXT PRIMARY KEY,record TEXT
-            NOT NULL,plan TEXT);",
-            )
-            .map_err(io::Error::other)?;
+        let connection = store::open(&root.join("cache/prunes.db"), Database::Prunes)?;
         Ok(Self {
             root: root.to_owned(),
             connection,

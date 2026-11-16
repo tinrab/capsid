@@ -1,6 +1,6 @@
 use std::{error::Error, io, num::NonZeroU64};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -243,10 +243,7 @@ impl Registry<'_> {
         proxy: Option<&super::proxy::relay::Plan>,
         action: impl FnOnce(&Inspection) -> io::Result<T>,
     ) -> io::Result<T> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db)?;
+        let tx = self.connection.write().map_err(db)?;
         check_epoch(&tx, epoch).map_err(execution_pending)?;
         let member = authorize(&tx, peer, super::now()?)?;
         if session.node != member.node {
@@ -290,10 +287,7 @@ impl Registry<'_> {
     }
 
     pub(crate) fn next_controller_epoch(&mut self) -> io::Result<NonZeroU64> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db)?;
+        let tx = self.connection.write().map_err(db)?;
         let previous: i64 = tx
             .query_row(
                 "SELECT generation FROM controller_epoch WHERE id=1",
@@ -337,10 +331,7 @@ impl Registry<'_> {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db)?;
+        let tx = self.connection.write().map_err(db)?;
         check_epoch(&tx, epoch)?;
         let member = authorize(&tx, peer, current)?;
         let existing = load(&tx, member.node)?;
@@ -400,10 +391,7 @@ impl Registry<'_> {
         seen_millis: u64,
     ) -> io::Result<Ack> {
         protocol(request.protocol)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db)?;
+        let tx = self.connection.write().map_err(db)?;
         check_epoch(&tx, epoch)?;
         let member = authorize(&tx, peer, current)?;
         let mut stored = load(&tx, member.node)?
@@ -515,10 +503,7 @@ impl Registry<'_> {
         current: i64,
     ) -> io::Result<Ack> {
         protocol(request.protocol)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db)?;
+        let tx = self.connection.write().map_err(db)?;
         check_epoch(&tx, epoch)?;
         let member = authorize(&tx, peer, current)?;
         let mut stored =

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     CERT_SECONDS, Certificate, Endpoint, Enrollment, Grant, Identity, MemberInfo, Renewal, Role,
@@ -83,9 +83,7 @@ impl<'a> Registry<'a> {
         }
 
         if !existing(&connection)? {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(error)?;
+            let tx = connection.write().map_err(error)?;
             tx.execute(
                 "INSERT INTO identity VALUES(1,?1,?2)",
                 params![
@@ -171,10 +169,7 @@ impl<'a> Registry<'a> {
         current: i64,
     ) -> io::Result<u64> {
         let hash = digest(token.as_bytes());
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = self.connection.write().map_err(error)?;
         let retained: Option<(i64, String, String)> = tx
             .query_row(
                 "SELECT member,node,address FROM controllers WHERE join_token=?1",
@@ -261,10 +256,7 @@ impl<'a> Registry<'a> {
             uuid::Uuid::new_v4().simple()
         );
         let expires_at = current + i64::from(ttl);
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = self.connection.write().map_err(error)?;
         tx.execute(
             "DELETE FROM tokens WHERE expires<?1",
             [current - CERT_SECONDS],
@@ -302,10 +294,7 @@ impl<'a> Registry<'a> {
             ));
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = self.connection.write().map_err(error)?;
         let hash = digest(request.token.as_bytes());
         let token: Option<TokenRecord> = tx
             .query_row(
@@ -445,10 +434,7 @@ impl<'a> Registry<'a> {
         current: i64,
         role: Role,
     ) -> io::Result<Certificate> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = self.connection.write().map_err(error)?;
         let member = authorize_role(&tx, peer, current, role)?;
         let receipt = format!("renew:{}", request.request_id);
         let csr_hash = digest(&request.csr);
@@ -508,10 +494,7 @@ impl<'a> Registry<'a> {
     }
 
     pub fn revoke(&mut self, node: NodeId) -> io::Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = self.connection.write().map_err(error)?;
         if tx
             .execute("UPDATE nodes SET revoked=1 WHERE id=?1", [node.to_string()])
             .map_err(error)?
@@ -523,10 +506,7 @@ impl<'a> Registry<'a> {
     }
 
     pub fn remove_controller(&mut self, member: u64) -> io::Result<()> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
+        let tx = self.connection.write().map_err(error)?;
         let member = i64::try_from(member).map_err(error)?;
         let node: Option<String> = tx
             .query_row(

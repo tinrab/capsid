@@ -1,9 +1,9 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, Resource, StoreError, WorkerJournal};
+use super::{ControllerStore, Resource, StoreError, Transactions, WorkerJournal, records};
 use crate::{
     domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId},
     execution::Command,
@@ -11,6 +11,61 @@ use crate::{
     remote_management::{self as protocol, Desired, Intent, Observation, State},
     worker::{CleanupState, WorkerRecord},
 };
+
+const LEASES: &str = "
+    SELECT record FROM remote_management
+    WHERE json_extract(record, '$.state.kind') <> 'released' AND (?1 IS NULL OR instance = ?1)
+    ORDER BY rowid";
+
+const SAVE_LEASE: &str = "
+    INSERT INTO remote_management VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+
+const NODE_INSTANCES: &str = "
+    SELECT record FROM instances
+    WHERE json_extract(record, '$.worker') = ?1
+    AND json_extract(record, '$.observed.kind') <> 'removed'";
+
+const EXPIRED_LEASES: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM remote_management
+        WHERE json_extract(record, '$.state.kind') <> 'released'
+        AND json_extract(record, '$.intent.desired') = 'open'
+        AND json_extract(record, '$.intent.expires_ms') <= ?1
+    )";
+
+const ACCEPTED_SEQUENCE: &str = "
+    SELECT json_extract(record, '$.accepted.sequence') FROM execution_channels WHERE node = ?1";
+
+const REQUEST_LEASES: &str = "
+    SELECT record FROM remote_management
+    WHERE instance = ?1 AND json_extract(record, '$.intent.request') = ?2
+    ORDER BY rowid DESC";
+
+const WORKER_TABLES: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM sqlite_schema WHERE name = 'execution_management' AND type = 'table'
+    )";
+
+const INVALID_LAUNCH_OWNERSHIP: &str = "
+    SELECT EXISTS(
+        SELECT 1 FROM execution_management
+        WHERE json_type(record, '$.started') IS NULL
+        OR json_type(record, '$.started') NOT IN ('true', 'false')
+    )";
+
+const LOCALS: &str = "
+    SELECT record FROM execution_management WHERE ?1 IS NULL OR instance = ?1 ORDER BY rowid";
+
+const SAVE_LOCAL: &str = "
+    INSERT INTO execution_management VALUES (?1, ?2, ?3)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+
+const ATTEMPT_COLLISION: &str = "
+    SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE attempt = ?1)
+    OR EXISTS(SELECT 1 FROM attempts WHERE id = ?1)
+    OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt = ?1)
+    OR EXISTS(SELECT 1 FROM execution_management WHERE id = ?1)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lease {
@@ -40,14 +95,7 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 }
 
 fn leases(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Lease>, StoreError> {
-    let mut query = connection.prepare("SELECT record FROM remote_management WHERE
-        json_extract(record,'$.state.kind') <> 'released' AND (?1 IS NULL OR instance=?1) ORDER BY rowid")?;
-    query
-        .query_map([instance.map(|id| id.to_string())], |row| {
-            row.get::<_, String>(0)
-        })?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect()
+    records::list(connection, LEASES, [instance])
 }
 
 pub(crate) fn busy(connection: &Connection, instance: InstanceId) -> Result<bool, StoreError> {
@@ -82,12 +130,11 @@ pub(crate) fn publish(
 
 fn save(connection: &super::authority::Transaction<'_>, lease: &Lease) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO remote_management VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE
-        SET record=excluded.record",
+        SAVE_LEASE,
         params![
             lease.intent.id,
             lease.intent.instance,
-            serde_json::to_string(lease)?
+            records::encode(lease)?
         ],
     )?;
     Ok(())
@@ -113,17 +160,12 @@ pub(crate) fn validate_observations(
             return Err(StoreError::Conflict("duplicate management proof".into()));
         }
 
-        let record: String = connection
-            .query_row(
-                "SELECT record FROM remote_management WHERE id=?1 AND instance=?2",
-                params![observation.id, instance],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| {
-                StoreError::Conflict("management proof has no controller grant".into())
-            })?;
-        let mut lease: Lease = serde_json::from_str(&record)?;
+        let mut lease: Lease = records::get(
+            connection,
+            "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2",
+            params![observation.id, instance],
+        )?
+        .ok_or_else(|| StoreError::Conflict("management proof has no controller grant".into()))?;
         if lease.node != node || lease.command.is_none_or(|granted| command < granted) {
             return Err(StoreError::Conflict(
                 "management proof belongs to another node or precedes its grant".into(),
@@ -222,12 +264,8 @@ fn admit(
         .scheduling
         .as_ref()
         .map_or(256, |s| s.public_egress_mib);
-    let mut query = connection.prepare(
-        "SELECT record FROM instances WHERE json_extract(record,'$.worker')=?1
-        AND json_extract(record,'$.observed.kind')<>'removed'",
-    )?;
-    for row in query.query_map([node.to_string()], |row| row.get::<_, String>(0))? {
-        let instance: Instance = serde_json::from_str(&row?)?;
+    let instances: Vec<Instance> = records::list(connection, NODE_INSTANCES, [node])?;
+    for instance in instances {
         memory = memory.saturating_add(
             u64::from(instance.spec.resources.memory_mib)
                 .saturating_add(overhead)
@@ -268,16 +306,13 @@ fn admit(
 
 impl ControllerStore {
     pub fn management_lease(&self, id: AttemptId) -> Result<Lease, StoreError> {
-        let record: String = self
-            .connection
-            .query_row(
-                "SELECT record FROM remote_management WHERE id=?1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))?;
-        Ok(serde_json::from_str(&record)?)
+        records::find(
+            &self.connection,
+            "SELECT record FROM remote_management WHERE id = ?1",
+            [id],
+            Resource::Instance,
+            id,
+        )
     }
 
     pub fn begin_management(
@@ -286,9 +321,7 @@ impl ControllerStore {
         report: &Inspection,
     ) -> Result<Lease, StoreError> {
         request.action.validate()?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let parent = super::find_instance(&tx, request.instance)?;
         if parent.attempt != request.expected_attempt {
             return Err(StoreError::Conflict(
@@ -374,15 +407,13 @@ impl ControllerStore {
     }
 
     pub fn close_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let record: String = tx.query_row(
-            "SELECT record FROM remote_management WHERE id=?1",
+        let tx = self.connection.write()?;
+        let mut lease: Lease = records::get(
+            &tx,
+            "SELECT record FROM remote_management WHERE id = ?1",
             [id],
-            |row| row.get(0),
-        )?;
-        let mut lease: Lease = serde_json::from_str(&record)?;
+        )?
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         lease.intent.desired = Desired::Closed;
         save(&tx, &lease)?;
         tx.commit()?;
@@ -390,22 +421,13 @@ impl ControllerStore {
     }
 
     pub fn expire_management(&mut self, now_ms: u64) -> Result<(), StoreError> {
-        let expired: bool = self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM remote_management WHERE
-            json_extract(record,'$.state.kind')<>'released' AND
-            json_extract(record,'$.intent.desired')='open' AND
-            json_extract(record,'$.intent.expires_ms')<=?1)",
-            [i64::try_from(now_ms)
-                .map_err(|_| StoreError::Conflict("management clock overflow".into()))?],
-            |row| row.get(0),
-        )?;
-        if !expired {
+        let now = i64::try_from(now_ms)
+            .map_err(|_| StoreError::Conflict("management clock overflow".into()))?;
+        if !records::exists(&self.connection, EXPIRED_LEASES, [now])? {
             return Ok(());
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         for mut lease in leases(&tx, None)? {
             if lease.intent.desired == Desired::Open && now_ms >= lease.intent.expires_ms {
                 lease.intent.desired = Desired::Closed;
@@ -421,12 +443,7 @@ impl ControllerStore {
         let lease = self.management_lease(id)?;
         let accepted: Option<i64> = self
             .connection
-            .query_row(
-                "SELECT json_extract(record,'$.accepted.sequence') FROM
-            execution_channels WHERE node=?1",
-                [lease.node],
-                |row| row.get(0),
-            )
+            .query_row(ACCEPTED_SEQUENCE, [lease.node], |row| row.get(0))
             .optional()?
             .flatten();
         Ok(lease.command.is_some_and(|issued| {
@@ -445,12 +462,9 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let mut query = self.connection.prepare(
-            "SELECT record FROM remote_management WHERE instance=?1 AND
-            json_extract(record,'$.intent.request')=?2 ORDER BY rowid DESC",
-        )?;
-        for row in query.query_map(params![instance, request], |row| row.get::<_, String>(0))? {
-            let lease: Lease = serde_json::from_str(&row?)?;
+        let leases: Vec<Lease> =
+            records::list(&self.connection, REQUEST_LEASES, params![instance, request])?;
+        for lease in leases {
             if lease.action == *action
                 && let State::Terminated {
                     error: None,
@@ -476,25 +490,13 @@ impl ControllerStore {
 }
 
 pub(crate) fn check_worker_tables(connection: &Connection) -> Result<(), StoreError> {
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE
-        name='execution_management' AND type='table')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !exists {
+    if !records::exists(connection, WORKER_TABLES, [])? {
         return Err(StoreError::Conflict(
             "worker management projection is missing".into(),
         ));
     }
 
-    if connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM execution_management WHERE
-        json_type(record,'$.started') IS NULL OR json_type(record,'$.started')
-        NOT IN ('true','false'))",
-        [],
-        |row| row.get::<_, bool>(0),
-    )? {
+    if records::exists(connection, INVALID_LAUNCH_OWNERSHIP, [])? {
         return Err(StoreError::Conflict(
             "worker management launch ownership is missing or invalid".into(),
         ));
@@ -521,26 +523,23 @@ pub(crate) fn locals(
     connection: &Connection,
     instance: Option<InstanceId>,
 ) -> Result<Vec<Local>, StoreError> {
-    connection
-        .prepare(
-            "SELECT record FROM execution_management WHERE ?1 IS NULL OR instance=?1
-        ORDER BY rowid",
-        )?
-        .query_map([instance.map(|id| id.to_string())], |row| {
-            row.get::<_, String>(0)
-        })?
-        .map(|row| serde_json::from_str(&row?).map_err(StoreError::from))
-        .collect()
+    records::list(connection, LOCALS, [instance])
+}
+
+fn find_local(connection: &Connection, id: AttemptId) -> Result<Local, StoreError> {
+    locals(connection, None)?
+        .into_iter()
+        .find(|local| local.intent.id == id)
+        .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
 }
 
 pub(crate) fn save_local(connection: &Connection, value: &Local) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO execution_management VALUES(?1,?2,?3) ON CONFLICT(id) DO
-        UPDATE SET record=excluded.record",
+        SAVE_LOCAL,
         params![
             value.intent.id,
             value.intent.instance,
-            serde_json::to_string(value)?
+            records::encode(value)?
         ],
     )?;
     Ok(())
@@ -588,18 +587,12 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), S
                 ));
             }
         } else {
-            let collision:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM execution_attempts WHERE attempt=?1)
-                OR EXISTS(SELECT 1 FROM attempts WHERE id=?1) OR EXISTS(SELECT 1 FROM execution_retired_attempts WHERE attempt=?1)
-                OR EXISTS(SELECT 1 FROM execution_management WHERE id=?1)", [incoming.id],|row|row.get(0))?;
-            let proof: Option<String> = connection
-                .query_row(
-                    "SELECT record FROM attempts WHERE id=?1",
-                    [incoming.source_attempt],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let proof: Option<WorkerRecord> =
-                proof.map(|row| serde_json::from_str(&row)).transpose()?;
+            let collision = records::exists(connection, ATTEMPT_COLLISION, [incoming.id])?;
+            let proof: Option<WorkerRecord> = records::get(
+                connection,
+                "SELECT record FROM attempts WHERE id = ?1",
+                [incoming.source_attempt],
+            )?;
             if collision
                 || command
                     .attempts
@@ -663,11 +656,11 @@ pub(crate) fn accept(connection: &Connection, command: &Command) -> Result<(), S
             }
 
             connection.execute(
-                "INSERT OR IGNORE INTO execution_retired_attempts VALUES(?1,?2)",
+                "INSERT OR IGNORE INTO execution_retired_attempts VALUES (?1, ?2)",
                 params![old.intent.id, parent.id],
             )?;
             connection.execute(
-                "DELETE FROM execution_management WHERE id=?1",
+                "DELETE FROM execution_management WHERE id = ?1",
                 [old.intent.id],
             )?;
         }
@@ -701,13 +694,8 @@ pub(crate) fn confirmed(connection: &Connection, instance: InstanceId) -> Result
 
 impl WorkerJournal {
     pub(crate) fn start_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut local = locals(&tx, None)?
-            .into_iter()
-            .find(|local| local.intent.id == id)
-            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))?;
+        let tx = self.connection.write()?;
+        let mut local = find_local(&tx, id)?;
         if local.state.terminated() {
             return Err(StoreError::Conflict(
                 "terminated management identity cannot launch".into(),
@@ -724,22 +712,14 @@ impl WorkerJournal {
     }
 
     pub(crate) fn management_started(&self, id: AttemptId) -> Result<bool, StoreError> {
-        locals(&self.connection, None)?
-            .into_iter()
-            .find(|local| local.intent.id == id)
-            .map(|local| local.started)
-            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
+        Ok(find_local(&self.connection, id)?.started)
     }
 
     pub(crate) fn management_receipt(
         &self,
         id: AttemptId,
     ) -> Result<Option<cell_protocol::copy::Receipt>, StoreError> {
-        locals(&self.connection, None)?
-            .into_iter()
-            .find(|local| local.intent.id == id)
-            .map(|local| local.receipt)
-            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))
+        Ok(find_local(&self.connection, id)?.receipt)
     }
 
     pub fn management_intents(&self) -> Result<Vec<Intent>, StoreError> {
@@ -754,13 +734,8 @@ impl WorkerJournal {
         id: AttemptId,
         receipt: &cell_protocol::copy::Receipt,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut local = locals(&tx, None)?
-            .into_iter()
-            .find(|local| local.intent.id == id)
-            .ok_or_else(|| StoreError::not_found(Resource::ManagementIntent, id.to_string()))?;
+        let tx = self.connection.write()?;
+        let mut local = find_local(&tx, id)?;
         Observation {
             id,
             state: State::Terminated {
@@ -790,15 +765,8 @@ impl WorkerJournal {
     }
 
     pub fn observe_management(&mut self, observation: &Observation) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut local = locals(&tx, None)?
-            .into_iter()
-            .find(|local| local.intent.id == observation.id)
-            .ok_or_else(|| {
-                StoreError::not_found(Resource::ManagementIntent, observation.id.to_string())
-            })?;
+        let tx = self.connection.write()?;
+        let mut local = find_local(&tx, observation.id)?;
         observation.validate(&local.intent)?;
         if !local.state.advances(&observation.state)
             || observation.state.terminated()

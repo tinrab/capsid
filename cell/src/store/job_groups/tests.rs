@@ -249,16 +249,10 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     store.remove_job_group("retired", RequestId::new())?;
     store.reconcile_job_groups(&[], &now)?;
     assert_eq!(store.job_group(retired.id)?.state, State::Removed);
-    let tx = store
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let count: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM requests WHERE kind='job_group'",
-        [],
-        |row| row.get(0),
-    )?;
-    for _ in count..job_group::MAX_REQUESTS as i64 - 2 {
-        receipt(
+    let tx = store.connection.write()?;
+    let count = receipts::count(&tx, RequestKind::JobGroup)?;
+    for _ in count..job_group::MAX_REQUESTS as u64 - 2 {
+        insert_receipt(
             &tx,
             RequestId::new(),
             &Request::Remove {
@@ -274,7 +268,9 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             .submit_group_job("batch", rejected, job("excess")?)
             .is_err()
     );
-    assert!(request(&store.connection, rejected)?.is_none());
+    assert!(
+        receipts::get::<Request>(&store.connection, RequestKind::JobGroup, rejected)?.is_none()
+    );
     assert!(
         store
             .create_job_group(RequestId::new(), spec("excess")?)
@@ -304,12 +300,10 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     assert_eq!(store.job_group(group.id)?.state, State::Removed);
     assert_eq!(store.cancel_job_group("batch", cancel)?.id, group.id);
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
-    let count: i64 = store.connection.query_row(
-        "SELECT COUNT(*) FROM requests WHERE kind='job_group'",
-        [],
-        |row| row.get(0),
-    )?;
-    assert_eq!(count, job_group::MAX_REQUESTS as i64);
+    assert_eq!(
+        receipts::count(&store.connection, RequestKind::JobGroup)?,
+        job_group::MAX_REQUESTS as u64
+    );
     Ok(())
 }
 
@@ -322,7 +316,10 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     assert_eq!(store.deploy_workload(original, job("member")?)?, workload);
     let refused = RequestId::new();
     assert!(store.deploy_workload(refused, job("member")?).is_err());
-    assert!(workloads::request(&store.connection, refused)?.is_none());
+    assert!(
+        receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, refused)?
+            .is_none()
+    );
     let first = RequestId::new();
     store.remove_workload(&workload.id.to_string(), first)?;
     for _ in 2..job_group::MAX_MEMBER_REQUESTS {
@@ -345,13 +342,14 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     store.remove_job_group("batch", RequestId::new())?;
     store.reconcile_job_groups(&observations(&store, true)?, &crate::host::boot_time()?)?;
     assert_eq!(store.job_group(group.id)?.state, State::Removed);
-    let count: i64 = store.connection.query_row(
-        "SELECT COUNT(*) FROM requests WHERE kind='workload' AND
-            json_extract(record,'$.workload')=?1",
-        [workload.id],
-        |row| row.get(0),
-    )?;
-    assert_eq!(count, job_group::MAX_MEMBER_REQUESTS as i64);
+    assert_eq!(
+        records::count(
+            &store.connection,
+            MEMBER_RECEIPTS,
+            params![RequestKind::Workload, workload.id]
+        )?,
+        job_group::MAX_MEMBER_REQUESTS as u64
+    );
     Ok(())
 }
 
@@ -370,7 +368,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
             .submit_group_job("batch", excess, job("excess")?)
             .is_err()
     );
-    assert!(request(&store.connection, excess)?.is_none());
+    assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, excess)?.is_none());
     assert_eq!(store.workloads()?.len(), job_group::MAX_MEMBERS);
     assert_eq!(
         store.inspect_job_group("batch")?.members.len(),
@@ -432,7 +430,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
     service.template.kind = Kind::Service;
     let id = RequestId::new();
     assert!(store.submit_group_job("batch", id, service).is_err());
-    assert!(request(&store.connection, id)?.is_none());
+    assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, id)?.is_none());
     assert!(store.workloads()?.is_empty());
     let original = RequestId::new();
     let workload = store.deploy_workload(original, job("existing")?)?;

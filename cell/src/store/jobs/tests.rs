@@ -57,7 +57,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         let run = store.job_run("batch", workload.job.ok_or("missing run")?)?;
         let member = store.group_memberships()?.pop().ok_or("missing member")?;
         store.reconcile_job_groups(
-            &[super::super::job_groups::Observation {
+            &[crate::store::job_groups::Observation {
                 member,
                 run,
                 instance: Some(store.get(instance.id)?),
@@ -78,7 +78,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         store.observe_job(&current, &run)?;
         let member = store.group_memberships()?.pop().ok_or("missing member")?;
         store.reconcile_job_groups(
-            &[super::super::job_groups::Observation {
+            &[crate::store::job_groups::Observation {
                 member,
                 run: run.clone(),
                 instance: Some(store.get(instance.id)?),
@@ -87,7 +87,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             &now,
         )?;
         assert_eq!(store.inspect_job_group("group")?.occupied, 1);
-        assert!(super::super::job_groups::dormant(
+        assert!(crate::store::job_groups::dormant(
             &store.connection,
             &store.get(instance.id)?
         )?);
@@ -165,7 +165,7 @@ fn setup_on(
         let member = store.group_memberships()?.pop().ok_or("missing member")?;
         let run = store.job_run("batch", workload.job.ok_or("missing run")?)?;
         store.reconcile_job_groups(
-            &[super::super::job_groups::Observation {
+            &[crate::store::job_groups::Observation {
                 member,
                 run,
                 instance: None,
@@ -381,7 +381,10 @@ fn test_grouped_retry_limit_rolls_back_new_run_and_preserves_original_receipts()
         store.job_runs("batch")?.len(),
         crate::job_group::MAX_RETAINED_RUNS
     );
-    assert!(workloads::request(&store.connection, rejected)?.is_none());
+    assert!(
+        receipts::get::<workloads::Request>(&store.connection, RequestKind::Workload, rejected)?
+            .is_none()
+    );
     assert_eq!(
         store.retry_job("batch", last_request, false, &now)?,
         selected
@@ -495,7 +498,7 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
     let (_, workload, instance) = setup(&mut store)?;
     let id = workload.job.ok_or("missing job")?;
     let original = store.job_run("batch", id)?;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     deleting(&tx, &workload)?;
     tx.commit()?;
     assert_eq!(store.job_run("batch", id)?, original);
@@ -504,7 +507,7 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
         millis: 1000,
     };
     let retried = store.retry_job("batch", RequestId::new(), false, &now)?;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     deleting(&tx, &retried)?;
     tx.commit()?;
     assert!(matches!(
@@ -516,7 +519,7 @@ fn test_removing_a_job_preserves_an_observed_result_but_cancels_a_pending_retry(
             ..
         }
     ));
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     removed(&tx, &retried)?;
     tx.commit()?;
     assert!(
@@ -550,10 +553,10 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
             reason: "VM result lost".into(),
         },
     )?;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     deleting(&tx, &workload)?;
     tx.commit()?;
-    let tx = store.connection.transaction()?;
+    let tx = store.connection.write()?;
     removed(&tx, &workload)?;
     tx.commit()?;
     assert!(matches!(

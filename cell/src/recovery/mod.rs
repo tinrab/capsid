@@ -1,6 +1,6 @@
 use std::{collections::HashSet, ffi::OsStr, fs, io, path::Path, process};
 
-use crate::versions;
+use crate::store;
 
 pub(crate) fn check(root: &Path) -> io::Result<()> {
     match fs::symlink_metadata(root.recovery_marker()) {
@@ -48,14 +48,10 @@ pub use remote::{RemoteInstance, RemoteVolume};
 fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, InstanceId>)> {
     let (schema, history): (_, Vec<Attempt>) = records(
         &root.controller_db(),
-        versions::STATE,
         "SELECT id,record FROM attempt_history",
     )?;
-    let (_, instances): (_, Vec<Instance>) = records(
-        &root.controller_db(),
-        versions::STATE,
-        "SELECT id,record FROM instances",
-    )?;
+    let (_, instances): (_, Vec<Instance>) =
+        records(&root.controller_db(), "SELECT id,record FROM instances")?;
     let mut attempts: HashMap<_, _> = history
         .into_iter()
         .map(|attempt| (attempt.id, attempt.instance))
@@ -80,11 +76,8 @@ pub(crate) fn check_worker_history(root: &Path) -> io::Result<()> {
     }
 
     let (_, attempts) = controller_attempts(root)?;
-    let (_, workers): (_, Vec<WorkerRecord>) = records(
-        &root.worker_db(),
-        versions::STATE,
-        "SELECT id,record FROM attempts",
-    )?;
+    let (_, workers): (_, Vec<WorkerRecord>) =
+        records(&root.worker_db(), "SELECT id,record FROM attempts")?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
             && attempts.get(&worker.attempt) != Some(&worker.instance)
@@ -220,14 +213,10 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         ))
     })?;
     let (controller_schema, attempts) = controller_attempts(&root)?;
-    let (worker_schema, workers): (_, Vec<WorkerRecord>) = records(
-        &root.worker_db(),
-        versions::STATE,
-        "SELECT id,record FROM attempts",
-    )?;
+    let (worker_schema, workers): (_, Vec<WorkerRecord>) =
+        records(&root.worker_db(), "SELECT id,record FROM attempts")?;
     let (_, preparations): (_, Vec<Preparation>) = records(
         &root.join("images.db"),
-        2,
         "SELECT id,record FROM preparations",
     )?;
     let mut blockers = Vec::new();
@@ -300,11 +289,8 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         }
     }
 
-    let (_, volumes): (_, Vec<Volume>) = records(
-        &root.controller_db(),
-        versions::STATE,
-        "SELECT id,record FROM volumes",
-    )?;
+    let (_, volumes): (_, Vec<Volume>) =
+        records(&root.controller_db(), "SELECT id,record FROM volumes")?;
     let volume_ids: HashSet<_> = volumes
         .iter()
         .filter(|volume| volume.worker.is_none())
@@ -355,7 +341,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
         .ignore_not_found()?
         .is_some();
     Ok(Inventory {
-        schema_version: versions::STATE,
+        schema_version: store::SCHEMA_VERSION,
         state_dir: root,
         host_boot_id: host::boot_id()?,
         fenced,
@@ -432,18 +418,14 @@ impl RecordKey for Preparation {
     }
 }
 
-fn records<T: DeserializeOwned + RecordKey>(
-    path: &Path,
-    expected: u32,
-    sql: &str,
-) -> io::Result<(u32, Vec<T>)> {
+fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> io::Result<(u32, Vec<T>)> {
     regular(path)?;
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(io::Error::other)?;
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(io::Error::other)?;
-    if version != expected {
+    if version != store::SCHEMA_VERSION {
         return Err(io::Error::other(format!(
             "unsupported recovery database schema {version}: {}",
             path.display()

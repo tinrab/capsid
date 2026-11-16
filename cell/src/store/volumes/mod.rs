@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 
-use super::{ControllerStore, StoreError, WorkerJournal, agent, node};
+use super::{ControllerStore, StoreError, Transactions, WorkerJournal, agent, node, records};
 use crate::{
     domain::{ClusterId, DesiredState, Instance, NodeId, ObservedState, VolumeId},
     node::Inspection,
@@ -11,24 +11,29 @@ use crate::{
     volume::{Volume, VolumeState},
 };
 
-pub(crate) fn check(connection: &Connection) -> Result<(), StoreError> {
-    let transaction = connection.unchecked_transaction()?;
-    check_inner(&transaction)?;
-    transaction.commit()?;
-    Ok(())
-}
+const PENDING_ON_WORKER: &str = "
+    SELECT COUNT(*) FROM volumes
+    WHERE json_extract(record, '$.worker') = ?1
+        AND json_extract(record, '$.state.kind') IN ('creating', 'deleting')";
 
-fn check_inner(connection: &Connection) -> Result<(), StoreError> {
-    let head: Option<String> =
-        connection.query_row("SELECT record FROM volume_head WHERE id=1", [], |r| {
-            r.get(0)
-        })?;
-    let rows = records(connection)?;
-    if let Some(head) = head {
-        let snapshot: Snapshot = serde_json::from_str(&head)?;
+const PENDING_RECORDS_ON_WORKER: &str = "
+    SELECT record FROM volumes
+    WHERE json_extract(record, '$.worker') = ?1
+        AND json_extract(record, '$.state.kind') IN ('creating', 'deleting')";
+
+const UPSERT_WORKER_VOLUME: &str = "
+    INSERT INTO worker_volumes (id, record) VALUES (?1, ?2)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record";
+
+const WORKER_VOLUME: &str = "SELECT record FROM worker_volumes WHERE id = ?1";
+
+pub(crate) fn check(connection: &Connection) -> Result<(), StoreError> {
+    let tx = connection.snapshot()?;
+    let rows = worker_volumes(&tx)?;
+    if let Some(snapshot) = head(&tx)? {
         protocol::digest(&snapshot)?;
-        if node::read_identity(connection)? != snapshot.node
-            || node::read_cluster(connection)?.map(|c| c.0) != Some(snapshot.cluster)
+        if node::read_identity(&tx)? != snapshot.node
+            || node::read_cluster(&tx)?.map(|c| c.0) != Some(snapshot.cluster)
         {
             return Err(StoreError::Conflict(
                 "worker volume catalogue has another enrolled identity".into(),
@@ -62,7 +67,7 @@ pub(crate) fn validate_mounts(
         return Ok(());
     }
 
-    let volumes = records(connection)?;
+    let volumes = worker_volumes(connection)?;
     for mount in &instance.spec.mounts {
         if !volumes.iter().any(|v| {
             v.id == mount.volume && v.worker == Some(node) && v.state == VolumeState::Ready
@@ -84,12 +89,20 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn records(connection: &Connection) -> Result<Vec<Volume>, StoreError> {
-    let mut statement = connection.prepare("SELECT record FROM worker_volumes ORDER BY id")?;
-    statement
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|r| Ok(serde_json::from_str(&r?)?))
-        .collect()
+fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>, StoreError> {
+    records::list(
+        connection,
+        "SELECT record FROM worker_volumes ORDER BY id",
+        [],
+    )
+}
+
+fn head(connection: &Connection) -> Result<Option<Snapshot>, StoreError> {
+    let head: Option<String> =
+        connection.query_row("SELECT record FROM volume_head WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
+    head.map(|head| records::decode(&head)).transpose()
 }
 
 fn compatible(desired: &VolumeState, actual: &VolumeState) -> bool {
@@ -126,17 +139,13 @@ impl ControllerStore {
         report: &Inspection,
         size_mib: u64,
     ) -> Result<(), StoreError> {
-        let pending: i64 = self.connection.query_row(
-            "SELECT count(*) FROM volumes WHERE json_extract(record,'$.worker')=?1
-            AND json_extract(record,'$.state.kind') IN ('creating','deleting')",
+        records::ensure_capacity(
+            &self.connection,
+            PENDING_ON_WORKER,
             [node],
-            |r| r.get(0),
+            crate::volume::MAX_PROVISIONING_JOBS as u64,
+            StoreError::Busy("owning worker volume provisioning or deletion capacity is busy"),
         )?;
-        if pending >= crate::volume::MAX_PROVISIONING_JOBS as i64 {
-            return Err(StoreError::Busy(
-                "owning worker volume provisioning or deletion capacity is busy",
-            ));
-        }
 
         let mut resources = reservations(&self.connection, node)?;
         let management = super::management_reservations(&self.connection, node, report)?;
@@ -190,13 +199,11 @@ impl ControllerStore {
         cluster: ClusterId,
         node: NodeId,
     ) -> Result<Snapshot, StoreError> {
-        let mut statement = self.connection.prepare(
-            "SELECT record FROM volumes WHERE json_extract(record,'$.worker')=?1 ORDER BY id",
+        let volumes = records::list(
+            &self.connection,
+            "SELECT record FROM volumes WHERE json_extract(record, '$.worker') = ?1 ORDER BY id",
+            [node],
         )?;
-        let volumes = statement
-            .query_map([node.to_string()], |r| r.get::<_, String>(0))?
-            .map(|r| Ok(serde_json::from_str(&r?)?))
-            .collect::<Result<Vec<Volume>, StoreError>>()?;
         let snapshot = Snapshot {
             protocol: versions::CLUSTER,
             cluster,
@@ -254,14 +261,9 @@ pub(crate) fn reservations(
     connection: &Connection,
     node: NodeId,
 ) -> Result<(u64, u64), StoreError> {
-    let mut statement = connection.prepare(
-        "SELECT record FROM volumes WHERE json_extract(record,'$.worker')=?1 AND
-        json_extract(record,'$.state.kind') IN ('creating','deleting')",
-    )?;
     let mut memory = 0_u64;
     let mut disk = 0_u64;
-    for row in statement.query_map([node.to_string()], |r| r.get::<_, String>(0))? {
-        let volume: Volume = serde_json::from_str(&row?)?;
+    for volume in records::list::<Volume>(connection, PENDING_RECORDS_ON_WORKER, [node])? {
         memory = memory.saturating_add(crate::volume_jobs::RESERVATION_MIB);
         disk = disk.saturating_add(volume.spec.size_mib.saturating_mul(1024 * 1024));
     }
@@ -275,9 +277,7 @@ impl WorkerJournal {
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
         protocol::digest(snapshot)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         let cluster = node::read_cluster(&tx)?;
         let (agent, epoch) = agent::read(&tx)?;
         if cluster.map(|c| c.0) != Some(snapshot.cluster)
@@ -291,12 +291,7 @@ impl WorkerJournal {
             ));
         }
 
-        let old: Option<String> =
-            tx.query_row("SELECT record FROM volume_head WHERE id=1", [], |r| {
-                r.get(0)
-            })?;
-        if let Some(old) = old {
-            let previous: Snapshot = serde_json::from_str(&old)?;
+        if let Some(previous) = head(&tx)? {
             for intent in previous.volumes {
                 if !snapshot.volumes.iter().any(|next| {
                     protocol::same_allocation(&intent, next) && advances(&intent.state, &next.state)
@@ -317,15 +312,8 @@ impl WorkerJournal {
                 ));
             }
 
-            let existing: Option<String> = tx
-                .query_row(
-                    "SELECT record FROM worker_volumes WHERE id=?1",
-                    [intent.id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let value = if let Some(existing) = existing {
-                let mut value: Volume = serde_json::from_str(&existing)?;
+            let existing: Option<Volume> = records::get(&tx, WORKER_VOLUME, [intent.id])?;
+            let value = if let Some(mut value) = existing {
                 if !protocol::same_allocation(intent, &value) {
                     return Err(StoreError::invalid("volume allocation changed"));
                 }
@@ -349,36 +337,30 @@ impl WorkerJournal {
                 intent.clone()
             };
             tx.execute(
-                "INSERT INTO worker_volumes VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET
-                record=excluded.record",
-                params![value.id, serde_json::to_string(&value)?],
+                UPSERT_WORKER_VOLUME,
+                params![value.id, records::encode(&value)?],
             )?;
         }
 
         tx.execute(
-            "UPDATE volume_head SET record=?1 WHERE id=1",
-            [serde_json::to_string(snapshot)?],
+            "UPDATE volume_head SET record = ?1 WHERE id = 1",
+            [records::encode(snapshot)?],
         )?;
         Ok(tx.commit()?)
     }
 
     pub(crate) fn volume_report(&self) -> Result<Report, StoreError> {
-        let head: Option<String> =
-            self.connection
-                .query_row("SELECT record FROM volume_head WHERE id=1", [], |r| {
-                    r.get(0)
-                })?;
         Ok(Report {
             protocol: versions::CLUSTER,
-            digest: head
-                .map(|h| protocol::digest(&serde_json::from_str(&h)?))
+            digest: head(&self.connection)?
+                .map(|head| protocol::digest(&head))
                 .transpose()?,
-            volumes: records(&self.connection)?,
+            volumes: worker_volumes(&self.connection)?,
         })
     }
 
     pub(crate) fn worker_volumes(&self) -> Result<Vec<Volume>, StoreError> {
-        records(&self.connection)
+        worker_volumes(&self.connection)
     }
 
     pub(crate) fn observe_worker_volume(
@@ -386,14 +368,9 @@ impl WorkerJournal {
         id: VolumeId,
         state: VolumeState,
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let record: String =
-            tx.query_row("SELECT record FROM worker_volumes WHERE id=?1", [id], |r| {
-                r.get(0)
-            })?;
-        let mut value: Volume = serde_json::from_str(&record)?;
+        let tx = self.connection.write()?;
+        let record: String = tx.query_row(WORKER_VOLUME, [id], |row| row.get(0))?;
+        let mut value: Volume = records::decode(&record)?;
         if !matches!(
             (&value.state, &state),
             (
@@ -406,8 +383,8 @@ impl WorkerJournal {
 
         value.state = state;
         tx.execute(
-            "UPDATE worker_volumes SET record=?1 WHERE id=?2",
-            params![serde_json::to_string(&value)?, id],
+            "UPDATE worker_volumes SET record = ?1 WHERE id = ?2",
+            params![records::encode(&value)?, id],
         )?;
         tx.commit()?;
         Ok(true)

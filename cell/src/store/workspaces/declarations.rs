@@ -1,10 +1,24 @@
+use std::str::FromStr;
+
 use rusqlite::Connection;
 
-use super::{State, StoreError, attach, find};
+use super::{State, StoreError, attach, find, records};
 use crate::{
     domain::{Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest},
     workspace,
 };
+
+const RUN_REFERENCES: &str = "
+    SELECT DISTINCT request
+    FROM run_intents, json_each(run_intents.record, '$.workspaces') AS mount
+    WHERE run_intents.name IS NOT NULL AND json_extract(mount.value, '$.workspace') = ?1";
+
+const WORKLOAD_REFERENCES: &str = "
+    SELECT DISTINCT w.id
+    FROM workloads w
+    JOIN workload_revisions r ON r.workload = w.id,
+    json_each(r.record, '$.workspaces') AS mount
+    WHERE w.name IS NOT NULL AND json_extract(mount.value, '$.workspace') = ?1";
 
 pub(crate) fn resolve(
     connection: &Connection,
@@ -81,28 +95,23 @@ pub(crate) fn references(
     connection: &Connection,
     id: WorkspaceId,
 ) -> Result<(Vec<RequestId>, Vec<WorkloadId>), StoreError> {
-    let mut runs = connection.prepare(
-        "SELECT DISTINCT request FROM run_intents, json_each(run_intents.record,'$.workspaces') AS mount
-         WHERE run_intents.name IS NOT NULL AND json_extract(mount.value,'$.workspace')=?1"
-    )?;
-    let runs = runs
-        .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| {
-            row?.parse()
+    Ok((
+        owners(connection, RUN_REFERENCES, id)?,
+        owners(connection, WORKLOAD_REFERENCES, id)?,
+    ))
+}
+
+fn owners<T: FromStr>(
+    connection: &Connection,
+    sql: &str,
+    id: WorkspaceId,
+) -> Result<Vec<T>, StoreError> {
+    records::values::<String>(connection, sql, [id])?
+        .into_iter()
+        .map(|owner| {
+            owner
+                .parse()
                 .map_err(|_| StoreError::Corrupt("workspace declaration owner"))
         })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    let mut workloads = connection.prepare(
-        "SELECT DISTINCT w.id FROM workloads w JOIN workload_revisions r ON r.workload=w.id,
-         json_each(r.record,'$.workspaces') AS mount
-         WHERE w.name IS NOT NULL AND json_extract(mount.value,'$.workspace')=?1",
-    )?;
-    let workloads = workloads
-        .query_map([id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| {
-            row?.parse()
-                .map_err(|_| StoreError::Corrupt("workspace declaration owner"))
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok((runs, workloads))
+        .collect()
 }

@@ -1,10 +1,14 @@
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, params};
 
-use super::{ControllerStore, Resource, StoreError, workloads};
+use super::{
+    ControllerStore, Resource, StoreError, find_instance,
+    receipts::{self, RequestKind},
+    records, workloads,
+};
 use crate::{
     domain::{
-        DesiredState, InstanceId, JobRunId, ObservedState, Operation, OperationKind, RequestId,
-        restart::BootTime,
+        DesiredState, Instance, InstanceId, JobRunId, ObservedState, Operation, OperationId,
+        OperationKind, RequestId, restart::BootTime,
     },
     job::{Outcome, RetryPlan, Run, State},
     placement::{self, Candidate},
@@ -12,30 +16,38 @@ use crate::{
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
 
-pub(crate) fn read(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
-    let record: String = connection
-        .query_row("SELECT record FROM job_runs WHERE id=?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()?
-        .ok_or_else(|| StoreError::not_found(Resource::JobRun, id.to_string()))?;
-    Ok(serde_json::from_str(&record)?)
+pub(crate) fn find(connection: &Connection, id: JobRunId) -> Result<Run, StoreError> {
+    records::find(
+        connection,
+        "SELECT record FROM job_runs WHERE id = ?1",
+        [id],
+        Resource::JobRun,
+        id,
+    )
 }
 
 pub(crate) fn save(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     connection.execute(
-        "UPDATE job_runs SET record=?1 WHERE id=?2",
-        params![serde_json::to_string(run)?, run.id],
+        "UPDATE job_runs SET record = ?1 WHERE id = ?2",
+        params![records::encode(run)?, run.id],
     )?;
     Ok(())
 }
 
 fn insert(connection: &Connection, run: &Run) -> Result<(), StoreError> {
     connection.execute(
-        "INSERT INTO job_runs(id,workload,record) VALUES(?1,?2,?3)",
-        params![run.id, run.workload, serde_json::to_string(run)?],
+        "INSERT INTO job_runs (id, workload, record) VALUES (?1, ?2, ?3)",
+        params![run.id, run.workload, records::encode(run)?],
     )?;
     Ok(())
+}
+
+fn operation(connection: &Connection, id: OperationId) -> Result<Operation, StoreError> {
+    records::decode(&connection.query_row(
+        "SELECT record FROM operations WHERE id = ?1",
+        [id],
+        |row| row.get::<_, String>(0),
+    )?)
 }
 
 pub(crate) fn insert_initial(
@@ -61,7 +73,7 @@ pub(crate) fn insert_initial(
 
 pub(crate) fn removed(connection: &Connection, workload: &Workload) -> Result<(), StoreError> {
     if let Some(id) = workload.job {
-        let mut run = read(connection, id)?;
+        let mut run = find(connection, id)?;
         if !matches!(run.state, State::Finished { .. } | State::Unknown { .. }) {
             let attempt = match &run.state {
                 State::Preparing { attempt }
@@ -83,24 +95,16 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
     let Some(id) = workload.job else {
         return Ok(());
     };
-    let mut run = read(connection, id)?;
+    let mut run = find(connection, id)?;
     if matches!(run.state, State::Finished { .. } | State::Unknown { .. }) {
         return Ok(());
     }
 
-    let instance: Option<String> = connection
-        .query_row(
-            "SELECT record FROM instances WHERE creation_request=?1",
-            [workload
-                .job_replica()
-                .ok_or_else(|| StoreError::Conflict("finite job allocation is missing".into()))?
-                .run_request
-                .to_string()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(instance) = instance {
-        let instance: crate::domain::Instance = serde_json::from_str(&instance)?;
+    let request = workload
+        .job_replica()
+        .ok_or_else(|| StoreError::Conflict("finite job allocation is missing".into()))?
+        .run_request;
+    if let Some(instance) = workloads::created(connection, request)? {
         if let ObservedState::Unknown { reason } = &instance.observed
             && matches!(run.state, State::Preparing { .. } | State::Watching { .. })
         {
@@ -140,7 +144,7 @@ pub(crate) fn deleting(connection: &Connection, workload: &Workload) -> Result<(
 
 pub(crate) fn instance_removing(
     connection: &Connection,
-    instance: &crate::domain::Instance,
+    instance: &Instance,
 ) -> Result<(), StoreError> {
     if let Some(workload) = workloads::owner(connection, instance.id)? {
         deleting(connection, &workload)?;
@@ -149,10 +153,10 @@ pub(crate) fn instance_removing(
 }
 
 fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>, StoreError> {
-    let workload = workloads::find(tx, &expected.workload.to_string())?;
+    let workload = workloads::find_by_id(tx, expected.workload)?;
     if workload.job != Some(expected.id)
         || matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed)
-        || read(tx, expected.id)? != *expected
+        || find(tx, expected.id)? != *expected
     {
         return Ok(None);
     }
@@ -161,13 +165,9 @@ fn selected(tx: &Transaction<'_>, expected: &Run) -> Result<Option<Workload>, St
 
 pub(crate) fn needs_operator_stop(
     connection: &Connection,
-    instance: &crate::domain::Instance,
+    instance: &Instance,
 ) -> Result<bool, StoreError> {
-    let operation: Operation = serde_json::from_str(&connection.query_row(
-        "SELECT record FROM operations WHERE id=?1",
-        [instance.operation],
-        |row| row.get::<_, String>(0),
-    )?)?;
+    let operation = operation(connection, instance.operation)?;
     if !operation.source.is_operator() {
         return Ok(true);
     }
@@ -179,14 +179,14 @@ pub(crate) fn needs_operator_stop(
         return Ok(false);
     };
     Ok(
-        matches!(read(connection, run)?.state, State::Retrying { plan, .. } if plan.accepted_operation == instance.operation),
+        matches!(find(connection, run)?.state, State::Retrying { plan, .. } if plan.accepted_operation == instance.operation),
     )
 }
 
 impl ControllerStore {
     pub fn job_run(&self, target: &str, id: JobRunId) -> Result<Run, StoreError> {
         let workload = workloads::find(&self.connection, target)?;
-        let run = read(&self.connection, id)?;
+        let run = find(&self.connection, id)?;
         if run.workload != workload.id {
             return Err(StoreError::Conflict(
                 "job run belongs to another workload".into(),
@@ -203,21 +203,22 @@ impl ControllerStore {
             ));
         }
 
-        let mut statement = self
-            .connection
-            .prepare("SELECT record FROM job_runs WHERE workload=?1 ORDER BY rowid")?;
-        statement
-            .query_map([workload.id.to_string()], |row| row.get::<_, String>(0))?
-            .map(|record| serde_json::from_str(&record?).map_err(StoreError::from))
-            .collect()
+        records::list(
+            &self.connection,
+            "SELECT record FROM job_runs WHERE workload = ?1 ORDER BY rowid",
+            [workload.id],
+        )
     }
 
     pub(crate) fn job_submission(&self, id: RequestId) -> Result<Option<JobRunId>, StoreError> {
-        Ok(match workloads::request(&self.connection, id)? {
-            Some(workloads::Request::Deploy { job, .. }) => job,
-            Some(workloads::Request::RetryJob { job, .. }) => Some(job),
-            _ => None,
-        })
+        Ok(
+            match receipts::get::<workloads::Request>(&self.connection, RequestKind::Workload, id)?
+            {
+                Some(workloads::Request::Deploy { job, .. }) => job,
+                Some(workloads::Request::RetryJob { job, .. }) => Some(job),
+                _ => None,
+            },
+        )
     }
 
     pub(crate) fn observe_job(&mut self, expected: &Run, next: &Run) -> Result<bool, StoreError> {
@@ -225,9 +226,7 @@ impl ControllerStore {
             return Ok(true);
         }
 
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if selected(&tx, expected)?.is_none() {
             return Ok(false);
         }
@@ -244,10 +243,9 @@ impl ControllerStore {
         allow_unknown: bool,
         now: &BootTime,
     ) -> Result<Workload, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(request) = workloads::request(&tx, id)? {
+        let tx = self.connection.write()?;
+        if let Some(request) = receipts::get::<workloads::Request>(&tx, RequestKind::Workload, id)?
+        {
             return match request {
                 workloads::Request::RetryJob {
                     target: original,
@@ -257,7 +255,7 @@ impl ControllerStore {
                 } if accepted == allow_unknown
                     && (target == original || target == workload.to_string()) =>
                 {
-                    workloads::find(&tx, &workload.to_string())
+                    workloads::find_by_id(&tx, workload)
                 }
                 _ => Err(StoreError::Conflict(
                     "workload request ID already used with different input".into(),
@@ -266,7 +264,7 @@ impl ControllerStore {
         }
 
         let mut workload = workloads::find(&tx, target)?;
-        let current = read(
+        let current = find(
             &tx,
             workload
                 .job
@@ -290,7 +288,7 @@ impl ControllerStore {
             ));
         }
 
-        let instance = super::find_instance(
+        let instance = find_instance(
             &tx,
             match replica.state {
                 WorkloadState::Bound { instance } => instance,
@@ -344,17 +342,16 @@ impl ControllerStore {
         super::job_groups::retry_member(&tx, workload.id, next.id)?;
         workload.job = Some(next.id);
         workloads::save(&tx, &workload)?;
-        tx.execute(
-            "INSERT INTO requests(kind,request,record) VALUES('workload',?1,?2)",
-            params![
-                id,
-                serde_json::to_string(&workloads::Request::RetryJob {
-                    target: target.into(),
-                    workload: workload.id,
-                    job: next.id,
-                    allow_unknown
-                })?
-            ],
+        receipts::insert(
+            &tx,
+            RequestKind::Workload,
+            id,
+            &workloads::Request::RetryJob {
+                target: target.into(),
+                workload: workload.id,
+                job: next.id,
+                allow_unknown,
+            },
         )?;
         tx.commit()?;
         Ok(workload)
@@ -366,9 +363,7 @@ impl ControllerStore {
         instance: InstanceId,
         request: RequestId,
     ) -> Result<(), StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if selected(&tx, run)?.is_none() {
             return Ok(());
         }
@@ -392,9 +387,7 @@ impl ControllerStore {
         now: &BootTime,
         candidates: &[Candidate],
     ) -> Result<bool, StoreError> {
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self.connection.write()?;
         if selected(&tx, run)?.is_none() || !plan.not_before.reached_by(now) {
             return Ok(false);
         }
@@ -403,7 +396,7 @@ impl ControllerStore {
             return Ok(false);
         }
 
-        let previous = super::find_instance(&tx, instance)?;
+        let previous = find_instance(&tx, instance)?;
         if previous.attempt != plan.attempt || previous.desired == DesiredState::Absent {
             return Ok(false);
         }
@@ -414,11 +407,7 @@ impl ControllerStore {
         }
 
         if previous.operation != plan.accepted_operation && {
-            let operation: Operation = serde_json::from_str(&tx.query_row(
-                "SELECT record FROM operations WHERE id=?1",
-                [previous.operation],
-                |row| row.get::<_, String>(0),
-            )?)?;
+            let operation = operation(&tx, previous.operation)?;
             operation.source.is_operator()
                 && matches!(
                     operation.action,
@@ -441,7 +430,7 @@ impl ControllerStore {
                 previous: Some(&plan.previous),
             },
         )?;
-        let current = super::find_instance(&tx, instance)?;
+        let current = find_instance(&tx, instance)?;
         let mut next = run.clone();
         next.state = State::Preparing {
             attempt: current.attempt,

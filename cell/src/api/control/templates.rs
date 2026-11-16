@@ -21,7 +21,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     } = owners;
     match action {
         Action::TemplateCreate(request) => {
-            if let Some(record) = store.template_create_replay(&request)? {
+            if let Some(record) = store.created_template(&request)? {
                 return encode(store.inspect_template(record.id)?);
             }
 
