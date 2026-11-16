@@ -40,7 +40,7 @@ use crate::{
     error::{Category, Error, Result},
     host::{self, StateLayout},
     net::{ErrorLog, SESSION_LIFETIME},
-    node::{Destination, Ingress},
+    node::{Ingress, NodeAddress},
     reason,
     store::WorkerJournal,
     versions,
@@ -92,7 +92,7 @@ pub struct Status {
 
     pub process: ProcessIdentity,
 
-    pub destination: Destination,
+    pub destination: NodeAddress,
 
     pub controller_epoch: u64,
 
@@ -274,7 +274,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
             return Err(Error::invalid("relay requires a nonzero listener"));
         }
 
-        Destination::Tcp {
+        NodeAddress::Tcp {
             endpoint: advertise,
         }
         .validate()?;
@@ -312,10 +312,10 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
         Connectivity::Tcp { .. } => 0,
     };
     let destination = match connectivity {
-        Connectivity::Tcp { advertise, .. } => Destination::Tcp {
+        Connectivity::Tcp { advertise, .. } => NodeAddress::Tcp {
             endpoint: advertise,
         },
-        Connectivity::Libp2p => Destination::Libp2p {
+        Connectivity::Libp2p => NodeAddress::Libp2p {
             peer: network
                 .as_ref()
                 .ok_or_else(|| Error::internal("missing proxy peer runtime"))?
@@ -390,7 +390,7 @@ struct Relay<'a> {
 }
 
 impl<'a> Relay<'a> {
-    fn start(root: &'a Path, destination: Destination) -> Result<Self> {
+    fn start(root: &'a Path, destination: NodeAddress) -> Result<Self> {
         let member = member_of(root)?;
         let mut journal = WorkerJournal::open(&root.worker_db())?;
         let started = journal.begin_proxy()?;

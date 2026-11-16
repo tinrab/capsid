@@ -13,6 +13,7 @@ use crate::{
     },
     autoscale, checkpoint, cluster,
     controller::Context,
+    diagnostic,
     error::{Error, Result},
     guest::children,
     job, management, pool,
@@ -50,7 +51,7 @@ pub(crate) struct Actor {
 
 fn report<T, E: Display>(step: &str, result: Result<T, E>) {
     if let Err(error) = result {
-        eprintln!("{step}: {error}");
+        diagnostic::error!("{step}: {error}");
     }
 }
 
@@ -151,7 +152,7 @@ impl Actor {
         if !self.leading {
             // Waiters accepted under an earlier leader resume here.
             if let Err(error) = self.store.recover_pool_waiters() {
-                eprintln!("pool waiter recovery: {error}");
+                diagnostic::error!("pool waiter recovery: {error}");
                 return;
             }
 
@@ -172,7 +173,7 @@ impl Actor {
         match self.store.check_secret_key(key) {
             Ok(bound) => self.key_checked = bound,
             Err(error) => {
-                eprintln!("managed secret key differs from the cluster's: {error}");
+                diagnostic::error!("managed secret key differs from the cluster's: {error}");
                 self.key_checked = true;
             }
         }
@@ -200,7 +201,7 @@ impl Actor {
         let publication_memory = match store.publication_memory_mib() {
             Ok(memory) => memory,
             Err(error) => {
-                eprintln!("service publication reservations: {error}");
+                diagnostic::error!("service publication reservations: {error}");
                 return;
             }
         };
@@ -208,7 +209,7 @@ impl Actor {
         let mut context = match Context::create(root.as_path(), store, worker) {
             Ok(context) => context,
             Err(error) => {
-                eprintln!("controller clock: {error}");
+                diagnostic::error!("controller clock: {error}");
                 return;
             }
         };
@@ -225,7 +226,7 @@ impl Actor {
         );
         let instances = context.store.list_instances();
         if let Err(error) = &instances {
-            eprintln!("registry admission: {error}");
+            diagnostic::error!("registry admission: {error}");
         }
 
         report(
@@ -239,7 +240,7 @@ impl Actor {
         );
         context.worker.reserve_acquisitions(pulls.reservations());
         if let Err(error) = &helpers {
-            eprintln!("shared resource reservations: {error}");
+            diagnostic::error!("shared resource reservations: {error}");
         }
 
         report("run acquisition", runs::poll(&mut context, images, pulls));
@@ -280,7 +281,7 @@ impl Actor {
         );
         match pool_claims.cancel_disconnected(context.store) {
             // Failed cancellation must not allow an unowned waiter to dispatch.
-            Err(error) => eprintln!("sandbox pool cancellation: {error}"),
+            Err(error) => diagnostic::error!("sandbox pool cancellation: {error}"),
             Ok(()) => {
                 report(
                     "sandbox pool reconciliation",

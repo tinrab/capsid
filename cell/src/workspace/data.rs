@@ -1,11 +1,11 @@
 use std::{io, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
-use axum::{
+use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
+use http_body_util::{BodyExt as _, Full, Limited};
+use hyper::{
     body::Bytes,
     http::{Request, StatusCode},
 };
-use cell_protocol::workspace::{DataRequest, DataResponse, GrantSpec};
-use http_body_util::{BodyExt as _, Full, Limited};
 use hyper_util::rt::TokioIo;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -54,7 +54,7 @@ pub(crate) struct Source {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Destination {
+pub(crate) enum DataRoute {
     Local { channel: Channel },
     Remote { target: Target },
 }
@@ -62,7 +62,7 @@ pub(crate) enum Destination {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
-    pub destination: Destination,
+    pub destination: DataRoute,
     pub authority: GrantSpec,
 }
 
@@ -129,9 +129,9 @@ pub(crate) fn select(
             attempt: storage.attempt,
         };
         check_destination(store, &target, source.attachment, source.grant)?;
-        Destination::Remote { target }
+        DataRoute::Remote { target }
     } else {
-        Destination::Local {
+        DataRoute::Local {
             channel: super::storage::endpoint(root, &storage)?,
         }
     };
@@ -194,13 +194,13 @@ pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<Unix
 
 pub(crate) async fn backend(plan: Plan, broker: Arc<Broker>) -> io::Result<Attachment> {
     match plan.destination {
-        Destination::Local { channel } => {
+        DataRoute::Local { channel } => {
             let socket = tokio::task::spawn_blocking(move || admit(&channel, &plan.authority))
                 .await
                 .map_err(io::Error::other)??;
             Ok(Box::new(tokio::net::UnixStream::from_std(socket)?))
         }
-        Destination::Remote { target } => Ok(Box::new(
+        DataRoute::Remote { target } => Ok(Box::new(
             broker
                 .open(
                     target,
@@ -279,7 +279,7 @@ where
     )))
 }
 
-pub(crate) fn require_upgrade(headers: &axum::http::HeaderMap) -> io::Result<()> {
+pub(crate) fn require_upgrade(headers: &hyper::http::HeaderMap) -> io::Result<()> {
     if !hop::requests_upgrade(headers, PROTOCOL) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

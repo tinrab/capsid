@@ -15,6 +15,7 @@ use super::{
     transport::{self, Route},
 };
 use crate::{
+    diagnostic,
     domain::{AttemptId, DesiredState, InstanceId, TransferId},
     error::{Error, Result},
     host::{self, StateLayout},
@@ -129,7 +130,7 @@ impl Downloads {
         if let Some(error) = &error
             && slot.as_ref() != Some(error)
         {
-            eprintln!("worker execution poll: {error}");
+            diagnostic::error!("worker execution poll: {error}");
         }
 
         *slot = error;

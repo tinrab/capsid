@@ -1,4 +1,4 @@
-use axum::http::Method;
+use hyper::http::Method;
 
 use crate::{
     cluster::{BODY_LIMIT, Role, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority},

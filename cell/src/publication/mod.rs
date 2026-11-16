@@ -26,6 +26,7 @@ use self::{
 use crate::{
     cluster::{self, ingress::Remote, proxy::routes},
     controller::Context,
+    diagnostic,
     domain::{Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime},
     error::{Error, Result},
     fault,
@@ -279,7 +280,7 @@ impl Controller {
                 continue;
             }
             if let Err(error) = self.publish(store, &workload, &revision) {
-                eprintln!("service publisher {}: {error}", workload.id);
+                diagnostic::error!("service publisher {}: {error}", workload.id);
             }
         }
         Ok(())

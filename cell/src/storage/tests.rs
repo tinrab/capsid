@@ -122,7 +122,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     )?;
     let directory = writer.staging()?.to_owned();
     let path = directory.join("record.json");
-    let mut lease: Lease = host::read_json(&path)?;
+    let mut lease: CacheLease = host::read_json(&path)?;
     if let LeaseState::Writing { deadline_ms, .. } = &mut lease.state {
         *deadline_ms = 0;
     }
@@ -145,7 +145,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
     let directory = writer.staging()?.to_owned();
     let receipt = writer.finish()?;
     let mut guard = cache.lock()?;
-    let mut lease: Lease = host::read_json(&directory.join("record.json"))?;
+    let mut lease: CacheLease = host::read_json(&directory.join("record.json"))?;
     lease.state = LeaseState::Ready { expires_ms: 0 };
     host::atomic_json(&directory.join("record.json"), &lease)?;
     let orphan = cache

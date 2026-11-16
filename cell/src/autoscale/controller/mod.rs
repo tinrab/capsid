@@ -9,6 +9,7 @@ use std::{
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
     controller::Context,
+    diagnostic,
     domain::{DesiredState, ObservedState, restart::BootTime},
     error::{Error, Result},
     publication, reason,
@@ -47,7 +48,7 @@ impl Controller {
         store.reconcile_queue_retirements(now)?;
         for control in store.list_autoscale_controls()? {
             if let Err(error) = self.scale(root, store, control, now) {
-                eprintln!("service autoscaling: {error}");
+                diagnostic::error!("service autoscaling: {error}");
             }
         }
         Ok(())

@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::{
-    body::Bytes,
-    http::{HeaderValue, Method, Request as HttpRequest, Response, StatusCode},
-};
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::{body::Incoming, service::service_fn};
+use hyper::{
+    body::{Bytes, Incoming},
+    http::{HeaderValue, Method, Request as HttpRequest, Response, StatusCode},
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
     net::UnixStream,

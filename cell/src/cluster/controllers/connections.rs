@@ -5,13 +5,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use axum::{
-    body::Bytes,
-    http::{Request, StatusCode},
-};
 use cell_raft::{Request as RaftRequest, Response as RaftResponse};
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::client::conn::http1::{self, SendRequest};
+use hyper::{
+    body::Bytes,
+    client::conn::http1::{self, SendRequest},
+    http::{Request, StatusCode},
+};
 use hyper_util::rt::TokioIo;
 use rcgen::KeyPair;
 use rustls::pki_types::ServerName;

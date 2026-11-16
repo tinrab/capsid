@@ -2,6 +2,7 @@ pub mod agent;
 pub(crate) mod attachments;
 mod backend;
 pub mod connectivity;
+mod control_addresses;
 pub(crate) mod controllers;
 mod credential_recovery;
 mod delivery;
@@ -16,7 +17,6 @@ pub mod peers;
 mod pki;
 mod polling;
 pub(crate) mod private_services;
-mod protection;
 pub mod proxy;
 mod registry;
 pub(crate) mod secret_environment;
@@ -34,6 +34,7 @@ use std::{
 };
 
 use cell_protocol::read_bounded;
+pub(crate) use control_addresses::protected_addresses;
 pub use controllers::{Status as ControllerStatus, join_controller};
 pub use credential_recovery::{
     PendingRequest, RecoveryCertificate, RecoveryRequest, recover, recovery_request,
@@ -48,7 +49,6 @@ pub(crate) use p2p::{
     memory_reservation as peer_memory_reservation, normalize_profile as normalize_peer_profile,
 };
 pub use peer_digest::PeerDigest;
-pub(crate) use protection::protected_addresses;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Availability, Node};
 use sha2::{Digest, Sha256};
@@ -58,7 +58,7 @@ use crate::{
     domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
-    node::Destination,
+    node::NodeAddress,
     store, versions,
 };
 
@@ -168,13 +168,13 @@ pub struct Info {
 }
 
 impl Info {
-    pub fn control_destination(&self, target: Endpoint) -> Result<Destination> {
+    pub fn control_destination(&self, target: Endpoint) -> Result<NodeAddress> {
         self.validate()?;
         match self.control_transport {
-            ControlTransport::Tcp => Ok(Destination::Tcp {
+            ControlTransport::Tcp => Ok(NodeAddress::Tcp {
                 endpoint: target.into(),
             }),
-            ControlTransport::Libp2p => Ok(Destination::Libp2p {
+            ControlTransport::Libp2p => Ok(NodeAddress::Libp2p {
                 peer: self
                     .libp2p
                     .ok_or_else(|| Error::internal("controller PeerId is missing"))?,

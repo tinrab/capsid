@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::data::Source;
 use crate::{
     cluster::sessions::Session,
+    diagnostic,
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity},
     host,
     runtime::RuntimeMode,
@@ -173,7 +174,7 @@ impl Watch {
         let listener = match bind(&path, uid) {
             Ok(listener) => listener,
             Err(error) => {
-                eprintln!("workspace gateway {}: {error}", instance.attempt);
+                diagnostic::error!("workspace gateway {}: {error}", instance.attempt);
                 return None;
             }
         };
@@ -223,7 +224,7 @@ async fn accept(
                 connections.spawn(async move {
                     let (_global, _local) = (global, local);
                     if let Err(error) = forward(context, stream).await {
-                        eprintln!("workspace source: {error}");
+                        diagnostic::error!("workspace source: {error}");
                     }
                 });
             }

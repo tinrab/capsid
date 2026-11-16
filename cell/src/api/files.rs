@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ApiState, CopyRequest};
 use crate::{
+    diagnostic,
     domain::AttemptId,
     error::{Error, Result},
     host, management,
@@ -20,7 +21,7 @@ pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
         .management_close(id, management::Disposal::Release)
         .await
     {
-        eprintln!("management copy cleanup: {error}");
+        diagnostic::error!("management copy cleanup: {error}");
     }
 }
 

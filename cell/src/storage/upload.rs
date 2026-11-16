@@ -4,8 +4,8 @@ use std::{
     time::Duration,
 };
 
-use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
+use hyper::body::Bytes;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
@@ -18,7 +18,7 @@ use crate::{
 
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 
-enum Destination {
+enum UploadTarget {
     // The cache already holds the object; the upload is only verified.
     Cached,
 
@@ -32,7 +32,7 @@ enum Destination {
 pub(crate) struct Upload {
     writer: Writer,
     object: ObjectSpec,
-    destination: Destination,
+    destination: UploadTarget,
 }
 
 impl Upload {
@@ -44,7 +44,7 @@ impl Upload {
         Ok(cache.reuse(transfer, object)?.map(|writer| Self {
             writer,
             object: object.clone(),
-            destination: Destination::Cached,
+            destination: UploadTarget::Cached,
         }))
     }
 
@@ -68,7 +68,7 @@ impl Upload {
         Ok(Self {
             writer,
             object: object.clone(),
-            destination: Destination::Staged {
+            destination: UploadTarget::Staged {
                 file: tokio::fs::File::from_std(file),
                 temporary,
             },
@@ -98,7 +98,7 @@ impl Upload {
             }
 
             hash.update(&chunk);
-            if let Destination::Staged { file, .. } = &mut self.destination {
+            if let UploadTarget::Staged { file, .. } = &mut self.destination {
                 file.write_all(&chunk).await?;
             }
         }
@@ -108,8 +108,8 @@ impl Upload {
         }
 
         let temporary = match self.destination {
-            Destination::Cached => None,
-            Destination::Staged { file, temporary } => {
+            UploadTarget::Cached => None,
+            UploadTarget::Staged { file, temporary } => {
                 file.sync_all().await?;
                 drop(file);
                 Some(temporary)

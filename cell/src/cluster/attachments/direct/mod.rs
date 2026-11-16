@@ -23,7 +23,7 @@ use crate::{
     error::{Error, Result},
     host,
     net::{SESSION_LIFETIME, read_frame, write_frame},
-    node::Destination,
+    node::NodeAddress,
     versions,
 };
 
@@ -46,7 +46,7 @@ pub(crate) struct Delegation {
     pub version: u32,
     pub cluster: Info,
     pub proxy: NodeId,
-    pub destination: Destination,
+    pub destination: NodeAddress,
     pub ticket: Ticket,
     pub certificate: String,
     pub key: String,

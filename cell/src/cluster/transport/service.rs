@@ -28,7 +28,7 @@ use crate::{
     error::{Error, Result},
     host,
     net::ErrorLog,
-    node::Destination,
+    node::NodeAddress,
 };
 
 const MAX_PEER_STREAMS: usize = 32;
@@ -108,7 +108,7 @@ impl Service {
         let bound = self.operations.run(lookup(root.clone())).await?;
         let mut remote = p2p::connect_destination(
             Some(&p2p::local_directory(&root)),
-            Destination::Libp2p { peer },
+            NodeAddress::Libp2p { peer },
             peers::DATA_PROTOCOL,
         )
         .await?;

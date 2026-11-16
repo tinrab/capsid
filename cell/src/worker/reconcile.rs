@@ -6,6 +6,7 @@ use std::{
 use super::Worker;
 use crate::{
     checkpoint::restore,
+    diagnostic,
     disk::{self, Disk, DiskLease},
     domain::{
         AttemptId, DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage,
@@ -30,7 +31,7 @@ impl Worker {
             Ok(Some(_)) => false,
             Ok(None) => true,
             Err(error) => {
-                eprintln!("supervisor child {}: {error}", child.id());
+                diagnostic::error!("supervisor child {}: {error}", child.id());
                 true
             }
         });
@@ -50,7 +51,7 @@ impl Worker {
                 .any(|instance| instance.attempt == *attempt)
         });
         if let Err(error) = self.collect_containers(&instances) {
-            eprintln!("docker container collection: {error}");
+            diagnostic::error!("docker container collection: {error}");
         }
 
         for instance in &instances {
@@ -60,7 +61,7 @@ impl Worker {
                 continue;
             }
             if let Err(error) = self.reconcile_one(instance, &instances, store) {
-                eprintln!("worker instance {}: {error}", instance.id);
+                diagnostic::error!("worker instance {}: {error}", instance.id);
             }
         }
         Ok(())

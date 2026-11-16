@@ -18,7 +18,7 @@ use crate::{
     error::{Error, Result},
     host,
     net::{read_frame, write_frame},
-    node::Destination,
+    node::NodeAddress,
 };
 
 const PEER_DATA_TIMEOUT: Duration = Duration::from_secs(5);
@@ -160,7 +160,7 @@ async fn connect(
     delegation.validate()?;
     // The CLI has no peer runtime of its own; libp2p destinations go through the local daemon.
     let socket = match delegation.destination {
-        Destination::Libp2p { peer } => peer_data(client, delegation.proxy, peer).await?,
+        NodeAddress::Libp2p { peer } => peer_data(client, delegation.proxy, peer).await?,
         destination => connect_destination(None, destination, DATA_PROTOCOL).await?,
     };
     direct::connect(delegation, socket).await

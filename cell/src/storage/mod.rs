@@ -76,14 +76,14 @@ enum LeaseState {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-struct Lease {
+struct CacheLease {
     transfer: TransferId,
     objects: Vec<ObjectSpec>,
     manifest: Option<ManifestSpec>,
     state: LeaseState,
 }
 
-impl Lease {
+impl CacheLease {
     fn live(&self, boot: &str, now: u64) -> Result<bool> {
         Ok(match &self.state {
             LeaseState::Writing {
@@ -292,7 +292,7 @@ impl CacheLock {
             return Err(Error::invalid("invalid cache reservation sizes"));
         }
 
-        let lease = Lease {
+        let lease = CacheLease {
             transfer,
             objects,
             manifest,
@@ -351,7 +351,7 @@ impl CacheLock {
         Ok(())
     }
 
-    fn leases(&self) -> Result<Vec<(PathBuf, Lease)>> {
+    fn leases(&self) -> Result<Vec<(PathBuf, CacheLease)>> {
         let mut leases = Vec::new();
         for entry in fs::read_dir(self.cache.directory().join("leases"))? {
             let entry = entry?;
@@ -388,7 +388,7 @@ impl CacheLock {
         Ok(())
     }
 
-    fn remaining(&self, lease: &Lease) -> Result<Reservation> {
+    fn remaining(&self, lease: &CacheLease) -> Result<Reservation> {
         if !matches!(lease.state, LeaseState::Writing { .. }) {
             return Ok(Reservation::default());
         }
@@ -507,7 +507,7 @@ impl Writer {
             .as_ref()
             .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
-        let lease: Lease = host::read_json(&directory.join("record.json"))?;
+        let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
         if !lease.live(&host::boot_id()?, host::unix_millis()?)?
             || !lease.manifest.as_ref().is_some_and(|manifest| {
                 manifest.digest.hex() == id
@@ -568,7 +568,7 @@ impl Writer {
 
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o444))?;
         let _guard = self.cache.lock()?;
-        let lease: Lease = host::read_json(&directory.join("record.json"))?;
+        let lease: CacheLease = host::read_json(&directory.join("record.json"))?;
         if !lease.live(&host::boot_id()?, host::unix_millis()?)?
             || !lease
                 .objects
@@ -605,7 +605,7 @@ impl Writer {
             .as_ref()
             .ok_or_else(|| Error::internal("cache writer is complete"))?;
         let _guard = self.cache.lock()?;
-        let mut lease: Lease = host::read_json(&directory.join("record.json"))?;
+        let mut lease: CacheLease = host::read_json(&directory.join("record.json"))?;
         if !lease.live(&host::boot_id()?, host::unix_millis()?)? {
             return Err(Error::internal("cache publication lease expired"));
         }

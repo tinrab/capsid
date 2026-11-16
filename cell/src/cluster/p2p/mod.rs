@@ -22,11 +22,12 @@ use super::{
 };
 use crate::{
     client::Attachment,
+    diagnostic,
     domain::ClusterId,
     error::{Error, Result},
     host::{self, StateLayout},
     netns::protection,
-    node::{Destination, Ingress},
+    node::{Ingress, NodeAddress},
     versions,
     worker::admission::{self, Reservations},
 };
@@ -76,16 +77,16 @@ const DATA_UNAVAILABLE: &str = "peer ingress requires its data protocol, control
 
 pub(crate) async fn connect_destination(
     directory: Option<&Path>,
-    destination: Destination,
+    destination: NodeAddress,
     protocol: &str,
 ) -> Result<Attachment> {
     destination.validate()?;
     let connect = async {
         match destination {
-            Destination::Tcp { endpoint } => {
+            NodeAddress::Tcp { endpoint } => {
                 Ok(Box::new(TcpStream::connect(endpoint).await?) as Attachment)
             }
-            Destination::Libp2p { peer } => {
+            NodeAddress::Libp2p { peer } => {
                 let directory = directory.ok_or_else(|| {
                     Error::busy("selected libp2p transport has no local peer runtime")
                 })?;
@@ -406,7 +407,7 @@ impl Network {
             Ok(value) => cleanup.map(|()| value),
             Err(error) => {
                 if cleanup.is_err() {
-                    eprintln!("peer runtime cleanup also failed");
+                    diagnostic::error!("peer runtime cleanup also failed");
                 }
                 Err(error)
             }

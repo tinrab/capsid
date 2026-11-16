@@ -44,7 +44,7 @@ pub(crate) enum HttpError {
     Http(#[from] hyper::Error),
 
     #[error("cluster HTTP request: {0}")]
-    Request(#[from] axum::http::Error),
+    Request(#[from] hyper::http::Error),
 
     #[error("cluster HTTP body: {0}")]
     Body(Box<dyn StdError + Send + Sync>),

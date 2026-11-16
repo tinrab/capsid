@@ -11,7 +11,7 @@ use crate::{
     domain::{NodeId, RequestId},
     error::{self, Category, Error},
     host::{self, StateLayout},
-    node::{Destination, Ingress},
+    node::{Ingress, NodeAddress},
     testing::{Result, free_address},
     versions,
 };
@@ -96,8 +96,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(
             destination,
             match control {
-                cluster::ControlTransport::Tcp => Destination::Tcp { endpoint },
-                cluster::ControlTransport::Libp2p => Destination::Libp2p {
+                cluster::ControlTransport::Tcp => NodeAddress::Tcp { endpoint },
+                cluster::ControlTransport::Libp2p => NodeAddress::Libp2p {
                     peer: controller_peer
                 },
             }

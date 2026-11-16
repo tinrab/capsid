@@ -1,11 +1,12 @@
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 
-use axum::{
-    body::Bytes,
-    http::{HeaderMap, Request, StatusCode},
-};
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::{client::conn::http1, upgrade::Upgraded};
+use hyper::{
+    body::Bytes,
+    client::conn::http1,
+    http::{HeaderMap, Request, StatusCode},
+    upgrade::Upgraded,
+};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use serde::{Serialize, de::DeserializeOwned};

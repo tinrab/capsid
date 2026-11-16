@@ -155,7 +155,9 @@ impl Fixture {
         Ok(())
     }
 
-    fn grant(&mut self) -> std::result::Result<(protocol::Request, Lease), Box<dyn Error>> {
+    fn grant(
+        &mut self,
+    ) -> std::result::Result<(protocol::Request, ManagementLease), Box<dyn Error>> {
         let request = self.request();
         let lease = self.source.begin_management(&request, &self.report)?;
         self.deliver()?;

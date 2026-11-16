@@ -83,13 +83,13 @@ impl Inspection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Destination {
+pub enum NodeAddress {
     Tcp { endpoint: SocketAddr },
 
     Libp2p { peer: cell_p2p::PeerId },
 }
 
-impl Destination {
+impl NodeAddress {
     pub fn validate(self) -> Result<()> {
         if let Self::Tcp { endpoint } = self
             && (endpoint.port() == 0
@@ -123,10 +123,10 @@ pub enum Ingress {
 }
 
 impl Ingress {
-    pub fn destination(self) -> Destination {
+    pub fn destination(self) -> NodeAddress {
         match self {
-            Self::Direct { endpoint, .. } => Destination::Tcp { endpoint },
-            Self::Libp2p { peer, .. } => Destination::Libp2p { peer },
+            Self::Direct { endpoint, .. } => NodeAddress::Tcp { endpoint },
+            Self::Libp2p { peer, .. } => NodeAddress::Libp2p { peer },
         }
     }
 

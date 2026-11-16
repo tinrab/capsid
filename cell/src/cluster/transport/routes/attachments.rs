@@ -1,11 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
-use axum::{
-    body::Bytes,
-    http::{Request, Response, StatusCode},
-};
 use http_body_util::{BodyExt, Full, Limited};
-use hyper::{body::Incoming, upgrade::OnUpgrade};
+use hyper::{
+    body::{Bytes, Incoming},
+    http::{Request, Response, StatusCode},
+    upgrade::OnUpgrade,
+};
 use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
 
@@ -21,6 +21,7 @@ use crate::{
         sessions::Session,
         transport::{Context, HttpError, Route},
     },
+    diagnostic,
     error::{Error, Result},
     host,
     net::{hop, read_frame},
@@ -131,9 +132,10 @@ impl Attachment {
         {
             Ok(handshake) => handshake,
             Err(error) => {
-                eprintln!(
+                diagnostic::error!(
                     "remote attachment {} {}: preparation report: {error}",
-                    target.node, target.attempt
+                    target.node,
+                    target.attempt
                 );
                 let _ = response.send(Err(Error::busy(
                         "worker attachment closed before preparation was reported; command outcome may be uncertain",
@@ -158,9 +160,10 @@ impl Attachment {
         };
         if let Err(error) = result {
             cancel.cancel();
-            eprintln!(
+            diagnostic::error!(
                 "remote attachment {} {}: {error}",
-                target.node, target.attempt
+                target.node,
+                target.attempt
             );
         }
     }

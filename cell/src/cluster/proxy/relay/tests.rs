@@ -12,7 +12,7 @@ use crate::{
     },
     domain::{AgentId, RequestId, Runtime},
     error::Error,
-    node::{Capability, Capacity, Destination, Ingress, Inspection},
+    node::{Capability, Capacity, Ingress, Inspection, NodeAddress},
     testing::{Result, free_address},
     versions,
 };
@@ -141,7 +141,7 @@ impl Fixture {
                     .ingress
                     .ok_or_else(|| Error::internal("endpoint"))?,
             )]),
-            destination: Destination::Tcp {
+            destination: NodeAddress::Tcp {
                 endpoint: "127.0.0.1:45555".parse()?,
             },
         })
@@ -170,7 +170,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     let fixture = Fixture::create()?;
     let mut poll = fixture.poll()?;
     let peer = cell_p2p::Identity::create(&fixture.root.path().join("peer"))?;
-    poll.destination = Destination::Libp2p {
+    poll.destination = NodeAddress::Libp2p {
         peer: peer.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
@@ -181,7 +181,7 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     fixture.send(&poll)?;
     let next = cell_p2p::Identity::create(&fixture.root.path().join("next-peer"))?;
     let proof = cluster::peers::BindRequest::sign(&next, &member, RequestId::new())?;
-    poll.destination = Destination::Libp2p {
+    poll.destination = NodeAddress::Libp2p {
         peer: next.peer_id(),
     };
     assert!(fixture.send(&poll).is_err());
@@ -208,7 +208,7 @@ fn test_relay_assignment_fences_incarnations_sequences_addresses_and_controller_
     assert_eq!(plan.proxy, f.proxy);
     assert_eq!(plan.agent, poll.agent);
     let destination = poll.destination;
-    poll.destination = Destination::Tcp {
+    poll.destination = NodeAddress::Tcp {
         endpoint: "127.0.0.1:45557".parse()?,
     };
     assert!(f.send(&poll).is_err());
@@ -385,7 +385,7 @@ async fn test_relay_heartbeats_do_not_require_an_execution_actor_or_wait_for_ima
         agent: tag(1)?,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
-        destination: Destination::Tcp {
+        destination: NodeAddress::Tcp {
             endpoint: "127.0.0.1:45555".parse()?,
         },
         workers: BTreeMap::new(),

@@ -13,6 +13,7 @@ pub(crate) use management::Handle as ManagementHandle;
 
 use super::{IntentStore, Worker};
 use crate::{
+    diagnostic,
     domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
     error::{Error, Result},
@@ -172,14 +173,14 @@ impl Runtime {
                     }
 
                     if let Err(error) = management.poll(&mut worker, &mut intents) {
-                        eprintln!("worker management cleanup: {error}");
+                        diagnostic::error!("worker management cleanup: {error}");
                     }
 
                     let volume_result = poll_volumes(&mut volumes, &mut worker, &mut intents);
                     worker.reserved_volumes =
                         volume::controller::reservations(&worker.root, &intents).ok();
                     if let Err(error) = volume_result {
-                        eprintln!("worker volume reconciliation: {error}");
+                        diagnostic::error!("worker volume reconciliation: {error}");
                     }
 
                     let current = worker

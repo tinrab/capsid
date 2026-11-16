@@ -36,7 +36,7 @@ use instances::{
     find_instance, find_intent, insert_instance, insert_operation, put_instance, put_operation,
     request_in_transaction, resolve_mounts, save_intent, validate_placed_mounts,
 };
-pub use management::Lease as ManagementLease;
+pub use management::ManagementLease;
 pub(crate) use management::reservations as management_reservations;
 pub(crate) use pools::PoolAccess;
 pub(crate) use private_network::{Backend, Backends};

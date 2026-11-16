@@ -2,7 +2,7 @@ use std::{fs, io, path::Path};
 
 use super::Worker;
 use crate::{
-    disk,
+    diagnostic, disk,
     domain::Attempt,
     error::{Error, Result},
     fault, host,
@@ -54,7 +54,7 @@ impl Worker {
             if let Err(error) = self.collect_attempt(store, &attempt) {
                 // One blocked owner must not prevent other instances' collection
                 // or ordinary stop and removal from progressing.
-                eprintln!("attempt history {}: {error}", attempt.id);
+                diagnostic::error!("attempt history {}: {error}", attempt.id);
             }
         }
         Ok(())
@@ -75,7 +75,7 @@ impl Worker {
                 .and_then(|record| Ok(intents.collected_execution(&record)?))
             {
                 Ok(()) => {}
-                Err(error) => eprintln!("remote attempt history {}: {error}", attempt.id),
+                Err(error) => diagnostic::error!("remote attempt history {}: {error}", attempt.id),
             }
         }
         Ok(())

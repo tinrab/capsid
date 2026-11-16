@@ -45,7 +45,7 @@ const REQUEST_LEASES: &str = "
     ORDER BY rowid DESC";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Lease {
+pub struct ManagementLease {
     pub node: NodeId,
 
     pub intent: Intent,
@@ -57,7 +57,10 @@ pub struct Lease {
     pub command: Option<NonZeroU64>,
 }
 
-fn leases(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Lease>, StoreError> {
+fn leases(
+    connection: &Connection,
+    instance: Option<InstanceId>,
+) -> Result<Vec<ManagementLease>, StoreError> {
     records::list(connection, LEASES, [instance])
 }
 
@@ -91,7 +94,10 @@ pub(crate) fn publish(
     Ok(())
 }
 
-fn save(connection: &super::authority::Transaction<'_>, lease: &Lease) -> Result<(), StoreError> {
+fn save(
+    connection: &super::authority::Transaction<'_>,
+    lease: &ManagementLease,
+) -> Result<(), StoreError> {
     connection.execute(
         SAVE_LEASE,
         params![
@@ -109,7 +115,7 @@ pub(crate) fn validate_observations(
     instance: InstanceId,
     command: NonZeroU64,
     incoming: &[Observation],
-) -> Result<Vec<Lease>, StoreError> {
+) -> Result<Vec<ManagementLease>, StoreError> {
     if incoming.len() > protocol::MAX_JOBS {
         return Err(StoreError::Conflict(
             "too many management observations".into(),
@@ -123,7 +129,7 @@ pub(crate) fn validate_observations(
             return Err(StoreError::Conflict("duplicate management proof".into()));
         }
 
-        let mut lease: Lease = records::get(
+        let mut lease: ManagementLease = records::get(
             connection,
             "SELECT record FROM remote_management WHERE id = ?1 AND instance = ?2",
             params![observation.id, instance],
@@ -159,7 +165,7 @@ pub(crate) fn validate_observations(
 
 pub(crate) fn apply_observations(
     connection: &super::authority::Transaction<'_>,
-    planned: &[Lease],
+    planned: &[ManagementLease],
 ) -> Result<(), StoreError> {
     for lease in planned {
         save(connection, lease)?;
@@ -274,7 +280,7 @@ fn admit(
 }
 
 impl ControllerStore {
-    pub fn find_management_lease(&self, id: AttemptId) -> Result<Lease, StoreError> {
+    pub fn find_management_lease(&self, id: AttemptId) -> Result<ManagementLease, StoreError> {
         records::find(
             &self.connection,
             "SELECT record FROM remote_management WHERE id = ?1",
@@ -288,7 +294,7 @@ impl ControllerStore {
         &mut self,
         request: &protocol::Request,
         report: &Inspection,
-    ) -> Result<Lease, StoreError> {
+    ) -> Result<ManagementLease, StoreError> {
         request.action.validate()?;
         let tx = self.connection.write()?;
         let parent = super::find_instance(&tx, request.instance)?;
@@ -363,7 +369,7 @@ impl ControllerStore {
             super::bind_copy_in(&tx, request.request, parent.id, &request.action)?;
         }
 
-        let lease = Lease {
+        let lease = ManagementLease {
             node,
             intent,
             action: request.action.clone(),
@@ -377,7 +383,7 @@ impl ControllerStore {
 
     pub fn close_management(&mut self, id: AttemptId) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
-        let mut lease: Lease = records::get(
+        let mut lease: ManagementLease = records::get(
             &tx,
             "SELECT record FROM remote_management WHERE id = ?1",
             [id],
@@ -431,7 +437,7 @@ impl ControllerStore {
             return Ok(None);
         }
 
-        let leases: Vec<Lease> =
+        let leases: Vec<ManagementLease> =
             records::list(&self.connection, REQUEST_LEASES, params![instance, request])?;
         for lease in leases {
             if lease.action == *action

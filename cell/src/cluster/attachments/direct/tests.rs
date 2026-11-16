@@ -13,7 +13,7 @@ use crate::{
     error::{self, Category},
     logs::LogStream,
     net::{read_frame, write_frame},
-    node::{Capability, Destination},
+    node::{Capability, NodeAddress},
     testing::Result,
     versions,
 };
@@ -123,7 +123,7 @@ impl Fixture {
                 worker,
                 agent: tag(1)?,
                 peer: cert.member.certificate_sha256,
-                destination: Destination::Tcp {
+                destination: NodeAddress::Tcp {
                     endpoint: "127.0.0.1:45555".parse()?,
                 },
                 epoch,

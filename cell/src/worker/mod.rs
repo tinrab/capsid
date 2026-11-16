@@ -27,7 +27,7 @@ pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
 pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
 
 use crate::{
-    cluster,
+    cluster, diagnostic,
     domain::{
         AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
         Runtime as InstanceRuntime,
@@ -326,14 +326,14 @@ impl Worker {
 
         if let (Some(docker), Some(engine)) = (&mut paths.docker, &engine) {
             docker.gpus = engine.gpus().unwrap_or_else(|error| {
-                eprintln!("docker GPUs are unavailable: {error}");
+                diagnostic::warning!("docker GPUs are unavailable: {error}");
                 Vec::new()
             });
             let probes = root.join("gvisor-probe");
             if let Some(runtime) = docker.gvisor.clone()
                 && let Err(error) = engine.probe(&probes, docker, &runtime, None)
             {
-                eprintln!("gvisor runtime {runtime} is unavailable: {error}");
+                diagnostic::warning!("gvisor runtime {runtime} is unavailable: {error}");
                 docker.gvisor = None;
             }
             if let Some(runtime) = docker.gvisor_gpu.clone() {
@@ -342,7 +342,7 @@ impl Worker {
                     None => Err(Error::unsupported("docker has no GPUs")),
                 };
                 if let Err(error) = probed {
-                    eprintln!("gvisor GPU runtime {runtime} is unavailable: {error}");
+                    diagnostic::warning!("gvisor GPU runtime {runtime} is unavailable: {error}");
                     docker.gvisor_gpu = None;
                 }
             }

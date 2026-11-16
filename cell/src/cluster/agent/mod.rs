@@ -24,6 +24,7 @@ use super::{
 };
 use crate::{
     cluster::PeerDigest,
+    diagnostic,
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     error::{Category, Error, Result},
     guest,
@@ -268,7 +269,7 @@ impl ClientState {
         if !ack.controllers.is_empty()
             && let Err(error) = save_controllers(&self.root, &ack.controllers)
         {
-            eprintln!("worker controller list: {error}");
+            diagnostic::error!("worker controller list: {error}");
         }
         Ok(ack)
     }
@@ -444,7 +445,7 @@ impl Agent {
             self.observe(result)?;
             if label(&self.record.state) != previous {
                 previous = label(&self.record.state);
-                eprintln!("worker {}: {previous}", self.record.node);
+                diagnostic::error!("worker {}: {previous}", self.record.node);
             }
 
             self.record

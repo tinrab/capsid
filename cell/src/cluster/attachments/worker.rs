@@ -21,6 +21,7 @@ use crate::{
         sessions::Session,
         transport::{self, Route},
     },
+    diagnostic,
     domain::{AttemptId, DesiredState, Instance, ObservedState},
     error::{Category, Error, Result},
     host::{self, StateLayout},
@@ -96,7 +97,7 @@ impl Tickets {
         };
         let message = reason::of(error);
         if self.poll_error.as_ref() != Some(&message) {
-            eprintln!("worker attachment poll: {message}");
+            diagnostic::error!("worker attachment poll: {message}");
             self.poll_error = Some(message);
         }
     }
@@ -119,7 +120,7 @@ impl Tickets {
         self.channels.spawn(async move {
             let id = ticket.id;
             if let Err(error) = serve(&root, session, ticket, management).await {
-                eprintln!("worker attachment {id}: {error}");
+                diagnostic::error!("worker attachment {id}: {error}");
             }
             id
         });

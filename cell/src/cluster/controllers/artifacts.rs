@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::Connections;
 use crate::{
     cluster::{Identity, dispatch::CHUNK_BYTES, private_read, transport::Route},
+    diagnostic,
     domain::TransferId,
     error::{Error, Result},
     host::StateLayout,
@@ -72,7 +73,7 @@ pub(crate) async fn run(root: PathBuf, connections: Arc<Connections>) {
             .err()
             .map(|error| error.to_string());
         if error.is_some() && error != last {
-            eprintln!(
+            diagnostic::error!(
                 "controller artifacts: {}",
                 error.as_deref().unwrap_or_default()
             );

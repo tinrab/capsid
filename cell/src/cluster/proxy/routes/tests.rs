@@ -7,7 +7,7 @@ use crate::{
     error::{self, Category},
     host,
     host::StateLayout,
-    node::Destination,
+    node::NodeAddress,
     testing::{Result, free_address},
     versions,
 };
@@ -497,7 +497,7 @@ fn test_a_proxy_identity_cannot_change_between_service_and_attachment_relay_assi
         agent: fixture.poll().agent,
         sequence: NonZeroU64::MIN,
         last_controller_epoch: 0,
-        destination: Destination::Tcp {
+        destination: NodeAddress::Tcp {
             endpoint: "127.0.0.1:45555".parse()?,
         },
     };

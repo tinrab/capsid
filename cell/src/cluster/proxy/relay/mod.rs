@@ -15,7 +15,7 @@ use crate::{
     domain::{AgentTag, NodeId},
     error::{Error, Result},
     host,
-    node::{Capability, Destination, Ingress},
+    node::{Capability, Ingress, NodeAddress},
     versions,
 };
 
@@ -30,7 +30,7 @@ pub(crate) struct Poll {
     pub agent: AgentTag,
     pub sequence: NonZeroU64,
     pub last_controller_epoch: u64,
-    pub destination: Destination,
+    pub destination: NodeAddress,
     pub workers: BTreeMap<NodeId, Ingress>,
 }
 
@@ -60,7 +60,7 @@ pub struct Inspection {
 
     pub agent: AgentTag,
 
-    pub destination: Destination,
+    pub destination: NodeAddress,
 
     pub epoch: NonZeroU64,
 
@@ -74,7 +74,7 @@ pub(crate) struct Plan {
     pub proxy: NodeId,
     pub agent: AgentTag,
     pub peer: PeerDigest,
-    pub destination: Destination,
+    pub destination: NodeAddress,
     pub worker: NodeId,
     pub epoch: NonZeroU64,
 }
@@ -113,7 +113,7 @@ pub(crate) fn execute(
     validate(&request, epoch)?;
     let tx = registry.connection.write()?;
     let member = authorize_proxy(&tx, peer, now()?)?;
-    if let Destination::Libp2p {
+    if let NodeAddress::Libp2p {
         peer: transport_peer,
     } = request.destination
     {
@@ -210,7 +210,7 @@ fn check_successor(previous: &Record, request: &Poll, sha: &str) -> Result<()> {
     if before.destination != request.destination
         && !(matches!(
             (before.destination, request.destination),
-            (Destination::Libp2p { .. }, Destination::Libp2p { .. })
+            (NodeAddress::Libp2p { .. }, NodeAddress::Libp2p { .. })
         ) && request.agent.generation > before.agent.generation)
     {
         return Err(Error::conflict(
@@ -385,7 +385,7 @@ pub(crate) fn peer_actor(
     let record = record.ok_or_else(|| Error::busy("proxy has no active peer ingress"))?;
     let record: Record = serde_json::from_str(&record)?;
     if record.node != node
-        || record.request.destination != (Destination::Libp2p { peer })
+        || record.request.destination != (NodeAddress::Libp2p { peer })
         || !fresh(&record, current(connection)?, host::boot_time()?.millis)
         || authorize_proxy(connection, &record.peer, now()?)?.node != node
     {

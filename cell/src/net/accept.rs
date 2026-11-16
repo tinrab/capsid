@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{error::Result, reason};
+use crate::{diagnostic, error::Result, reason};
 
 const MAX_LOGGED_ERRORS: usize = 16;
 
@@ -56,9 +56,9 @@ impl ErrorLog {
     pub(crate) fn report(&self, error: &(impl Display + ?Sized)) {
         let count = self.count.fetch_add(1, Ordering::Relaxed);
         if count < MAX_LOGGED_ERRORS {
-            eprintln!("{}: {}", self.context, reason::for_log(error));
+            diagnostic::error!("{}: {}", self.context, reason::for_log(error));
         } else if count == MAX_LOGGED_ERRORS {
-            eprintln!("{}: further errors suppressed", self.context);
+            diagnostic::error!("{}: further errors suppressed", self.context);
         }
     }
 }

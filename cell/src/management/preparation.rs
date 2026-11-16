@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::{
+    diagnostic,
     domain::TransferId,
     error::{Error, Result},
     image,
@@ -19,7 +20,9 @@ impl Drop for Prepared {
         if let Some((cache, transfer)) = &self.pin {
             match cache.lock().and_then(|mut guard| guard.consume(*transfer)) {
                 Ok(()) => {}
-                Err(error) => eprintln!("management artifact pin remains until expiry: {error}"),
+                Err(error) => {
+                    diagnostic::error!("management artifact pin remains until expiry: {error}")
+                }
             }
         }
     }

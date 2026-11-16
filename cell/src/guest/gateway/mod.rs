@@ -26,6 +26,7 @@ use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_
 use crate::{
     client::Client,
     cluster::{guest_calls, sessions::Session},
+    diagnostic,
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime},
     error::{Error, Result},
     host,
@@ -148,7 +149,7 @@ impl Service {
                     let listener = match bind(&path, uid) {
                         Ok(listener) => listener,
                         Err(error) => {
-                            eprintln!("guest gateway {}: {error}", instance.attempt);
+                            diagnostic::error!("guest gateway {}: {error}", instance.attempt);
                             continue;
                         }
                     };
@@ -237,14 +238,14 @@ async fn accept(
             result = listener.accept() => {
                 let Ok((stream, _)) = result else { break };
                 let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                    eprintln!("guest gateway: connection limit reached");
+                    diagnostic::warning!("guest gateway: connection limit reached");
                     continue;
                 };
                 let context = Arc::clone(&context);
                 connections.spawn(async move {
                     let _permit = permit;
                     if let Err(error) = serve(context, stream).await {
-                        eprintln!("guest gateway: {error}");
+                        diagnostic::error!("guest gateway: {error}");
                     }
                 });
             }

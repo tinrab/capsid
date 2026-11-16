@@ -7,6 +7,7 @@ pub mod checkpoint;
 pub mod client;
 pub mod cluster;
 mod controller;
+mod diagnostic;
 pub mod disk;
 pub mod doctor;
 pub mod domain;

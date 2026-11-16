@@ -10,6 +10,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    diagnostic,
     domain::AttemptId,
     error::{Error, Result},
     host,
@@ -209,7 +210,7 @@ impl Coordinator {
 
         let stopped = host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || -> Result<Option<()>> {
             if let Err(error) = self.poll(worker, journal) {
-                eprintln!("worker management shutdown: {error}");
+                diagnostic::error!("worker management shutdown: {error}");
             }
 
             Ok(self
@@ -225,7 +226,7 @@ impl Coordinator {
                 .then_some(()))
         });
         if !matches!(stopped, Ok(Some(()))) {
-            eprintln!("worker management shutdown retains pending recovery ownership");
+            diagnostic::warning!("worker management shutdown retains pending recovery ownership");
         }
     }
 

@@ -401,8 +401,8 @@ impl From<uuid::Error> for Error {
     }
 }
 
-impl From<axum::http::Error> for Error {
-    fn from(error: axum::http::Error) -> Self {
+impl From<hyper::http::Error> for Error {
+    fn from(error: hyper::http::Error) -> Self {
         Self::internal("HTTP response construction failed").with_source(error)
     }
 }

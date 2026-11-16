@@ -23,6 +23,7 @@ use crate::{
         files, proxy_session, switching_protocols,
     },
     cluster::attachments::{self as transport, Operation, Target},
+    diagnostic,
     domain::AttemptId,
     error::{Error, Result},
     host, reason,
@@ -197,7 +198,7 @@ fn managed_local(
         match tokio::time::timeout(UPGRADE_TIMEOUT, client.upgrade).await {
             Ok(Ok(upgraded)) => {
                 if let Err(error) = files::relay(state, attempt, staging, request, upgraded).await {
-                    eprintln!("managed copy: {error}");
+                    diagnostic::error!("managed copy: {error}");
                 }
             }
             _ => files::abandon(&state, attempt).await,
@@ -223,7 +224,7 @@ impl Drop for ManagementScope {
             )))
             .is_err()
         {
-            eprintln!("remote management close remains pending until grant expiry");
+            diagnostic::warning!("remote management close remains pending until grant expiry");
         }
         if let Ok(mut active) = self.state.management_attachments.lock() {
             active.remove(&self.id);

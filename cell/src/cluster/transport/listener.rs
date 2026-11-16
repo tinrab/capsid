@@ -11,9 +11,8 @@ use std::{
     time::Duration,
 };
 
-use axum::http::StatusCode;
 use cell_p2p::Incoming;
-use hyper::service::service_fn;
+use hyper::{http::StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -36,6 +35,7 @@ use crate::{
         peers, pki,
         registry::Registry,
     },
+    diagnostic,
     error::{self, Error, Result},
     host::{ServiceTask, StateLayout},
     netns::protection,
@@ -143,7 +143,7 @@ impl Listener {
 
     pub(crate) async fn shutdown(self) {
         if let Err(error) = self.task.shutdown().await {
-            eprintln!("cluster listener shutdown: {}", reason::for_log(&error));
+            diagnostic::error!("cluster listener shutdown: {}", reason::for_log(&error));
         }
 
         drop(self.artifacts);
@@ -215,7 +215,7 @@ impl Accepting {
         if let Some(network) = network
             && let Err(error) = network.shutdown().await
         {
-            eprintln!(
+            diagnostic::error!(
                 "controller peer runtime cleanup: {}",
                 reason::for_log(&error)
             );
@@ -239,7 +239,7 @@ impl Accepting {
                 self.leading.store(true, Ordering::Release);
             }
             Err(error) if error::leader(&error).is_some() => {}
-            Err(error) => eprintln!("controller leadership: {}", reason::for_log(&error)),
+            Err(error) => diagnostic::error!("controller leadership: {}", reason::for_log(&error)),
         }
     }
 

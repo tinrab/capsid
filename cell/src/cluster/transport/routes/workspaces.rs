@@ -1,11 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
-use axum::{
-    body::Bytes,
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    body::{Bytes, Incoming},
     http::{Request, Response, StatusCode},
 };
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 
 use super::{owner, parse, require_peer};

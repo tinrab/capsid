@@ -22,7 +22,7 @@ use crate::{
     domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound},
-    node::Destination,
+    node::NodeAddress,
     reason, versions,
 };
 
@@ -48,7 +48,7 @@ pub struct Inspection {
 
     pub control_transport: ControlTransport,
 
-    pub control_destination: Destination,
+    pub control_destination: NodeAddress,
 
     pub controllers: Vec<Endpoint>,
 
