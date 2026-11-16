@@ -162,7 +162,7 @@ fn revision_consumers(
 }
 
 impl ControllerStore {
-    pub fn templates(&self) -> Result<Vec<Record>, StoreError> {
+    pub fn list_templates(&self) -> Result<Vec<Record>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM templates ORDER BY rowid",
@@ -170,17 +170,17 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn template_operations(&self) -> Result<Vec<Record>, StoreError> {
+    pub(crate) fn list_template_operations(&self) -> Result<Vec<Record>, StoreError> {
         records::list(&self.connection, OPERATIONS, [])
     }
 
-    pub fn template(&self, target: impl Selector) -> Result<Record, StoreError> {
+    pub fn find_template(&self, target: impl Selector) -> Result<Record, StoreError> {
         records::find_named(&self.connection, &target.selector())
     }
 
     pub fn inspect_template(&self, target: impl Selector) -> Result<Inspection, StoreError> {
         let target = &*target.selector();
-        let record = self.template(target)?;
+        let record = self.find_template(target)?;
         let revision_consumers = revision_consumers(&self.connection, record.id)?;
         let mut workload_consumers: Vec<_> = revision_consumers
             .iter()
@@ -203,7 +203,7 @@ impl ControllerStore {
         operation_busy(&self.connection, instance)
     }
 
-    pub(crate) fn created_template(
+    pub(crate) fn replay_create_template(
         &self,
         request: &CreateRequest,
     ) -> Result<Option<Record>, StoreError> {
@@ -215,7 +215,7 @@ impl ControllerStore {
                 name,
                 template,
             }) if selector == request.instance && name == request.name => {
-                self.template(template).map(Some)
+                self.find_template(template).map(Some)
             }
             _ => Err(StoreError::Conflict(
                 "request ID belongs to another template mutation or capture input".into(),
@@ -228,7 +228,7 @@ impl ControllerStore {
         request: &CreateRequest,
         reservation: u64,
     ) -> Result<Record, StoreError> {
-        if let Some(record) = self.created_template(request)? {
+        if let Some(record) = self.replay_create_template(request)? {
             return Ok(record);
         }
 
@@ -411,7 +411,7 @@ impl ControllerStore {
         Ok(true)
     }
 
-    pub(crate) fn template_launch_source(
+    pub(crate) fn get_template_launch_source(
         &self,
         instance: InstanceId,
     ) -> Result<Option<TemplateId>, StoreError> {
@@ -439,7 +439,7 @@ impl ControllerStore {
         let Some(revision) = revision else {
             return Ok(None);
         };
-        let source = self.revision_source(revision)?;
+        let source = self.find_revision_source(revision)?;
         Ok(match source.state {
             AcquisitionState::Ready { template, .. } => template,
             _ => None,

@@ -255,7 +255,7 @@ impl Jobs {
     pub fn poll(&mut self, store: &mut ControllerStore) -> io::Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
-        let workloads = store.workloads()?;
+        let workloads = store.list_workloads()?;
         self.retries
             .retain(|id, _| workloads.iter().any(|w| w.id == *id));
         for workload in workloads {
@@ -263,7 +263,7 @@ impl Jobs {
                 continue;
             }
 
-            let revision = store.workload_revision(workload.revision)?;
+            let revision = store.find_workload_revision(workload.revision)?;
             if revision.spec.launch.published_ports.is_empty() {
                 continue;
             }
@@ -344,7 +344,7 @@ impl Jobs {
         }
 
         if config.http.is_some() {
-            let control = store.autoscale(workload.id)?;
+            let control = store.get_autoscale(workload.id)?;
             let policy = http::Policy {
                 generation: control.as_ref().map_or(0, |control| control.generation),
                 accepting: workload.desired_replicas > 0
@@ -369,20 +369,22 @@ impl Jobs {
             .iter()
             .filter(|replica| matches!(replica.state, State::Bound { .. }))
             .map(|replica| -> io::Result<_> {
-                Ok(store.creation(replica.run_request)?.and_then(|creation| {
-                    let instance = creation.instance;
-                    instance.serves_traffic().then_some(PublicationTarget {
-                        revision: replica.revision,
-                        instance: instance.id,
-                        attempt: instance.attempt,
-                    })
-                }))
+                Ok(store
+                    .get_creation(replica.run_request)?
+                    .and_then(|creation| {
+                        let instance = creation.instance;
+                        instance.serves_traffic().then_some(PublicationTarget {
+                            revision: replica.revision,
+                            instance: instance.id,
+                            attempt: instance.attempt,
+                        })
+                    }))
             })
             .collect::<Vec<_>>();
         let mut ready = Vec::new();
         for target in targets {
             if let Some(target) = target? {
-                let instance = store.get(target.instance)?;
+                let instance = store.find_instance(target.instance)?;
                 if let Some(node) = instance.worker {
                     let Some(ingress) = nodes
                         .iter()

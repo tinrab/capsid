@@ -18,20 +18,20 @@ pub(crate) fn inspect(
     store: &ControllerStore,
     workload: Workload,
 ) -> Result<Inspection, Error> {
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let replicas = workload
         .replicas
         .iter()
         .map(|replica| {
             let instance = store
-                .creation(replica.run_request)?
+                .get_creation(replica.run_request)?
                 .map(|creation| creation.instance);
             let candidate = replica
                 .rollout
                 .as_ref()
                 .map(|rollout| {
                     store
-                        .creation(rollout.selection.run_request)
+                        .get_creation(rollout.selection.run_request)
                         .map(|creation| creation.map(|value| value.instance))
                 })
                 .transpose()?
@@ -48,14 +48,14 @@ pub(crate) fn inspect(
                     .is_some_and(|rollout| !rollout.phase.terminal())
                 || instance.is_none()
             {
-                let source = store.revision_source(selected_revision)?;
+                let source = store.find_revision_source(selected_revision)?;
                 (source.state != super::AcquisitionState::Deferred).then_some(source)
             } else {
                 None
             };
             Ok::<_, StoreError>(super::ReplicaInspection {
                 replica: replica.clone(),
-                source: store.revision_source(replica.revision)?,
+                source: store.find_revision_source(replica.revision)?,
                 instance,
                 candidate,
                 acquisition,
@@ -79,7 +79,7 @@ pub(crate) fn inspect(
         None
     };
     let autoscale = store
-        .autoscale(workload.id)?
+        .get_autoscale(workload.id)?
         .map(|control| {
             let queue = if matches!(control.policy.source, Source::Queue { .. }) {
                 Some(store.autoscale_queue(workload.id)?)
@@ -93,7 +93,7 @@ pub(crate) fn inspect(
                         &control,
                         queue,
                         &workload,
-                        &store.workload_instances(workload.id)?,
+                        &store.list_workload_instances(workload.id)?,
                     ))
                 })
                 .transpose()?;
@@ -101,7 +101,7 @@ pub(crate) fn inspect(
                 Some(ExecutionLifecycle::execution(
                     &control,
                     &workload,
-                    &store.workload_instances(workload.id)?,
+                    &store.list_workload_instances(workload.id)?,
                 ))
             } else {
                 None
@@ -114,11 +114,11 @@ pub(crate) fn inspect(
         .transpose()?;
     Ok(Inspection {
         autoscale,
-        source: store.revision_source(workload.revision)?,
+        source: store.find_revision_source(workload.revision)?,
         replicas,
         job: workload
             .job
-            .map(|id| store.job_run(&workload.id.to_string(), id))
+            .map(|id| store.find_job_run(&workload.id.to_string(), id))
             .transpose()?,
         job_submission: None,
         submission: None,
@@ -147,19 +147,19 @@ pub(crate) fn poll(
         }
 
         store.reconcile_workload(workload.id)?;
-        let workload = store.workload(workload.id)?;
+        let workload = store.find_workload(workload.id)?;
         for replica in &workload.replicas {
             poll_replica(root, worker, store, management, &workload, replica)?;
         }
 
-        let current = store.workload(workload.id)?;
+        let current = store.find_workload(workload.id)?;
         if current.state == super::Lifecycle::Deleting
             && current
                 .replicas
                 .iter()
                 .all(|replica| replica.state == State::Removed)
         {
-            let revision = store.workload_revision(current.revision)?;
+            let revision = store.find_workload_revision(current.revision)?;
             if publisher_stopped(root, &current, &revision)? {
                 store.finish_workload_removal(current.id)?;
             }
@@ -184,7 +184,7 @@ fn poll_replica(
         return super::updates::poll(root, worker, store, management, workload, replica);
     }
 
-    let revision = store.workload_revision(replica.revision)?;
+    let revision = store.find_workload_revision(replica.revision)?;
     match &replica.state {
         State::Pending if workload.state == super::Lifecycle::Active => {
             if !store.group_launch_admitted(workload.id)? {
@@ -289,7 +289,7 @@ fn poll_replica(
                 .iter()
                 .map(|(request, ..)| {
                     store
-                        .creation(*request)
+                        .get_creation(*request)
                         .map(|value| value.map(|value| value.instance))
                 })
                 .collect::<Result<Vec<_>, _>>()?

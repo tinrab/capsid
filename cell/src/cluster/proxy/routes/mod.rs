@@ -242,8 +242,8 @@ pub(crate) fn execute(
         return Err(invalid("invalid proxy route observation"));
     }
 
-    let workload = store.workload(&request.service)?;
-    let revision = store.workload_revision(workload.revision)?;
+    let workload = store.find_workload(&request.service)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     if revision.spec.kind != Kind::Service
         || !workload.managed_publications()
         || !matches!(revision.spec.placement, Placement::Cluster { .. })
@@ -343,7 +343,7 @@ pub(crate) fn execute(
 
     let mut ingress = Vec::new();
     for target in &route.targets {
-        let instance = store.get(target.instance)?;
+        let instance = store.find_instance(target.instance)?;
         let config = super::super::ingress::export(root, workload.id, target, &request.ports)?;
         if instance.worker != Some(config.node)
             || instance.attempt != target.attempt

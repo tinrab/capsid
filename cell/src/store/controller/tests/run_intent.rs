@@ -71,10 +71,10 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
         store.begin_run(overflow, input("overflow"), source()),
         Err(StoreError::Busy(_))
     ));
-    assert!(store.run_intent(overflow)?.is_none());
+    assert!(store.get_run_intent(overflow)?.is_none());
     store.cancel_run(first)?;
     store.begin_run(overflow, input("overflow"), source())?;
-    assert_eq!(store.pending_runs()?.len(), 128);
+    assert_eq!(store.list_pending_runs()?.len(), 128);
     Ok(())
 }
 
@@ -93,32 +93,45 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
             .begin_run(RequestId::new(), run.clone(), source())
             .is_err()
     );
-    assert!(store.create(RequestId::new(), spec(&run)).is_err());
-    assert!(store.create(request, spec(&input("different"))).is_err());
-    let mut changed = run.clone();
-    changed.launch.pull_policy = PullPolicy::Never;
-    assert!(store.creation_for_run(request, &changed).is_err());
-    assert!(store.begin_run(request, changed, source()).is_err());
-    let existing = store.create(RequestId::new(), spec(&input("existing")))?;
     assert!(
         store
-            .request(existing.instance.id, request, OperationKind::Stop)
+            .create_instance(NewInstance::new(RequestId::new(), spec(&run)))
+            .is_err()
+    );
+    assert!(
+        store
+            .create_instance(NewInstance::new(request, spec(&input("different"))))
+            .is_err()
+    );
+    let mut changed = run.clone();
+    changed.launch.pull_policy = PullPolicy::Never;
+    assert!(store.replay_create_run(request, &changed).is_err());
+    assert!(store.begin_run(request, changed, source()).is_err());
+    let existing =
+        store.create_instance(NewInstance::new(RequestId::new(), spec(&input("existing"))))?;
+    assert!(
+        store
+            .request_operation(existing.instance.id, request, OperationKind::Stop)
             .is_err()
     );
     drop(store);
     let mut reopened = ControllerStore::open(&path)?;
-    assert_eq!(reopened.pending_runs()?, vec![original]);
-    let created = reopened.create_run(request, named(&run)?, spec(&run))?;
-    assert!(reopened.pending_runs()?.is_empty());
+    assert_eq!(reopened.list_pending_runs()?, vec![original]);
+    let created =
+        reopened.create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?;
+    assert!(reopened.list_pending_runs()?.is_empty());
     assert_eq!(
-        reopened.run_intent(request)?.ok_or("missing intent")?.state,
+        reopened
+            .get_run_intent(request)?
+            .ok_or("missing intent")?
+            .state,
         RunState::Created {
             instance: created.instance.id
         }
     );
     assert_eq!(
         reopened
-            .creation(request)?
+            .get_creation(request)?
             .ok_or("missing creation")?
             .instance
             .id,
@@ -126,7 +139,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     );
     assert_eq!(
         reopened
-            .create_run(request, named(&run)?, spec(&run))?
+            .create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))?
             .operation
             .id,
         created.operation.id
@@ -145,7 +158,11 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<
     let cancelled = store.cancel_run(request)?;
     assert_eq!(cancelled.state, RunState::Cancelled);
     assert_eq!(store.cancel_run(request)?, cancelled);
-    assert!(store.create_run(request, named(&run)?, spec(&run)).is_err());
+    assert!(
+        store
+            .create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))
+            .is_err()
+    );
     assert_eq!(store.begin_run(request, run.clone(), source())?, cancelled);
     assert_eq!(
         store.advance_run(
@@ -157,8 +174,8 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<
         cancelled
     );
     store.begin_run(RequestId::new(), run, source())?;
-    assert_eq!(store.pending_runs()?.len(), 1);
-    assert!(store.list()?.is_empty());
+    assert_eq!(store.list_pending_runs()?.len(), 1);
+    assert!(store.list_instances()?.is_empty());
     Ok(())
 }
 
@@ -177,15 +194,19 @@ fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name()
         },
     )?;
     assert_eq!(store.begin_run(request, run.clone(), source())?, failed);
-    assert!(store.create_run(request, named(&run)?, spec(&run)).is_err());
+    assert!(
+        store
+            .create_instance(NewInstance::new(request, spec(&run)).run(named(&run)?))
+            .is_err()
+    );
     assert!(store.cancel_run(request).is_err());
     let next = RequestId::new();
     store.begin_run(next, run.clone(), source())?;
-    let created = store.create_run(next, named(&run)?, spec(&run))?;
+    let created = store.create_instance(NewInstance::new(next, spec(&run)).run(named(&run)?))?;
     assert!(store.cancel_run(next).is_err());
     assert_eq!(
         store
-            .creation_for_run(next, &run)?
+            .replay_create_run(next, &run)?
             .ok_or("missing creation")?
             .instance
             .id,

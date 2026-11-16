@@ -5,6 +5,7 @@ use crate::{
     domain::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount},
     host::StateLayout,
     runtime::Channel,
+    store::NewInstance,
     volume::{Filesystem, VolumeSpec, VolumeState},
 };
 
@@ -26,7 +27,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
     )?;
     store.observe_volume(volume.id, VolumeState::Ready)?;
     let instance = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             InstanceSpec {
                 isolation: Default::default(),
@@ -52,7 +53,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 egress: Default::default(),
                 published_ports: Vec::new(),
             },
-        )?
+        ))?
         .instance;
     let workspace = store.create_workspace(super::super::CreateRequest {
         request_id: RequestId::new(),
@@ -92,9 +93,9 @@ fn test_receipt_must_match_allocation_before_readiness() -> Result {
         *uid += 1;
     }
     assert!(apply(&mut store, &work, incorrect).is_err());
-    assert_eq!(store.workspace("shared")?.state, State::Creating);
+    assert_eq!(store.find_workspace("shared")?.state, State::Creating);
     apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
-    assert_eq!(store.workspace("shared")?.state, State::Ready);
+    assert_eq!(store.find_workspace("shared")?.state, State::Ready);
     Ok(())
 }
 
@@ -105,11 +106,11 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
     store.remove_workspace("shared", request)?;
     apply(&mut store, &work, receipt(&work, StorageState::Ready))?;
     assert_eq!(
-        store.workspace("shared")?.state,
+        store.find_workspace("shared")?.state,
         State::Deleting { request }
     );
     let deleting = Work {
-        workspace: store.workspace("shared")?,
+        workspace: store.find_workspace("shared")?,
         ..work
     };
     apply(
@@ -118,7 +119,9 @@ fn test_delayed_creation_receipt_cannot_reverse_removal() -> Result {
         receipt(&deleting, StorageState::Removed),
     )?;
     assert_eq!(
-        store.workspace(&deleting.workspace.id.to_string())?.state,
+        store
+            .find_workspace(&deleting.workspace.id.to_string())?
+            .state,
         State::Removed { request }
     );
     Ok(())
@@ -135,6 +138,6 @@ fn test_stale_storage_boot_cannot_publish_success_or_diagnostic() -> Result {
         work.attempt,
         "stale error".into(),
     )?;
-    assert_eq!(store.workspace("shared")?, work.workspace);
+    assert_eq!(store.find_workspace("shared")?, work.workspace);
     Ok(())
 }

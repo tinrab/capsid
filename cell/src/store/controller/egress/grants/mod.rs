@@ -314,7 +314,7 @@ fn owned_operation(
 }
 
 impl ControllerStore {
-    pub(crate) fn egress_grant_for_attempt(
+    pub(crate) fn get_attempt_egress_grant(
         &self,
         attempt: AttemptId,
     ) -> Result<Option<Grant>, StoreError> {
@@ -514,7 +514,7 @@ impl ControllerStore {
         now_millis: i64,
     ) -> Result<Grant, StoreError> {
         if let Some(id) = attempt_grant(&self.connection, scope.attempt)? {
-            let grant = self.egress_grant(id)?;
+            let grant = self.find_egress_grant(id)?;
             let handle = Handle {
                 grant: grant.id,
                 scope,
@@ -625,7 +625,7 @@ impl ControllerStore {
         Ok(grant)
     }
 
-    pub fn egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
+    pub fn find_egress_grant(&self, id: EgressGrantId) -> Result<Grant, StoreError> {
         load(&self.connection, id)
     }
 

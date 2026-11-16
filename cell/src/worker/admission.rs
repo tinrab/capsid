@@ -203,7 +203,7 @@ impl Worker {
             return Ok(());
         }
         self.journal
-            .save(&WorkerRecord {
+            .put(&WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
                 host_boot_id: self.boot.clone(),

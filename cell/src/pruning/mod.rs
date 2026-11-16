@@ -335,19 +335,19 @@ impl Pruner {
 
 fn roots(root: &Path, store: &ControllerStore, images: &ImageJobs, all: bool) -> io::Result<Roots> {
     let mut roots = images.cache_roots(all)?;
-    for template in store.templates()? {
+    for template in store.list_templates()? {
         if template.state != State::Deleted {
             roots.images.insert(template.image);
         }
     }
 
-    roots.images.extend(store.management_images()?);
-    roots.images.extend(store.workload_images()?);
-    for instance in store.list()? {
+    roots.images.extend(store.list_management_images()?);
+    roots.images.extend(store.list_workload_images()?);
+    for instance in store.list_instances()? {
         roots.images.insert(instance.spec.image);
     }
 
-    runs::cache_roots(root, &store.pending_runs()?, images, &mut roots)?;
+    runs::cache_roots(root, &store.list_pending_runs()?, images, &mut roots)?;
     sources::cache_roots(root, store, images, &mut roots)?;
     Ok(roots)
 }

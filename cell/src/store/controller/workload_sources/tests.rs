@@ -1,5 +1,5 @@
 use super::*;
-use crate::{domain::NamedCreation, host::StateLayout, workload::Spec};
+use crate::{domain::NamedCreation, host::StateLayout, store::NewInstance, workload::Spec};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -25,7 +25,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let mut store = ControllerStore::open(&path)?;
     let receipt = RequestId::new();
     let mut workload = store.deploy_workload(receipt, definition()?)?;
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
     assert_ne!(source.request_id, workload.replicas[0].run_request);
     let pin = ready(&revision)?;
@@ -41,14 +41,14 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
     let selected = store.request_revision_source(revision.id)?;
     assert_eq!(selected.request_id, source.request_id);
     assert_eq!(selected.state, pin);
-    assert!(store.workload_images()?.contains(&"a".repeat(64)));
+    assert!(store.list_workload_images()?.contains(&"a".repeat(64)));
     assert_eq!(store.deploy_workload(receipt, definition()?)?, workload);
     store.observe_revision_source(&selected, AcquisitionState::Queued)?;
-    assert_eq!(store.revision_source(revision.id)?, selected);
+    assert_eq!(store.find_revision_source(revision.id)?, selected);
     store.remove_workload("web", RequestId::new())?;
     store.finish_workload_removal(workload.id)?;
-    assert!(store.workload_images()?.is_empty());
-    assert_eq!(store.revision_source(revision.id)?, selected);
+    assert!(store.list_workload_images()?.is_empty());
+    assert_eq!(store.find_revision_source(revision.id)?, selected);
     Ok(())
 }
 
@@ -58,12 +58,12 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let workload = store.deploy_workload(RequestId::new(), definition()?)?;
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
     store.remove_workload("web", RequestId::new())?;
     let pin = ready(&revision)?;
     store.observe_revision_source(&source, pin.clone())?;
-    assert_eq!(store.revision_source(revision.id)?, source);
+    assert_eq!(store.find_revision_source(revision.id)?, source);
     let AcquisitionState::Ready {
         manifest, resolved, ..
     } = pin
@@ -71,17 +71,19 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
         unreachable!()
     };
     assert!(matches!(
-        store.create_run(
-            workload.replicas[0].run_request,
-            NamedCreation {
+        store.create_instance(
+            NewInstance::new(workload.replicas[0].run_request, *resolved).run(NamedCreation {
                 run: revision.spec.run(revision.id),
                 manifest
-            },
-            *resolved
+            })
         ),
         Err(StoreError::Conflict(_))
     ));
-    assert!(store.creation(workload.replicas[0].run_request)?.is_none());
+    assert!(
+        store
+            .get_creation(workload.replicas[0].run_request)?
+            .is_none()
+    );
     Ok(())
 }
 
@@ -91,7 +93,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let workload = store.deploy_workload(RequestId::new(), definition()?)?;
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;
     for _ in 1..128 {
         let extra = Revision {
@@ -118,12 +120,12 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
     let tx = store.connection.write()?;
     insert(&tx, extra.id)?;
     tx.commit()?;
-    let deferred = store.revision_source(extra.id)?;
+    let deferred = store.find_revision_source(extra.id)?;
     assert!(matches!(
         store.request_revision_source(extra.id),
         Err(StoreError::Busy(_))
     ));
-    assert_eq!(store.revision_source(extra.id)?, deferred);
+    assert_eq!(store.find_revision_source(extra.id)?, deferred);
     assert_eq!(store.request_revision_source(first.revision)?, first);
     store.observe_revision_source(
         &first,
@@ -136,7 +138,7 @@ fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
         deferred.request_id
     );
     assert_eq!(
-        store.revision_source(extra.id)?.state,
+        store.find_revision_source(extra.id)?.state,
         AcquisitionState::Queued
     );
     assert!(matches!(

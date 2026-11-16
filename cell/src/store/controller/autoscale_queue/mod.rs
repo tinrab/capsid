@@ -121,8 +121,8 @@ impl ControllerStore {
     pub(crate) fn reconcile_queue_retirements(&mut self, now: &BootTime) -> Result<(), StoreError> {
         let pending: Vec<WorkloadId> = records::values(&self.connection, PENDING, [])?;
         for id in pending {
-            let workload = self.workload(id)?;
-            let control = self.autoscale(workload.id)?;
+            let workload = self.find_workload(id)?;
+            let control = self.get_autoscale(workload.id)?;
             self.reconcile_queue_retirement(&workload, control.as_ref(), now)?;
         }
         Ok(())
@@ -143,7 +143,7 @@ impl ControllerStore {
         state(&self.connection, workload)
     }
 
-    pub fn mutate_autoscale_queue(
+    pub fn put_autoscale_queue(
         &mut self,
         target: &str,
         mutation: &Mutation,

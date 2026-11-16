@@ -184,11 +184,11 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         ));
     }
 
-    let instance = journal.execution_instance(ticket.target.instance)?;
+    let instance = journal.find_execution_instance(ticket.target.instance)?;
     if let Operation::ManagedCopy { request_id, action } = &ticket.operation {
         action.validate()?;
         let intent = journal
-            .management_intents()?
+            .list_management_intents()?
             .into_iter()
             .find(|intent| intent.id == ticket.target.attempt)
             .ok_or_else(|| {
@@ -221,7 +221,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
     }
 
     if !journal
-        .execution_attempts(instance.id)?
+        .list_execution_attempts(instance.id)?
         .iter()
         .any(|a| a.id == ticket.target.attempt)
     {
@@ -554,7 +554,7 @@ fn wait_management_image(
         }
 
         let intent = journal
-            .management_intents()?
+            .list_management_intents()?
             .into_iter()
             .find(|intent| intent.id == id)
             .ok_or_else(|| {
@@ -566,7 +566,7 @@ fn wait_management_image(
         if intent.desired != Desired::Open
             || host::unix_millis()? >= intent.expires_ms
             || journal
-                .management_observations(intent.instance)?
+                .list_management_observations(intent.instance)?
                 .iter()
                 .any(|observation| observation.id == id && observation.state.terminated())
         {

@@ -138,7 +138,7 @@ impl Worker {
             // Processes from a previous host boot cannot still execute. Keep
             // this proof even if their supervisor metadata was never published.
             record.cleanup = CleanupState::TerminationConfirmed;
-            self.journal.save(record)?;
+            self.journal.put(record)?;
             let observation = ObservedState::Stopped { outcome: None };
             if instance.desired == DesiredState::Running {
                 store.observe(
@@ -208,7 +208,7 @@ impl Worker {
                     }
                     if let Some(mut previous) = self.journal.get(attempt.id)? {
                         previous.cleanup = CleanupState::ResourcesRemoved;
-                        self.journal.save(&previous)?;
+                        self.journal.put(&previous)?;
                     }
                 }
             }
@@ -235,7 +235,7 @@ impl Worker {
 
             record.observed = ObservedState::Removed;
             record.cleanup = CleanupState::ResourcesRemoved;
-            self.journal.save(&record)?;
+            self.journal.put(&record)?;
             store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
             return Ok(());
         }
@@ -270,7 +270,7 @@ impl Worker {
                     };
                 }
 
-                self.journal.save(&WorkerRecord {
+                self.journal.put(&WorkerRecord {
                     instance: instance.id,
                     attempt: instance.attempt,
                     host_boot_id: self.boot.clone(),
@@ -620,7 +620,7 @@ impl Worker {
                 cleanup: CleanupState::Pending,
             });
         record.cleanup = CleanupState::TerminationConfirmed;
-        self.journal.save(&record)?;
+        self.journal.put(&record)?;
         Ok(())
     }
 

@@ -17,7 +17,7 @@ use cell::{
         StateLayout,
         internal::{self, Invocation, Task},
     },
-    store::ControllerStore,
+    store::{ControllerStore, NewInstance},
 };
 use serde::Deserialize;
 use tokio::io::AsyncBufReadExt as _;
@@ -207,7 +207,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
     let instance = store
-        .create(RequestId::new(), spec)
+        .create_instance(NewInstance::new(RequestId::new(), spec))
         .map_err(io::Error::other)?
         .instance;
     let grant = store
@@ -282,7 +282,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             result = &mut serving => return result,
             line = lines.next_line() => {
                 match line?.as_deref() {
-                    Some("inspect") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.egress_grant(id).map_err(io::Error::other)?, "inspect")?,
+                    Some("inspect") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.find_egress_grant(id).map_err(io::Error::other)?, "inspect")?,
                     Some("revoke") => print(&authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.revoke_egress_grant(RequestId::new(), id, now()?).map_err(io::Error::other)?, "revoked")?,
                     Some(command @ ("lose-reserve" | "lose-dispatch" | "lose-credit" | "lose-close")) => {
                         let stage = match command {
@@ -307,7 +307,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
                     Some("reopen") => {
                         let mut store = authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?;
                         *store = ControllerStore::open(&authority.database).map_err(io::Error::other)?;
-                        print(&store.egress_grant(id).map_err(io::Error::other)?, "reopened")?;
+                        print(&store.find_egress_grant(id).map_err(io::Error::other)?, "reopened")?;
                     }
                     Some("operations") => {
                         let page = authority.store.lock().map_err(|_| io::Error::other("fixture poisoned"))?.egress_operations(id, OperationFilter::All, None).map_err(io::Error::other)?;
@@ -329,7 +329,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
             .store
             .lock()
             .map_err(|_| io::Error::other("fixture poisoned"))?
-            .egress_grant(id)
+            .find_egress_grant(id)
             .map_err(io::Error::other)?,
         "stopped",
     )

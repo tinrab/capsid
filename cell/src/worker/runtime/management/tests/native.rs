@@ -23,7 +23,7 @@ use crate::{
     image::PreparedImage,
     node::Capability,
     runtime::{Channel, Firecracker},
-    store::{ControllerStore, StoreError},
+    store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, RuntimeMode, Snapshot, SupervisorConfig},
     versions,
     worker::{CleanupState, DriverPaths, Runtime},
@@ -122,13 +122,13 @@ fn sync(
 ) -> Result {
     for _ in 0..32 {
         if let Some(command) =
-            source.worker_command(delivery.node, journal.execution_receipt()?.as_ref())?
+            source.worker_command(delivery.node, journal.get_execution_receipt()?.as_ref())?
         {
             delivery.command = command;
             journal.accept_execution(delivery)?;
             continue;
         }
-        let observations = journal.execution_observations()?;
+        let observations = journal.list_execution_observations()?;
         if observations.is_empty() {
             return Ok(());
         }
@@ -211,7 +211,7 @@ fn begin(
     image: &str,
     action: cell_protocol::copy::Action,
 ) -> std::result::Result<Intent, Box<dyn Error>> {
-    let parent = source.get("managed")?;
+    let parent = source.find_instance("managed")?;
     let mut report = runtime.inspect()?;
     // This fixture drives the unfinished source adapter through the internal API.
     // Production agents continue omitting this capability.
@@ -232,7 +232,7 @@ fn begin(
 
 fn running(journal: &WorkerJournal, id: InstanceId) -> bool {
     journal
-        .execution_instance(id)
+        .find_execution_instance(id)
         .is_ok_and(|instance| matches!(instance.observed, ObservedState::Running { .. }))
 }
 
@@ -293,7 +293,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":64}}),
     )?;
     let parent = source
-        .create_on(RequestId::new(), spec, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
     let command = source
         .worker_command(node, None)?
@@ -347,7 +347,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         matches!(first,cell_protocol::GuestResult::Exec{state:cell_protocol::ExecState::Exited{stdout,..}} if stdout==b"launch\n")
     );
     sync(&mut source, &mut journal, &mut delivery)?;
-    source.request(parent.id, RequestId::new(), OperationKind::Stop)?;
+    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     sync(&mut source, &mut journal, &mut delivery)?;
     wait(|| {
         journal
@@ -355,7 +355,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
             .is_ok_and(|proof| proof.is_some_and(|proof| proof.cleanup != CleanupState::Pending))
     })?;
     sync(&mut source, &mut journal, &mut delivery)?;
-    let stopped = source.get("managed")?;
+    let stopped = source.find_instance("managed")?;
     let private = worker_root
         .join("instances")
         .join(parent.id.to_string())
@@ -432,15 +432,15 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "success preceded controller acknowledgement"
     );
     assert!(matches!(
-        source.request(parent.id, RequestId::new(), OperationKind::Start),
+        source.request_operation(parent.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
-    assert_eq!(source.get("managed")?.attempt, stopped.attempt);
+    assert_eq!(source.find_instance("managed")?.attempt, stopped.attempt);
     sync(&mut source, &mut journal, &mut delivery)?;
     let receipt = async_runtime.block_on(receiving)??;
     async_runtime.block_on(transferring)??;
     let cell_protocol::copy::Action::Upload { identity, .. } =
-        source.management_lease(intent.id)?.action
+        source.find_management_lease(intent.id)?.action
     else {
         return Err("upload grant lost its action".into());
     };
@@ -452,9 +452,9 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         "staged_upload_waits_for_actual_termination_and_exact_controller_ack_before_success",
     );
 
-    source.request(parent.id, RequestId::new(), OperationKind::Start)?;
+    source.request_operation(parent.id, RequestId::new(), OperationKind::Start)?;
     sync(&mut source, &mut journal, &mut delivery)?;
-    let restarted = source.get("managed")?;
+    let restarted = source.find_instance("managed")?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, restarted.attempt)?;
     let config: SupervisorConfig =
@@ -515,7 +515,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     owned.checked(
         "application_restart_retains_uploaded_bytes_and_management_does_not_run_its_entrypoint",
     );
-    source.request(parent.id, RequestId::new(), OperationKind::Stop)?;
+    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
     sync(&mut source, &mut journal, &mut delivery)?;
     wait(|| {
         journal
@@ -635,7 +635,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
     sync(&mut source, &mut journal, &mut delivery)?;
     owned.checked("cancellation_stops_the_vm_while_cleanup_obstruction_and_live_body_keep_ownership_and_scratch_fenced");
-    assert_eq!(source.get("managed")?.attempt, restarted.attempt);
+    assert_eq!(source.find_instance("managed")?.attempt, restarted.attempt);
     assert_eq!(fs::metadata(&private)?.ino(), inode);
     let intent = begin(
         &mut source,

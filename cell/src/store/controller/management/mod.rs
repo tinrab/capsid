@@ -264,7 +264,7 @@ fn admit(
 }
 
 impl ControllerStore {
-    pub fn management_lease(&self, id: AttemptId) -> Result<Lease, StoreError> {
+    pub fn find_management_lease(&self, id: AttemptId) -> Result<Lease, StoreError> {
         records::find(
             &self.connection,
             "SELECT record FROM remote_management WHERE id = ?1",
@@ -399,7 +399,7 @@ impl ControllerStore {
     }
 
     pub fn management_accepted(&self, id: AttemptId) -> Result<bool, StoreError> {
-        let lease = self.management_lease(id)?;
+        let lease = self.find_management_lease(id)?;
         let accepted: Option<i64> = self
             .connection
             .query_row(ACCEPTED_SEQUENCE, [lease.node], |row| row.get(0))
@@ -440,7 +440,7 @@ impl ControllerStore {
         Ok(None)
     }
 
-    pub fn management_images(&self) -> Result<Vec<String>, StoreError> {
+    pub fn list_management_images(&self) -> Result<Vec<String>, StoreError> {
         Ok(leases(&self.connection, None)?
             .into_iter()
             .filter_map(|lease| lease.intent.runtime_image)

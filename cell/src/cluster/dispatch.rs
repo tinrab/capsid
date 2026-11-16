@@ -152,7 +152,7 @@ fn management_grant(
     node: NodeId,
     id: AttemptId,
 ) -> io::Result<ManagementLease> {
-    let lease = store.management_lease(id).map_err(|error| {
+    let lease = store.find_management_lease(id).map_err(|error| {
         if matches!(error, StoreError::NotFound { .. }) {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -496,7 +496,7 @@ pub(crate) fn execute(
                         id: image,
                     })
                 } else if let Some(id) = image_id {
-                    let instance = store.get(id)?;
+                    let instance = store.find_instance(id)?;
                     if instance.worker != Some(request.session.node) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
@@ -529,7 +529,7 @@ pub(crate) fn execute(
                 });
                 serde_json::to_vec(&Polled {
                     private_networks: (report.has(Capability::PrivateNetworks))
-                        .then(|| store.private_networks().map_err(io::Error::from))
+                        .then(|| store.list_private_networks().map_err(io::Error::from))
                         .transpose()?,
                     volumes,
                     session: request.session,
@@ -562,9 +562,9 @@ pub(crate) fn execute(
                     }
                     lease.intent.runtime_image
                 } else {
-                    Some(store.get(request.instance)?.spec.image)
+                    Some(store.find_instance(request.instance)?.spec.image)
                 };
-                let instance = store.get(request.instance)?;
+                let instance = store.find_instance(request.instance)?;
                 if instance.worker != Some(request.session.node)
                     || allowed_image.as_deref() != Some(request.image.as_str())
                     || !crate::image::valid_content_id(&request.digest)

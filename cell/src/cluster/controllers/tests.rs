@@ -13,7 +13,7 @@ use crate::{
     domain::{InstanceSpec, RequestId},
     host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
-    store::{ControllerStore, StoreError},
+    store::{ControllerStore, NewInstance, StoreError},
     testing::free_address,
 };
 
@@ -91,7 +91,7 @@ fn append(
     store: &mut ControllerStore,
     data: serde_json::Value,
 ) -> std::result::Result<u64, StoreError> {
-    let ledger = store.ledger("tasks")?.id;
+    let ledger = store.find_ledger("tasks")?.id;
     let request = AppendRequest {
         request_id: RequestId::new(),
         data,
@@ -109,7 +109,7 @@ fn append_leased(
     data: serde_json::Value,
     token: Option<LeaseToken>,
 ) -> std::result::Result<u64, StoreError> {
-    let ledger = store.ledger("tasks")?.id;
+    let ledger = store.find_ledger("tasks")?.id;
     let request = AppendRequest {
         request_id,
         data,
@@ -122,7 +122,7 @@ fn append_leased(
 }
 
 fn entries(store: &ControllerStore) -> Result<Vec<serde_json::Value>> {
-    let ledger = store.ledger("tasks")?.id;
+    let ledger = store.find_ledger("tasks")?.id;
     Ok(store
         .read_ledger(ledger, Query::default())?
         .entries
@@ -161,7 +161,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
 
     // An append whose reply is lost when the leader stops, under a lease.
     let store = a.store.as_mut().ok_or("stopped")?;
-    let ledger = store.ledger("tasks")?.id;
+    let ledger = store.find_ledger("tasks")?.id;
     let lease = store
         .lease_ledger(
             ledger,
@@ -285,7 +285,7 @@ async fn test_local_execution_and_more_controllers_exclude_each_other() -> Resul
     a.store
         .as_mut()
         .ok_or("stopped")?
-        .create(RequestId::new(), local_spec()?)?;
+        .create_instance(NewInstance::new(RequestId::new(), local_spec()?))?;
     assert!(join(&a).await.is_err());
     a.stop().await;
 
@@ -295,7 +295,7 @@ async fn test_local_execution_and_more_controllers_exclude_each_other() -> Resul
         .store
         .as_mut()
         .ok_or("stopped")?
-        .create(RequestId::new(), local_spec()?);
+        .create_instance(NewInstance::new(RequestId::new(), local_spec()?));
     assert!(matches!(refused, Err(StoreError::Conflict(_))));
     for controller in [&mut a, &mut b] {
         controller.stop().await;

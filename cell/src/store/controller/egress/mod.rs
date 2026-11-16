@@ -134,7 +134,7 @@ fn previous(
 }
 
 impl ControllerStore {
-    pub fn egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
+    pub fn list_egress_entries(&self, after: Option<&str>) -> Result<Vec<Entry>, StoreError> {
         records::list(&self.connection, ENTRIES, [after])
     }
 
@@ -228,11 +228,11 @@ impl ControllerStore {
         Ok(entry)
     }
 
-    pub fn egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
+    pub fn find_egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
         resolve(&self.connection, reference)
     }
 
-    pub fn egress_named(&self, name: &str) -> Result<Option<Entry>, StoreError> {
+    pub fn get_named_egress(&self, name: &str) -> Result<Option<Entry>, StoreError> {
         current(&self.connection, name)
     }
 

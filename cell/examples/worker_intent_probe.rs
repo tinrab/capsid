@@ -8,7 +8,7 @@ use cell::{
     execution::Delivery,
     host::StateLayout,
     runtime::Channel,
-    store::{ControllerStore, WorkerJournal},
+    store::{ControllerStore, NewInstance, WorkerJournal},
 };
 use serde::Deserialize;
 
@@ -61,18 +61,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut source = ControllerStore::open(&root.controller_db())?;
             let instance = if action == "source" {
                 let request: Source = serde_json::from_slice(&input)?;
-                source.create(request.request_id, request.spec)?.instance
+                source
+                    .create_instance(NewInstance::new(request.request_id, request.spec))?
+                    .instance
             } else {
                 let request: Step = serde_json::from_slice(&input)?;
                 if let Some(observed) = request.observed {
-                    let current = source.get(request.instance)?;
-                    source.observe(current.id, current.attempt, observed)?;
+                    let current = source.find_instance(request.instance)?;
+                    source.observe_instance(current.id, current.attempt, observed)?;
                 }
 
-                source.request(request.instance, request.request_id, request.action)?;
-                source.get(request.instance)?
+                source.request_operation(request.instance, request.request_id, request.action)?;
+                source.find_instance(request.instance)?
             };
-            serde_json::json!({"attempts": source.attempts(instance.id)?, "instance":instance})
+            serde_json::json!({"attempts": source.list_attempts(instance.id)?, "instance":instance})
         }
         "apply" => {
             let delivery: Delivery = serde_json::from_slice(&input)?;
@@ -80,9 +82,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 WorkerJournal::open(&root.worker_db())?.accept_execution(&delivery)?,
             )?
         }
-        "observations" => {
-            serde_json::to_value(WorkerJournal::open(&root.worker_db())?.execution_observations()?)?
-        }
+        "observations" => serde_json::to_value(
+            WorkerJournal::open(&root.worker_db())?.list_execution_observations()?,
+        )?,
         "ack" => {
             let request: Ack = serde_json::from_slice(&input)?;
             serde_json::to_value(

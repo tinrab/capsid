@@ -640,7 +640,7 @@ where
 
 fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
     let journal = WorkerJournal::open(&root.worker_db())?;
-    let instance = journal.execution_instance(grant.instance)?;
+    let instance = journal.find_execution_instance(grant.instance)?;
     if journal.node_id()? != grant.node
         || instance.attempt != grant.attempt
         || instance.publisher != Some(grant.workload)

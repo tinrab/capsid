@@ -75,7 +75,7 @@ pub(crate) fn commit_claim(
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Expired, None)?);
         }
 
-        let instance = store.get(selection.instance)?;
+        let instance = store.find_instance(selection.instance)?;
         if instance.attempt != selection.attempt || !ready(root, &instance)? {
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Exited, None)?);
         }
@@ -92,11 +92,11 @@ pub(crate) fn commit_claim(
 
 pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) -> Result<(), Error> {
     for record in store
-        .pools()?
+        .list_pools()?
         .into_iter()
         .filter(|record| record.state != State::Removed)
     {
-        let mut owned = store.pool_members(record.id)?;
+        let mut owned = store.list_pool_members(record.id)?;
         let mut available = owned
             .iter()
             .filter(|member| matches!(member.state, MemberState::Ready | MemberState::Starting))
@@ -121,14 +121,14 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
             }
             match member.state {
                 MemberState::Starting | MemberState::Ready => {
-                    if let Some(creation) = store.creation(member.run_request)? {
+                    if let Some(creation) = store.get_creation(member.run_request)? {
                         let instance = creation.instance;
                         if ready(root, &instance)? {
                             if member.state != MemberState::Ready {
                                 store.observe_pool_member(member, MemberState::Ready)?;
                             }
 
-                            let current = store.pool(record.id)?;
+                            let current = store.find_pool(record.id)?;
                             if member.state != MemberState::Ready
                                 && (current.failures != 0
                                     || current.blocked.is_some()
@@ -164,7 +164,7 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
                         {
                             fail_member(store, &record.id.to_string(), member)?;
                         }
-                    } else if let Some(intent) = store.run_intent(member.run_request)? {
+                    } else if let Some(intent) = store.get_run_intent(member.run_request)? {
                         if !matches!(intent.state, RunState::Pending { .. }) {
                             fail_member(store, &record.id.to_string(), member)?;
                         }
@@ -191,7 +191,7 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
             }
         }
 
-        for claim in store.pool_claims(record.id)? {
+        for claim in store.list_pool_claims(record.id)? {
             let now = host::boot_time()?;
             match claim.state.clone() {
                 ClaimState::Waiting { .. } if record.state != State::Active => {
@@ -212,7 +212,7 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
                     commit_claim(root, store, claim)?;
                 }
                 ClaimState::Active { selection } => {
-                    let current = store.get(selection.instance)?;
+                    let current = store.find_instance(selection.instance)?;
                     let reason = if record.state == State::Removing && record.force {
                         Some(End::Removed)
                     } else if current.attempt != selection.attempt
@@ -243,10 +243,10 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
             }
         }
 
-        let current = store.pool(record.id)?;
+        let current = store.find_pool(record.id)?;
         if current.state == State::Removing
             && store
-                .pool_members(record.id)?
+                .list_pool_members(record.id)?
                 .iter()
                 .all(|member| member.state == MemberState::Removed)
         {
@@ -267,7 +267,7 @@ fn fail_member(
     member: &super::Member,
 ) -> Result<(), Error> {
     store.observe_pool_member(member, MemberState::Retiring)?;
-    let current = store.pool(target)?;
+    let current = store.find_pool(target)?;
     let mut next = current.clone();
     next.failures = next.failures.saturating_add(1);
     let delay = 1000_u64

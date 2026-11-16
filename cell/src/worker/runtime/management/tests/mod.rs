@@ -7,7 +7,7 @@ use crate::{
     execution::Delivery,
     host::StateLayout,
     runtime::Firecracker,
-    store::ControllerStore,
+    store::{ControllerStore, NewInstance},
     supervisor::RuntimeMode,
     worker::{CleanupState, DriverPaths, Runtime, WorkerRecord},
 };
@@ -41,10 +41,10 @@ fn stopped(
         serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/false"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let parent = source
-        .create_on(RequestId::new(), spec, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
-    source.request(parent.id, RequestId::new(), OperationKind::Stop)?;
-    source.observe(
+    source.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
+    source.observe_instance(
         parent.id,
         parent.attempt,
         ObservedState::Stopped { outcome: None },
@@ -58,7 +58,7 @@ fn stopped(
         command,
     };
     journal.accept_execution(&delivery)?;
-    journal.save(&WorkerRecord {
+    journal.put(&WorkerRecord {
         instance: parent.id,
         attempt: parent.attempt,
         host_boot_id: host::boot_id()?,
@@ -125,7 +125,7 @@ fn test_never_launched_grant_is_released_on_recovery_without_creating_execution_
             .exists()
     );
     assert_eq!(
-        journal.execution_instance(intent.instance)?.desired,
+        journal.find_execution_instance(intent.instance)?.desired,
         DesiredState::Stopped
     );
     drop(runtime);

@@ -100,7 +100,7 @@ pub(crate) fn insert(connection: &Connection, revision: RevisionId) -> Result<()
 }
 
 impl ControllerStore {
-    pub fn revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
+    pub fn find_revision_source(&self, revision: RevisionId) -> Result<Acquisition, StoreError> {
         find(&self.connection, revision)
     }
 
@@ -163,7 +163,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub(crate) fn revision_sources(&self) -> Result<Vec<Acquisition>, StoreError> {
+    pub(crate) fn list_revision_sources(&self) -> Result<Vec<Acquisition>, StoreError> {
         records::list(&self.connection, LIVE, [])
     }
 }

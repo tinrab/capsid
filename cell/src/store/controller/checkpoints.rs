@@ -199,7 +199,7 @@ impl ControllerStore {
         mutation_target(&self.connection, target, request, MutationKind::Remove)
     }
 
-    pub(crate) fn checkpoint_create_replay(
+    pub(crate) fn replay_create_checkpoint(
         &self,
         request: &CreateRequest,
     ) -> Result<Option<Record>, StoreError> {
@@ -223,7 +223,7 @@ impl ControllerStore {
         }
     }
 
-    pub fn checkpoints(&self) -> Result<Vec<Record>, StoreError> {
+    pub fn list_checkpoints(&self) -> Result<Vec<Record>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM checkpoints ORDER BY rowid",
@@ -231,7 +231,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn checkpoint(&self, target: &str) -> Result<Record, StoreError> {
+    pub fn find_checkpoint(&self, target: &str) -> Result<Record, StoreError> {
         records::find_named(&self.connection, target)
     }
 
@@ -240,7 +240,7 @@ impl ControllerStore {
     }
 
     pub(crate) fn checkpoint_pins_attempt(&self, attempt: AttemptId) -> Result<bool, StoreError> {
-        Ok(self.checkpoints()?.iter().any(|record| {
+        Ok(self.list_checkpoints()?.iter().any(|record| {
             record.source_attempt == attempt && !matches!(record.state, State::Deleted)
         }))
     }
@@ -251,7 +251,7 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<Option<crate::checkpoint::restore::Intent>, StoreError> {
         Ok(self
-            .checkpoints()?
+            .list_checkpoints()?
             .into_iter()
             .find(|record| record.instance == instance && record.restores.contains(&attempt))
             .map(|record| crate::checkpoint::restore::Intent {
@@ -261,11 +261,11 @@ impl ControllerStore {
     }
 
     pub fn create_checkpoint(&mut self, request: &CreateRequest) -> Result<Record, StoreError> {
-        if let Some(record) = self.checkpoint_create_replay(request)? {
+        if let Some(record) = self.replay_create_checkpoint(request)? {
             return Ok(record);
         }
 
-        let instance = self.get(&request.instance)?;
+        let instance = self.find_instance(&request.instance)?;
         if request.request_id.is_internal() {
             return Err(StoreError::Conflict(
                 "checkpoint requires an operator request identity".into(),
@@ -602,6 +602,7 @@ mod tests {
     use crate::{
         domain::{Instance, InstanceSpec, Runtime, restart::Policy},
         host::StateLayout,
+        store::NewInstance,
     };
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
@@ -625,8 +626,10 @@ mod tests {
             egress: Default::default(),
             published_ports: Vec::new(),
         };
-        let instance = store.create(RequestId::new(), spec)?.instance;
-        store.observe(
+        let instance = store
+            .create_instance(NewInstance::new(RequestId::new(), spec))?
+            .instance;
+        store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Running {
@@ -634,7 +637,7 @@ mod tests {
                 readiness: None,
             },
         )?;
-        store.get(instance.id)
+        store.find_instance(instance.id)
     }
 
     fn complete_capture(
@@ -645,7 +648,7 @@ mod tests {
         // the independent file and VMM evidence used by the runtime observer.
         record.state = State::Captured;
         store.observe_checkpoint(&record)?;
-        store.observe(
+        store.observe_instance(
             record.instance,
             record.source_attempt,
             ObservedState::Stopped { outcome: None },
@@ -671,7 +674,7 @@ mod tests {
         assert_eq!(store.create_checkpoint(&create)?.id, first.id);
         assert!(
             store
-                .request(instance.id, RequestId::new(), OperationKind::Start)
+                .request_operation(instance.id, RequestId::new(), OperationKind::Start)
                 .is_err()
         );
         let first = complete_capture(&mut store, first)?;
@@ -679,9 +682,9 @@ mod tests {
         let mut removed = store.remove_checkpoint("parked", remove)?;
         removed.state = State::Deleted;
         store.observe_checkpoint(&removed)?;
-        store.request(instance.id, RequestId::new(), OperationKind::Start)?;
-        let current = store.get("session")?;
-        store.observe(
+        store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
+        let current = store.find_instance("session")?;
+        store.observe_instance(
             current.id,
             current.attempt,
             ObservedState::Running {
@@ -698,7 +701,7 @@ mod tests {
         let mut store = ControllerStore::open(&path)?;
         assert_eq!(store.create_checkpoint(&create)?.id, first.id);
         assert_eq!(store.remove_checkpoint("parked", remove)?.id, first.id);
-        assert_eq!(store.checkpoint("parked")?.id, second.id);
+        assert_eq!(store.find_checkpoint("parked")?.id, second.id);
         assert!(
             store
                 .restore_checkpoint("parked", create.request_id)
@@ -718,32 +721,35 @@ mod tests {
             instance: "session".into(),
             name: Some("parked".into()),
         })?;
-        assert_eq!(store.get("session")?.desired, DesiredState::Stopped);
+        assert_eq!(
+            store.find_instance("session")?.desired,
+            DesiredState::Stopped
+        );
         assert!(matches!(
-            store.get("session")?.restart.phase,
+            store.find_instance("session")?.restart.phase,
             Phase::Suspended
         ));
         complete_capture(&mut store, created)?;
         let request = RequestId::new();
         let mut record = store.restore_checkpoint("parked", request)?;
-        let attempt = store.get("session")?.attempt;
+        let attempt = store.find_instance("session")?.attempt;
         store.restore_checkpoint("parked", request)?;
-        assert_eq!(store.get("session")?.attempt, attempt);
+        assert_eq!(store.find_instance("session")?.attempt, attempt);
         assert_ne!(attempt, instance.attempt);
         record.state = State::Ready;
         record.last_error = Some("restore input became unavailable".into());
         store.observe_checkpoint(&record)?;
-        let current = store.get("session")?;
+        let current = store.find_instance("session")?;
         assert_eq!(current.desired, DesiredState::Stopped);
         assert!(matches!(current.restart.phase, Phase::Suspended));
         assert!(matches!(
             store
-                .operation_for_request(request, instance.id, OperationKind::Start)?
+                .get_operation_for_request(request, instance.id, OperationKind::Start)?
                 .map(|operation| operation.state),
             Some(OperationState::Failed { .. })
         ));
         store.restore_checkpoint("parked", request)?;
-        assert_eq!(store.get("session")?.attempt, attempt);
+        assert_eq!(store.find_instance("session")?.attempt, attempt);
         Ok(())
     }
 }

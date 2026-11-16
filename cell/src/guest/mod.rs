@@ -124,7 +124,7 @@ pub(crate) fn execute(
     call: &GuestCall,
     now_millis: u64,
 ) -> Result<GuestReply, Error> {
-    let instance = store.get(call.instance)?;
+    let instance = store.find_instance(call.instance)?;
     if instance.worker != node
         || instance.attempt != call.attempt
         || instance.desired != DesiredState::Running
@@ -190,7 +190,7 @@ fn brokers(store: &ControllerStore, instance: &Instance, now_millis: u64) -> Res
     }
 
     let grant = store
-        .egress_grant_for_attempt(instance.attempt)?
+        .get_attempt_egress_grant(instance.attempt)?
         .ok_or_else(|| Error::conflict("this attempt has no network grant yet"))?;
     let now = i64::try_from(now_millis).map_err(io::Error::other)?;
     let inspection = store.inspect_egress_grant(grant.id, now)?;

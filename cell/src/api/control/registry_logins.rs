@@ -10,7 +10,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             store.put_registry_login(&login)?;
             encode(login)
         }
-        Action::RegistryLogins => encode(store.registry_logins()?),
+        Action::RegistryLogins => encode(store.list_registry_logins()?),
         Action::RegistryLoginRemove(registry) => {
             Ok(json!({ "removed": store.remove_registry_login(&registry)? }))
         }

@@ -46,7 +46,7 @@ impl Catalogue for ControllerStore {
 
 impl Catalogue for WorkerJournal {
     fn volumes(&self) -> io::Result<Vec<Volume>> {
-        Ok(self.worker_volumes()?)
+        Ok(self.list_worker_volumes()?)
     }
 
     fn observe(&mut self, id: VolumeId, state: VolumeState) -> io::Result<bool> {
@@ -54,7 +54,7 @@ impl Catalogue for WorkerJournal {
     }
 
     fn removable(&self, id: VolumeId) -> io::Result<bool> {
-        Ok(!self.execution_instances()?.iter().any(|instance| {
+        Ok(!self.list_execution_instances()?.iter().any(|instance| {
             instance.observed != ObservedState::Removed
                 && instance.spec.mounts.iter().any(|mount| mount.volume == id)
         }))
@@ -125,7 +125,7 @@ pub(crate) fn reserves_resources(root: &Path, volume: &Volume) -> io::Result<boo
 
 fn local_volumes(store: &ControllerStore) -> io::Result<Vec<Volume>> {
     Ok(store
-        .volumes()?
+        .list_volumes()?
         .into_iter()
         .filter(|volume| volume.worker.is_none())
         .collect())

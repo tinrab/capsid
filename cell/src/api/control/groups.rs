@@ -19,12 +19,12 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let group = store.create_job_group(request.request_id, request.spec)?;
             encode(store.inspect_job_group(group.id)?)
         }
-        Action::Groups => encode(store.job_groups()?),
+        Action::Groups => encode(store.list_job_groups()?),
         Action::Group(target) => encode(store.inspect_job_group(&target)?),
         Action::GroupSubmit(target, request) => {
             // Resolve accepted identities before consulting mutable live prerequisites.
             let workload = if let Some(workload) =
-                store.group_submission(&target, request.request_id, &request.spec)?
+                store.replay_job_group_submission(&target, request.request_id, &request.spec)?
             {
                 workload
             } else {
@@ -56,8 +56,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             };
             let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
-                .job_submission(request.request_id)?
-                .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                .get_job_submission(request.request_id)?
+                .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
                 .transpose()?;
             encode(inspection)
         }

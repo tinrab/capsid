@@ -40,7 +40,8 @@ use instances::{
 pub use management::Lease as ManagementLease;
 pub(crate) use management::reservations as management_reservations;
 pub use registry_logins::RegistryLogin;
-pub(crate) use runs::has_local_instances;
+pub use runs::NewInstance;
+pub(crate) use runs::{Placement, has_local_instances};
 
 use super::{
     AuthorityEpoch, Leadership, Resource, Selector, StoreError, authority, receipts, records,

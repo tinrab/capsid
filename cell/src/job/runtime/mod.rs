@@ -125,17 +125,17 @@ fn poll_at(
     let Some(id) = workload.job else {
         return Ok(());
     };
-    let run = store.job_run(&workload.id.to_string(), id)?;
+    let run = store.find_job_run(&workload.id.to_string(), id)?;
     if matches!(run.state, State::Finished { .. }) {
         return Ok(());
     }
 
-    let revision = store.workload_revision(run.revision)?;
+    let revision = store.find_workload_revision(run.revision)?;
     let settings = revision.spec.job.unwrap_or_default();
     let replica = workload
         .job_replica()
         .ok_or_else(|| io::Error::other("finite job has no unique replica allocation"))?;
-    let creation = store.creation(replica.run_request)?;
+    let creation = store.get_creation(replica.run_request)?;
     let Some(creation) = creation else {
         if let WorkloadState::Failed { reason } = &replica.state {
             write(
@@ -502,7 +502,7 @@ fn poll_at(
             }
 
             if instance.worker.is_none()
-                && let Err(error) = worker.admit_restart(&instance, &store.list()?)
+                && let Err(error) = worker.admit_restart(&instance, &store.list_instances()?)
             {
                 return blocked(store, &run, plan, &error.to_string()).map_err(Error::from);
             }
@@ -524,7 +524,7 @@ fn poll_at(
             match store.start_job(&run, instance.id, plan, now, &candidates) {
                 Ok(started) => {
                     if started && instance.worker.is_none() {
-                        worker.reserve_attempt(&store.get(instance.id)?)?;
+                        worker.reserve_attempt(&store.find_instance(instance.id)?)?;
                     }
                 }
                 Err(error @ StoreError::Busy(_)) => {

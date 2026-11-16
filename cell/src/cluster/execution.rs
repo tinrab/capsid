@@ -145,10 +145,10 @@ async fn poll(
     volumes: bool,
 ) -> io::Result<Option<Image>> {
     let mut journal = WorkerJournal::open(&root.worker_db())?;
-    let observation = journal.execution_observations()?.into_iter().next();
+    let observation = journal.list_execution_observations()?.into_iter().next();
     let application = if request_image {
         journal
-            .execution_instances()?
+            .list_execution_instances()?
             .into_iter()
             .find(|instance| {
                 instance.desired == DesiredState::Running
@@ -164,7 +164,7 @@ async fn poll(
     };
     let mut helper = None;
     if request_image {
-        for intent in journal.management_intents()? {
+        for intent in journal.list_management_intents()? {
             if intent.desired == Desired::Open
                 && intent.runtime_image.as_ref().is_some_and(|image| {
                     !root
@@ -186,7 +186,7 @@ async fn poll(
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
         session,
-        receipt: journal.execution_receipt()?,
+        receipt: journal.get_execution_receipt()?,
         observation: observation.clone(),
         image: if management_image.is_some() {
             None
@@ -254,12 +254,12 @@ async fn poll(
     if let Some(image) = &reply.image {
         let expected = if let Some(id) = image.management {
             journal
-                .management_intents()?
+                .list_management_intents()?
                 .into_iter()
                 .find(|intent| intent.id == id && intent.instance == image.instance)
                 .and_then(|intent| intent.runtime_image)
         } else {
-            Some(journal.execution_instance(image.instance)?.spec.image)
+            Some(journal.find_execution_instance(image.instance)?.spec.image)
         };
         if expected.as_deref() != Some(image.id.as_str())
             || !wanted(&journal, image.instance, image.management)?
@@ -361,10 +361,10 @@ fn wanted(
     management: Option<AttemptId>,
 ) -> io::Result<bool> {
     let Some(id) = management else {
-        return Ok(journal.execution_instance(instance)?.desired == DesiredState::Running);
+        return Ok(journal.find_execution_instance(instance)?.desired == DesiredState::Running);
     };
     let Some(intent) = journal
-        .management_intents()?
+        .list_management_intents()?
         .into_iter()
         .find(|intent| intent.id == id && intent.instance == instance)
     else {
@@ -373,7 +373,7 @@ fn wanted(
     Ok(intent.desired == Desired::Open
         && host::unix_millis()? < intent.expires_ms
         && journal
-            .management_observations(instance)?
+            .list_management_observations(instance)?
             .iter()
             .any(|observation| observation.id == id && !observation.state.terminated()))
 }

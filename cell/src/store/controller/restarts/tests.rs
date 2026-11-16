@@ -5,6 +5,7 @@ use crate::{
     domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy},
     host::StateLayout,
     restart::delay_ms,
+    store::NewInstance,
 };
 
 fn instance(
@@ -15,7 +16,9 @@ fn instance(
         "name":"retry", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
         "resources":crate::domain::Resources::default(), "restart":policy
     }))?;
-    Ok(store.create(RequestId::new(), spec)?.instance)
+    Ok(store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance)
 }
 
 fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, StoreError> {
@@ -48,14 +51,14 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let first = instance(&mut store, Policy::OnFailure)?;
-    store.observe(
+    store.observe_instance(
         first.id,
         first.attempt,
         ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(7)),
         },
     )?;
-    let current = store.get("retry")?;
+    let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
@@ -70,11 +73,11 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
     )?);
     assert!(store.start_restart(first.id, &plan, &plan.not_before, &[])?);
     assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[])?);
-    let next = store.get("retry")?;
+    let next = store.find_instance("retry")?;
     assert_ne!(next.attempt, first.attempt);
     assert_eq!(next.restart.restarts, 1);
     assert_eq!(next.restart.consecutive, 1);
-    assert_eq!(store.attempts("retry")?.len(), 2);
+    assert_eq!(store.list_attempts("retry")?.len(), 2);
     Ok(())
 }
 
@@ -85,24 +88,27 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
-    store.observe(
+    store.observe_instance(
         first.id,
         first.attempt,
         ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(0)),
         },
     )?;
-    let current = store.get("retry")?;
+    let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
     let stop = RequestId::new();
-    store.request(first.id, stop, OperationKind::Stop)?;
+    store.request_operation(first.id, stop, OperationKind::Stop)?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.get("retry")?.restart.phase, Phase::Suspended);
+    assert_eq!(
+        store.find_instance("retry")?.restart.phase,
+        Phase::Suspended
+    );
     assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[])?);
-    store.request(first.id, RequestId::new(), OperationKind::Start)?;
-    store.request(first.id, stop, OperationKind::Stop)?;
-    let current = store.get("retry")?;
+    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(first.id, stop, OperationKind::Stop)?;
+    let current = store.find_instance("retry")?;
     assert!(matches!(current.restart.phase, Phase::Watching { .. }));
     assert_eq!(current.restart.consecutive, 0);
     Ok(())
@@ -117,34 +123,36 @@ fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history()
     let unknown = ObservedState::Unknown {
         reason: "lost supervisor".into(),
     };
-    store.observe(first.id, first.attempt, unknown.clone())?;
-    let current = store.get("retry")?;
+    store.observe_instance(first.id, first.attempt, unknown.clone())?;
+    let current = store.find_instance("retry")?;
     let plan = schedule(&mut store, &current)?;
     store.quiesce_restart(first.id, &plan)?;
-    assert_eq!(store.get("retry")?.desired, DesiredState::Stopped);
+    assert_eq!(store.find_instance("retry")?.desired, DesiredState::Stopped);
     assert_eq!(
-        store.operation(store.get("retry")?.operation)?.state,
+        store
+            .find_operation(store.find_instance("retry")?.operation)?
+            .state,
         crate::domain::OperationState::Pending
     );
     assert!(matches!(
-        store.request(first.id, plan.stop_request, OperationKind::Stop),
+        store.request_operation(first.id, plan.stop_request, OperationKind::Stop),
         Err(StoreError::Conflict(_))
     ));
     assert!(matches!(
-        store.operation_for_request(plan.stop_request, first.id, OperationKind::Stop),
+        store.get_operation_for_request(plan.stop_request, first.id, OperationKind::Stop),
         Err(StoreError::Conflict(_))
     ));
     assert!(matches!(
-        store.get("retry")?.restart.phase,
+        store.find_instance("retry")?.restart.phase,
         Phase::Backoff { .. }
     ));
-    store.observe(
+    store.observe_instance(
         first.id,
         first.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     assert!(store.start_restart(first.id, &plan, &plan.not_before, &[])?);
-    assert_eq!(store.attempts("retry")?[0].observed, unknown);
+    assert_eq!(store.list_attempts("retry")?[0].observed, unknown);
     Ok(())
 }
 
@@ -200,7 +208,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
     }))?;
     let first = store
-        .create_on(RequestId::new(), spec, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     store.worker_command(node, Some(&command_receipt(&command)?))?;
@@ -246,7 +254,7 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     );
     assert!(store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
     assert!(!store.start_restart(first.id, &plan, &plan.not_before, &[worker(node)])?);
-    let next = store.get("remote")?;
+    let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
     assert_eq!(next.worker, Some(node));
     assert_eq!(next.desired, DesiredState::Running);

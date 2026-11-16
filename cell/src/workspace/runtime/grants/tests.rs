@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     domain::{RequestId, WorkspaceGrantId},
     runtime::Channel,
+    store::NewInstance,
     workspace::{Access, AttachRequest},
 };
 
@@ -15,7 +16,9 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
     let mut client_spec = storage.spec.clone();
     client_spec.name = "client".into();
     client_spec.mounts.clear();
-    let client = store.create(RequestId::new(), client_spec)?.instance;
+    let client = store
+        .create_instance(NewInstance::new(RequestId::new(), client_spec))?
+        .instance;
     let value = store.attach_workspace(
         "shared",
         AttachRequest {
@@ -27,7 +30,7 @@ fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work)> {
         },
     )?;
     store.begin_workspace_grant(value.id, value.execution.id, storage.attempt)?;
-    let value = store.workspace_attachment(value.id)?;
+    let value = store.find_workspace_attachment(value.id)?;
     let work = Work {
         attachment: value,
         storage: storage.id,
@@ -59,13 +62,13 @@ fn test_scope_mismatch_cannot_activate_or_revoke_a_grant() -> Result {
     }
     assert!(apply(&mut store, &work, invalid).is_err());
     assert_eq!(
-        store.workspace_attachment(work.attachment.id)?,
+        store.find_workspace_attachment(work.attachment.id)?,
         work.attachment
     );
     apply(&mut store, &work, receipt(&work, StorageGrantState::Active))?;
     assert!(matches!(
         store
-            .workspace_attachment(work.attachment.id)?
+            .find_workspace_attachment(work.attachment.id)?
             .execution
             .grant,
         Grant::Active { .. }
@@ -80,7 +83,7 @@ fn test_delayed_grant_does_not_reverse_accepted_revocation() -> Result {
     apply(&mut store, &work, receipt(&work, StorageGrantState::Active))?;
     assert!(matches!(
         store
-            .workspace_attachment(work.attachment.id)?
+            .find_workspace_attachment(work.attachment.id)?
             .execution
             .grant,
         Grant::Revoking { .. }
@@ -92,7 +95,7 @@ fn test_delayed_grant_does_not_reverse_accepted_revocation() -> Result {
     )?;
     assert_eq!(
         store
-            .workspace_attachment(work.attachment.id)?
+            .find_workspace_attachment(work.attachment.id)?
             .execution
             .grant,
         Grant::Revoked
@@ -106,7 +109,7 @@ fn test_delayed_grant_does_not_reverse_accepted_revocation() -> Result {
     )?;
     assert_eq!(
         store
-            .workspace_attachment(work.attachment.id)?
+            .find_workspace_attachment(work.attachment.id)?
             .execution
             .grant,
         Grant::Revoked

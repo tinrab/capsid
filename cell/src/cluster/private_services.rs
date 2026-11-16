@@ -317,7 +317,8 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
         tokio::time::timeout(forwarding::CONNECT_TIMEOUT, read(&mut stream))
             .await
             .map_err(io::Error::other)??;
-    let instance = WorkerJournal::open(&root.worker_db())?.execution_instance(source.instance)?;
+    let instance =
+        WorkerJournal::open(&root.worker_db())?.find_execution_instance(source.instance)?;
     if instance.worker != Some(session.node) {
         return Err(denied("private source belongs to another worker"));
     }
@@ -425,7 +426,7 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
         supervisor::{self, SupervisorConfig},
     };
     let journal = WorkerJournal::open(&root.worker_db())?;
-    let instance = journal.execution_instance(dial.instance)?;
+    let instance = journal.find_execution_instance(dial.instance)?;
     if journal.node_id()? != dial.destination_session.node
         || instance.attempt != dial.attempt
         || instance.desired != DesiredState::Running

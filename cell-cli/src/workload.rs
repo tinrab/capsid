@@ -817,7 +817,7 @@ mod tests {
             }))?,
         )?;
         let id = workload.job.ok_or("missing finite run")?;
-        let mut run = store.job_run(&workload.id.to_string(), id)?;
+        let mut run = store.find_job_run(&workload.id.to_string(), id)?;
         assert!(pending_placement(&run, &workload).is_none());
         workload.replicas[0].blocked = Some("worker CPU capacity is unavailable".into());
         let first = pending_placement(&run, &workload).ok_or("missing CPU diagnostic")?;

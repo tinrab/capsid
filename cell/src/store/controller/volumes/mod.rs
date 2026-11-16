@@ -43,7 +43,7 @@ impl ControllerStore {
         resources.1 = resources.1.saturating_add(management.1);
         let overhead = report.scheduling.as_ref().map_or(128, |s| s.overhead_mib);
         for instance in self
-            .list()?
+            .list_instances()?
             .into_iter()
             .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
         {

@@ -4,6 +4,7 @@ use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspa
 use crate::{
     domain::{self, Resources},
     job_group::Spec,
+    store::NewInstance,
     workload::State,
 };
 
@@ -23,8 +24,12 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
         .store
         .resolve_workspaces(&[requested(Access::ReadWrite)])?;
     let request = RequestId::new();
-    let first = f.store.create(request, selected.clone())?;
-    let replay = f.store.create(request, selected.clone())?;
+    let first = f
+        .store
+        .create_instance(NewInstance::new(request, selected.clone()))?;
+    let replay = f
+        .store
+        .create_instance(NewInstance::new(request, selected.clone()))?;
     assert_eq!(first.instance.id, replay.instance.id);
     assert_eq!(
         first.instance.startup_workspaces,
@@ -48,12 +53,13 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     );
     let rejected = RequestId::new();
     assert!(matches!(
-        f.store.create(rejected, selected),
+        f.store
+            .create_instance(NewInstance::new(rejected, selected)),
         Err(StoreError::Busy(_))
     ));
-    assert!(f.store.creation(rejected)?.is_none());
+    assert!(f.store.get_creation(rejected)?.is_none());
     assert!(matches!(
-        f.store.get("conflicting-writer"),
+        f.store.find_instance("conflicting-writer"),
         Err(StoreError::NotFound { .. })
     ));
     assert_eq!(f.store.inspect_workspace("shared")?.attachments.len(), 1);
@@ -121,7 +127,7 @@ fn test_queued_group_job_pins_workspace_until_declaration_removal() -> Result {
     let workload = f
         .store
         .submit_group_job(&group.id.to_string(), RequestId::new(), definition)?;
-    let revision = f.store.workload_revision(workload.revision)?;
+    let revision = f.store.find_workload_revision(workload.revision)?;
     assert_eq!(revision.workspaces[0].workspace, f.workspace.id);
     assert_eq!(
         f.store.inspect_workspace("shared")?.workloads,

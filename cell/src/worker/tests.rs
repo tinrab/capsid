@@ -14,6 +14,7 @@ use crate::{
     job::{self, Outcome},
     recovery,
     runtime::Firecracker,
+    store::NewInstance,
     supervisor,
     supervisor::{ProcessState, Snapshot},
     versions,
@@ -25,12 +26,14 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, _) = admission_fixture()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     worker.reserve_auxiliary(None);
     for _ in 0..3 {
-        let current = store.get(instance.id)?;
+        let current = store.find_instance(instance.id)?;
         worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
-        let pending = store.get(instance.id)?;
+        let pending = store.find_instance(instance.id)?;
         assert_eq!(pending.attempt, instance.attempt);
         assert_eq!(
             pending.observed,
@@ -43,21 +46,27 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
         assert!(!worker.root.attempt(instance.attempt).exists());
         assert!(worker.children.is_empty());
     }
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let current = store.get(instance.id)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
-        store.get(instance.id)?.observed,
+        store.find_instance(instance.id)?.observed,
         ObservedState::Stopped { outcome: None }
     );
-    store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
-    let current = store.get(instance.id)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
+    let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
-    assert_eq!(store.get(instance.id)?.observed, ObservedState::Removed);
+    assert_eq!(
+        store.find_instance(instance.id)?.observed,
+        ObservedState::Removed
+    );
     worker.reserve_auxiliary(Some(Reservations::default()));
-    let current = store.get(instance.id)?;
+    let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
-    assert_eq!(store.get(instance.id)?.observed, ObservedState::Removed);
+    assert_eq!(
+        store.find_instance(instance.id)?.observed,
+        ObservedState::Removed
+    );
     assert!(worker.children.is_empty());
     Ok(())
 }
@@ -67,7 +76,9 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, path) = admission_fixture()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     manifest
         .as_object_mut()
@@ -80,7 +91,7 @@ fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure()
     worker.reserve_auxiliary(None);
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     assert!(matches!(
-        store.get(instance.id)?.observed,
+        store.find_instance(instance.id)?.observed,
         ObservedState::Failed {
             stage: StartupStage::Admission,
             ..
@@ -104,8 +115,10 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
     );
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
-    store.observe(
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Pending {
@@ -114,10 +127,10 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
         },
     )?;
     worker.reserve_auxiliary(None);
-    let current = store.get(instance.id)?;
+    let current = store.find_instance(instance.id)?;
     worker.reconcile_one(&current, slice::from_ref(&current), &mut store)?;
     assert_eq!(
-        store.get(instance.id)?.observed,
+        store.find_instance(instance.id)?.observed,
         ObservedState::Pending {
             stage: StartupStage::Preparation,
             reason: Some(PendingReason::ReservationsUnavailable),
@@ -125,7 +138,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
     );
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    let retained = store.get(instance.id)?;
+    let retained = store.find_instance(instance.id)?;
     assert_eq!(retained.attempt, instance.attempt);
     assert_eq!(
         retained.observed,
@@ -137,7 +150,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
     worker.reserve_auxiliary(Some(Reservations::default()));
     worker.reconcile_one(&retained, slice::from_ref(&retained), &mut store)?;
     assert_eq!(
-        store.get(instance.id)?.observed,
+        store.find_instance(instance.id)?.observed,
         ObservedState::Pending {
             stage: StartupStage::Preparation,
             reason: Some(PendingReason::SecretDeliveryUnavailable),
@@ -160,10 +173,10 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
     let (root, _worker, spec, _) = admission_fixture()?;
     let path = root.path().join("classified.db");
     let mut store = ControllerStore::open(&path)?;
-    let creation = store.create(RequestId::new(), spec)?;
+    let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
     let instance = &creation.instance;
     let code = Category::PermissionDenied;
-    store.observe(
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Failed {
@@ -174,9 +187,9 @@ fn test_startup_rejection_category_survives_operation_completion_and_controller_
     )?;
     drop(store);
     let store = ControllerStore::open(&path)?;
-    assert!(matches!(store.operation(creation.operation.id)?.state,
+    assert!(matches!(store.find_operation(creation.operation.id)?.state,
         OperationState::Failed { code: Some(retained), .. } if retained == code));
-    let retained = store.get(instance.id)?;
+    let retained = store.find_instance(instance.id)?;
     assert!(matches!(job::known(&retained),
         Some(Outcome::Failed { code: Some(retained), .. }) if retained == code));
     assert!(matches!(store.attempts(instance.id)?[0].observed,
@@ -197,9 +210,13 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     );
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     spec.name = "queued-first".into();
-    let first = store.create(RequestId::new(), spec.clone())?.instance;
+    let first = store
+        .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
+        .instance;
     spec.name = "queued-second".into();
-    let second = store.create(RequestId::new(), spec)?.instance;
+    let second = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let queued = [first.clone(), second.clone()];
     assert_eq!(worker.reservations(&queued, None)?, Reservations::default());
     worker.reserve_auxiliary(Some(Reservations {
@@ -212,7 +229,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     }
     worker.reserve_auxiliary(Some(Reservations::default()));
     worker.reconcile_one(&first, &queued, &mut store)?;
-    let retained = store.get(first.id)?;
+    let retained = store.find_instance(first.id)?;
     assert_eq!(retained.attempt, first.attempt);
     assert!(matches!(
         retained.observed,
@@ -250,9 +267,11 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
     );
     fs::write(metadata, serde_json::to_vec(&manifest)?)?;
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
-    let failed = store.get(instance.id)?;
+    let failed = store.find_instance(instance.id)?;
     assert!(matches!(
         failed.observed,
         ObservedState::Failed {
@@ -288,7 +307,9 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
     spec.name = "cpu-candidate".into();
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
-    let candidate = store.create(RequestId::new(), spec)?.instance;
+    let candidate = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let count = thread::available_parallelism()?.get() / 32 + 1;
     let mut all = vec![candidate.clone()];
     for _ in 0..count {
@@ -323,7 +344,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
             .get(owner.attempt)?
             .ok_or("missing resource claim")?;
         record.cleanup = CleanupState::TerminationConfirmed;
-        worker.journal.save(&record)?;
+        worker.journal.put(&record)?;
         assert!(
             worker.reserve_attempt(owner).is_err(),
             "terminated claim resurrected"
@@ -386,7 +407,9 @@ fn test_worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
     );
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
     spec.name = "capacity".into();
-    let mut instance = store.create(RequestId::new(), spec)?.instance;
+    let mut instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     instance.worker = Some(worker.journal.node_id()?);
     instance.spec.resources.vcpus = 32;
     let count = thread::available_parallelism()?.get() / 32 + 1;
@@ -422,7 +445,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     use std::collections::BTreeSet;
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
     let store = ControllerStore::open(&worker.root.controller_db())?;
-    let all = store.list()?;
+    let all = store.list_instances()?;
     let mut full = all.clone();
     let total = admission::host_memory()?.0;
     full[0].spec.resources.memory_mib = u32::try_from(total.saturating_sub(640))?;
@@ -515,9 +538,11 @@ fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_sp
         },
     );
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
-    let pending = store.get(instance.id)?;
+    let pending = store.find_instance(instance.id)?;
     assert!(matches!(
         pending.observed,
         ObservedState::Pending {
@@ -534,11 +559,11 @@ fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_sp
             .exists()
     );
     assert!(worker.children.is_empty());
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let stopped = store.get(instance.id)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    let stopped = store.find_instance(instance.id)?;
     worker.reconcile_one(&stopped, slice::from_ref(&stopped), &mut store)?;
     assert!(matches!(
-        store.get(instance.id)?.observed,
+        store.find_instance(instance.id)?.observed,
         ObservedState::Stopped { .. }
     ));
     assert!(worker.children.is_empty());
@@ -557,9 +582,11 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
         },
     );
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    let instance = store.get(instance.id)?;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    let instance = store.find_instance(instance.id)?;
     // The stub records that cleanup process creation was reached. Resolving
     // this unconfigured secret first would fail before any child was spawned.
     use std::os::unix::fs::PermissionsExt;
@@ -636,7 +663,7 @@ fn uncreated_attempt(
     )?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             InstanceSpec {
                 isolation: Default::default(),
@@ -658,7 +685,7 @@ fn uncreated_attempt(
                 process: Default::default(),
                 resources: Default::default(),
             },
-        )?
+        ))?
         .instance;
     let directory = root.attempt(instance.attempt);
     host::private_directory(&directory)?;
@@ -744,7 +771,10 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released()
             .map(|record| record.cleanup),
         Some(CleanupState::TerminationConfirmed)
     );
-    assert_eq!(store.get(instance.id)?.observed, snapshot.observed);
+    assert_eq!(
+        store.find_instance(instance.id)?.observed,
+        snapshot.observed
+    );
     Ok(())
 }
 
@@ -765,7 +795,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             reason: "network owner interrupted application execution".into(),
         };
         let mut store = ControllerStore::open(&worker.root.controller_db())?;
-        store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
+        store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
         let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
@@ -777,7 +807,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             // Missing metadata is not evidence that a previously admitted
             // execution stopped, even if its launch intent also vanished.
             fs::remove_file(directory.launch_intent())?;
-            worker.journal.save(&WorkerRecord {
+            worker.journal.put(&WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
                 host_boot_id: worker.boot.clone(),
@@ -787,7 +817,7 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
             })?;
         }
         worker.reconcile(&mut store)?;
-        let retained = store.get(instance.id)?;
+        let retained = store.find_instance(instance.id)?;
         assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
         let record = worker
             .journal
@@ -816,7 +846,10 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         if terminated {
             assert_eq!(retained.observed, snapshot.observed);
             worker.reconcile(&mut store)?;
-            assert_eq!(store.get(instance.id)?.observed, snapshot.observed);
+            assert_eq!(
+                store.find_instance(instance.id)?.observed,
+                snapshot.observed
+            );
         }
     }
     Ok(())
@@ -835,7 +868,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         readiness: None,
     };
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
-    store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
+    store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
     let directory = worker.root.attempt(instance.attempt);
     host::atomic_json(&directory.status(), &snapshot)?;
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -849,7 +882,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let retained = store.get(instance.id)?;
+    let retained = store.find_instance(instance.id)?;
     assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
     assert_eq!(retained.desired, DesiredState::Running);
     assert_eq!(retained.attempt, instance.attempt);
@@ -885,13 +918,13 @@ fn test_group_cpu_reservation_requires_current_attempt_termination_proof()
         observed: instance.observed.clone(),
         cleanup: CleanupState::Pending,
     };
-    worker.journal.save(&record)?;
+    worker.journal.put(&record)?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&instance), None)?,
         u64::from(instance.spec.resources.vcpus)
     );
     record.cleanup = CleanupState::TerminationConfirmed;
-    worker.journal.save(&record)?;
+    worker.journal.put(&record)?;
     assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
     instance.job_group = None;
     assert_eq!(worker.reserved_cpus(slice::from_ref(&instance), None)?, 0);
@@ -932,7 +965,7 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     };
     host::atomic_json(&worker.root.attempt(instance.attempt).status(), &snapshot)?;
     let mut store = ControllerStore::open(&worker.root.controller_db())?;
-    store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
+    store.observe_instance(instance.id, instance.attempt, snapshot.observed.clone())?;
     worker.reconcile(&mut store)?;
     assert_eq!(
         worker
@@ -942,7 +975,10 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
             .observed,
         snapshot.observed
     );
-    assert_eq!(store.get(instance.id)?.observed, snapshot.observed);
+    assert_eq!(
+        store.find_instance(instance.id)?.observed,
+        snapshot.observed
+    );
     Ok(())
 }
 
@@ -958,7 +994,7 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
         let private = worker.root.join("instances").join(instance.id.to_string());
         host::private_directory(&private)?;
         fs::write(private.join("private.ext4"), "retain execution data")?;
-        worker.journal.save(&WorkerRecord {
+        worker.journal.put(&WorkerRecord {
             instance: instance.id,
             attempt: instance.attempt,
             host_boot_id: worker.boot.clone(),
@@ -969,13 +1005,13 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
             cleanup: CleanupState::Pending,
         })?;
         if action == OperationKind::Remove {
-            store.observe(
+            store.observe_instance(
                 instance.id,
                 instance.attempt,
                 ObservedState::Stopped { outcome: None },
             )?;
         }
-        store.request(instance.id, RequestId::new(), action)?;
+        store.request_operation(instance.id, RequestId::new(), action)?;
         for supervisor_live in [true, false] {
             if !supervisor_live {
                 process.0.kill()?;
@@ -994,7 +1030,10 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
                 fs::read_to_string(private.join("private.ext4"))?,
                 "retain execution data"
             );
-            assert_ne!(store.get(instance.id)?.observed, ObservedState::Removed);
+            assert_ne!(
+                store.find_instance(instance.id)?.observed,
+                ObservedState::Removed
+            );
         }
     }
     Ok(())
@@ -1016,7 +1055,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             InstanceSpec {
                 isolation: Default::default(),
@@ -1038,15 +1077,15 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
                 process: Default::default(),
                 resources: Resources::default(),
             },
-        )?
+        ))?
         .instance;
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe(
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     let directory = root.attempt(instance.attempt);
     host::private_directory(&directory)?;
     fs::write(
@@ -1061,8 +1100,8 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     // No proof means an uncertain launch must retain its storage.
     worker.reconcile(&mut store)?;
     assert!(private.exists());
-    assert_eq!(store.list()?.len(), 1);
-    worker.journal.save(&WorkerRecord {
+    assert_eq!(store.list_instances()?.len(), 1);
+    worker.journal.put(&WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
         host_boot_id: worker.boot.clone(),
@@ -1073,7 +1112,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
     drop(worker);
     let mut reopened = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
     reopened.reconcile(&mut store)?;
-    assert!(store.list()?.is_empty());
+    assert!(store.list_instances()?.is_empty());
     assert!(!directory.exists());
     assert!(!private.exists());
     assert_eq!(fs::read_to_string(unrelated)?, "preserve");
@@ -1102,17 +1141,19 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"completed","image":"a".repeat(64),"argv":["/app"],"environment":{},"resources":Resources::default()}),
     )?;
-    let first = store.create(RequestId::new(), spec)?.instance;
-    store.observe(
+    let first = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
+    store.observe_instance(
         first.id,
         first.attempt,
         ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(0)),
         },
     )?;
-    store.request(first.id, RequestId::new(), OperationKind::Start)?;
-    let last = store.get("completed")?;
-    store.observe(
+    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
+    let last = store.find_instance("completed")?;
+    store.observe_instance(
         last.id,
         last.attempt,
         ObservedState::Stopped {
@@ -1123,7 +1164,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
         let directory = root.attempt(attempt);
         host::private_directory(&directory)?;
         fs::write(directory.join("retained"), "owned attempt")?;
-        worker.journal.save(&WorkerRecord {
+        worker.journal.put(&WorkerRecord {
             instance: first.id,
             attempt,
             host_boot_id: worker.boot.clone(),
@@ -1138,11 +1179,14 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
         &Default::default(),
         &Default::default(),
     )?;
-    assert_eq!(store.attempts("completed")?.len(), 1);
-    assert_eq!(store.execution_attempts(first.id)?.len(), 2);
-    store.request(last.id, RequestId::new(), OperationKind::Remove)?;
+    assert_eq!(store.list_attempts("completed")?.len(), 1);
+    assert_eq!(store.list_execution_attempts(first.id)?.len(), 2);
+    store.request_operation(last.id, RequestId::new(), OperationKind::Remove)?;
     worker.reconcile(&mut store)?;
-    assert_eq!(store.get(first.id)?.observed, ObservedState::Removed);
+    assert_eq!(
+        store.find_instance(first.id)?.observed,
+        ObservedState::Removed
+    );
     for attempt in [first.attempt, last.attempt] {
         assert!(!root.attempt(attempt).exists());
         assert_eq!(

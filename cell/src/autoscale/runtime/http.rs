@@ -17,7 +17,7 @@ pub(crate) fn observe(
     now: &BootTime,
 ) -> io::Result<Option<u16>> {
     let targets = super::ready_targets(store, workload)?;
-    if workload.desired_replicas == 0 && !store.workload_instances(workload.id)?.is_empty() {
+    if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
         return Err(io::Error::other(
             "waiting for owned HTTP worker termination and disk cleanup",
         ));
@@ -135,7 +135,7 @@ mod tests {
                 "source":{"kind":"http","concurrency_per_replica":1}}}),
         )?;
         let workload = store.deploy_workload(RequestId::new(), spec)?;
-        let policy = store.autoscale(workload.id)?.ok_or("missing policy")?;
+        let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = super::super::Runtime::new();
         let now = host::boot_time()?;
         let directory = root.path().join("publishers").join(workload.id.to_string());
@@ -150,7 +150,7 @@ mod tests {
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
         host::atomic_json(&directory.join("status.json"), &snapshot)?;
         runtime.one(root.path(), &mut store, policy.clone(), &now)?;
-        assert_eq!(store.workload("api")?.desired_replicas, 0);
+        assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
         for elapsed in [1, 1001] {
             if elapsed == 1 {
@@ -159,13 +159,13 @@ mod tests {
             host::atomic_json(&directory.join("status.json"), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             runtime.one(root.path(), &mut store, current, &now.after(elapsed))?;
-            assert_eq!(store.workload("api")?.desired_replicas, 0);
+            assert_eq!(store.find_workload("api")?.desired_replicas, 0);
         }
         snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1002))?;
         host::atomic_json(&directory.join("status.json"), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
         runtime.one(root.path(), &mut store, current, &now.after(1002))?;
-        let accepted = store.workload("api")?;
+        let accepted = store.find_workload("api")?;
         assert_eq!(accepted.desired_replicas, 1);
         let launch = accepted.replicas[0].run_request;
         let decision = store_policy(&store, workload.id)?
@@ -180,10 +180,10 @@ mod tests {
             host::atomic_json(&directory.join("status.json"), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             restarted.one(root.path(), &mut store, current, &now.after(elapsed))?;
-            let pending = store.workload("api")?;
+            let pending = store.find_workload("api")?;
             assert_eq!(pending.desired_replicas, 1);
             assert_eq!(pending.replicas[0].run_request, launch);
-            assert!(store.creation(launch)?.is_none());
+            assert!(store.get_creation(launch)?.is_none());
         }
         assert_eq!(
             store_policy(&store, workload.id)?
@@ -199,6 +199,8 @@ mod tests {
         store: &ControllerStore,
         id: crate::domain::WorkloadId,
     ) -> Result<Control, Box<dyn std::error::Error>> {
-        store.autoscale(id)?.ok_or_else(|| "missing policy".into())
+        store
+            .get_autoscale(id)?
+            .ok_or_else(|| "missing policy".into())
     }
 }

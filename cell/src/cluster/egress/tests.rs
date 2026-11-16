@@ -10,6 +10,7 @@ use crate::{
     execution::{self, Command},
     host,
     host::StateLayout,
+    store::NewInstance,
     versions,
 };
 
@@ -117,7 +118,7 @@ impl Fixture {
             "egress":EgressPolicy::Restricted(policy.reference)
         }))?;
         let instance = store
-            .create_on(RequestId::new(), spec, Some(node))?
+            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
             .instance;
         let command = store.worker_command(node, None)?.ok_or("missing command")?;
         Ok(Self {
@@ -253,20 +254,20 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
             },
         })?;
     }
-    fixture.store.observe(
+    fixture.store.observe_instance(
         original.id,
         original.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     fixture
         .store
-        .request(original.id, RequestId::new(), OperationKind::Remove)?;
+        .request_operation(original.id, RequestId::new(), OperationKind::Remove)?;
     fixture.another_worker()?;
     let mut spec = original.spec.clone();
     spec.name = "replacement".into();
     fixture.instance = fixture
         .store
-        .create_on(RequestId::new(), spec, Some(fixture.session.node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(fixture.session.node))?
         .instance;
     fixture.command = fixture
         .store
@@ -274,7 +275,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
         .ok_or("missing replacement command")?;
     fixture.accept()?;
     let replacement: Handle = serde_json::from_slice(&fixture.request(fixture.launch())?)?;
-    let replacement_before = fixture.store.egress_grant(replacement.grant)?;
+    let replacement_before = fixture.store.find_egress_grant(replacement.grant)?;
     let boot = host::boot_id()?;
     let terminated = |owner| Action::Terminated {
         owner,
@@ -289,7 +290,10 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     let mut forged = handle.scope.clone();
     forged.node = fixture.session.node;
     assert!(fixture.request(terminated(forged)).is_err());
-    assert_eq!(fixture.store.egress_grant(handle.grant)?.usage.active, 1);
+    assert_eq!(
+        fixture.store.find_egress_grant(handle.grant)?.usage.active,
+        1
+    );
     fixture.peer = owner_peer;
     fixture.session = owner_session;
     // Reopen from disk; the previous owner must close the state first.
@@ -302,7 +306,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     for _ in 0..2 {
         fixture.request(terminated(handle.scope.clone()))?;
     }
-    let old = fixture.store.egress_grant(handle.grant)?;
+    let old = fixture.store.find_egress_grant(handle.grant)?;
     assert_eq!(
         old.usage,
         grants::Usage {
@@ -313,7 +317,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     );
     assert!(matches!(old.state, grants::State::Revoked { .. }));
     assert_eq!(
-        fixture.store.egress_grant(replacement.grant)?,
+        fixture.store.find_egress_grant(replacement.grant)?,
         replacement_before
     );
     for action in [
@@ -432,7 +436,7 @@ fn test_confirmed_termination_fences_a_delayed_launch_even_without_a_grant() -> 
     assert!(
         fixture
             .store
-            .egress_grant_for_attempt(owner.attempt)?
+            .get_attempt_egress_grant(owner.attempt)?
             .is_none()
     );
     Ok(())
@@ -456,7 +460,7 @@ fn test_termination_fences_a_committed_grant_without_replacing_or_restoring_it()
     assert!(fixture.request(fixture.launch()).is_err());
     let retained = fixture
         .store
-        .egress_grant_for_attempt(handle.scope.attempt)?
+        .get_attempt_egress_grant(handle.scope.attempt)?
         .ok_or("grant forgotten")?;
     assert_eq!(retained.id, handle.grant);
     assert!(matches!(retained.state, grants::State::Revoked { .. }));
@@ -495,7 +499,7 @@ fn test_replaced_worker_session_cannot_issue_a_grant() -> Result {
     assert!(
         fixture
             .store
-            .egress_grant_for_attempt(fixture.instance.attempt)?
+            .get_attempt_egress_grant(fixture.instance.attempt)?
             .is_none()
     );
     Ok(())
@@ -615,7 +619,7 @@ fn test_enrolled_quota_rejection_keeps_its_category_and_does_not_consume_another
             assert_eq!(forwarded.category(), Category::QuotaExceeded);
         }
     }
-    let grant = fixture.store.egress_grant(handle.grant)?;
+    let grant = fixture.store.find_egress_grant(handle.grant)?;
     assert_eq!(grant.usage.requests, 2);
     assert_eq!(grant.usage.active, 2);
     Ok(())

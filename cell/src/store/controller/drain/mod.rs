@@ -130,7 +130,7 @@ impl ControllerStore {
         self.put_node_policy(node, request, Mutation::Resume { node }, now)
     }
 
-    pub(crate) fn node_policies(&self) -> Result<Vec<Policy>, StoreError> {
+    pub(crate) fn list_node_policies(&self) -> Result<Vec<Policy>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM node_policies ORDER BY node",
@@ -159,7 +159,7 @@ impl ControllerStore {
             return Ok(result);
         };
         for instance in self
-            .list()?
+            .list_instances()?
             .into_iter()
             .filter(|i| i.worker == Some(node) && i.observed != ObservedState::Removed)
         {
@@ -177,9 +177,9 @@ impl ControllerStore {
                 })
                 .optional()?;
             let blocker = if let Some((id, launch)) = owner {
-                let workload = self.workload(id)?;
+                let workload = self.find_workload(id)?;
                 if let Some(job) = workload.job {
-                    let run = self.job_run(&workload.id.to_string(), job)?;
+                    let run = self.find_job_run(&workload.id.to_string(), job)?;
                     Blocker::Job {
                         instance: instance.id,
                         active: !matches!(
@@ -188,7 +188,7 @@ impl ControllerStore {
                         ),
                     }
                 } else {
-                    let revision = self.workload_revision(workload.revision)?;
+                    let revision = self.find_workload_revision(workload.revision)?;
                     let mut progressing = workload.state == Lifecycle::Active
                         && matches!(revision.spec.placement, Placement::Cluster { .. })
                         && !revision.spec.launch.has_exclusive_storage()
@@ -251,7 +251,7 @@ impl ControllerStore {
         }
 
         for volume in self
-            .volumes()?
+            .list_volumes()?
             .into_iter()
             .filter(|v| v.worker == Some(node))
         {
@@ -259,7 +259,7 @@ impl ControllerStore {
         }
 
         for run in self
-            .pending_runs()?
+            .list_pending_runs()?
             .into_iter()
             .filter(|r| r.worker == Some(node))
         {

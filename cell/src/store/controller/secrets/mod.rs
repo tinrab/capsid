@@ -157,7 +157,7 @@ impl ControllerStore {
         check_key(&self.connection, key, self.authority_epoch()?.0)
     }
 
-    pub fn secrets(&self) -> Result<Vec<Metadata>, StoreError> {
+    pub fn list_secrets(&self) -> Result<Vec<Metadata>, StoreError> {
         let mut statement = self
             .connection
             .prepare("SELECT name, id, revision FROM managed_secrets ORDER BY name")?;
@@ -257,7 +257,7 @@ impl ControllerStore {
         Ok(result)
     }
 
-    pub fn secret(&self, name: &str) -> Result<Option<Metadata>, StoreError> {
+    pub fn get_secret(&self, name: &str) -> Result<Option<Metadata>, StoreError> {
         SECRET_NAME.validate(name)?;
         metadata(&self.connection, name)
     }

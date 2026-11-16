@@ -12,10 +12,10 @@ pub(crate) use authority::{
     Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
     prepare_join, registry_path, serve_raft,
 };
-pub use controller::{ControllerStore, Creation, ManagementLease, RegistryLogin};
+pub use controller::{ControllerStore, Creation, ManagementLease, NewInstance, RegistryLogin};
 pub(crate) use controller::{
-    drain, failure, find_volume, has_local_instances, job_groups, management_reservations,
-    recovery_ownership, referenced_images, volumes, workloads,
+    Placement, drain, failure, find_volume, has_local_instances, job_groups,
+    management_reservations, recovery_ownership, referenced_images, volumes, workloads,
 };
 use rusqlite::Connection;
 pub(crate) use schema::{Database, VERSION as SCHEMA_VERSION, open};

@@ -59,12 +59,12 @@ fn created(
 }
 
 impl ControllerStore {
-    pub fn volume(&self, target: impl Selector) -> Result<Volume, StoreError> {
+    pub fn find_volume(&self, target: impl Selector) -> Result<Volume, StoreError> {
         let target = &*target.selector();
         find_volume(&self.connection, target)
     }
 
-    pub fn volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub fn list_volumes(&self) -> Result<Vec<Volume>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM volumes WHERE name IS NOT NULL ORDER BY name",
@@ -72,7 +72,7 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn volume_creation(
+    pub(crate) fn replay_create_volume(
         &self,
         request: RequestId,
         spec: &VolumeSpec,
@@ -168,7 +168,7 @@ impl ControllerStore {
         volume: VolumeId,
     ) -> Result<(Vec<InstanceId>, Vec<RequestId>), StoreError> {
         let instances = self
-            .list()?
+            .list_instances()?
             .into_iter()
             .filter(|instance| {
                 instance
@@ -180,7 +180,7 @@ impl ControllerStore {
             .map(|instance| instance.id)
             .collect();
         let requests = self
-            .pending_runs()?
+            .list_pending_runs()?
             .into_iter()
             .filter(|intent| intent.mounts.iter().any(|mount| mount.volume == volume))
             .map(|intent| intent.request_id)
@@ -188,7 +188,7 @@ impl ControllerStore {
         Ok((instances, requests))
     }
 
-    pub(crate) fn volume_removal(
+    pub(crate) fn replay_remove_volume(
         &self,
         target: &str,
         request: RequestId,
@@ -199,7 +199,7 @@ impl ControllerStore {
                     volume,
                     target: original,
                 } if target == original || target == volume.to_string() => {
-                    self.volume(volume).map(Some)
+                    self.find_volume(volume).map(Some)
                 }
                 _ => Err(StoreError::Conflict(
                     "volume request ID was already used for another action or volume".into(),
@@ -214,16 +214,16 @@ impl ControllerStore {
         target: &str,
         request: RequestId,
     ) -> Result<Volume, StoreError> {
-        if let Some(volume) = self.volume_removal(target, request)? {
+        if let Some(volume) = self.replay_remove_volume(target, request)? {
             return Ok(volume);
         }
 
-        let mut volume = self.volume(target)?;
-        if !self.volume_workspaces(volume.id)?.is_empty() {
+        let mut volume = self.find_volume(target)?;
+        if !self.list_volume_workspaces(volume.id)?.is_empty() {
             return Err(StoreError::Busy("volume retains shared workspaces"));
         }
 
-        if !self.volume_workloads(volume.id)?.is_empty() {
+        if !self.list_volume_workloads(volume.id)?.is_empty() {
             return Err(StoreError::Conflict(
                 "volume is referenced by a declarative workload; remove that declaration first"
                     .into(),
@@ -262,7 +262,7 @@ impl ControllerStore {
         id: VolumeId,
         state: VolumeState,
     ) -> Result<bool, StoreError> {
-        let mut volume = self.volume(id)?;
+        let mut volume = self.find_volume(id)?;
         if !matches!(
             (&volume.state, &state),
             (

@@ -7,7 +7,7 @@ use crate::{
     execution::{Observation, command_receipt},
     host::StateLayout,
     recovery::{self, Blocker, tests},
-    store::ControllerStore,
+    store::{ControllerStore, NewInstance},
     volume::{Filesystem, VolumeSpec, VolumeState},
     worker::{CleanupState, WorkerRecord},
 };
@@ -28,7 +28,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let instance = store
-        .create_on(RequestId::new(), spec()?, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec()?).on(node))?
         .instance;
     let first = recovery::inspect(root.path())?;
     assert!(!first.quiescent);
@@ -36,7 +36,7 @@ fn test_requested_stop_requires_accepted_remote_termination_and_retains_disk_dep
         first.blockers.as_slice(),
         [Blocker::RemoteExecution { .. }]
     ));
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(!recovery::inspect(root.path())?.quiescent);
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     store.worker_command(node, Some(&command_receipt(&command)?))?;
@@ -79,7 +79,7 @@ fn test_rolled_back_projection_cannot_hide_new_remote_execution() -> Result {
     let old = fs::read(&path)?;
     {
         let mut store = ControllerStore::open(&path)?;
-        store.create_on(RequestId::new(), spec()?, Some(NodeId::new()))?;
+        store.create_instance(NewInstance::new(RequestId::new(), spec()?).on(NodeId::new()))?;
     }
     fs::write(&path, &old)?;
     let error = recovery::inspect(root.path())

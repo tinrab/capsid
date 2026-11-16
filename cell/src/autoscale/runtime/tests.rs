@@ -3,6 +3,7 @@ use crate::{
     autoscale::Policy,
     domain::{ProcessIdentity, WorkloadId},
     host::StateLayout,
+    store::NewInstance,
 };
 
 fn time(millis: u64) -> BootTime {
@@ -132,7 +133,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     let workload = store.deploy_workload(RequestId::new(), specification)?;
     let mut workers = Vec::new();
     for replica in &workload.replicas {
-        let revision = store.workload_revision(replica.revision)?;
+        let revision = store.find_workload_revision(replica.revision)?;
         let mut run = revision.spec.run(revision.id);
         run.name = format!("wl-{}", replica.run_request);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -140,16 +141,14 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let instance = store
-            .create_run(
-                replica.run_request,
-                NamedCreation {
+            .create_instance(
+                NewInstance::new(replica.run_request, resolved).run(NamedCreation {
                     run,
                     manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
-                },
-                resolved,
+                }),
             )?
             .instance;
-        store.observe(
+        store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Running {
@@ -178,14 +177,14 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
                    store: &mut ControllerStore,
                    millis|
      -> Result<(), Box<dyn std::error::Error>> {
-        let control = store.autoscale(workload.id)?.ok_or("missing policy")?;
+        let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         runtime.one(root.path(), store, control, &time(millis))?;
         Ok(())
     };
     let runtime = Runtime::new();
     observe(&runtime, &mut store, 0)?;
     let authority = store
-        .mutate_autoscale_queue(
+        .put_autoscale_queue(
             "workers",
             &Mutation {
                 request_id: RequestId::new(),
@@ -209,7 +208,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     observe(&runtime, &mut store, 1)?;
     assert!(matches!(
         store
-            .autoscale(workload.id)?
+            .get_autoscale(workload.id)?
             .ok_or("missing policy")?
             .progress,
         Progress::Blocked { .. }
@@ -221,7 +220,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     observe(&runtime, &mut store, 3000)?;
     assert!(matches!(
         store
-            .autoscale(workload.id)?
+            .get_autoscale(workload.id)?
             .ok_or("missing policy")?
             .progress,
         Progress::Blocked { .. }
@@ -233,7 +232,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     observe(&restarted, &mut store, 4000)?;
     assert!(matches!(
         store
-            .autoscale(workload.id)?
+            .get_autoscale(workload.id)?
             .ok_or("missing policy")?
             .progress,
         Progress::Blocked { .. }
@@ -242,7 +241,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
     observe(&restarted, &mut store, 4001)?;
     assert!(matches!(
         store
-            .autoscale(workload.id)?
+            .get_autoscale(workload.id)?
             .ok_or("missing policy")?
             .progress,
         Progress::Blocked { .. }
@@ -252,7 +251,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         report.workers.reverse();
         store.report_autoscale_queue("workers", &report, &time(millis))?;
         observe(&restarted, &mut store, millis)?;
-        assert_eq!(store.workload("workers")?.desired_replicas, 2);
+        assert_eq!(store.find_workload("workers")?.desired_replicas, 2);
     }
     assert!(matches!(
         store

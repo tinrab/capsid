@@ -110,7 +110,7 @@ pub async fn serve(
     );
     worker.configure_guest_gateway(guest_gateway.handle());
     worker.bind_controller(&store)?;
-    worker.configure_private_networks(store.private_networks()?);
+    worker.configure_private_networks(store.list_private_networks()?);
     worker.configure_private_api(if socket.is_absolute() {
         socket.clone()
     } else {

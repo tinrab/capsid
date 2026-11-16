@@ -179,17 +179,17 @@ pub(crate) fn execute(
                     return Err(denied());
                 }
 
-                if let Some(grant) = store.egress_grant_for_attempt(scope.attempt)? {
+                if let Some(grant) = store.get_attempt_egress_grant(scope.attempt)? {
                     // Historical cleanup follows the accepted grant owner even
                     // when a newer attempt has moved to another worker.
                     if grant.scope != scope {
                         return Err(denied());
                     }
                 } else {
-                    let instance = store.get(scope.instance)?;
+                    let instance = store.find_instance(scope.instance)?;
                     if instance.attempt != scope.attempt {
                         if store
-                            .execution_attempts(instance.id)?
+                            .list_execution_attempts(instance.id)?
                             .iter()
                             .any(|attempt| attempt.id == scope.attempt)
                         {

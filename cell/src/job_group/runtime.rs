@@ -9,15 +9,15 @@ use crate::{
 
 pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), Error> {
     let mut observations = Vec::new();
-    for member in store.group_memberships()? {
-        let mut workload = store.workload(member.workload)?;
-        if store.job_group(member.group)?.state == super::State::Removing
+    for member in store.list_group_memberships()? {
+        let mut workload = store.find_workload(member.workload)?;
+        if store.find_job_group(member.group)?.state == super::State::Removing
             && workload.state == Lifecycle::Active
         {
             workload = store.remove_workload(&member.workload.to_string(), member.remove)?;
         }
 
-        let run = store.job_run(
+        let run = store.find_job_run(
             &workload.id.to_string(),
             workload
                 .job
@@ -27,7 +27,7 @@ pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), E
             .job_replica()
             .ok_or_else(|| Error::conflict("group member lost its allocation"))?;
         let instance = store
-            .creation(replica.run_request)?
+            .get_creation(replica.run_request)?
             .map(|creation| creation.instance);
         let terminated = if workload.state == Lifecycle::Removed {
             true

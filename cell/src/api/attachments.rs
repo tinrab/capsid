@@ -65,7 +65,7 @@ pub(crate) fn select(
     attempt: Option<AttemptId>,
     purpose: Purpose,
 ) -> Result<Selection, Error> {
-    let instance = store.get(target)?;
+    let instance = store.find_instance(target)?;
     store.pool_access(instance.id, false)?;
     match purpose {
         Purpose::Logs { offset, serial } => {
@@ -85,19 +85,19 @@ fn select_logs(
 ) -> Result<Selection, Error> {
     let attempt = attempt.unwrap_or(instance.attempt);
     if instance.worker.is_some()
-        && let Some(log) = store.remote_completion_log(instance.id, attempt, serial)?
+        && let Some(log) = store.get_remote_completion_log(instance.id, attempt, serial)?
     {
         return Ok(Selection::Complete {
             result: log.chunk(offset),
         });
     }
 
-    store.attempt(&instance.id.to_string(), attempt)?;
+    store.find_attempt(&instance.id.to_string(), attempt)?;
     if instance
         .completion
         .as_ref()
         .is_some_and(|c| c.attempt.id == attempt)
-        && let Some(log) = store.completion_log(instance.id, serial)?
+        && let Some(log) = store.get_completion_log(instance.id, serial)?
     {
         return Ok(Selection::Complete {
             result: log.chunk(offset),

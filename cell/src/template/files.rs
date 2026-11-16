@@ -133,7 +133,7 @@ pub(crate) fn headroom(root: &Path, bytes: u64) -> io::Result<()> {
 
 pub(crate) fn reservations(root: &Path, store: &ControllerStore) -> io::Result<Reservations> {
     let mut disk_bytes = 0_u64;
-    for record in store.template_operations()? {
+    for record in store.list_template_operations()? {
         if record.state != super::State::Creating
             && !(record.state == super::State::Deleting && record.manifest.is_none())
         {

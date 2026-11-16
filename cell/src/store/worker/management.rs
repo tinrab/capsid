@@ -257,14 +257,14 @@ impl WorkerJournal {
         Ok(find_local(&self.connection, id)?.started)
     }
 
-    pub(crate) fn management_receipt(
+    pub(crate) fn get_management_receipt(
         &self,
         id: AttemptId,
     ) -> Result<Option<cell_protocol::copy::Receipt>, StoreError> {
         Ok(find_local(&self.connection, id)?.receipt)
     }
 
-    pub fn management_intents(&self) -> Result<Vec<Intent>, StoreError> {
+    pub fn list_management_intents(&self) -> Result<Vec<Intent>, StoreError> {
         Ok(locals(&self.connection, None)?
             .into_iter()
             .map(|local| local.intent)
@@ -339,7 +339,7 @@ impl WorkerJournal {
             .is_some_and(|local| local.confirmed && local.state.terminated()))
     }
 
-    pub fn management_observations(
+    pub fn list_management_observations(
         &self,
         instance: InstanceId,
     ) -> Result<Vec<Observation>, StoreError> {

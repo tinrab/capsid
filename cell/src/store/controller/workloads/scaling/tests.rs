@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     domain::{DesiredState, NamedCreation, ObservedState, OperationKind},
     host::StateLayout,
-    store::ControllerStore,
+    store::{ControllerStore, NewInstance},
     workload::{Spec, UpdatePhase},
 };
 
@@ -20,7 +20,7 @@ fn bind(
     index: usize,
 ) -> Result<crate::domain::Instance> {
     let replica = &workload.replicas[index];
-    let revision = store.workload_revision(replica.revision)?;
+    let revision = store.find_workload_revision(replica.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{}", replica.run_request);
     let mut resolved: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -29,16 +29,14 @@ fn bind(
     }))?;
     resolved.restart = revision.spec.launch.restart;
     let created = store
-        .create_run(
-            replica.run_request,
-            NamedCreation {
+        .create_instance(
+            NewInstance::new(replica.run_request, resolved).run(NamedCreation {
                 run,
                 manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
-            },
-            resolved,
+            }),
         )?
         .instance;
-    store.observe(
+    store.observe_instance(
         created.id,
         created.attempt,
         ObservedState::Running {
@@ -54,7 +52,7 @@ fn bind(
             instance: created.id,
         },
     )?;
-    Ok(store.get(created.id)?)
+    Ok(store.find_instance(created.id)?)
 }
 
 #[test]
@@ -76,7 +74,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
             .iter()
             .all(|replica| replica.rollout.is_none())
     );
-    assert_eq!(store.workload_revisions("web")?.len(), 1);
+    assert_eq!(store.list_workload_revisions("web")?.len(), 1);
     let zero = store.scale_workload("web", RequestId::new(), 0)?;
     assert!(zero.replicas.iter().all(|replica| matches!(
         replica.state,
@@ -95,7 +93,10 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(store.scale_workload("web", request, 3)?, zero);
     assert_eq!(store.deploy_workload(deploy, spec(1)?)?, zero);
-    assert_eq!(store.workload_selection(request)?, Some(desired(&three)));
+    assert_eq!(
+        store.get_workload_selection(request)?,
+        Some(desired(&three))
+    );
     let two = store.scale_workload("web", RequestId::new(), 2)?;
     let fresh = two
         .replicas
@@ -119,21 +120,21 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     definition.template.launch.restart = crate::domain::restart::Policy::UnlessStopped;
     let first = store.deploy_workload(RequestId::new(), definition)?;
     let instance = bind(&mut store, &first, 0)?;
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe(
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request(instance.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
     // Pending startup can own no established application stream, but its old
     // create/start operation must not launch after scale acceptance.
     let zero = store.scale_workload("web", RequestId::new(), 0)?;
-    let current = store.get(instance.id)?;
+    let current = store.find_instance(instance.id)?;
     assert_eq!(current.desired, DesiredState::Stopped);
     assert_eq!(current.restart.phase, Phase::Suspended);
     assert!(matches!(
-        store.request(instance.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(instance.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(zero.replicas[0].retirement_launches().len(), 1);
@@ -148,15 +149,15 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
     let good = bind(&mut store, &first, 2)?;
     let one = store.scale_workload("web", RequestId::new(), 1)?;
     assert!(matches!(one.replicas[2].state, State::Bound { instance } if instance == good.id));
-    store.request(good.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(good.id, RequestId::new(), OperationKind::Stop)?;
     store.reconcile_workload(first.id)?;
-    let current = store.workload("web")?;
+    let current = store.find_workload("web")?;
     assert_eq!(current.replicas.len(), 3);
     assert_eq!(
         current.replicas[2].run_request,
         first.replicas[2].run_request
     );
-    assert!(store.manually_stopped(&store.get(good.id)?)?);
+    assert!(store.manually_stopped(&store.find_instance(good.id)?)?);
     Ok(())
 }
 
@@ -190,7 +191,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
         None,
     )?;
     store.reconcile_workload(first.id)?;
-    let next = store.workload("web")?;
+    let next = store.find_workload("web")?;
     assert!(next.replicas[1].rollout.is_some());
     assert!(next.replicas[2].rollout.is_none());
     let scaled = store.scale_workload("web", RequestId::new(), 4)?;
@@ -220,8 +221,8 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
         store.scale_workload("web", request, 2),
         Err(StoreError::Conflict(_))
     ));
-    assert_eq!(store.workload("web")?, first);
-    assert!(store.workload_selection(request)?.is_none());
+    assert_eq!(store.find_workload("web")?, first);
+    assert!(store.get_workload_selection(request)?.is_none());
     for read_only in [false, true] {
         let mounted: Spec = serde_json::from_value(serde_json::json!({
             "name":"mounted","kind":"service","image":"mutable","replicas":2,
@@ -229,7 +230,7 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
         }))?;
         assert!(store.deploy_workload(request, mounted).is_err());
     }
-    assert!(store.workload_selection(request)?.is_none());
-    assert_eq!(store.workloads()?.len(), 1);
+    assert!(store.get_workload_selection(request)?.is_none());
+    assert_eq!(store.list_workloads()?.len(), 1);
     Ok(())
 }

@@ -301,8 +301,8 @@ fn assign(
 
 impl ControllerStore {
     pub(crate) fn recover_pool_waiters(&mut self) -> Result<(), StoreError> {
-        for record in self.pools()? {
-            for claim in self.pool_claims(record.id)? {
+        for record in self.list_pools()? {
+            for claim in self.list_pool_claims(record.id)? {
                 if matches!(
                     claim.state,
                     ClaimState::Waiting { .. } | ClaimState::Reserved { .. }
@@ -314,7 +314,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn pools(&self) -> Result<Vec<Record>, StoreError> {
+    pub fn list_pools(&self) -> Result<Vec<Record>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM sandbox_pools ORDER BY rowid",
@@ -322,11 +322,11 @@ impl ControllerStore {
         )
     }
 
-    pub fn pool(&self, target: impl Selector) -> Result<Record, StoreError> {
+    pub fn find_pool(&self, target: impl Selector) -> Result<Record, StoreError> {
         records::find_named(&self.connection, &target.selector())
     }
 
-    pub(crate) fn created_pool(
+    pub(crate) fn replay_create_pool(
         &self,
         request: &pool::CreateRequest,
     ) -> Result<Option<Record>, StoreError> {
@@ -400,7 +400,7 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub fn mutate_pool(
+    pub fn put_pool(
         &mut self,
         target: &str,
         request: pool::ChangeRequest,
@@ -453,7 +453,7 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub(crate) fn pool_members(&self, pool: PoolId) -> Result<Vec<Member>, StoreError> {
+    pub(crate) fn list_pool_members(&self, pool: PoolId) -> Result<Vec<Member>, StoreError> {
         members(&self.connection, pool)
     }
 
@@ -551,23 +551,23 @@ impl ControllerStore {
 
     pub fn inspect_pool(&self, target: impl Selector) -> Result<pool::Inspection, StoreError> {
         let target = &*target.selector();
-        let record = self.pool(target)?;
+        let record = self.find_pool(target)?;
         let members = self
-            .pool_members(record.id)?
+            .list_pool_members(record.id)?
             .into_iter()
             .filter(|member| member.state != MemberState::Removed)
             .map(|member| {
                 Ok(pool::MemberInspection {
                     instance: self
-                        .creation(member.run_request)?
+                        .get_creation(member.run_request)?
                         .map(|value| value.instance),
-                    run: self.run_intent(member.run_request)?,
+                    run: self.get_run_intent(member.run_request)?,
                     member,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
         let claims: Vec<_> = self
-            .pool_claims(record.id)?
+            .list_pool_claims(record.id)?
             .into_iter()
             .filter(|claim| !matches!(claim.state, ClaimState::Ended { .. }))
             .collect();
@@ -611,11 +611,11 @@ impl ControllerStore {
         })
     }
 
-    pub fn pool_claim(&self, target: impl Selector) -> Result<Claim, StoreError> {
+    pub fn find_pool_claim(&self, target: impl Selector) -> Result<Claim, StoreError> {
         find_claim(&self.connection, &target.selector())
     }
 
-    pub(crate) fn pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
+    pub(crate) fn list_pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM pool_claims WHERE pool = ?1 ORDER BY rowid",

@@ -16,7 +16,7 @@ use crate::{
         DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, Resources, Runtime,
     },
     host::StateLayout,
-    store::{ControllerStore, WorkerJournal, check_controller_binding, schema},
+    store::{ControllerStore, NewInstance, WorkerJournal, check_controller_binding, schema},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -135,32 +135,38 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let saved = root.path().join("old.db");
     let mut store = ControllerStore::open(&path)?;
     let create = RequestId::new();
-    let created = store.create(create, spec("recovery"))?;
+    let created = store.create_instance(NewInstance::new(create, spec("recovery")))?;
     save_database(&store.connection, &saved)?;
     let stop = RequestId::new();
-    let stopped = store.request(created.instance.id, stop, OperationKind::Stop)?;
-    store.observe(
+    let stopped = store.request_operation(created.instance.id, stop, OperationKind::Stop)?;
+    store.observe_instance(
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     let start = RequestId::new();
-    let started = store.request(created.instance.id, start, OperationKind::Start)?;
+    let started = store.request_operation(created.instance.id, start, OperationKind::Start)?;
     drop(store);
     restore_database(&saved, &path)?;
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.get("recovery")?.desired, DesiredState::Running);
     assert_eq!(
-        store.create(create, spec("recovery"))?.operation.id,
+        store.find_instance("recovery")?.desired,
+        DesiredState::Running
+    );
+    assert_eq!(
+        store
+            .create_instance(NewInstance::new(create, spec("recovery")))?
+            .operation
+            .id,
         created.operation.id
     );
     assert_eq!(
         store
-            .request(created.instance.id, stop, OperationKind::Stop)?
+            .request_operation(created.instance.id, stop, OperationKind::Stop)?
             .id,
         stopped.id
     );
-    let replayed = store.request(created.instance.id, start, OperationKind::Start)?;
+    let replayed = store.request_operation(created.instance.id, start, OperationKind::Start)?;
     assert_eq!(replayed.id, started.id);
     assert_eq!(replayed.attempt, started.attempt);
     Ok(())
@@ -171,11 +177,11 @@ fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Resul
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
-    let created = store.create(RequestId::new(), spec("retained"))?;
+    let created = store.create_instance(NewInstance::new(RequestId::new(), spec("retained")))?;
     drop(store);
     fs::remove_file(&path)?;
     let store = ControllerStore::open(&path)?;
-    assert_eq!(store.get("retained")?.id, created.instance.id);
+    assert_eq!(store.find_instance("retained")?.id, created.instance.id);
     drop(store);
     fs::remove_file(log_path(&path))?;
     assert!(matches!(
@@ -213,16 +219,23 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
          BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
     )?;
     let request = RequestId::new();
-    assert!(store.create(request, spec("accepted")).is_err());
-    assert!(store.list().is_err());
+    assert!(
+        store
+            .create_instance(NewInstance::new(request, spec("accepted")))
+            .is_err()
+    );
+    assert!(store.list_instances().is_err());
     drop(store);
     let raw = Sqlite::open(&path)?;
     raw.execute_batch("DROP TRIGGER deny_apply")?;
     drop(raw);
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
-        store.create(request, spec("accepted"))?.instance.id,
-        store.get("accepted")?.id
+        store
+            .create_instance(NewInstance::new(request, spec("accepted")))?
+            .instance
+            .id,
+        store.find_instance("accepted")?.id
     );
     Ok(())
 }
@@ -386,8 +399,8 @@ fn test_one_process_shares_the_group_and_another_process_is_refused() -> Result 
     let mut first = ControllerStore::open(&path)?;
     let second = ControllerStore::open(&path)?;
     assert_eq!(first.authority_epoch()?, second.authority_epoch()?);
-    first.create(RequestId::new(), spec("shared"))?;
-    assert_eq!(second.get("shared")?.spec.name, "shared");
+    first.create_instance(NewInstance::new(RequestId::new(), spec("shared")))?;
+    assert_eq!(second.find_instance("shared")?.spec.name, "shared");
     let status = Command::new(std::env::current_exe()?)
         .args([
             "--exact",

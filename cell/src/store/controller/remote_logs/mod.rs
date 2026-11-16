@@ -48,7 +48,7 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub(crate) fn remote_completion_log(
+    pub(crate) fn get_remote_completion_log(
         &self,
         instance: InstanceId,
         attempt: AttemptId,

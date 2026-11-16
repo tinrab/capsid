@@ -739,7 +739,7 @@ impl ControllerStore {
         Ok(revisions.len() as u64 * crate::publication::RESERVATION_MIB + additional)
     }
 
-    pub(crate) fn workload_deployment(
+    pub(crate) fn replay_deploy_workload(
         &self,
         id: RequestId,
         spec: &Spec,
@@ -757,7 +757,7 @@ impl ControllerStore {
         }
     }
 
-    pub(crate) fn workload_selection(
+    pub(crate) fn get_workload_selection(
         &self,
         id: RequestId,
     ) -> Result<Option<DesiredSelection>, StoreError> {
@@ -774,7 +774,7 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn workload_scaling(
+    pub(crate) fn replay_scale_workload(
         &self,
         target: &str,
         id: RequestId,
@@ -798,7 +798,7 @@ impl ControllerStore {
         }
     }
 
-    pub fn workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
+    pub fn list_workload_revisions(&self, target: &str) -> Result<Vec<Revision>, StoreError> {
         let workload = find(&self.connection, target)?;
         records::list(
             &self.connection,
@@ -807,13 +807,16 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn workload_instances(&self, id: WorkloadId) -> Result<Vec<Instance>, StoreError> {
+    pub(crate) fn list_workload_instances(
+        &self,
+        id: WorkloadId,
+    ) -> Result<Vec<Instance>, StoreError> {
         records::list(&self.connection, INSTANCES, [id])
     }
 
-    pub(crate) fn workload_images(&self) -> Result<Vec<String>, StoreError> {
+    pub(crate) fn list_workload_images(&self) -> Result<Vec<String>, StoreError> {
         let mut images: Vec<String> = records::values(&self.connection, IMAGES, [])?;
-        for source in self.revision_sources()? {
+        for source in self.list_revision_sources()? {
             if let AcquisitionState::Ready { resolved, .. } = source.state {
                 images.push(resolved.image);
             }
@@ -829,16 +832,16 @@ impl ControllerStore {
         )
     }
 
-    pub fn workload(&self, target: impl Selector) -> Result<Workload, StoreError> {
+    pub fn find_workload(&self, target: impl Selector) -> Result<Workload, StoreError> {
         let target = &*target.selector();
         find(&self.connection, target)
     }
 
-    pub fn workload_revision(&self, id: RevisionId) -> Result<Revision, StoreError> {
+    pub fn find_workload_revision(&self, id: RevisionId) -> Result<Revision, StoreError> {
         revision(&self.connection, id)
     }
 
-    pub fn workloads(&self) -> Result<Vec<Workload>, StoreError> {
+    pub fn list_workloads(&self) -> Result<Vec<Workload>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM workloads WHERE name IS NOT NULL ORDER BY rowid",
@@ -1215,11 +1218,11 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>, StoreError> {
-        self.workloads()?
+    pub fn list_volume_workloads(&self, volume: VolumeId) -> Result<Vec<WorkloadId>, StoreError> {
+        self.list_workloads()?
             .into_iter()
             .map(|workload| {
-                let revisions = self.workload_revisions(&workload.id.to_string())?;
+                let revisions = self.list_workload_revisions(&workload.id.to_string())?;
                 Ok(revisions
                     .iter()
                     .any(|revision| revision.mounts.iter().any(|mount| mount.volume == volume))

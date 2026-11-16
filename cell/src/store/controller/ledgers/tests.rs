@@ -10,7 +10,7 @@ use crate::{
     guest::{GuestCall, GuestOperation, GuestReply},
     host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, SnapshotRequest},
-    store::{ControllerStore, StoreError},
+    store::{ControllerStore, NewInstance, StoreError},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -50,8 +50,8 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
         store.create_ledger(RequestId::new(), spec("tasks")),
         Err(StoreError::Conflict(_))
     ));
-    assert_eq!(store.ledger("tasks")?, ledger);
-    assert_eq!(store.ledger(&ledger.id.to_string())?, ledger);
+    assert_eq!(store.find_ledger("tasks")?, ledger);
+    assert_eq!(store.find_ledger(&ledger.id.to_string())?, ledger);
 
     let removal = IdempotentRequest {
         request_id: RequestId::new(),
@@ -60,7 +60,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     assert_eq!(removed.state, State::Removed);
     assert_eq!(store.remove_ledger("tasks", removal.request_id)?, removed);
     assert!(matches!(
-        store.ledger("tasks"),
+        store.find_ledger("tasks"),
         Err(StoreError::NotFound { .. })
     ));
     // The name is released; the identity is not reused.
@@ -173,7 +173,7 @@ fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
             .append_ledger(ledger, Writer::Operator, &oversized, 1)
             .is_err()
     );
-    let current = store.ledger("small")?;
+    let current = store.find_ledger("small")?;
     assert_eq!((current.next, current.entries()), (3, 2));
     Ok(())
 }
@@ -261,7 +261,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
     let results = store.create_ledger(RequestId::new(), spec("results"))?.id;
     let other = store.create_ledger(RequestId::new(), spec("other"))?.id;
     let instance = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             bound_spec(
                 "agent",
@@ -270,7 +270,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
                     binding("results", Access::Append),
                 ],
             ),
-        )?
+        ))?
         .instance;
     assert_eq!(instance.spec.ledgers[0].ledger, Some(tasks));
 
@@ -362,10 +362,10 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
     let instance = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             bound_spec("agent", vec![binding("tasks", Access::Append)]),
-        )?
+        ))?
         .instance;
     let mut stale = guest(&instance, ledger, LedgerOperation::Append(append(json!(1))));
     stale.attempt = AttemptId::new();
@@ -373,7 +373,7 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
         execute(&mut store, None, &stale, 5)
             .is_err_and(|error| error.category() == Category::Conflict)
     );
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(conflicted(execute(
         &mut store,
         None,
@@ -395,16 +395,16 @@ fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() ->
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(RequestId::new(), spec("tasks"))?;
     assert!(matches!(
-        store.create(
+        store.create_instance(NewInstance::new(
             RequestId::new(),
-            bound_spec("missing", vec![binding("absent", Access::Read)]),
-        ),
+            bound_spec("missing", vec![binding("absent", Access::Read)])
+        )),
         Err(StoreError::NotFound { .. })
     ));
-    store.create(
+    store.create_instance(NewInstance::new(
         RequestId::new(),
         bound_spec("agent", vec![binding("tasks", Access::Read)]),
-    )?;
+    ))?;
     assert!(matches!(
         store.remove_ledger("tasks", RequestId::new()),
         Err(StoreError::Conflict(_))
@@ -439,7 +439,7 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
         store.snapshot_ledger(ledger, Writer::Operator, &request, 3)?,
         snapshot
     );
-    let current = store.ledger("events")?;
+    let current = store.find_ledger("events")?;
     assert_eq!((current.first, current.next, current.entries()), (4, 6, 2));
 
     // A reader behind the truncation point receives the snapshot, then the rest.
@@ -479,16 +479,16 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("leader"))?.id;
     let first = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             bound_spec("first", vec![binding("leader", Access::Append)]),
-        )?
+        ))?
         .instance;
     let second = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             bound_spec("second", vec![binding("leader", Access::Append)]),
-        )?
+        ))?
         .instance;
     let lease = |ttl_ms| LeaseRequest {
         ttl_ms,
@@ -538,7 +538,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
     assert_eq!(renewed.expires_ms, 1040);
 
     // Stopping the holder's attempt voids its lease before expiry.
-    store.request(first.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
     let LedgerReply::Lease(Some(taken)) = execute(
         &mut store,
         None,

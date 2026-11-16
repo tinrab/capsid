@@ -1,6 +1,5 @@
 use super::*;
-
-use crate::host::StateLayout;
+use crate::{host::StateLayout, store::NewInstance};
 
 #[test]
 fn test_absence_allows_startup_without_creating_state() -> io::Result<()> {
@@ -76,7 +75,7 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> io::Resu
         cleanup: CleanupState::TerminationConfirmed,
     };
     let mut worker = store::WorkerJournal::open(&root.path().worker_db())?;
-    worker.save(&record)?;
+    worker.put(&record)?;
     let database_before = fs::read(root.path().worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
     assert!(check_worker_history(root.path()).is_err());
@@ -153,10 +152,10 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
     }))
     .map_err(io::Error::other)?;
     let instance = controller
-        .create(crate::domain::RequestId::new(), spec)?
+        .create_instance(NewInstance::new(crate::domain::RequestId::new(), spec))?
         .instance;
     let mut worker = store::WorkerJournal::open(&root.path().worker_db())?;
-    worker.save(&WorkerRecord {
+    worker.put(&WorkerRecord {
         instance: instance.id,
         attempt: instance.attempt,
         host_boot_id: host::boot_id()?,

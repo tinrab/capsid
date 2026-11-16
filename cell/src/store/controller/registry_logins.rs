@@ -27,7 +27,7 @@ impl ControllerStore {
             return Err(StoreError::invalid("invalid registry username"));
         }
 
-        if self.secret(&login.secret)?.is_none() {
+        if self.get_secret(&login.secret)?.is_none() {
             return Err(StoreError::Conflict(format!(
                 "secret {} does not exist",
                 login.secret
@@ -53,7 +53,7 @@ impl ControllerStore {
         Ok(removed > 0)
     }
 
-    pub fn registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
+    pub fn list_registry_logins(&self) -> Result<Vec<RegistryLogin>, StoreError> {
         let mut statement = self
             .connection
             .prepare("SELECT registry, username, secret FROM registry_logins ORDER BY registry")?;
@@ -84,7 +84,7 @@ impl ControllerStore {
             return Ok(None);
         };
         let reference = self
-            .secret(&secret)?
+            .get_secret(&secret)?
             .ok_or_else(|| StoreError::Conflict(format!("secret {secret} does not exist")))?
             .reference;
         Ok(Some((username, self.resolve_secret(key, reference)?)))

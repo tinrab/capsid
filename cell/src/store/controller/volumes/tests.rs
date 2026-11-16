@@ -71,7 +71,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
         .observe_worker_volume(f.volume.id, VolumeState::Ready)?;
     f.source
         .observe_volumes(&creating, &f.worker.volume_report()?)?;
-    assert_eq!(f.source.volume("data")?.state, VolumeState::Ready);
+    assert_eq!(f.source.find_volume("data")?.state, VolumeState::Ready);
     let ready = f.snapshot()?;
     f.worker.accept_volumes(f.session, &ready)?;
     assert!(f.worker.accept_volumes(f.session, &creating).is_err());
@@ -85,7 +85,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     stale.controller_epoch = NonZeroU64::new(2).ok_or("epoch")?;
     assert!(f.worker.accept_volumes(stale, &ready).is_err());
     let reopened = WorkerJournal::open(&f.root.path().worker_db())?;
-    assert_eq!(reopened.worker_volumes()?[0].state, VolumeState::Ready);
+    assert_eq!(reopened.list_worker_volumes()?[0].state, VolumeState::Ready);
     Ok(())
 }
 
@@ -102,7 +102,7 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     f.source.remove_volume("data", RequestId::new())?;
     let deleting = f.snapshot()?;
     f.source.observe_volumes(&deleting, &stale)?;
-    assert_eq!(f.source.volume("data")?.state, VolumeState::Deleting);
+    assert_eq!(f.source.find_volume("data")?.state, VolumeState::Deleting);
     f.worker.accept_volumes(f.session, &deleting)?;
     f.worker
         .observe_worker_volume(f.volume.id, VolumeState::Removed)?;
@@ -117,7 +117,7 @@ fn test_removal_receipts_survive_name_reuse_and_stale_ready_facts_cannot_resurre
     )?;
     assert_ne!(next.id, f.volume.id);
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
-    let rows = f.worker.worker_volumes()?;
+    let rows = f.worker.list_worker_volumes()?;
     assert!(
         rows.iter()
             .any(|v| v.id == f.volume.id && v.state == VolumeState::Removed)
@@ -136,7 +136,7 @@ fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovision
     let mut snapshot = f.snapshot()?;
     snapshot.volumes[0].state = VolumeState::Ready;
     assert!(f.worker.accept_volumes(f.session, &snapshot).is_err());
-    assert!(f.worker.worker_volumes()?.is_empty());
+    assert!(f.worker.list_worker_volumes()?.is_empty());
     f.worker.accept_volumes(f.session, &f.snapshot()?)?;
     f.worker
         .connection
@@ -152,7 +152,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     let mut duplicate = original.clone();
     duplicate.volumes.push(f.volume.clone());
     assert!(f.worker.accept_volumes(f.session, &duplicate).is_err());
-    assert!(f.worker.worker_volumes()?.is_empty());
+    assert!(f.worker.list_worker_volumes()?.is_empty());
     f.worker.accept_volumes(f.session, &original)?;
     let mut changed = original.clone();
     changed.volumes[0].spec.uid = 1000;
@@ -160,7 +160,7 @@ fn test_malformed_catalogues_and_observations_preserve_original_allocation() -> 
     let mut report = f.worker.volume_report()?;
     report.volumes[0].worker = Some(NodeId::new());
     assert!(f.source.observe_volumes(&original, &report).is_err());
-    assert_eq!(f.source.volume("data")?.state, VolumeState::Creating);
+    assert_eq!(f.source.find_volume("data")?.state, VolumeState::Creating);
     let mut oversized = original;
     oversized.volumes = vec![f.volume; protocol::CAPACITY + 1];
     assert!(protocol::digest(&oversized).is_err());

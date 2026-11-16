@@ -11,6 +11,7 @@ use crate::{
         grants::{Allowance, Authorization, OperationFilter},
     },
     host::StateLayout,
+    store::NewInstance,
 };
 
 #[test]
@@ -27,7 +28,7 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
     store.reserve_egress_operation(id, &handle, target()?, 1000)?;
     store.reserve_egress_bytes(id, &handle, 7, 1100)?;
     store.dispatch_egress_operation(id, &handle, 1100)?;
-    let before = store.egress_grant(grant.id)?;
+    let before = store.find_egress_grant(grant.id)?;
     let inspection = store.inspect_egress_grant(grant.id, 1100)?;
     assert_eq!(inspection.authorization, Authorization::Active);
     assert_eq!(
@@ -62,8 +63,8 @@ fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocatio
         store.inspect_egress_grant(grant.id, 999)?.authorization,
         Authorization::ClockInvalid
     );
-    assert_eq!(store.egress_grant(grant.id)?, before);
-    store.request(grant.scope.instance, RequestId::new(), OperationKind::Stop)?;
+    assert_eq!(store.find_egress_grant(grant.id)?, before);
+    store.request_operation(grant.scope.instance, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(
         store.inspect_egress_grant(grant.id, 1100)?.authorization,
         Authorization::ExecutionChanged
@@ -161,7 +162,9 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
         "name":"other", "image":"fixture", "argv":["/bin/true"], "environment":{},
         "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
     }))?;
-    let other = store.create(RequestId::new(), spec)?.instance;
+    let other = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let foreign = store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
@@ -247,7 +250,8 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
             },
         }),
     )?;
-    let Definition::Policy(mut policy) = store.egress_revision(grant.policy)?.definition else {
+    let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
+    else {
         return Err("not a policy".into());
     };
     policy.brokers.insert("api".into(), route.reference);
@@ -261,7 +265,9 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
         "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
     }))?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let issued = store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),

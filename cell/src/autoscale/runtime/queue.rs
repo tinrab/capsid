@@ -35,7 +35,7 @@ pub(crate) fn observe(
     }
 
     let targets = ready_targets(store, workload)?;
-    if workload.desired_replicas == 0 && !store.workload_instances(workload.id)?.is_empty() {
+    if workload.desired_replicas == 0 && !store.list_workload_instances(workload.id)?.is_empty() {
         return Err(io::Error::other(
             "waiting for owned launch termination and disk cleanup before activation",
         ));

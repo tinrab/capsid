@@ -6,6 +6,7 @@ use crate::{
     host::StateLayout,
     job::Outcome,
     runs::RunSource,
+    store::NewInstance,
     volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
 };
@@ -88,7 +89,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
     let node = NodeId::new();
     let request = RequestId::new();
     let spec = instance_spec("accepted")?;
-    let first = store.create_on(request, spec.clone(), Some(node))?;
+    let first = store.create_instance(NewInstance::new(request, spec.clone()).on(node))?;
     let volume_request = RequestId::new();
     let volume_spec = VolumeSpec {
         runtime: Default::default(),
@@ -109,7 +110,10 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         100,
     )?;
     assert_eq!(
-        store.create_on(request, spec, Some(node))?.instance.id,
+        store
+            .create_instance(NewInstance::new(request, spec).on(node))?
+            .instance
+            .id,
         first.instance.id
     );
     assert_eq!(
@@ -119,7 +123,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         volume.id
     );
     assert!(matches!(
-        store.create_on(RequestId::new(), instance_spec("new")?, Some(node)),
+        store.create_instance(NewInstance::new(RequestId::new(), instance_spec("new")?).on(node)),
         Err(StoreError::Busy(_))
     ));
     assert!(matches!(
@@ -149,7 +153,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         Err(StoreError::Busy(_))
     ));
     assert!(matches!(
-        store.request(first.instance.id, RequestId::new(), OperationKind::Start),
+        store.request_operation(first.instance.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
     let status = store.node_drain(node, 200)?;
@@ -170,7 +174,7 @@ fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_rece
         store.node_drain(node, 20_000)?.phase,
         Phase::DeadlineExceeded
     );
-    assert_eq!(store.get("accepted")?.id, first.instance.id);
+    assert_eq!(store.find_instance("accepted")?.id, first.instance.id);
     Ok(())
 }
 
@@ -183,20 +187,19 @@ fn bound_workload(
         serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none","placement":{"mode":"cluster"}}),
     )?;
     let workload = store.deploy_workload(RequestId::new(), spec)?;
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let mut run = revision.spec.run(revision.id);
     run.name = "serving".into();
     let mut resolved = instance_spec("serving")?;
     resolved.resources = run.launch.resources.clone();
     let instance = store
-        .create_test_run_on(
-            workload.replicas[0].run_request,
-            NamedCreation {
-                run,
-                manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
-            },
-            resolved,
-            Some(node),
+        .create_instance(
+            NewInstance::new(workload.replicas[0].run_request, resolved)
+                .run(NamedCreation {
+                    run,
+                    manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
+                })
+                .on(node),
         )?
         .instance;
     store.observe_replica(
@@ -207,7 +210,7 @@ fn bound_workload(
             instance: instance.id,
         },
     )?;
-    store.observe(
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Running {
@@ -215,7 +218,7 @@ fn bound_workload(
             readiness: None,
         },
     )?;
-    Ok((store.workload("service")?, instance))
+    Ok((store.find_workload("service")?, instance))
 }
 
 #[test]
@@ -238,9 +241,12 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         store.node_drain(node, now + 2000)?.phase,
         Phase::DeadlineExceeded
     );
-    assert_eq!(store.get(instance.id)?.desired, DesiredState::Running);
+    assert_eq!(
+        store.find_instance(instance.id)?.desired,
+        DesiredState::Running
+    );
     let job = workload.job.ok_or("missing finite run")?;
-    let run = store.job_run(&workload.id.to_string(), job)?;
+    let run = store.find_job_run(&workload.id.to_string(), job)?;
     let mut finished = run.clone();
     finished.attempts = 1;
     finished.state = crate::job::State::Finished {
@@ -249,7 +255,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
             outcome: cell_protocol::ExitOutcome::Code(0),
         },
     };
-    store.observe(
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped {
@@ -274,7 +280,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         ),
         Err(StoreError::Busy(_))
     ));
-    assert_eq!(store.job_runs(&workload.id.to_string())?.len(), 1);
+    assert_eq!(store.list_job_runs(&workload.id.to_string())?.len(), 1);
     Ok(())
 }
 
@@ -292,7 +298,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     };
     store.drain_node(node, request.clone(), now)?;
     store.reconcile_workload(workload.id)?;
-    let current = store.workload("service")?;
+    let current = store.find_workload("service")?;
     let rollout = current.replicas[0].rollout.clone().ok_or("no migration")?;
     assert_eq!(rollout.previous_instance, instance.id);
     assert_eq!(rollout.selection.revision, workload.revision);
@@ -302,7 +308,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     );
     store.reconcile_workload(workload.id)?;
     assert_eq!(
-        store.workload("service")?.replicas[0]
+        store.find_workload("service")?.replicas[0]
             .rollout
             .as_ref()
             .map(|r| r.selection.run_request),
@@ -320,7 +326,7 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     store.reconcile_workload(workload.id)?;
     assert_eq!(store.node_drain(node, now)?.phase, Phase::Blocked);
     assert_eq!(
-        store.workload("service")?.replicas[0]
+        store.find_workload("service")?.replicas[0]
             .rollout
             .as_ref()
             .map(|r| r.selection.run_request),
@@ -336,12 +342,15 @@ fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operat
     )?;
     store.reconcile_workload(workload.id)?;
     assert_ne!(
-        store.workload("service")?.replicas[0]
+        store.find_workload("service")?.replicas[0]
             .rollout
             .as_ref()
             .map(|r| r.selection.run_request),
         Some(rollout.selection.run_request)
     );
-    assert_eq!(store.get("serving")?.desired, DesiredState::Running);
+    assert_eq!(
+        store.find_instance("serving")?.desired,
+        DesiredState::Running
+    );
     Ok(())
 }

@@ -10,7 +10,7 @@ use crate::{
     pruning::Pruner,
     pull::PullJobs,
     runtime::Firecracker,
-    store::{ControllerStore, Creation},
+    store::{ControllerStore, Creation, NewInstance},
     worker::{DriverPaths, Worker},
 };
 
@@ -67,18 +67,18 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         process: Default::default(),
         resources: Resources::default(),
     };
-    let original = store.create(request_id, spec.clone())?;
-    store.observe(
+    let original = store.create_instance(NewInstance::new(request_id, spec.clone()))?;
+    store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request(
+    store.request_operation(
         original.instance.id,
         RequestId::new(),
         OperationKind::Remove,
     )?;
-    store.observe(
+    store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Removed,
@@ -127,7 +127,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         )
         .is_err()
     );
-    assert!(store.list()?.is_empty());
+    assert!(store.list_instances()?.is_empty());
     assert!(fs::read_dir(root.attempts())?.next().is_none());
 
     let request_id = RequestId::new();
@@ -136,44 +136,46 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         auto_remove: false,
         launch: Launch::new(Source::Image("alias-no-longer-present".to_owned())),
     };
-    let original = store.create_run(
-        request_id,
-        NamedCreation {
+    let original = store.create_instance(
+        NewInstance::new(
+            request_id,
+            InstanceSpec {
+                isolation: Default::default(),
+                runtime: Runtime::Firecracker,
+                workspaces: Vec::new(),
+                private_network: None,
+                secret_environment: Default::default(),
+                ledgers: Default::default(),
+                children: None,
+                restart: Default::default(),
+                auto_remove: false,
+                mounts: Vec::new(),
+                egress: Default::default(),
+                published_ports: Vec::new(),
+                name: run.name.clone(),
+                image: "b".repeat(64),
+                argv: vec!["/app".to_owned()],
+                environment: Default::default(),
+                process: Default::default(),
+                resources: run.launch.resources.clone(),
+            },
+        )
+        .run(NamedCreation {
             run: run.clone(),
             manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
-        },
-        InstanceSpec {
-            isolation: Default::default(),
-            runtime: Runtime::Firecracker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: Default::default(),
-            ledgers: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            name: run.name.clone(),
-            image: "b".repeat(64),
-            argv: vec!["/app".to_owned()],
-            environment: Default::default(),
-            process: Default::default(),
-            resources: run.launch.resources.clone(),
-        },
+        }),
     )?;
-    store.observe(
+    store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request(
+    store.request_operation(
         original.instance.id,
         RequestId::new(),
         OperationKind::Remove,
     )?;
-    store.observe(
+    store.observe_instance(
         original.instance.id,
         original.instance.attempt,
         ObservedState::Removed,
@@ -234,6 +236,6 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         None,
     );
     assert!(conflict.is_err_and(|error| error.category() == Category::Conflict));
-    assert!(store.list()?.is_empty());
+    assert!(store.list_instances()?.is_empty());
     Ok(())
 }

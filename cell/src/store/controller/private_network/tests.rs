@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     domain::{self, InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage},
     host::StateLayout,
+    store::NewInstance,
 };
 
 #[test]
@@ -20,7 +21,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
                 revision: domain::RevisionId,
                 request: RequestId|
      -> Result<Instance, Box<dyn std::error::Error>> {
-        let revision = store.workload_revision(revision)?;
+        let revision = store.find_workload_revision(revision)?;
         let mut run = revision.spec.run(revision.id);
         run.name = format!("wl-{request}");
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
@@ -38,9 +39,11 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
             },
         )?;
         let instance = store
-            .create_run(request, NamedCreation { run, manifest }, resolved)?
+            .create_instance(
+                NewInstance::new(request, resolved).run(NamedCreation { run, manifest }),
+            )?
             .instance;
-        store.observe(
+        store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Running {
@@ -48,7 +51,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
                 readiness: None,
             },
         )?;
-        Ok(store.get(instance.id)?)
+        Ok(store.find_instance(instance.id)?)
     };
     let workload = store.deploy_workload(RequestId::new(), definition.clone())?;
     let replica = &workload.replicas[0];
@@ -93,7 +96,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
         UpdatePhase::Switching,
         Some(candidate.id),
     )?;
-    assert_eq!(store.get(old.id)?.desired, DesiredState::Running);
+    assert_eq!(store.find_instance(old.id)?.desired, DesiredState::Running);
     assert!(store.private_destination(&request(&old), None).is_err());
     assert_eq!(
         store.private_destination(&request(&candidate), None)?.1.id,
@@ -125,20 +128,18 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
         )
     };
     let source = store
-        .create_on(
-            RequestId::new(),
-            make("source", vec![], vec!["db:5432"])?,
-            Some(source_node),
+        .create_instance(
+            NewInstance::new(RequestId::new(), make("source", vec![], vec!["db:5432"])?)
+                .on(source_node),
         )?
         .instance;
     let target = store
-        .create_on(
-            RequestId::new(),
-            make("target", vec!["db:5432"], vec![])?,
-            Some(destination_node),
+        .create_instance(
+            NewInstance::new(RequestId::new(), make("target", vec!["db:5432"], vec![])?)
+                .on(destination_node),
         )?
         .instance;
-    store.observe(
+    store.observe_instance(
         target.id,
         target.attempt,
         ObservedState::Running {
@@ -161,7 +162,7 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
     let (service, selected) = store.private_destination(&request, Some(source_node))?;
     assert_eq!(selected.id, target.id);
     assert!(matches!(
-        store.get(source.id)?.observed,
+        store.find_instance(source.id)?.observed,
         ObservedState::Pending { .. }
     ));
     store.check_private_destination(&request, source_node, service, target.id, target.attempt)?;
@@ -181,7 +182,7 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
             .check_private_destination(&request, source_node, service, target.id, AttemptId::new())
             .is_err()
     );
-    store.request(source.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
     assert!(
         store
             .check_private_destination(&request, source_node, service, target.id, target.attempt)
@@ -216,17 +217,19 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
         }))
     };
     let caller = store
-        .create(
+        .create_instance(NewInstance::new(
             RequestId::new(),
             make("caller", vec![], vec![binding.clone()])?,
-        )?
+        ))?
         .instance;
     let mut backend_spec = make("backend", vec![binding.clone()], vec![])?;
     backend_spec.process.readiness = Some(cell_protocol::ReadinessProbe::File {
         path: "/tmp/ready".into(),
     });
-    let backend = store.create(RequestId::new(), backend_spec)?.instance;
-    store.observe(
+    let backend = store
+        .create_instance(NewInstance::new(RequestId::new(), backend_spec))?
+        .instance;
+    store.observe_instance(
         caller.id,
         caller.attempt,
         ObservedState::Pending {
@@ -241,7 +244,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
         port: binding.port,
     };
     assert!(store.private_destination(&connect, None).is_err());
-    store.observe(
+    store.observe_instance(
         backend.id,
         backend.attempt,
         ObservedState::Running {
@@ -250,7 +253,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
         },
     )?;
     assert!(store.private_destination(&connect, None).is_err());
-    store.observe(
+    store.observe_instance(
         backend.id,
         backend.attempt,
         ObservedState::Running {
@@ -271,9 +274,12 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
     assert!(store.private_destination(&connect, None).is_err());
     connect.attempt = caller.attempt;
     let outsider = store
-        .create(RequestId::new(), make("outsider", vec![], vec![])?)?
+        .create_instance(NewInstance::new(
+            RequestId::new(),
+            make("outsider", vec![], vec![])?,
+        ))?
         .instance;
-    store.observe(
+    store.observe_instance(
         outsider.id,
         outsider.attempt,
         ObservedState::Running {
@@ -286,12 +292,15 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
     assert!(store.private_destination(&connect, None).is_err());
     connect.instance = caller.id;
     connect.attempt = caller.attempt;
-    store.request(backend.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(backend.id, RequestId::new(), OperationKind::Stop)?;
     assert!(store.private_destination(&connect, None).is_err());
     let without_probe = store
-        .create(RequestId::new(), make("no-probe", vec![binding], vec![])?)?
+        .create_instance(NewInstance::new(
+            RequestId::new(),
+            make("no-probe", vec![binding], vec![])?,
+        ))?
         .instance;
-    store.observe(
+    store.observe_instance(
         without_probe.id,
         without_probe.attempt,
         ObservedState::Running {
@@ -343,7 +352,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
             .deploy_workload(RequestId::new(), workload.clone())
             .is_err()
     );
-    assert!(store.workloads()?.is_empty());
+    assert!(store.list_workloads()?.is_empty());
     workload
         .template
         .launch
@@ -354,7 +363,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
     let selected = store.deploy_workload(RequestId::new(), workload)?;
     assert_eq!(
         store
-            .workload_revision(selected.revision)?
+            .find_workload_revision(selected.revision)?
             .spec
             .launch
             .private_network
@@ -405,9 +414,9 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses()
     assert_ne!(first.services[0].id, second.services[0].id);
     assert_ne!(first.services[0].address, second.services[0].address);
     assert_eq!(store.remove_private_network("app", remove)?, first);
-    assert_eq!(store.private_network("app")?, second);
+    assert_eq!(store.find_private_network("app")?, second);
     assert_eq!(store.create_private_network(create, spec()?)?, first);
-    assert!(store.private_network(&first.id.to_string()).is_err());
+    assert!(store.find_private_network(&first.id.to_string()).is_err());
     Ok(())
 }
 
@@ -441,12 +450,16 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         process: Default::default(),
         resources: Default::default(),
     };
-    assert!(store.create(RequestId::new(), instance.clone()).is_err());
-    assert!(store.list()?.is_empty());
+    assert!(
+        store
+            .create_instance(NewInstance::new(RequestId::new(), instance.clone()))
+            .is_err()
+    );
+    assert!(store.list_instances()?.is_empty());
     if let Some(attachment) = &mut instance.private_network {
         attachment.provide = vec!["db:5432".parse()?];
     }
-    store.create(RequestId::new(), instance)?;
+    store.create_instance(NewInstance::new(RequestId::new(), instance))?;
     assert!(
         store
             .remove_private_network("app", RequestId::new())

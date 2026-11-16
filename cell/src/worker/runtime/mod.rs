@@ -138,7 +138,7 @@ impl Runtime {
 
         let mut intents = WorkerJournal::open(&worker.root.worker_db())?;
         intents.check_execution_history()?;
-        let known = intents.worker_volumes()?;
+        let known = intents.list_worker_volumes()?;
         let volume_root = worker.root.join("volumes");
         if volume_root.try_exists()? {
             for entry in fs::read_dir(&volume_root)? {
@@ -254,7 +254,7 @@ fn poll_volumes(
     worker: &mut Worker,
     intents: &mut WorkerJournal,
 ) -> io::Result<()> {
-    let all = intents.execution_instances()?;
+    let all = intents.list_execution_instances()?;
     let root = worker.root.clone();
     jobs.poll_admitted(intents, |volume, volumes| {
         let total = volumes

@@ -19,10 +19,10 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 request.value.expose(),
             )?)
         }
-        Action::Secrets => encode(store.secrets()?),
+        Action::Secrets => encode(store.list_secrets()?),
         Action::Secret(name) => encode(
             store
-                .secret(&name)?
+                .get_secret(&name)?
                 .ok_or_else(|| Error::not_found("secret not found"))?,
         ),
         _ => unreachable!("action routed to the wrong resource handler"),

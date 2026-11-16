@@ -136,15 +136,15 @@ pub(crate) fn pause(
 }
 
 impl ControllerStore {
-    pub fn autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
+    pub fn get_autoscale(&self, workload: WorkloadId) -> Result<Option<Control>, StoreError> {
         get(&self.connection, workload)
     }
 
-    pub(crate) fn autoscale_controls(&self) -> Result<Vec<Control>, StoreError> {
+    pub(crate) fn list_autoscale_controls(&self) -> Result<Vec<Control>, StoreError> {
         records::list(&self.connection, ACTIVE, [])
     }
 
-    pub fn mutate_autoscale(
+    pub fn put_autoscale(
         &mut self,
         target: &str,
         mutation: &Mutation,

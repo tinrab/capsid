@@ -94,7 +94,7 @@ impl Pending {
     pub(crate) fn finish(&mut self, store: &ControllerStore) -> Result<(), StoreError> {
         let requests: Vec<_> = self.replies.keys().copied().collect();
         for request in requests {
-            let claim = store.pool_claim(request)?;
+            let claim = store.find_pool_claim(request)?;
             if matches!(
                 claim.state,
                 ClaimState::Waiting { .. } | ClaimState::Reserved { .. }

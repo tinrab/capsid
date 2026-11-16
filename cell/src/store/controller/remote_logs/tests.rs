@@ -6,6 +6,7 @@ use crate::{
     execution::{Observation, command_receipt},
     host::StateLayout,
     logs::COMPLETION_RETENTION,
+    store::NewInstance,
     worker::{CleanupState, WorkerRecord},
 };
 
@@ -34,7 +35,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let first = store
-        .create_on(RequestId::new(), spec("remote")?, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec("remote")?).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command_receipt(&command)?;
@@ -63,7 +64,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     assert!(!store.remote_completion_ready(&first)?);
     assert!(
         store
-            .remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, false)?
             .is_none()
     );
     observed.sequence = NonZeroU64::new(2).ok_or("zero")?;
@@ -83,14 +84,14 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     );
     assert_eq!(
         store
-            .remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, false)?
             .ok_or("no old log")?
             .bytes,
         b"old-output"
     );
-    store.request(first.id, RequestId::new(), OperationKind::Stop)?;
-    store.request(first.id, RequestId::new(), OperationKind::Start)?;
-    let next = store.get("remote")?;
+    store.request_operation(first.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(first.id, RequestId::new(), OperationKind::Start)?;
+    let next = store.find_instance("remote")?;
     assert_ne!(next.attempt, first.attempt);
     assert!(!store.remote_completion_ready(&next)?);
     store.retain_remote_completion(first.id, next.attempt, &completion("new-output")?)?;
@@ -99,31 +100,35 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     store.worker_observation(node, &observed)?;
     assert_eq!(
         store
-            .remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, false)?
             .ok_or("old missing")?
             .bytes,
         b"old-output"
     );
     assert_eq!(
         store
-            .remote_completion_log(first.id, next.attempt, false)?
+            .get_remote_completion_log(first.id, next.attempt, false)?
             .ok_or("new missing")?
             .bytes,
         b"new-output"
     );
-    store.observe(
+    store.observe_instance(
         first.id,
         next.attempt,
         ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(0)),
         },
     )?;
-    store.request(first.id, RequestId::new(), OperationKind::Remove)?;
-    store.observe(first.id, next.attempt, ObservedState::Removed)?;
-    assert!(store.attempt(&first.id.to_string(), first.attempt).is_err());
+    store.request_operation(first.id, RequestId::new(), OperationKind::Remove)?;
+    store.observe_instance(first.id, next.attempt, ObservedState::Removed)?;
+    assert!(
+        store
+            .find_attempt(&first.id.to_string(), first.attempt)
+            .is_err()
+    );
     assert_eq!(
         store
-            .remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, false)?
             .ok_or("removal lost retained output")?
             .bytes,
         b"old-output"
@@ -133,7 +138,7 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
     let store = ControllerStore::open(&path)?;
     assert_eq!(
         store
-            .remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, false)?
             .ok_or("recovery lost logs")?
             .bytes,
         b"old-output"
@@ -145,17 +150,17 @@ fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_r
 fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let first = store
-        .create_on(RequestId::new(), spec("one")?, Some(NodeId::new()))?
+        .create_instance(NewInstance::new(RequestId::new(), spec("one")?).on(NodeId::new()))?
         .instance;
     let other = store
-        .create_on(RequestId::new(), spec("two")?, Some(NodeId::new()))?
+        .create_instance(NewInstance::new(RequestId::new(), spec("two")?).on(NodeId::new()))?
         .instance;
     let output = completion("retained")?;
     store.retain_remote_completion(first.id, first.attempt, &output)?;
     store.retain_remote_completion(first.id, first.attempt, &output)?;
     assert!(
         store
-            .remote_completion_log(other.id, first.attempt, false)?
+            .get_remote_completion_log(other.id, first.attempt, false)?
             .is_none()
     );
     for _ in 0..COMPLETION_RETENTION {
@@ -163,7 +168,7 @@ fn test_tails_are_bounded_idempotent_and_isolated_by_instance_and_attempt() -> R
     }
     assert!(
         store
-            .remote_completion_log(first.id, first.attempt, false)?
+            .get_remote_completion_log(first.id, first.attempt, false)?
             .is_none()
     );
     let count: i64 =

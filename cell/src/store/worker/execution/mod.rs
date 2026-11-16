@@ -165,7 +165,7 @@ fn attempts(connection: &Connection, id: InstanceId) -> Result<Vec<Attempt>, Sto
 }
 
 impl WorkerJournal {
-    pub fn execution_receipt(&self) -> Result<Option<Receipt>, StoreError> {
+    pub fn get_execution_receipt(&self) -> Result<Option<Receipt>, StoreError> {
         read(&self.connection)
     }
 
@@ -409,7 +409,7 @@ impl WorkerJournal {
         Ok(receipt)
     }
 
-    pub fn execution_instances(&self) -> Result<Vec<Instance>, StoreError> {
+    pub fn list_execution_instances(&self) -> Result<Vec<Instance>, StoreError> {
         let intents: Vec<Intent> = records::list(
             &self.connection,
             "SELECT record FROM execution_intents ORDER BY instance",
@@ -418,7 +418,7 @@ impl WorkerJournal {
         Ok(intents.into_iter().map(|intent| intent.instance).collect())
     }
 
-    pub fn execution_instance(&self, id: InstanceId) -> Result<Instance, StoreError> {
+    pub fn find_execution_instance(&self, id: InstanceId) -> Result<Instance, StoreError> {
         Ok(intent(&self.connection, id)?.instance)
     }
 
@@ -439,11 +439,11 @@ impl WorkerJournal {
         Ok(accepted.command)
     }
 
-    pub fn execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
         attempts(&self.connection, id)
     }
 
-    pub(crate) fn execution_collections(
+    pub(crate) fn list_execution_collections(
         &self,
         after: Option<InstanceId>,
     ) -> Result<Vec<Attempt>, StoreError> {
@@ -535,7 +535,7 @@ impl WorkerJournal {
         Ok(tx.commit()?)
     }
 
-    pub fn execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
+    pub fn list_execution_observations(&self) -> Result<Vec<Observation>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM execution_outbox ORDER BY instance",

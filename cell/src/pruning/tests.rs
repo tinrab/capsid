@@ -11,6 +11,7 @@ use crate::{
     host::StateLayout,
     runtime::{Firecracker, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
+    store::NewInstance,
     supervisor::{self, RuntimeMode},
     worker::DriverPaths,
 };
@@ -75,7 +76,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
-    let created = store.create(
+    let created = store.create_instance(NewInstance::new(
         RequestId::new(),
         InstanceSpec {
             isolation: Default::default(),
@@ -97,8 +98,8 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
             process: Default::default(),
             resources: Default::default(),
         },
-    )?;
-    store.observe(
+    ))?;
+    store.observe_instance(
         created.instance.id,
         created.instance.attempt,
         ObservedState::Stopped { outcome: None },

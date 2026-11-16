@@ -243,7 +243,7 @@ fn apply_detach(value: &mut Attachment, input: &workspace::DetachRequest) {
 }
 
 impl ControllerStore {
-    pub fn volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>, StoreError> {
+    pub fn list_volume_workspaces(&self, volume: VolumeId) -> Result<Vec<WorkspaceId>, StoreError> {
         let ids: Vec<String> = records::values(&self.connection, VOLUME_WORKSPACES, [volume])?;
         ids.into_iter()
             .map(|id| {
@@ -253,11 +253,11 @@ impl ControllerStore {
             .collect()
     }
 
-    pub fn workspace(&self, target: &str) -> Result<Workspace, StoreError> {
+    pub fn find_workspace(&self, target: &str) -> Result<Workspace, StoreError> {
         find(&self.connection, target)
     }
 
-    pub fn workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
+    pub fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM workspaces WHERE name IS NOT NULL ORDER BY rowid",
@@ -433,14 +433,16 @@ impl ControllerStore {
         Ok(value)
     }
 
-    pub fn workspace_attachment(
+    pub fn find_workspace_attachment(
         &self,
         id: WorkspaceAttachmentId,
     ) -> Result<Attachment, StoreError> {
         attachment(&self.connection, id)
     }
 
-    pub(crate) fn reconciling_workspace_attachments(&self) -> Result<Vec<Attachment>, StoreError> {
+    pub(crate) fn list_reconciling_workspace_attachments(
+        &self,
+    ) -> Result<Vec<Attachment>, StoreError> {
         records::list(&self.connection, RECONCILING_ATTACHMENTS, [])
     }
 

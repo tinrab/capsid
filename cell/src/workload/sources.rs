@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, io, path::Path};
 
+use super::{Acquisition, AcquisitionState, Lifecycle, Revision};
 use crate::{
     admission::Footprint,
     cluster,
@@ -14,12 +15,10 @@ use crate::{
     reason,
     runs::{RunSource, RunStage},
     storage::ArtifactCache,
-    store::{ControllerStore, Creation, StoreError},
+    store::{ControllerStore, Creation, NewInstance, StoreError},
     template::files,
     worker::Worker,
 };
-
-use super::{Acquisition, AcquisitionState, Lifecycle, Revision};
 
 pub(crate) fn select_template(
     root: &Path,
@@ -32,7 +31,7 @@ pub(crate) fn select_template(
         return Ok(None);
     };
     let _cache = ArtifactCache::open(root).try_lock()?;
-    let record = store.template(target)?;
+    let record = store.find_template(target)?;
     let run = definition.template.run(RevisionId::new());
     let (manifest, mut spec) = files::select(root, &record, &run)?;
     spec.mounts = store.resolve_mounts(&run.launch.mounts)?;
@@ -51,7 +50,7 @@ pub(crate) fn poll(
     images: &ImageJobs,
     pulls: &mut PullJobs,
 ) -> Result<(), Error> {
-    for source in store.revision_sources()? {
+    for source in store.list_revision_sources()? {
         if !matches!(
             source.state,
             AcquisitionState::Queued | AcquisitionState::Acquiring { .. }
@@ -59,8 +58,8 @@ pub(crate) fn poll(
             continue;
         }
 
-        let revision = store.workload_revision(source.revision)?;
-        if store.workload(revision.workload)?.state != Lifecycle::Active {
+        let revision = store.find_workload_revision(source.revision)?;
+        if store.find_workload(revision.workload)?.state != Lifecycle::Active {
             continue;
         }
 
@@ -285,7 +284,7 @@ pub(crate) fn launch(
             read_only: mount.read_only,
         })
         .collect();
-    if let Some(creation) = store.creation_for_run(request, &run)? {
+    if let Some(creation) = store.replay_create_run(request, &run)? {
         return Ok(Some(creation));
     }
 
@@ -316,20 +315,23 @@ pub(crate) fn launch(
                 fault::service_capacity(root, request)?;
             }
 
-            worker.admit_replacement(Footprint::from(&spec), &store.list()?)?;
-            let creation = store.create_run(request, NamedCreation { run, manifest }, spec)?;
+            worker.admit_replacement(Footprint::from(&spec), &store.list_instances()?)?;
+            let creation = store.create_instance(
+                NewInstance::new(request, spec).run(NamedCreation { run, manifest }),
+            )?;
             worker.reserve_attempt(&creation.instance)?;
             Ok(Some(creation))
         }
         super::Placement::Cluster { labels } => {
             worker.validate_image(&spec)?;
             let candidates = cluster::placement_candidates(root, labels)?;
-            Ok(Some(store.create_scheduled_run(
-                request,
-                NamedCreation { run, manifest },
-                spec,
-                &candidates,
-            )?))
+            Ok(Some(
+                store.create_instance(
+                    NewInstance::new(request, spec)
+                        .run(NamedCreation { run, manifest })
+                        .scheduled(&candidates),
+                )?,
+            ))
         }
     }
 }
@@ -340,7 +342,7 @@ pub(crate) fn cache_roots(
     images: &ImageJobs,
     roots: &mut Roots,
 ) -> io::Result<()> {
-    for source in store.revision_sources()? {
+    for source in store.list_revision_sources()? {
         let AcquisitionState::Acquiring { source, .. } = source.state else {
             continue;
         };

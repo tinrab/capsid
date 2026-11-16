@@ -40,7 +40,7 @@ pub(crate) fn admit(connection: &Connection, node: NodeId) -> Result<(), StoreEr
 }
 
 impl ControllerStore {
-    pub(crate) fn worker_losses(&self) -> Result<Vec<Loss>, StoreError> {
+    pub(crate) fn list_worker_losses(&self) -> Result<Vec<Loss>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM worker_losses ORDER BY node",

@@ -97,7 +97,7 @@ impl Jobs {
                 .insert(id, Instant::now() + Duration::from_millis(500));
         }
 
-        let values = store.reconciling_workspace_attachments()?;
+        let values = store.list_reconciling_workspace_attachments()?;
         self.next
             .retain(|id, _| values.iter().any(|value| value.id == *id));
         if values.is_empty() {
@@ -111,7 +111,7 @@ impl Jobs {
             }
 
             let position = (start + index) % values.len();
-            let value = store.workspace_attachment(values[position].id)?;
+            let value = store.find_workspace_attachment(values[position].id)?;
             if self.pending.contains_key(&value.id)
                 || self
                     .next
@@ -126,7 +126,7 @@ impl Jobs {
                 continue;
             }
 
-            let instance = store.get(value.instance)?;
+            let instance = store.find_instance(value.instance)?;
             if instance.attempt != value.execution.attempt
                 || instance.desired != DesiredState::Running
                 || !crate::workspace::client_ready(&instance)

@@ -184,7 +184,7 @@ pub(crate) fn needs_operator_stop(
 }
 
 impl ControllerStore {
-    pub fn job_run(&self, target: &str, id: JobRunId) -> Result<Run, StoreError> {
+    pub fn find_job_run(&self, target: &str, id: JobRunId) -> Result<Run, StoreError> {
         let workload = workloads::find(&self.connection, target)?;
         let run = find(&self.connection, id)?;
         if run.workload != workload.id {
@@ -195,7 +195,7 @@ impl ControllerStore {
         Ok(run)
     }
 
-    pub fn job_runs(&self, target: &str) -> Result<Vec<Run>, StoreError> {
+    pub fn list_job_runs(&self, target: &str) -> Result<Vec<Run>, StoreError> {
         let workload = workloads::find(&self.connection, target)?;
         if workload.job.is_none() {
             return Err(StoreError::Conflict(
@@ -210,7 +210,7 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn job_submission(&self, id: RequestId) -> Result<Option<JobRunId>, StoreError> {
+    pub(crate) fn get_job_submission(&self, id: RequestId) -> Result<Option<JobRunId>, StoreError> {
         Ok(
             match receipts::get::<workloads::Request>(&self.connection, RequestKind::Workload, id)?
             {

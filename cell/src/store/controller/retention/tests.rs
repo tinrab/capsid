@@ -3,6 +3,7 @@ use crate::{
     domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
     host::StateLayout,
     restart::Origin,
+    store::NewInstance,
 };
 
 #[test]
@@ -15,7 +16,9 @@ fn test_collection_batches_rotate_between_owners_with_large_histories()
             "name":name, "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
             "resources":crate::domain::Resources::default()
         }))?;
-        let instance = store.create(RequestId::new(), spec)?.instance;
+        let instance = store
+            .create_instance(NewInstance::new(RequestId::new(), spec))?
+            .instance;
         for _ in 0..(HISTORY_CAPACITY + COLLECTION_BATCH) {
             let attempt = Attempt {
                 id: AttemptId::new(),
@@ -28,9 +31,9 @@ fn test_collection_batches_rotate_between_owners_with_large_histories()
             )?;
         }
     }
-    let first = store.history_candidates(None)?;
+    let first = store.list_history_candidates(None)?;
     assert_eq!(first.len(), COLLECTION_BATCH);
-    let second = store.history_candidates(Some(first[0].instance))?;
+    let second = store.list_history_candidates(Some(first[0].instance))?;
     assert_eq!(second.len(), COLLECTION_BATCH);
     assert_ne!(first[0].instance, second[0].instance);
     assert!(
@@ -51,15 +54,15 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
         "resources":crate::domain::Resources::default(), "restart":"on_failure"
     }))?;
-    let creation = store.create(RequestId::new(), spec)?;
+    let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
     let id = creation.instance.id;
     let stopped = ObservedState::Stopped {
         outcome: Some(cell_protocol::ExitOutcome::Code(17)),
     };
     let mut requests = Vec::new();
     for index in 0..HISTORY_CAPACITY {
-        let instance = store.get("history")?;
-        store.observe(id, instance.attempt, stopped.clone())?;
+        let instance = store.find_instance("history")?;
+        store.observe_instance(id, instance.attempt, stopped.clone())?;
         let request = if index == 0 {
             RequestId::new()
         } else {
@@ -77,62 +80,64 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
         requests.push(operation);
     }
     assert!(!store.history_has_capacity(id)?);
-    let current = store.get("history")?;
-    store.observe(id, current.attempt, stopped.clone())?;
+    let current = store.find_instance("history")?;
+    store.observe_instance(id, current.attempt, stopped.clone())?;
     assert!(matches!(
-        store.request(id, RequestId::new(), OperationKind::Start),
+        store.request_operation(id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
     let stop_request = RequestId::new();
-    let stop = store.request(id, stop_request, OperationKind::Stop)?;
-    let candidates = store.history_candidates(None)?;
+    let stop = store.request_operation(id, stop_request, OperationKind::Stop)?;
+    let candidates = store.list_history_candidates(None)?;
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].id, creation.instance.attempt);
     store.prune_attempt(&candidates[0])?;
     let expired = store
-        .attempt("history", creation.instance.attempt)
+        .find_attempt("history", creation.instance.attempt)
         .err()
         .ok_or("expired attempt still present")?
         .to_string();
     assert!(expired.contains("does not belong") && expired.contains("is not retained"));
     // Free another slot, then collect a policy-generated operation as well.
-    store.request(id, RequestId::new(), OperationKind::Start)?;
-    let old = store.history_candidates(None)?.remove(0);
+    store.request_operation(id, RequestId::new(), OperationKind::Start)?;
+    let old = store.list_history_candidates(None)?.remove(0);
     assert_eq!(old.id, requests[0].attempt.ok_or("missing attempt")?);
     store.prune_attempt(&old)?;
-    let current = store.get("history")?;
-    store.observe(id, current.attempt, stopped)?;
-    store.request(id, RequestId::new(), OperationKind::Start)?;
-    let old = store.history_candidates(None)?.remove(0);
+    let current = store.find_instance("history")?;
+    store.observe_instance(id, current.attempt, stopped)?;
+    store.request_operation(id, RequestId::new(), OperationKind::Start)?;
+    let old = store.list_history_candidates(None)?.remove(0);
     assert_eq!(old.id, requests[1].attempt.ok_or("missing attempt")?);
     store.prune_attempt(&old)?;
     drop(store);
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.get("history")?.pruned_attempts, 3);
-    assert!(store.operation(requests[0].id).is_ok());
-    assert!(store.operation(requests[1].id).is_err());
+    assert_eq!(store.find_instance("history")?.pruned_attempts, 3);
+    assert!(store.find_operation(requests[0].id).is_ok());
+    assert!(store.find_operation(requests[1].id).is_err());
     assert!(
         store
-            .request(id, requests[0].request, OperationKind::Stop)
+            .request_operation(id, requests[0].request, OperationKind::Stop)
             .is_err()
     );
     assert!(
         store
-            .request(id, requests[1].request, OperationKind::Stop)
+            .request_operation(id, requests[1].request, OperationKind::Stop)
             .is_err()
     );
     assert_eq!(
-        store.request(id, stop_request, OperationKind::Stop)?.id,
+        store
+            .request_operation(id, stop_request, OperationKind::Stop)?
+            .id,
         stop.id
     );
     assert_eq!(
-        store.get("history")?.desired,
+        store.find_instance("history")?.desired,
         crate::domain::DesiredState::Running
     );
-    assert!(store.operation(creation.operation.id).is_ok());
+    assert!(store.find_operation(creation.operation.id).is_ok());
     assert!(
         store
-            .prune_attempt(&store.attempt("history", store.get("history")?.attempt)?)
+            .prune_attempt(&store.find_attempt("history", store.find_instance("history")?.attempt)?)
             .is_err()
     );
     Ok(())

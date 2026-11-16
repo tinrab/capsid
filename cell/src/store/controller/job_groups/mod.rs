@@ -378,7 +378,7 @@ fn next_order(connection: &Connection) -> Result<i64, StoreError> {
 }
 
 impl ControllerStore {
-    pub(crate) fn group_submission(
+    pub(crate) fn replay_job_group_submission(
         &self,
         target: &str,
         id: RequestId,
@@ -391,7 +391,7 @@ impl ControllerStore {
         records::list(&self.connection, DISPATCH_ORDER, [])
     }
 
-    pub(crate) fn group_memberships(&self) -> Result<Vec<Membership>, StoreError> {
+    pub(crate) fn list_group_memberships(&self) -> Result<Vec<Membership>, StoreError> {
         members(&self.connection, None)
     }
 
@@ -399,12 +399,12 @@ impl ControllerStore {
         admitted(&self.connection, workload)
     }
 
-    pub fn job_group(&self, target: impl Selector) -> Result<Group, StoreError> {
+    pub fn find_job_group(&self, target: impl Selector) -> Result<Group, StoreError> {
         let target = &*target.selector();
         find(&self.connection, target)
     }
 
-    pub fn job_groups(&self) -> Result<Vec<Group>, StoreError> {
+    pub fn list_job_groups(&self) -> Result<Vec<Group>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM job_groups WHERE name IS NOT NULL ORDER BY rowid",

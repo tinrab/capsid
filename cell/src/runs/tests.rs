@@ -105,7 +105,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         )?;
         poll(root, &mut worker, &mut store, &images, &mut pulls)?;
         let retained = store
-            .run_intent(request)?
+            .get_run_intent(request)?
             .ok_or("missing waiting image run")?;
         assert_eq!(
             retained.state,
@@ -114,7 +114,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             }
         );
         assert_eq!(retained.source, RunSource::Preparation { preparation: id });
-        assert!(store.list()?.is_empty());
+        assert!(store.list_instances()?.is_empty());
         let cancelled = RequestId::new();
         let mut other = run.clone();
         other.name = "cancelled".into();
@@ -139,33 +139,37 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         poll(root, &mut worker, &mut store, &images, &mut pulls)?;
         if target.is_some() {
             assert!(
-                store.creation(request)?.is_none(),
+                store.get_creation(request)?.is_none(),
                 "offline target fell back to local execution"
             );
-            let retained = store.run_intent(request)?.ok_or("lost selected worker")?;
+            let retained = store
+                .get_run_intent(request)?
+                .ok_or("lost selected worker")?;
             assert_eq!(retained.worker, target);
             assert_eq!(retained.source, RunSource::Preparation { preparation: id });
-            assert!(store.creation(cancelled)?.is_none());
+            assert!(store.get_creation(cancelled)?.is_none());
             cancel(&mut store, request)?;
             poll(root, &mut worker, &mut store, &images, &mut pulls)?;
-            assert!(store.list()?.is_empty());
+            assert!(store.list_instances()?.is_empty());
             continue;
         }
         let created = store
-            .creation(request)?
+            .get_creation(request)?
             .ok_or("capacity release did not create original run")?;
         assert_eq!(created.instance.spec.image, image);
-        assert_eq!(store.list()?.len(), 1);
-        assert!(store.creation(cancelled)?.is_none());
+        assert_eq!(store.list_instances()?.len(), 1);
+        assert!(store.get_creation(cancelled)?.is_none());
         assert_eq!(
             store
-                .run_intent(cancelled)?
+                .get_run_intent(cancelled)?
                 .ok_or("lost cancellation")?
                 .state,
             RunState::Cancelled
         );
         assert_eq!(
-            worker.reservations(&store.list()?, None)?.memory_mib,
+            worker
+                .reservations(&store.list_instances()?, None)?
+                .memory_mib,
             crate::admission::reserved_memory_mib(&created.instance.spec)?
         );
         assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
@@ -206,9 +210,11 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     prepared_metadata(root.as_path(), &spec.image)?;
-    let source = store.create(RequestId::new(), spec.clone())?.instance;
-    store.request(source.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe(
+    let source = store
+        .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
+        .instance;
+    store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
         source.id,
         source.attempt,
         ObservedState::Stopped { outcome: None },
@@ -261,7 +267,9 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     drop(store);
     let mut store = ControllerStore::open(&path)?;
     poll(root.as_path(), &mut worker, &mut store, &images, &mut pulls)?;
-    let intent = store.run_intent(request)?.ok_or("missing pending clone")?;
+    let intent = store
+        .get_run_intent(request)?
+        .ok_or("missing pending clone")?;
     assert!(matches!(
         intent.state,
         RunState::Pending {
@@ -271,8 +279,8 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     assert!(
         matches!(intent.source, RunSource::Template { template, .. } if template == captured.id)
     );
-    assert!(store.creation(request)?.is_none());
-    assert_eq!(store.list()?.len(), 1);
+    assert!(store.get_creation(request)?.is_none());
+    assert_eq!(store.list_instances()?.len(), 1);
     assert_eq!(std::fs::read_dir(root.as_path().attempts())?.count(), 0);
     let mut conflicting = run;
     conflicting.name = "other".into();

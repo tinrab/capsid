@@ -21,11 +21,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     } = owners;
     match action {
         Action::TemplateCreate(request) => {
-            if let Some(record) = store.created_template(&request)? {
+            if let Some(record) = store.replay_create_template(&request)? {
                 return encode(store.inspect_template(record.id)?);
             }
 
-            let instance = store.get(&request.instance)?;
+            let instance = store.find_instance(&request.instance)?;
             store.pool_access(instance.id, true)?;
             if instance.worker.is_some()
                 || instance.desired != DesiredState::Stopped
@@ -46,7 +46,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
 
             let _cache = ArtifactCache::open(root).try_lock()?;
             let reservation = files::reservation(root, &instance.spec)?;
-            let reserved = worker.reservations(&store.list()?, None)?
+            let reserved = worker.reservations(&store.list_instances()?, None)?
                 + worker.auxiliary().ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::WouldBlock,
@@ -59,7 +59,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         }
         Action::Templates => {
             let mut values = Vec::new();
-            for record in store.templates()? {
+            for record in store.list_templates()? {
                 if record.state != State::Deleted {
                     values.push(store.inspect_template(record.id)?);
                 }

@@ -29,7 +29,7 @@ pub(crate) fn local_owner(
     handle: &Handle,
 ) -> Result<(), Error> {
     let node = worker.inspect_node()?.id;
-    let grant = store.egress_grant(handle.grant)?;
+    let grant = store.find_egress_grant(handle.grant)?;
     if handle.scope != grant.scope || grant.scope.node != node || grant.scope.cluster.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

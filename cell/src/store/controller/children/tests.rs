@@ -9,6 +9,7 @@ use crate::{
         Source, ledger::Binding,
     },
     host::StateLayout,
+    store::NewInstance,
     workload::AcquisitionState,
 };
 
@@ -51,7 +52,9 @@ fn parent_on(
         process: Default::default(),
         resources: Default::default(),
     };
-    Ok(store.create(RequestId::new(), spec)?.instance)
+    Ok(store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance)
 }
 
 fn budget() -> ChildBudget {
@@ -135,13 +138,13 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
         Err(StoreError::QuotaExceeded(_))
     ));
     let names: Vec<_> = store
-        .children(parent.id)?
+        .list_children(parent.id)?
         .into_iter()
         .map(|(name, _)| name)
         .collect();
     assert_eq!(names, ["a", "b"]);
     assert_eq!(
-        store.child(parent.id, "b")?.name,
+        store.find_child(parent.id, "b")?.name,
         format!("b-{}", &parent.id.to_string()[..8])
     );
     Ok(())
@@ -165,7 +168,7 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
         Isolation::Gvisor,
     )?;
     let (_, child) = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
-    let revision = store.workload_revision(child.revision)?;
+    let revision = store.find_workload_revision(child.revision)?;
     assert_eq!(revision.spec.launch.runtime, Runtime::Docker);
     assert_eq!(revision.spec.launch.isolation, Isolation::Gvisor);
     Ok(())
@@ -204,11 +207,11 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     )?;
     let parent = parent(&mut store, Some(budget()))?;
     let (_, child) = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
-    assert!(store.orphaned_children()?.is_empty());
-    store.request(parent.id, RequestId::new(), OperationKind::Stop)?;
-    assert_eq!(store.orphaned_children()?, [child.id]);
+    assert!(store.list_orphaned_children()?.is_empty());
+    store.request_operation(parent.id, RequestId::new(), OperationKind::Stop)?;
+    assert_eq!(store.list_orphaned_children()?, [child.id]);
     store.remove_workload(&child.id.to_string(), RequestId::new())?;
-    assert!(store.orphaned_children()?.is_empty());
+    assert!(store.list_orphaned_children()?.is_empty());
     Ok(())
 }
 
@@ -226,7 +229,7 @@ fn bind(
     child: &Workload,
     children: Option<ChildBudget>,
 ) -> std::result::Result<Instance, Box<dyn Error>> {
-    let revision = store.workload_revision(child.revision)?;
+    let revision = store.find_workload_revision(child.revision)?;
     let request = child.replicas[0].run_request;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
@@ -246,9 +249,9 @@ fn bind(
         },
     )?;
     let created = store
-        .create_run(request, NamedCreation { run, manifest }, resolved)?
+        .create_instance(NewInstance::new(request, resolved).run(NamedCreation { run, manifest }))?
         .instance;
-    Ok(store.get(created.id)?)
+    Ok(store.find_instance(created.id)?)
 }
 
 fn lead(name: &str, children: ChildBudget) -> std::result::Result<Spec, serde_json::Error> {
@@ -298,7 +301,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
         Err(StoreError::QuotaExceeded(_))
     ));
     store.remove_workload(&first.id.to_string(), RequestId::new())?;
-    assert!(store.orphaned_children()?.contains(&worker.id));
+    assert!(store.list_orphaned_children()?.contains(&worker.id));
     Ok(())
 }
 

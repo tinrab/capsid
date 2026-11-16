@@ -5,6 +5,7 @@ use crate::{
     domain::{EgressPolicy, InstanceSpec, NodeId},
     egress::access::{Destination, Operation, Permission},
     host::StateLayout,
+    store::NewInstance,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -48,7 +49,7 @@ fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
         "resources":crate::domain::Resources::default(),
         "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
-    let creation = store.create(RequestId::new(), spec)?;
+    let creation = store.create_instance(NewInstance::new(RequestId::new(), spec))?;
     let issue = Issue {
         request_id: RequestId::new(),
         scope: Scope {
@@ -95,7 +96,7 @@ fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_ch
         Err(StoreError::QuotaExceeded(_))
     ));
     assert_eq!(
-        store.egress_grant(handle.grant)?.usage,
+        store.find_egress_grant(handle.grant)?.usage,
         Usage {
             requests: 2,
             active: 2,
@@ -116,7 +117,9 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
         "name":"late-grant", "image":"fixture", "argv":["/bin/true"], "environment":{},
         "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
     }))?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let owner = Scope {
         instance: instance.id,
         attempt: instance.attempt,
@@ -138,7 +141,7 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
             )
             .is_err()
     );
-    assert!(store.egress_grant_for_attempt(owner.attempt)?.is_none());
+    assert!(store.get_attempt_egress_grant(owner.attempt)?.is_none());
     Ok(())
 }
 
@@ -180,7 +183,7 @@ fn test_termination_proof_fences_late_work_and_preserves_uncertain_dispatch() ->
     assert!(store.confirm_egress_termination(&forged, 2500).is_err());
     store.confirm_egress_termination(&handle.scope, 2500)?;
     store.confirm_egress_termination(&handle.scope, 2600)?;
-    let grant = store.egress_grant(handle.grant)?;
+    let grant = store.find_egress_grant(handle.grant)?;
     assert!(matches!(grant.state, State::Revoked { .. }));
     assert_eq!(
         grant.usage,
@@ -263,7 +266,7 @@ fn test_issuance_and_renewal_replays_return_present_authority_without_replenishi
     assert!(store.reserve_egress_bytes(id, &handle, 8, 1900).is_err());
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
     assert_eq!(
-        store.egress_grant(grant.id)?.usage,
+        store.find_egress_grant(grant.id)?.usage,
         Usage {
             requests: 1,
             bytes: 7,
@@ -295,7 +298,7 @@ fn test_request_and_byte_admission_are_atomic_and_only_cleanup_releases_concurre
     assert_eq!(store.reserve_egress_bytes(a, &handle, 15, 1100)?, charged);
     assert!(store.reserve_egress_bytes(b, &handle, 6, 1100).is_err());
     assert_eq!(
-        store.egress_grant(grant.id)?.usage,
+        store.find_egress_grant(grant.id)?.usage,
         Usage {
             requests: 2,
             bytes: 15,
@@ -311,7 +314,7 @@ fn test_request_and_byte_admission_are_atomic_and_only_cleanup_releases_concurre
             .is_err()
     );
     assert_eq!(
-        store.egress_grant(grant.id)?.usage,
+        store.find_egress_grant(grant.id)?.usage,
         Usage {
             requests: 3,
             bytes: 15,
@@ -340,14 +343,14 @@ fn test_partial_credit_replays_preserve_the_last_available_bytes_without_resetti
             .bytes,
         20
     );
-    assert_eq!(store.egress_grant(grant.id)?.usage.bytes, 20);
+    assert_eq!(store.find_egress_grant(grant.id)?.usage.bytes, 20);
     assert!(
         store
             .reserve_egress_operation(RequestId::new(), &handle, target()?, 1200)
             .is_err()
     );
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
-    assert_eq!(store.egress_grant(grant.id)?.usage.bytes, 20);
+    assert_eq!(store.find_egress_grant(grant.id)?.usage.bytes, 20);
     Ok(())
 }
 
@@ -367,7 +370,7 @@ fn test_cancelled_admission_fences_late_delivery_and_tombstones_cannot_grow_past
         cancelled
     );
     assert_eq!(
-        store.egress_grant(grant.id)?.usage,
+        store.find_egress_grant(grant.id)?.usage,
         Usage {
             requests: 1,
             bytes: 0,
@@ -449,7 +452,7 @@ fn test_reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_owne
         closed
     );
     assert_eq!(
-        store.egress_grant(grant.id)?.usage,
+        store.find_egress_grant(grant.id)?.usage,
         Usage {
             requests: 1,
             bytes: 15,
@@ -480,7 +483,7 @@ fn test_foreign_scope_cannot_spend_or_release_current_capacity() -> Result {
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
     // Repeating proven cleanup cannot decrement the live count twice.
     store.close_egress_operation(id, &handle, Outcome::Cancelled)?;
-    assert_eq!(store.egress_grant(grant.id)?.usage.active, 0);
+    assert_eq!(store.find_egress_grant(grant.id)?.usage.active, 0);
     Ok(())
 }
 
@@ -511,7 +514,7 @@ fn test_denied_targets_clock_regression_and_expiry_do_not_admit_or_spend() -> Re
             .reserve_egress_operation(RequestId::new(), &handle, target()?, 2000)
             .is_err()
     );
-    assert_eq!(store.egress_grant(grant.id)?.usage, Usage::default());
+    assert_eq!(store.find_egress_grant(grant.id)?.usage, Usage::default());
     let renewed = store.renew_egress_grant(RequestId::new(), &handle, 2000)?;
     assert_eq!(renewed.deadline_millis, 3000);
     assert!(
@@ -556,7 +559,8 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
             },
         }),
     )?;
-    let Definition::Policy(mut policy) = store.egress_revision(grant.policy)?.definition else {
+    let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
+    else {
         unreachable!()
     };
     policy.brokers.insert("api".into(), route.reference);
@@ -570,7 +574,9 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
         "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
     }))?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let issued = store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
@@ -626,7 +632,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     foreign.scope.node = NodeId::new();
     assert!(store.egress_credential(&foreign, id, &key, 1000).is_err());
     assert!(store.reserve_egress_bytes(id, &handle, 6, 1000).is_err());
-    assert_eq!(store.egress_grant(handle.grant)?.usage.bytes, 0);
+    assert_eq!(store.find_egress_grant(handle.grant)?.usage.bytes, 0);
     store.reserve_egress_bytes(id, &handle, 5, 1000)?;
     store.dispatch_egress_operation(id, &handle, 1000)?;
     assert!(store.egress_credential(&handle, id, &key, 1000).is_err());
@@ -637,7 +643,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
             .reserve_egress_operation(RequestId::new(), &handle, allowed, 1000)
             .is_err()
     );
-    let usage = store.egress_grant(handle.grant)?;
+    let usage = store.find_egress_grant(handle.grant)?;
     assert_eq!(
         usage.usage,
         Usage {
@@ -688,7 +694,8 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
             },
         }),
     )?;
-    let Definition::Policy(mut policy) = store.egress_revision(grant.policy)?.definition else {
+    let Definition::Policy(mut policy) = store.find_egress_revision(grant.policy)?.definition
+    else {
         unreachable!()
     };
     policy.brokers.insert("model".into(), route.reference);
@@ -702,7 +709,9 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         "name":"brokered", "image":"fixture", "argv":["/bin/true"], "environment":{},
         "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Brokered(selected.reference)
     }))?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let call = GuestCall {
         instance: instance.id,
         attempt: instance.attempt,

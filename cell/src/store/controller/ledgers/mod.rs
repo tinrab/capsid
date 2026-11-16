@@ -280,7 +280,7 @@ impl ControllerStore {
         Ok(ledger)
     }
 
-    pub fn ledgers(&self) -> Result<Vec<Ledger>, StoreError> {
+    pub fn list_ledgers(&self) -> Result<Vec<Ledger>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM ledgers WHERE name IS NOT NULL ORDER BY name",
@@ -288,7 +288,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn ledger(&self, target: &str) -> Result<Ledger, StoreError> {
+    pub fn find_ledger(&self, target: &str) -> Result<Ledger, StoreError> {
         records::find_named(&self.connection, target)
     }
 

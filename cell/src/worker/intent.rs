@@ -109,7 +109,7 @@ impl IntentStore for ControllerStore {
     }
 
     fn launch_egress_grant(&mut self, instance: &Instance, node: NodeId) -> io::Result<Handle> {
-        let accepted = self.get(instance.id)?;
+        let accepted = self.find_instance(instance.id)?;
         if accepted.attempt != instance.attempt
             || accepted.spec != instance.spec
             || accepted.worker.is_some()
@@ -141,13 +141,13 @@ impl IntentStore for ControllerStore {
         &self,
         instance: InstanceId,
     ) -> io::Result<Option<crate::domain::TemplateId>> {
-        self.template_launch_source(instance)
+        self.get_template_launch_source(instance)
             .map_err(io::Error::from)
     }
 
     fn checkpoint_capture_pending(&self, instance: InstanceId) -> io::Result<bool> {
         Ok(self
-            .checkpoints()?
+            .list_checkpoints()?
             .iter()
             .any(|record| record.instance == instance && matches!(record.state, State::Creating)))
     }
@@ -170,7 +170,7 @@ impl IntentStore for ControllerStore {
             return Ok(None);
         }
 
-        let accepted = self.get(instance.id)?;
+        let accepted = self.find_instance(instance.id)?;
         if accepted.attempt != instance.attempt
             || accepted.spec != instance.spec
             || accepted.worker.is_some()
@@ -193,17 +193,17 @@ impl IntentStore for ControllerStore {
     }
 
     fn instances(&self) -> io::Result<Vec<Instance>> {
-        self.list()
+        self.list_instances()
             .map(|all| all.into_iter().filter(|i| i.worker.is_none()).collect())
             .map_err(io::Error::from)
     }
 
     fn instance(&self, id: InstanceId) -> io::Result<Instance> {
-        self.get(id).map_err(io::Error::from)
+        self.find_instance(id).map_err(io::Error::from)
     }
 
     fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {
-        ControllerStore::execution_attempts(self, id).map_err(io::Error::from)
+        self.list_execution_attempts(id).map_err(io::Error::from)
     }
 
     fn observe(
@@ -212,7 +212,7 @@ impl IntentStore for ControllerStore {
         attempt: AttemptId,
         state: ObservedState,
     ) -> io::Result<()> {
-        ControllerStore::observe(self, id, attempt, state)
+        self.observe_instance(id, attempt, state)
             .map(|_| ())
             .map_err(io::Error::from)
     }
@@ -239,15 +239,15 @@ impl IntentStore for WorkerJournal {
     }
 
     fn instances(&self) -> io::Result<Vec<Instance>> {
-        Ok(self.execution_instances()?)
+        Ok(self.list_execution_instances()?)
     }
 
     fn instance(&self, id: InstanceId) -> io::Result<Instance> {
-        Ok(self.execution_instance(id)?)
+        Ok(self.find_execution_instance(id)?)
     }
 
     fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {
-        Ok(self.execution_attempts(id)?)
+        Ok(self.list_execution_attempts(id)?)
     }
 
     fn observe(

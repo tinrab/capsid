@@ -204,7 +204,7 @@ impl Coordinator {
             owner.cancel.cancel();
         }
 
-        if let Ok(intents) = journal.management_intents() {
+        if let Ok(intents) = journal.list_management_intents() {
             self.recovered
                 .extend(intents.iter().map(|intent| intent.id));
         }
@@ -239,7 +239,7 @@ impl Coordinator {
             None,
             management::Recovery::Retain,
         )?;
-        let intents = journal.management_intents()?;
+        let intents = journal.list_management_intents()?;
         for id in jobs.ids() {
             if !intents
                 .iter()
@@ -259,7 +259,7 @@ impl Coordinator {
 
     fn fact(journal: &WorkerJournal, intent: &Intent) -> io::Result<State> {
         journal
-            .management_observations(intent.instance)?
+            .list_management_observations(intent.instance)?
             .into_iter()
             .find(|observation| observation.id == intent.id)
             .map(|observation| observation.state)
@@ -270,7 +270,7 @@ impl Coordinator {
 
     fn intent(journal: &WorkerJournal, id: AttemptId) -> io::Result<Intent> {
         journal
-            .management_intents()?
+            .list_management_intents()?
             .into_iter()
             .find(|intent| intent.id == id)
             .ok_or_else(|| {
@@ -329,7 +329,7 @@ impl Coordinator {
                         ));
                     }
 
-                    let instance = journal.execution_instance(intent.instance)?;
+                    let instance = journal.find_execution_instance(intent.instance)?;
                     let runtime = load_runtime(&worker.root, &intent)?;
                     worker.reserve_auxiliary(Some(self.jobs.reservations()?));
                     self.jobs.start_authorized(
@@ -337,7 +337,7 @@ impl Coordinator {
                         &intent,
                         runtime,
                         worker,
-                        &journal.execution_instances()?,
+                        &journal.list_execution_instances()?,
                     )?;
                     // No launcher runs before both job metadata and this marker are durable.
                     journal.start_management(intent.id)?;
@@ -363,7 +363,7 @@ impl Coordinator {
         worker: &mut Worker,
         journal: &mut WorkerJournal,
     ) -> io::Result<()> {
-        let intents = journal.management_intents()?;
+        let intents = journal.list_management_intents()?;
         let mut failed = None;
         for intent in &intents {
             if let Err(error) = self.prepare(intent, worker, journal) {
@@ -450,7 +450,7 @@ impl Coordinator {
                     id: intent.id,
                     state: State::Terminated {
                         error: None,
-                        receipt: journal.management_receipt(intent.id)?,
+                        receipt: journal.get_management_receipt(intent.id)?,
                     },
                 })?;
             }
@@ -471,7 +471,7 @@ impl Coordinator {
                 }
                 management::State::Terminated { error } => State::Terminated {
                     error: error.map(|error| reason::truncate(&error)),
-                    receipt: journal.management_receipt(intent.id)?,
+                    receipt: journal.get_management_receipt(intent.id)?,
                 },
             };
             if !fact.terminated() {

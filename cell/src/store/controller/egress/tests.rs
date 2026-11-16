@@ -5,6 +5,7 @@ use crate::{
     domain::{NamedCreation, PreparationId, SecretReference},
     egress::access::{Destination, Limits, Operation, Permission, Policy},
     host::StateLayout,
+    store::NewInstance,
     workload::{AcquisitionState, Spec},
 };
 
@@ -46,10 +47,10 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
         store.put_egress(create, "agent", None, policy("example.com:443")?)?,
         first
     );
-    assert_eq!(store.egress_named("agent")?, Some(second.clone()));
+    assert_eq!(store.get_named_egress("agent")?, Some(second.clone()));
     let remove = RequestId::new();
     assert_eq!(store.remove_egress(remove, second.reference)?, second);
-    assert_eq!(store.egress_named("agent")?, None);
+    assert_eq!(store.get_named_egress("agent")?, None);
     let replacement = store.put_egress(
         RequestId::new(),
         "agent",
@@ -58,16 +59,16 @@ fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> 
     )?;
     assert_ne!(replacement.reference.id, first.reference.id);
     assert_eq!(store.remove_egress(remove, second.reference)?, second);
-    assert_eq!(store.egress_revision(first.reference)?, first);
-    assert_eq!(store.egress_named("agent")?, Some(replacement.clone()));
+    assert_eq!(store.find_egress_revision(first.reference)?, first);
+    assert_eq!(store.get_named_egress("agent")?, Some(replacement.clone()));
     drop(store);
     let store = ControllerStore::open(&path)?;
-    assert_eq!(store.egress_revision(second.reference)?, second);
+    assert_eq!(store.find_egress_revision(second.reference)?, second);
     drop(store);
     // Rebuild the projection from accepted history, not merely from SQLite WAL.
     fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.egress_named("agent")?, Some(replacement));
+    assert_eq!(store.get_named_egress("agent")?, Some(replacement));
     assert_eq!(
         store.put_egress(create, "agent", None, policy("example.com:443")?)?,
         first
@@ -108,7 +109,7 @@ fn test_changed_replays_and_stale_mutations_leave_current_policy_intact() -> Res
             .is_err()
     );
     assert!(store.remove_egress(request, second.reference).is_err());
-    assert_eq!(store.egress_named("agent")?, Some(second));
+    assert_eq!(store.get_named_egress("agent")?, Some(second));
     Ok(())
 }
 
@@ -122,7 +123,7 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
     };
     spec.limits.requests = 0;
     assert!(store.put_egress(request, "agent", None, invalid).is_err());
-    assert_eq!(store.egress_named("agent")?, None);
+    assert_eq!(store.get_named_egress("agent")?, None);
     let accepted = store.put_egress(request, "agent", None, policy("example.com:443")?)?;
     assert_eq!(accepted.reference.revision.get(), 1);
     Ok(())
@@ -172,7 +173,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
     )?;
     drop(store);
     let store = ControllerStore::open(&root.path().controller_db())?;
-    assert_eq!(store.egress_revision(published.reference)?, published);
+    assert_eq!(store.find_egress_revision(published.reference)?, published);
     let json = serde_json::to_string(&published)?;
     assert!(!json.contains("first-value") && !json.contains("second-value"));
     Ok(())
@@ -189,10 +190,10 @@ fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
             policy("example.com:443")?,
         )?;
     }
-    let first = store.egress_entries(None)?;
+    let first = store.list_egress_entries(None)?;
     assert_eq!(first.len(), 64);
     let last = first.last().ok_or("missing page cursor")?;
-    let second = store.egress_entries(Some(&last.name))?;
+    let second = store.list_egress_entries(Some(&last.name))?;
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].name, "policy-064");
     Ok(())
@@ -249,7 +250,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     );
     assert_eq!(
         store
-            .workload_revision(workload.revision)?
+            .find_workload_revision(workload.revision)?
             .spec
             .launch
             .egress,
@@ -265,10 +266,14 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
         run,
         manifest: cell_protocol::ContentDigest::read(b"fixed manifest".as_slice())?,
     };
-    let created = store.create_run(request, input.clone(), spec.clone())?;
+    let created =
+        store.create_instance(NewInstance::new(request, spec.clone()).run(input.clone()))?;
     assert_eq!(created.instance.spec.egress, selection);
     assert_eq!(
-        store.create_run(request, input, spec.clone())?.instance.id,
+        store
+            .create_instance(NewInstance::new(request, spec.clone()).run(input))?
+            .instance
+            .id,
         created.instance.id
     );
     let acquisition = store.request_revision_source(workload.revision)?;
@@ -285,7 +290,11 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     let rolled = store.rollback_workload("service", RequestId::new(), workload.revision)?;
     assert_eq!(rolled.revision, workload.revision);
     assert_eq!(
-        store.workload_revision(rolled.revision)?.spec.launch.egress,
+        store
+            .find_workload_revision(rolled.revision)?
+            .spec
+            .launch
+            .egress,
         selection
     );
     Ok(())
@@ -319,7 +328,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
             )
             .is_err()
     );
-    assert!(store.run_intent(request)?.is_none());
+    assert!(store.get_run_intent(request)?.is_none());
     let declaration: Spec = serde_json::from_value(serde_json::json!({
         "name":"service", "kind":"service", "image":"fixture", "egress":EgressPolicy::Restricted(selected)
     }))?;
@@ -328,7 +337,7 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
             .deploy_workload(RequestId::new(), declaration)
             .is_err()
     );
-    assert!(store.workloads()?.is_empty());
+    assert!(store.list_workloads()?.is_empty());
     let existing = store.put_egress(RequestId::new(), "valid", None, policy("example.com:443")?)?;
     let mut linked = policy("example.com:443")?;
     let Definition::Policy(ref mut spec) = linked else {
@@ -340,6 +349,6 @@ fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -
             .put_egress(RequestId::new(), "invalid", None, linked)
             .is_err()
     );
-    assert!(store.egress_named("invalid")?.is_none());
+    assert!(store.get_named_egress("invalid")?.is_none());
     Ok(())
 }

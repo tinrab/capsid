@@ -38,7 +38,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
         store.put_secret(create, &key, "database", None, b"first-credential")?,
         first
     );
-    assert_eq!(store.secret("database")?, Some(second.clone()));
+    assert_eq!(store.get_secret("database")?, Some(second.clone()));
     assert_eq!(
         store.resolve_secret(&key, first.reference)?.expose(),
         b"first-credential"
@@ -52,7 +52,7 @@ fn test_replay_after_update_reopen_and_projection_loss_preserves_original_revisi
     drop(store);
     fs::remove_file(&path)?;
     let mut store = ControllerStore::open(&path)?;
-    assert_eq!(store.secret("database")?, Some(second.clone()));
+    assert_eq!(store.get_secret("database")?, Some(second.clone()));
     assert_eq!(
         store.put_secret(create, &key, "database", None, b"first-credential")?,
         first
@@ -135,8 +135,8 @@ fn test_changed_replay_and_stale_updates_cannot_advance_or_rewind_the_catalogue(
             )
             .is_err()
     );
-    assert_eq!(store.secret("credential")?, Some(second));
-    assert_eq!(store.secret("other-name")?, None);
+    assert_eq!(store.get_secret("credential")?, Some(second));
+    assert_eq!(store.get_secret("other-name")?, None);
     let count: i64 =
         store
             .connection
@@ -177,8 +177,8 @@ fn test_wrong_key_cannot_create_a_new_name_update_replay_or_resolve() -> Result 
             .is_err()
     );
     assert!(store.resolve_secret(&wrong, first.reference).is_err());
-    assert_eq!(store.secret("another")?, None);
-    assert_eq!(store.secret("credential")?, Some(first));
+    assert_eq!(store.get_secret("another")?, None);
+    assert_eq!(store.get_secret("credential")?, Some(first));
     Ok(())
 }
 
@@ -235,7 +235,7 @@ fn test_tampered_ciphertext_and_missing_key_binding_fail_closed() -> Result {
             .put_secret(RequestId::new(), &key, "another", None, b"value")
             .is_err()
     );
-    assert_eq!(store.secret("another")?, None);
+    assert_eq!(store.get_secret("another")?, None);
     Ok(())
 }
 
@@ -276,7 +276,7 @@ fn test_rejected_names_and_oversize_values_leave_no_catalogue_or_key_binding() -
                 row.get(0)
             })?;
     assert_eq!(count, 0);
-    assert_eq!(store.secret("credential")?, None);
+    assert_eq!(store.get_secret("credential")?, None);
     Ok(())
 }
 
@@ -325,7 +325,7 @@ fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> R
     let key = key(root.path(), 7)?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.check_secret_key(&key)?;
-    assert!(store.secrets()?.is_empty());
+    assert!(store.list_secrets()?.is_empty());
     let last = store.put_secret(RequestId::new(), &key, "z-last", None, b"last-value")?;
     let first = store.put_secret(RequestId::new(), &key, "a-first", None, b"first-value")?;
     let updated = store.put_secret(
@@ -336,7 +336,7 @@ fn test_metadata_listing_is_sorted_keyless_and_has_only_current_revisions() -> R
         b"updated-value",
     )?;
     drop(key);
-    assert_eq!(store.secrets()?, vec![first, updated]);
+    assert_eq!(store.list_secrets()?, vec![first, updated]);
     Ok(())
 }
 
@@ -370,7 +370,7 @@ fn test_launch_environment_keeps_pinned_values_after_update_and_does_not_change_
     assert_eq!(environment.expose()["TOKEN"].as_bytes(), marker);
     assert_eq!(environment.expose()["LANG"], "C");
     assert_eq!(ordinary.len(), 1);
-    assert_eq!(store.secret("credential")?, Some(second));
+    assert_eq!(store.get_secret("credential")?, Some(second));
     assert_eq!(format!("{environment:?}"), "LaunchEnvironment([redacted])");
     let receipts: i64 = store.connection.query_row(
         "SELECT count(*) FROM requests WHERE kind='managed_secret'",

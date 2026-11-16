@@ -220,14 +220,18 @@ impl ControllerStore {
         Ok((name, workload))
     }
 
-    pub(crate) fn children(
+    pub(crate) fn list_children(
         &self,
         parent: InstanceId,
     ) -> Result<Vec<(String, Workload)>, StoreError> {
         current(&self.connection, parent)
     }
 
-    pub(crate) fn child(&self, parent: InstanceId, name: &str) -> Result<Workload, StoreError> {
+    pub(crate) fn find_child(
+        &self,
+        parent: InstanceId,
+        name: &str,
+    ) -> Result<Workload, StoreError> {
         let id: Option<String> = self
             .connection
             .query_row(
@@ -240,7 +244,7 @@ impl ControllerStore {
         find(&self.connection, &id)
     }
 
-    pub(crate) fn orphaned_children(&self) -> Result<Vec<WorkloadId>, StoreError> {
+    pub(crate) fn list_orphaned_children(&self) -> Result<Vec<WorkloadId>, StoreError> {
         let rows = self
             .connection
             .prepare_cached(ACTIVE_CHILDREN)?

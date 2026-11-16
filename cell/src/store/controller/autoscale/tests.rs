@@ -37,21 +37,27 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let original = store.deploy_workload(RequestId::new(), spec()?)?;
-    let stale = store.autoscale(original.id)?.ok_or("missing policy")?;
+    let stale = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     let manual = RequestId::new();
     store.scale_workload("web", manual, 1)?;
     assert!(matches!(
-        store.autoscale(original.id)?.ok_or("missing policy")?.mode,
+        store
+            .get_autoscale(original.id)?
+            .ok_or("missing policy")?
+            .mode,
         Mode::Paused { .. }
     ));
     let resume = Mutation {
         request_id: RequestId::new(),
         action: Action::Resume,
     };
-    store.mutate_autoscale("web", &resume)?;
+    store.put_autoscale("web", &resume)?;
     store.scale_workload("web", manual, 1)?;
     assert_eq!(
-        store.autoscale(original.id)?.ok_or("missing policy")?.mode,
+        store
+            .get_autoscale(original.id)?
+            .ok_or("missing policy")?
+            .mode,
         Mode::Active
     );
     assert!(!store.observe_autoscale(
@@ -60,15 +66,18 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
         Some(2),
         demand().collected_at()
     )?);
-    assert_eq!(store.workload("web")?.desired_replicas, 1);
+    assert_eq!(store.find_workload("web")?.desired_replicas, 1);
     drop(store);
     let mut store = ControllerStore::open(&path)?;
     assert_eq!(
-        store.autoscale(original.id)?.ok_or("missing policy")?.mode,
+        store
+            .get_autoscale(original.id)?
+            .ok_or("missing policy")?
+            .mode,
         Mode::Active
     );
-    store.mutate_autoscale("web", &resume)?;
-    assert_eq!(store.workload("web")?.revision, original.revision);
+    store.put_autoscale("web", &resume)?;
+    assert_eq!(store.find_workload("web")?.revision, original.revision);
     Ok(())
 }
 
@@ -78,7 +87,7 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision()
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let original = store.deploy_workload(RequestId::new(), spec()?)?;
-    let mut observed = store.autoscale(original.id)?.ok_or("missing policy")?;
+    let mut observed = store.get_autoscale(original.id)?.ok_or("missing policy")?;
     observed.demand = Some(demand());
     store.observe_autoscale(
         original.generation,
@@ -86,17 +95,17 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision()
         Some(2),
         demand().collected_at(),
     )?;
-    let selected = store.workload("web")?;
+    let selected = store.find_workload("web")?;
     assert_eq!(selected.desired_replicas, 2);
     let decision = store
-        .autoscale(original.id)?
+        .get_autoscale(original.id)?
         .ok_or("missing policy")?
         .last_decision
         .ok_or("missing decision")?;
     assert_eq!(decision.previous_replicas, 1);
     assert_eq!(
         store
-            .workload_selection(decision.request_id)?
+            .get_workload_selection(decision.request_id)?
             .ok_or("missing receipt")?
             .replicas,
         2
@@ -107,7 +116,7 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision()
             .desired_replicas,
         2
     );
-    assert_eq!(store.workload("web")?.revision, original.revision);
+    assert_eq!(store.find_workload("web")?.revision, original.revision);
     Ok(())
 }
 
@@ -126,7 +135,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
     );
     assert!(
         store
-            .mutate_autoscale(
+            .put_autoscale(
                 "web",
                 &Mutation {
                     request_id: RequestId::new(),
@@ -145,13 +154,16 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
     assert_eq!(replaced.revision, original.revision);
     assert_eq!(replaced.desired_replicas, 1);
     assert!(matches!(
-        store.autoscale(original.id)?.ok_or("missing policy")?.mode,
+        store
+            .get_autoscale(original.id)?
+            .ok_or("missing policy")?
+            .mode,
         Mode::Paused { .. }
     ));
     changed.autoscale = None;
     store.deploy_workload(RequestId::new(), changed)?;
-    assert!(store.autoscale(original.id)?.is_none());
-    assert_eq!(store.workload("web")?.revision, original.revision);
+    assert!(store.get_autoscale(original.id)?.is_none());
+    assert_eq!(store.find_workload("web")?.revision, original.revision);
     Ok(())
 }
 
@@ -165,7 +177,7 @@ fn test_policy_receipts_keep_original_target_after_name_reuse()
         request_id: RequestId::new(),
         action: Action::Pause,
     };
-    store.mutate_autoscale("web", &pause)?;
+    store.put_autoscale("web", &pause)?;
     let deleting = store.remove_workload("web", RequestId::new())?;
     for replica in &deleting.replicas {
         store.observe_replica(original.id, replica.id, &replica.state, State::Removed)?;
@@ -173,14 +185,14 @@ fn test_policy_receipts_keep_original_target_after_name_reuse()
     store.finish_workload_removal(original.id)?;
     let next = store.deploy_workload(RequestId::new(), spec()?)?;
     assert_ne!(next.id, original.id);
-    assert_eq!(store.mutate_autoscale("web", &pause)?.id, original.id);
+    assert_eq!(store.put_autoscale("web", &pause)?.id, original.id);
     assert_eq!(
-        store.autoscale(next.id)?.ok_or("missing policy")?.mode,
+        store.get_autoscale(next.id)?.ok_or("missing policy")?.mode,
         Mode::Active
     );
     assert!(
         store
-            .mutate_autoscale(
+            .put_autoscale(
                 "web",
                 &Mutation {
                     action: Action::Resume,

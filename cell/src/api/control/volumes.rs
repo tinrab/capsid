@@ -23,7 +23,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::VolumeCreate(request) => {
             request.spec.validate()?;
             if let Some(volume) =
-                store.volume_creation(request.request_id, &request.spec, request.worker)?
+                store.replay_create_volume(request.request_id, &request.spec, request.worker)?
             {
                 return encode(volume);
             }
@@ -55,16 +55,16 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 return Err(io::Error::new(io::ErrorKind::WouldBlock, "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination").into());
             }
 
-            worker.admit_volume(request.spec.size_mib, &store.list()?)?;
+            worker.admit_volume(request.spec.size_mib, &store.list_instances()?)?;
             encode(store.create_volume(request.request_id, request.spec)?)
         }
-        Action::Volumes => encode(store.volumes()?),
+        Action::Volumes => encode(store.list_volumes()?),
         Action::Volume(target) => {
-            let volume = store.volume(&target)?;
+            let volume = store.find_volume(&target)?;
             let (instances, runs) = store.volume_references(volume.id)?;
             encode(Inspection {
-                workspaces: store.volume_workspaces(volume.id)?,
-                workloads: store.volume_workloads(volume.id)?,
+                workspaces: store.list_volume_workspaces(volume.id)?,
+                workloads: store.list_volume_workloads(volume.id)?,
                 ownership: match volume.worker {
                     Some(worker) => Ownership::RemoteUnknown { worker },
                     None => DiskLease::ownership(root, Disk::Volume(volume.id))?,
@@ -75,11 +75,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             })
         }
         Action::VolumeRemove(target, request) => {
-            if let Some(volume) = store.volume_removal(&target, request)? {
+            if let Some(volume) = store.replay_remove_volume(&target, request)? {
                 return encode(volume);
             }
 
-            if store.volume(&target)?.worker.is_none() {
+            if store.find_volume(&target)?.worker.is_none() {
                 volume_jobs::check_backend(root)?;
             }
             encode(store.remove_volume(&target, request)?)

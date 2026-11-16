@@ -5,6 +5,7 @@ use crate::{
     cluster::{Availability, Node},
     domain::{DesiredState, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind},
     host::StateLayout,
+    store::NewInstance,
     workload::{FailoverPolicy, MAX_OWNED_REPLICAS, Spec, State, Workload},
 };
 
@@ -30,11 +31,11 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     let id = NodeId::new();
     let offline = node(id, Availability::Offline)?;
     store.observe_worker_availability(1, &time("a", 1000), slice::from_ref(&offline))?;
-    let original = store.worker_losses()?.remove(0);
+    let original = store.list_worker_losses()?.remove(0);
     store.observe_worker_availability(1, &time("a", 30_999), slice::from_ref(&offline))?;
     assert!(store.worker_unavailable(id)?.is_none());
     store.observe_worker_availability(2, &time("a", 31_000), slice::from_ref(&offline))?;
-    let restarted = store.worker_losses()?.remove(0);
+    let restarted = store.list_worker_losses()?.remove(0);
     assert_ne!(restarted.incident, original.incident);
     assert_eq!(restarted.phase, Phase::Suspected);
     store.observe_worker_availability(2, &time("b", 0), slice::from_ref(&offline))?;
@@ -44,7 +45,7 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     store.observe_worker_availability(3, &time("c", 0), slice::from_ref(&offline))?;
     assert_eq!(store.worker_unavailable(id)?, Some(unavailable));
     store.observe_worker_availability(3, &time("c", 1), &[node(id, Availability::Online)?])?;
-    assert!(store.worker_losses()?.is_empty());
+    assert!(store.list_worker_losses()?.is_empty());
     Ok(())
 }
 
@@ -53,7 +54,7 @@ fn bind(
     workload: &Workload,
     node: NodeId,
 ) -> std::result::Result<Vec<Instance>, Box<dyn Error>> {
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let mut instances = Vec::new();
     for replica in workload
         .replicas
@@ -67,14 +68,13 @@ fn bind(
         )?;
         spec.mounts = revision.mounts.clone();
         let created = store
-            .create_test_run_on(
-                replica.run_request,
-                NamedCreation {
-                    run,
-                    manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
-                },
-                spec,
-                Some(node),
+            .create_instance(
+                NewInstance::new(replica.run_request, spec)
+                    .run(NamedCreation {
+                        run,
+                        manifest: format!("sha256:{}", "b".repeat(64)).parse()?,
+                    })
+                    .on(node),
             )?
             .instance;
         store.observe_replica(
@@ -85,7 +85,7 @@ fn bind(
                 instance: created.id,
             },
         )?;
-        store.observe(
+        store.observe_instance(
             created.id,
             created.attempt,
             ObservedState::Running {
@@ -109,7 +109,7 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
     let workload = store.deploy_workload(RequestId::new(), spec)?;
     for incident in 0..32 {
         let id = NodeId::new();
-        let current = store.workload("service")?;
+        let current = store.find_workload("service")?;
         bind(&mut store, &current, id)?;
         let offline = node(id, Availability::Offline)?;
         let begin = incident * 60_000;
@@ -120,9 +120,9 @@ fn test_repeated_losses_stop_at_the_owned_replica_bound_instead_of_forgetting_cl
             slice::from_ref(&offline),
         )?;
         store.reconcile_workload(workload.id)?;
-        assert!(store.workload("service")?.replicas.len() <= MAX_OWNED_REPLICAS);
+        assert!(store.find_workload("service")?.replicas.len() <= MAX_OWNED_REPLICAS);
     }
-    let current = store.workload("service")?;
+    let current = store.find_workload("service")?;
     assert_eq!(current.replicas.len(), MAX_OWNED_REPLICAS);
     assert_eq!(
         current
@@ -152,10 +152,10 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     let offline = node(id, Availability::Offline)?;
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.reconcile_workload(workload.id)?;
-    assert_eq!(store.workload("service")?.replicas.len(), 2);
+    assert_eq!(store.find_workload("service")?.replicas.len(), 2);
     store.observe_worker_availability(1, &time("a", 30_000), slice::from_ref(&offline))?;
     store.reconcile_workload(workload.id)?;
-    let replaced = store.workload("service")?;
+    let replaced = store.find_workload("service")?;
     assert_eq!(replaced.replicas.len(), 4);
     assert_eq!(
         replaced
@@ -192,14 +192,17 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     let identity = replaced.replica_environment(&replaced.replicas[0]);
     assert!(identity["CELL_REPLICA"].starts_with("service-"));
     for instance in old {
-        assert_ne!(store.get(instance.id)?.observed, ObservedState::Removed);
+        assert_ne!(
+            store.find_instance(instance.id)?.observed,
+            ObservedState::Removed
+        );
     }
     store.reconcile_workload(workload.id)?;
-    assert_eq!(store.workload("service")?, replaced);
+    assert_eq!(store.find_workload("service")?, replaced);
     drop(store);
     fs::remove_file(&path)?;
     let store = ControllerStore::open(&path)?;
-    assert_eq!(store.workload("service")?, replaced);
+    assert_eq!(store.find_workload("service")?, replaced);
     assert!(store.worker_unavailable(id)?.is_some());
     Ok(())
 }
@@ -238,7 +241,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
         let workload = store.deploy_workload(RequestId::new(), spec)?;
         let instances = bind(&mut store, &workload, id)?;
         if name == "stopped" {
-            store.request(instances[0].id, RequestId::new(), OperationKind::Stop)?;
+            store.request_operation(instances[0].id, RequestId::new(), OperationKind::Stop)?;
         }
         owners.push((workload, instances));
     }
@@ -247,7 +250,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
     store.observe_worker_availability(1, &time("a", 30_000), slice::from_ref(&offline))?;
     for (workload, instances) in owners {
         store.reconcile_workload(workload.id)?;
-        let current = store.workload(workload.id)?;
+        let current = store.find_workload(workload.id)?;
         assert_eq!(current.replicas.len(), 1);
         assert!(
             matches!(current.replicas[0].state,State::Bound{instance} if instance==instances[0].id)
@@ -256,7 +259,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
             assert!(current.replicas[0].blocked.is_some());
         }
     }
-    assert_eq!(store.volume("data")?.id, volume.id);
+    assert_eq!(store.find_volume("data")?.id, volume.id);
     Ok(())
 }
 
@@ -273,12 +276,12 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
     assert_eq!(spec.failover, FailoverPolicy::Retain);
     let workload = store.deploy_workload(RequestId::new(), spec)?;
     let instances = bind(&mut store, &workload, id)?;
-    let before = store.workload("retained")?;
+    let before = store.find_workload("retained")?;
     let offline = node(id, Availability::Offline)?;
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.observe_worker_availability(1, &time("a", 90_000), &[offline])?;
     store.reconcile_workload(workload.id)?;
-    let retained = store.workload("retained")?;
+    let retained = store.find_workload("retained")?;
     assert_eq!(retained.replicas.len(), 1);
     assert_eq!(retained.replicas[0].id, before.replicas[0].id);
     assert_eq!(
@@ -294,16 +297,16 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
             .is_some_and(|reason| reason.contains("retaining"))
     );
     assert_eq!(
-        store.get(instances[0].id.to_string())?.desired,
+        store.find_instance(instances[0].id.to_string())?.desired,
         DesiredState::Running
     );
     drop(store);
     let mut store = ControllerStore::open(&path)?;
     store.reconcile_workload(workload.id)?;
-    assert_eq!(store.workload("retained")?, retained);
+    assert_eq!(store.find_workload("retained")?, retained);
     store.observe_worker_availability(2, &time("b", 0), &[node(id, Availability::Online)?])?;
     store.reconcile_workload(workload.id)?;
-    let reconnected = store.workload("retained")?;
+    let reconnected = store.find_workload("retained")?;
     assert_eq!(reconnected.replicas[0].state, before.replicas[0].state);
     assert_eq!(
         reconnected.replicas[0].run_request,
@@ -349,7 +352,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
     let request = RequestId::new();
     let workload = store.deploy_workload(request, original.clone())?;
     bind(&mut store, &workload, id)?;
-    let before = store.workload("retained")?;
+    let before = store.find_workload("retained")?;
     let offline = node(id, Availability::Offline)?;
     store.observe_worker_availability(1, &time("a", 0), slice::from_ref(&offline))?;
     store.observe_worker_availability(1, &time("a", 30_000), &[offline])?;
@@ -370,7 +373,7 @@ fn test_failover_policy_changes_preserve_the_template_and_do_not_reassert_old_re
         FailoverPolicy::ReplaceUnreachable
     );
     store.reconcile_workload(workload.id)?;
-    let replaced = store.workload("retained")?;
+    let replaced = store.find_workload("retained")?;
     assert_eq!(replaced.revision, before.revision);
     assert!(
         replaced

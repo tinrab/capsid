@@ -42,7 +42,7 @@ impl Runtime {
         self.last_poll = Some(Instant::now());
         let now = host::boot_time()?;
         store.reconcile_queue_retirements(&now)?;
-        for control in store.autoscale_controls()? {
+        for control in store.list_autoscale_controls()? {
             if let Err(error) = self.one(root, store, control, &now) {
                 eprintln!("service autoscaling: {error}");
             }
@@ -57,7 +57,7 @@ impl Runtime {
         mut control: Control,
         now: &BootTime,
     ) -> io::Result<()> {
-        let workload = store.workload(control.workload)?;
+        let workload = store.find_workload(control.workload)?;
         if control.observer != Some(self.observer) {
             control.observer = Some(self.observer);
             control.observer_started = Some(now.clone());
@@ -188,7 +188,7 @@ fn ready_targets(
                     .map_or(String::new(), |reason| format!(": {reason}"))
             )));
         };
-        let instance = store.get(instance)?;
+        let instance = store.find_instance(instance)?;
         if instance.desired != DesiredState::Running {
             return Err(io::Error::other(if store.manually_stopped(&instance)? {
                 "replica is manually suspended; explicit start is required"

@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     domain::{InstanceSpec, NodeId, Resources, Runtime, VolumeMount},
     host::StateLayout,
+    store::NewInstance,
     volume::VolumeSpec,
 };
 
@@ -21,15 +22,15 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
         .attach_workspace("shared", f.input(Access::ReadOnly)?)?;
     assert!(f.client.startup_workspaces.is_empty());
     f.store
-        .request(f.client.id, RequestId::new(), OperationKind::Stop)?;
-    f.store.observe(
+        .request_operation(f.client.id, RequestId::new(), OperationKind::Stop)?;
+    f.store.observe_instance(
         f.client.id,
         f.client.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     f.store
-        .request(f.client.id, RequestId::new(), OperationKind::Start)?;
-    let current = f.store.get(f.client.id)?;
+        .request_operation(f.client.id, RequestId::new(), OperationKind::Start)?;
+    let current = f.store.find_instance(f.client.id)?;
     assert_ne!(current.attempt, f.client.attempt);
     assert_eq!(
         current.startup_workspaces,
@@ -47,7 +48,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
         },
     )?;
     assert_eq!(
-        f.store.get(f.client.id)?.startup_workspaces,
+        f.store.find_instance(f.client.id)?.startup_workspaces,
         current.startup_workspaces
     );
     Ok(())
@@ -106,8 +107,12 @@ impl Fixture {
             target: workspace::STORAGE_TARGET.into(),
             read_only: false,
         });
-        let storage = store.create(RequestId::new(), storage)?.instance;
-        let client = store.create(RequestId::new(), spec("parent"))?.instance;
+        let storage = store
+            .create_instance(NewInstance::new(RequestId::new(), storage))?
+            .instance;
+        let client = store
+            .create_instance(NewInstance::new(RequestId::new(), spec("parent")))?
+            .instance;
         let workspace = store.create_workspace(workspace::CreateRequest {
             request_id: RequestId::new(),
             name: "shared".into(),
@@ -163,7 +168,7 @@ impl Fixture {
             MountState::Mounted,
             None
         )?);
-        Ok(self.store.workspace_attachment(value.id)?)
+        Ok(self.store.find_workspace_attachment(value.id)?)
     }
 }
 
@@ -287,7 +292,7 @@ fn test_execution_recovery_replaces_grant_and_rejects_old_observations() -> Resu
         f.store
             .renew_workspace_execution(value.id, previous, attempt)?
     );
-    let renewed = f.store.workspace_attachment(value.id)?;
+    let renewed = f.store.find_workspace_attachment(value.id)?;
     assert_ne!(renewed.execution.id, previous);
     assert_eq!(renewed.execution.generation, 2);
     assert!(
@@ -382,7 +387,11 @@ fn test_full_history_keeps_detach_and_removal_available() -> Result {
             mode: workspace::DetachMode::Revoke,
         },
     )?;
-    assert!(!f.store.workspace_attachment(value.id)?.protects_files());
+    assert!(
+        !f.store
+            .find_workspace_attachment(value.id)?
+            .protects_files()
+    );
     f.store.remove_workspace("shared", RequestId::new())?;
     Ok(())
 }
@@ -392,7 +401,10 @@ fn test_backing_volume_prevents_competing_storage_and_preserves_uid_lineage() ->
     let mut f = Fixture::create()?;
     let mut replacement = f.storage.spec.clone();
     replacement.name = "replacement".into();
-    let replacement = f.store.create(RequestId::new(), replacement)?.instance;
+    let replacement = f
+        .store
+        .create_instance(NewInstance::new(RequestId::new(), replacement))?
+        .instance;
     let input = workspace::CreateRequest {
         request_id: RequestId::new(),
         name: "other".into(),
@@ -414,14 +426,14 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
     use crate::domain::{ObservedState, OperationKind};
     let mut f = Fixture::create()?;
     let binding = f.mount()?;
-    f.store.observe(
+    f.store.observe_instance(
         f.storage.id,
         f.storage.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     assert!(matches!(
         f.store
-            .request(f.storage.id, RequestId::new(), OperationKind::Remove),
+            .request_operation(f.storage.id, RequestId::new(), OperationKind::Remove),
         Err(StoreError::Busy(_))
     ));
     assert!(
@@ -429,14 +441,14 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
             .remove_volume(&f.workspace.volume.to_string(), RequestId::new())
             .is_err()
     );
-    f.store.observe(
+    f.store.observe_instance(
         f.client.id,
         f.client.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
     f.store
-        .request(f.client.id, RequestId::new(), OperationKind::Remove)?;
-    let binding = f.store.workspace_attachment(binding.id)?;
+        .request_operation(f.client.id, RequestId::new(), OperationKind::Remove)?;
+    let binding = f.store.find_workspace_attachment(binding.id)?;
     assert!(matches!(
         binding.intent,
         Intent::Detached {
@@ -445,7 +457,7 @@ fn test_storage_removal_protects_workspaces_and_client_removal_preserves_files()
         }
     ));
     assert!(matches!(binding.execution.grant, Grant::Revoking { .. }));
-    assert_eq!(f.store.workspace("shared")?.state, State::Ready);
+    assert_eq!(f.store.find_workspace("shared")?.state, State::Ready);
     Ok(())
 }
 
@@ -457,8 +469,8 @@ fn test_authority_recovers_workspace_and_writer_ownership_after_database_loss() 
     drop(f.store);
     fs::remove_file(&path)?;
     let store = ControllerStore::open(&path)?;
-    assert_eq!(store.workspace("shared")?.id, f.workspace.id);
-    assert_eq!(store.workspace_attachment(binding.id)?, binding);
+    assert_eq!(store.find_workspace("shared")?.id, f.workspace.id);
+    assert_eq!(store.find_workspace_attachment(binding.id)?, binding);
     Ok(())
 }
 
@@ -485,7 +497,7 @@ fn test_dormant_writer_recovery_cannot_take_another_execution_reservation() -> R
             .renew_workspace_execution(old.id, old.execution.id, f.client.attempt)?
     );
     assert_eq!(
-        f.store.workspace_attachment(next.id)?.execution.grant,
+        f.store.find_workspace_attachment(next.id)?.execution.grant,
         Grant::Reserved
     );
     Ok(())
@@ -497,10 +509,10 @@ fn test_vm_termination_detaches_client_but_does_not_release_storage_authority() 
     let value = f.mount()?;
     f.store
         .observe_workspace_termination(f.client.id, AttemptId::new())?;
-    assert_eq!(f.store.workspace_attachment(value.id)?, value);
+    assert_eq!(f.store.find_workspace_attachment(value.id)?, value);
     f.store
         .observe_workspace_termination(f.client.id, value.execution.attempt)?;
-    let pending = f.store.workspace_attachment(value.id)?;
+    let pending = f.store.find_workspace_attachment(value.id)?;
     assert_eq!(pending.execution.mount, MountState::Detached);
     assert_eq!(
         pending.execution.grant,
@@ -516,7 +528,7 @@ fn test_vm_termination_detaches_client_but_does_not_release_storage_authority() 
     f.store
         .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
     assert_eq!(
-        f.store.workspace_attachment(value.id)?.execution.grant,
+        f.store.find_workspace_attachment(value.id)?.execution.grant,
         Grant::Revoked
     );
     Ok(())
@@ -526,7 +538,7 @@ fn test_vm_termination_detaches_client_but_does_not_release_storage_authority() 
 fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result {
     let mut f = Fixture::create()?;
     let value = f.mount()?;
-    f.store.observe(
+    f.store.observe_instance(
         f.client.id,
         f.client.attempt,
         ObservedState::Running {
@@ -554,8 +566,11 @@ fn test_checkpoint_rejects_detached_workspace_with_unreleased_mount() -> Result 
         .err()
         .ok_or("unreleased mount must prevent checkpoint acceptance")?;
     assert!(error.to_string().contains("cleanup"));
-    assert!(f.store.checkpoints()?.is_empty());
-    assert_eq!(f.store.get("parent")?.desired, DesiredState::Running);
+    assert!(f.store.list_checkpoints()?.is_empty());
+    assert_eq!(
+        f.store.find_instance("parent")?.desired,
+        DesiredState::Running
+    );
     Ok(())
 }
 
@@ -565,7 +580,7 @@ fn test_storage_termination_revokes_grant_without_claiming_live_guest_unmount() 
     let value = f.mount()?;
     f.store
         .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
-    let revoked = f.store.workspace_attachment(value.id)?;
+    let revoked = f.store.find_workspace_attachment(value.id)?;
     assert_eq!(revoked.execution.grant, Grant::Revoked);
     assert_eq!(revoked.execution.mount, MountState::Mounted);
     assert!(revoked.protects_files());
@@ -591,7 +606,7 @@ fn test_endpoint_cleanup_pins_attempts_until_actual_release() -> Result {
         .observe_workspace_termination(f.storage.id, f.storage.attempt)?;
     assert!(!references_attempt(&f.store.connection, f.storage.attempt)?);
     assert_eq!(
-        f.store.workspace_attachment(value.id)?.execution.mount,
+        f.store.find_workspace_attachment(value.id)?.execution.mount,
         MountState::Detached
     );
     Ok(())
@@ -606,7 +621,7 @@ fn test_data_admission_rejects_foreign_source_grant_and_attempt() -> Result {
     let mut f = Fixture::create()?;
     let mount = f.mount()?;
     for instance in [&f.client, &f.storage] {
-        f.store.observe(
+        f.store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Running {
@@ -654,7 +669,7 @@ fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits(
     let mut f = Fixture::create()?;
     let mount = f.mount()?;
     for instance in [&f.client, &f.storage] {
-        f.store.observe(
+        f.store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Running {
@@ -669,7 +684,7 @@ fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits(
         attachment: mount.id,
         grant: mount.execution.id,
     };
-    f.store.observe(
+    f.store.observe_instance(
         f.client.id,
         f.client.attempt,
         ObservedState::Unknown {
@@ -678,7 +693,7 @@ fn test_data_stream_survives_unknown_client_observation_but_new_admission_waits(
     )?;
     assert!(data::authorize(&f.store, source, None, false).is_ok());
     assert!(data::authorize(&f.store, source, None, true).is_err());
-    f.store.request(
+    f.store.request_operation(
         f.client.id,
         RequestId::new(),
         crate::domain::OperationKind::Stop,

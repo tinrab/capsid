@@ -120,7 +120,7 @@ impl Actor {
                     &self.management,
                 )
                 .and_then(|_| {
-                    let all = self.store.list()?;
+                    let all = self.store.list_instances()?;
                     self.worker.configure_peer_profile(&config, &all)
                 });
                 let _ = reply.send(result);
@@ -240,7 +240,7 @@ impl Actor {
         report("cache pruning", pruner.poll(images));
         worker.reserve_acquisitions(pulls.reservations());
         let helpers = refresh_admission(root, worker, store, images, management);
-        let instances = store.list();
+        let instances = store.list_instances();
         if let Err(error) = &instances {
             eprintln!("registry admission: {error}");
         }
@@ -317,7 +317,7 @@ impl Actor {
             report(
                 "image reconciliation",
                 store
-                    .list()
+                    .list_instances()
                     .map_err(io::Error::from)
                     .and_then(|instances| worker.reservations(&instances, None))
                     .and_then(|applications| {

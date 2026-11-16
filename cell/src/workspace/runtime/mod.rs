@@ -109,7 +109,7 @@ impl Jobs {
             }
         }
 
-        let values = store.workspaces()?;
+        let values = store.list_workspaces()?;
         if values.is_empty() {
             return Ok(());
         }
@@ -137,7 +137,7 @@ impl Jobs {
             }
 
             self.cursor = position + 1;
-            let instance = store.get(workspace.storage)?;
+            let instance = store.find_instance(workspace.storage)?;
             let selected = select_route(root, store, &instance);
             let route = match selected {
                 Ok(route) => route,

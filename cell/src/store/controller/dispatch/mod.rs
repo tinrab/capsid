@@ -166,7 +166,7 @@ impl ControllerStore {
         attempt: AttemptId,
         command: NonZeroU64,
     ) -> Result<Instance, StoreError> {
-        let instance = self.get(id)?;
+        let instance = self.find_instance(id)?;
         if instance.worker != Some(node)
             || instance.attempt != attempt
             || instance.desired != DesiredState::Running
@@ -317,7 +317,7 @@ impl ControllerStore {
             ));
         }
 
-        let current = self.get(id)?;
+        let current = self.find_instance(id)?;
         if current.worker != Some(node) {
             return Err(StoreError::Conflict(
                 "worker observation belongs to another node".into(),
@@ -442,7 +442,7 @@ impl ControllerStore {
                 ));
             }
 
-            self.observe(id, current.attempt, observation.instance.observed.clone())?;
+            self.observe_instance(id, current.attempt, observation.instance.observed.clone())?;
             if terminal && proof {
                 self.observe_workspace_termination(id, current.attempt)?;
             }
@@ -520,10 +520,10 @@ impl ControllerStore {
             instance.id,
             instance.attempt,
             &self
-                .remote_completion_log(instance.id, instance.attempt, false)?
+                .get_remote_completion_log(instance.id, instance.attempt, false)?
                 .unwrap_or(completion.application),
             &self
-                .remote_completion_log(instance.id, instance.attempt, true)?
+                .get_remote_completion_log(instance.id, instance.attempt, true)?
                 .unwrap_or(completion.serial),
         )?;
         Ok(true)

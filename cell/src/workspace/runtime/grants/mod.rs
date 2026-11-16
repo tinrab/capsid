@@ -129,12 +129,12 @@ impl Jobs {
             );
         }
 
-        let values = store.reconciling_workspace_attachments()?;
+        let values = store.list_reconciling_workspace_attachments()?;
         // Old attempts remain pinned until these facts are captured. Guest exit
         // status and lost worker contact never substitute for this proof.
         let mut checked = BTreeSet::new();
         for value in &values {
-            let workspace = store.workspace(&value.workspace.to_string())?;
+            let workspace = store.find_workspace(&value.workspace.to_string())?;
             let mut endpoints = Vec::new();
             if value.execution.mount != MountState::Detached {
                 endpoints.push((value.instance, value.execution.attempt));
@@ -148,7 +148,7 @@ impl Jobs {
                     continue;
                 }
 
-                let mut instance = store.get(id)?;
+                let mut instance = store.find_instance(id)?;
                 if instance.worker.is_none() {
                     instance.attempt = attempt;
                     if worker.instance_terminated(&instance)? {
@@ -160,7 +160,7 @@ impl Jobs {
             }
         }
 
-        let values = store.reconciling_workspace_attachments()?;
+        let values = store.list_reconciling_workspace_attachments()?;
         let retained: BTreeSet<_> = values.iter().map(|value| value.id).collect();
         self.next.retain(|id, _| retained.contains(id));
         if values.is_empty() {
@@ -176,10 +176,10 @@ impl Jobs {
                 }
 
                 let position = (start + index) % values.len();
-                let mut value = store.workspace_attachment(values[position].id)?;
-                let workspace = store.workspace(&value.workspace.to_string())?;
-                let client = store.get(value.instance)?;
-                let storage = store.get(workspace.storage)?;
+                let mut value = store.find_workspace_attachment(values[position].id)?;
+                let workspace = store.find_workspace(&value.workspace.to_string())?;
+                let client = store.find_instance(value.instance)?;
+                let storage = store.find_instance(workspace.storage)?;
                 let changed = client.attempt != value.execution.attempt
                     || client.desired != DesiredState::Running
                     || matches!(
@@ -215,7 +215,7 @@ impl Jobs {
                 {
                     store.begin_workspace_revocation(value.id, value.execution.id)?;
                     self.next.remove(&value.id);
-                    value = store.workspace_attachment(value.id)?;
+                    value = store.find_workspace_attachment(value.id)?;
                 }
 
                 if value.execution.grant == Grant::Revoked
@@ -229,7 +229,7 @@ impl Jobs {
                         client.attempt,
                     )? {
                         self.next.remove(&value.id);
-                        value = store.workspace_attachment(value.id)?;
+                        value = store.find_workspace_attachment(value.id)?;
                     } else {
                         store.block_workspace_attachment(
                             value.id,
@@ -283,7 +283,7 @@ impl Jobs {
                         continue;
                     }
 
-                    value = store.workspace_attachment(value.id)?;
+                    value = store.find_workspace_attachment(value.id)?;
                 }
 
                 let Some(issued_storage_attempt) = issued(value.execution.grant) else {

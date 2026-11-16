@@ -22,11 +22,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     } = owners;
     match action {
         Action::CheckpointCreate(request) => {
-            if let Some(record) = store.checkpoint_create_replay(&request)? {
+            if let Some(record) = store.replay_create_checkpoint(&request)? {
                 return encode(record);
             }
 
-            let instance = store.get(&request.instance)?;
+            let instance = store.find_instance(&request.instance)?;
             store.pool_access(instance.id, true)?;
             if management.busy(instance.id) || store.management_busy(instance.id)? {
                 return Err(Error::conflict(
@@ -37,16 +37,16 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         }
         Action::Checkpoints => encode(
             store
-                .checkpoints()?
+                .list_checkpoints()?
                 .into_iter()
                 .filter(|record| !matches!(record.state, State::Deleted))
                 .collect::<Vec<_>>(),
         ),
-        Action::Checkpoint(target) => encode(store.checkpoint(&target)?),
+        Action::Checkpoint(target) => encode(store.find_checkpoint(&target)?),
         Action::CheckpointRestore(target, request) => {
             let checkpoint = store.checkpoint_restore_target(&target, request.request_id)?;
-            let instance = store.get(checkpoint.instance)?;
-            if let Some(operation) = store.operation_for_request(
+            let instance = store.find_instance(checkpoint.instance)?;
+            if let Some(operation) = store.get_operation_for_request(
                 request.request_id,
                 instance.id,
                 OperationKind::Start,
@@ -78,11 +78,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
             manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
             quota::reserve(root, manifest.stored_bytes())?;
-            worker.admit_restart(&instance, &store.list()?)?;
+            worker.admit_restart(&instance, &store.list_instances()?)?;
             let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
-            worker.reserve_attempt(&store.get(instance.id)?)?;
+            worker.reserve_attempt(&store.find_instance(instance.id)?)?;
             let operation = store
-                .operation_for_request(request.request_id, instance.id, OperationKind::Start)?
+                .get_operation_for_request(request.request_id, instance.id, OperationKind::Start)?
                 .ok_or_else(|| {
                     io::Error::other("accepted restore is missing its lifecycle receipt")
                 })?;
@@ -91,7 +91,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::CheckpointRemove(target, request) => {
             let record = store.checkpoint_remove_target(&target, request.request_id)?;
             if !matches!(record.state, State::Deleted) {
-                let instance = store.get(record.instance)?;
+                let instance = store.find_instance(record.instance)?;
                 if record.restores.contains(&instance.attempt)
                     && !worker.instance_terminated(&instance)?
                 {

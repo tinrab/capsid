@@ -222,11 +222,11 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn get(&self, target: impl Selector) -> Result<Instance, StoreError> {
+    pub fn find_instance(&self, target: impl Selector) -> Result<Instance, StoreError> {
         records::find_named(&self.connection, &target.selector())
     }
 
-    pub fn list(&self) -> Result<Vec<Instance>, StoreError> {
+    pub fn list_instances(&self) -> Result<Vec<Instance>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM instances WHERE name IS NOT NULL ORDER BY name",
@@ -234,7 +234,7 @@ impl ControllerStore {
         )
     }
 
-    pub fn operation(&self, id: OperationId) -> Result<Operation, StoreError> {
+    pub fn find_operation(&self, id: OperationId) -> Result<Operation, StoreError> {
         records::find(
             &self.connection,
             "SELECT record FROM operations WHERE id = ?1",
@@ -244,7 +244,7 @@ impl ControllerStore {
         )
     }
 
-    pub(crate) fn operation_for_request(
+    pub(crate) fn get_operation_for_request(
         &self,
         request: RequestId,
         instance: InstanceId,
@@ -274,9 +274,9 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub fn attempts(&self, target: impl Selector) -> Result<Vec<Attempt>, StoreError> {
+    pub fn list_attempts(&self, target: impl Selector) -> Result<Vec<Attempt>, StoreError> {
         let target = &*target.selector();
-        let instance = self.get(target)?;
+        let instance = self.find_instance(target)?;
         if let Some(completion) = instance.completion {
             return Ok(vec![completion.attempt]);
         }
@@ -287,10 +287,13 @@ impl ControllerStore {
                 format!("{target} data has been removed"),
             ));
         }
-        self.execution_attempts(instance.id)
+        self.list_execution_attempts(instance.id)
     }
 
-    pub(crate) fn execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
+    pub(crate) fn list_execution_attempts(
+        &self,
+        id: InstanceId,
+    ) -> Result<Vec<Attempt>, StoreError> {
         let tx = self.connection.snapshot()?;
         let instance = find_instance(&tx, id)?;
         let mut history: Vec<Attempt> = records::list(
@@ -306,8 +309,8 @@ impl ControllerStore {
         Ok(history)
     }
 
-    pub fn attempt(&self, target: &str, attempt: AttemptId) -> Result<Attempt, StoreError> {
-        self.attempts(target)?
+    pub fn find_attempt(&self, target: &str, attempt: AttemptId) -> Result<Attempt, StoreError> {
+        self.list_attempts(target)?
             .into_iter()
             .find(|record| record.id == attempt)
             .ok_or_else(|| {
@@ -318,7 +321,7 @@ impl ControllerStore {
             })
     }
 
-    pub fn request(
+    pub fn request_operation(
         &mut self,
         id: InstanceId,
         request: RequestId,
@@ -337,7 +340,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
     ) -> Result<bool, StoreError> {
-        let mut instance = self.get(id)?;
+        let mut instance = self.find_instance(id)?;
         if instance.attempt != attempt
             || !instance.spec.auto_remove
             || instance.desired == DesiredState::Absent
@@ -370,7 +373,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
     ) -> Result<(), StoreError> {
-        let mut instance = self.get(id)?;
+        let mut instance = self.find_instance(id)?;
         if instance.attempt != attempt || instance.completion.is_some() {
             return Ok(());
         }
@@ -381,12 +384,12 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub(crate) fn completion_log(
+    pub(crate) fn get_completion_log(
         &self,
         id: InstanceId,
         serial: bool,
     ) -> Result<Option<RetainedLog>, StoreError> {
-        let instance = self.get(id)?;
+        let instance = self.find_instance(id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
         };
@@ -413,13 +416,13 @@ impl ControllerStore {
         Ok(Some(log))
     }
 
-    pub fn observe(
+    pub fn observe_instance(
         &mut self,
         id: InstanceId,
         attempt: AttemptId,
         observed: ObservedState,
     ) -> Result<bool, StoreError> {
-        let mut instance = self.get(id)?;
+        let mut instance = self.find_instance(id)?;
         if !domain::accepts_observation(&instance, attempt, &observed) {
             return Ok(false);
         }

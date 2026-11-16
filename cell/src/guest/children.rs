@@ -45,13 +45,13 @@ pub(crate) fn execute(
             describe(root, store, &name, workload)?
         }
         ChildOperation::List => store
-            .children(parent.id)?
+            .list_children(parent.id)?
             .into_iter()
             .map(|(name, workload)| describe(root, store, &name, workload))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array)?,
         ChildOperation::Inspect { name } => {
-            let workload = store.child(parent.id, name)?;
+            let workload = store.find_child(parent.id, name)?;
             describe(root, store, name, workload)?
         }
         ChildOperation::Logs {
@@ -123,7 +123,7 @@ pub(crate) fn execute(
             })));
         }
         ChildOperation::Remove { request, name } => {
-            let workload = store.child(parent.id, name)?;
+            let workload = store.find_child(parent.id, name)?;
             let workload = store.remove_workload(&workload.id.to_string(), *request)?;
             describe(root, store, name, workload)?
         }
@@ -271,7 +271,7 @@ fn replica_instance(
     name: &str,
     replica: u16,
 ) -> Result<Instance, Error> {
-    let workload = store.child(parent.id, name)?;
+    let workload = store.find_child(parent.id, name)?;
     let run = workload
         .replicas
         .iter()
@@ -279,7 +279,7 @@ fn replica_instance(
         .map(|candidate| candidate.run_request)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such child replica"))?;
     Ok(store
-        .creation(run)?
+        .get_creation(run)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "child replica has not started"))?
         .instance)
 }
@@ -296,7 +296,7 @@ fn describe(
 }
 
 pub(crate) fn reap(store: &mut ControllerStore) -> Result<(), Error> {
-    for workload in store.orphaned_children()? {
+    for workload in store.list_orphaned_children()? {
         store.remove_workload(&workload.to_string(), RequestId::new())?;
     }
     Ok(())

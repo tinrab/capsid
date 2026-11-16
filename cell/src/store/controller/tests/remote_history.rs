@@ -55,7 +55,7 @@ impl Fixture {
             serde_json::json!({"name":"retained","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":Resources::default()}),
         )?;
         let initial = source
-            .create_on(RequestId::new(), spec, Some(node))?
+            .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
             .instance;
         let first = Attempt {
             id: initial.attempt,
@@ -91,8 +91,12 @@ impl Fixture {
         for _ in 0..32 {
             let command = self
                 .source
-                .worker_command(self.node, self.journal.execution_receipt()?.as_ref())?;
-            let observed = self.journal.execution_observations()?.into_iter().next();
+                .worker_command(self.node, self.journal.get_execution_receipt()?.as_ref())?;
+            let observed = self
+                .journal
+                .list_execution_observations()?
+                .into_iter()
+                .next();
             let idle = command.is_none() && observed.is_none();
             if let Some(observation) = observed {
                 self.source.worker_observation(self.node, &observation)?;
@@ -113,7 +117,7 @@ impl Fixture {
     }
 
     fn finish(&mut self) -> Result {
-        let current = self.journal.execution_instance(self.id)?;
+        let current = self.journal.find_execution_instance(self.id)?;
         let directory = self
             .root
             .path()
@@ -126,7 +130,7 @@ impl Fixture {
         };
         self.journal
             .observe_execution(self.id, current.attempt, stopped.clone())?;
-        self.journal.save(&WorkerRecord {
+        self.journal.put(&WorkerRecord {
             instance: self.id,
             attempt: current.attempt,
             host_boot_id: crate::host::boot_id()?,
@@ -147,7 +151,7 @@ impl Fixture {
         self.finish()?;
         for _ in 0..HISTORY_CAPACITY {
             self.source
-                .request(self.id, RequestId::new(), OperationKind::Start)?;
+                .request_operation(self.id, RequestId::new(), OperationKind::Start)?;
             self.pump()?;
             self.finish()?;
         }
@@ -164,7 +168,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     let mut f = Fixture::create()?;
     f.fill()?;
     assert_eq!(f.count()?, 16);
-    let requested = f.journal.execution_collections(None)?;
+    let requested = f.journal.list_execution_collections(None)?;
     assert_eq!(requested.len(), 1);
     assert_eq!(requested[0].id, f.first.id);
     f.worker.collect_remote_history(&mut f.journal)?;
@@ -180,7 +184,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
             .join(f.first.id.to_string())
             .exists()
     );
-    let proof = f.journal.execution_observations()?.remove(0);
+    let proof = f.journal.list_execution_observations()?.remove(0);
     f.source.worker_observation(f.node, &proof)?;
     assert_eq!(f.count()?, 15);
     let old = mem::replace(&mut f.source, ControllerStore::open(Path::new(":memory:"))?);
@@ -188,7 +192,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
     fs::remove_file(f.root.path().join("source.db"))?;
     f.source = ControllerStore::open(&f.root.path().join("source.db"))?;
     f.source.worker_observation(f.node, &proof)?;
-    assert_eq!(f.source.get("retained")?.pruned_attempts, 1);
+    assert_eq!(f.source.find_instance("retained")?.pruned_attempts, 1);
     f.journal
         .acknowledge_execution(f.id, proof.instance.attempt, proof.sequence)?;
     f.pump()?;
@@ -199,15 +203,15 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
         protocol: versions::CLUSTER,
         sequence: NonZeroU64::new(
             f.journal
-                .execution_receipt()?
+                .get_execution_receipt()?
                 .ok_or("no receipt")?
                 .sequence
                 .get()
                 + 1,
         )
         .ok_or("zero")?,
-        instance: f.journal.execution_instance(f.id)?,
-        attempts: f.journal.execution_attempts(f.id)?,
+        instance: f.journal.find_execution_instance(f.id)?,
+        attempts: f.journal.list_execution_attempts(f.id)?,
     };
     command.attempts.push(f.first.clone());
     assert!(f.journal.accept_execution(&f.delivery(command)).is_err());
@@ -218,7 +222,7 @@ fn test_cleanup_receipt_replay_survives_projection_loss_and_retired_ids_cannot_r
 fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> Result {
     let mut f = Fixture::create()?;
     f.fill()?;
-    let current = f.journal.execution_instance(f.id)?;
+    let current = f.journal.find_execution_instance(f.id)?;
     for candidate in [
         current.attempt,
         current.previous_attempt.ok_or("no predecessor")?,
@@ -230,7 +234,7 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
             protocol: versions::CLUSTER,
             sequence: NonZeroU64::new(
                 f.journal
-                    .execution_receipt()?
+                    .get_execution_receipt()?
                     .ok_or("no receipt")?
                     .sequence
                     .get()
@@ -238,18 +242,18 @@ fn test_collection_without_grant_or_for_current_or_predecessor_is_rejected() -> 
             )
             .ok_or("zero")?,
             instance: current.clone(),
-            attempts: f.journal.execution_attempts(f.id)?,
+            attempts: f.journal.list_execution_attempts(f.id)?,
         };
         assert!(f.journal.accept_execution(&f.delivery(command)).is_err());
     }
     let mut record = f.journal.get(current.attempt)?.ok_or("no current")?;
     record.host_boot_id = "changed-test-observation".into();
-    f.journal.save(&record)?;
-    let base = f.journal.execution_observations()?.remove(0);
+    f.journal.put(&record)?;
+    let base = f.journal.list_execution_observations()?.remove(0);
     for candidate in [
         current.attempt,
         current.previous_attempt.ok_or("no previous")?,
-        f.source.attempts("retained")?[1].id,
+        f.source.list_attempts("retained")?[1].id,
     ] {
         let mut bad = base.clone();
         let mut proof = f.journal.get(candidate)?.ok_or("no owner")?;
@@ -284,10 +288,10 @@ fn test_filesystem_error_holds_the_grant_and_other_history_and_retry_budget_stay
     fs::write(&obstruction, "deliberate non-directory")?;
     f.worker.collect_remote_history(&mut f.journal)?;
     assert_eq!(f.count()?, 16);
-    assert_eq!(f.journal.execution_collections(None)?.len(), 1);
+    assert_eq!(f.journal.list_execution_collections(None)?.len(), 1);
     assert!(matches!(
         f.source
-            .request(f.id, RequestId::new(), OperationKind::Start),
+            .request_operation(f.id, RequestId::new(), OperationKind::Start),
         Err(StoreError::Busy(_))
     ));
     fs::remove_file(obstruction)?;
@@ -303,13 +307,13 @@ fn test_repeated_retained_starts_keep_runtime_history_and_files_bounded() -> Res
     f.finish()?;
     for _ in 0..40 {
         f.source
-            .request(f.id, RequestId::new(), OperationKind::Start)?;
+            .request_operation(f.id, RequestId::new(), OperationKind::Start)?;
         f.pump()?;
         f.finish()?;
         f.worker.collect_remote_history(&mut f.journal)?;
         f.pump()?;
         assert!(f.count()? < HISTORY_CAPACITY);
-        assert!(f.journal.execution_attempts(f.id)?.len() <= HISTORY_CAPACITY);
+        assert!(f.journal.list_execution_attempts(f.id)?.len() <= HISTORY_CAPACITY);
     }
     let files = fs::read_dir(f.root.path().join("worker/attempts"))?.count();
     assert!(files <= 16);

@@ -23,7 +23,7 @@ pub(crate) fn remove_launch(
     stop: RequestId,
     remove: RequestId,
 ) -> Result<bool, Error> {
-    if let Some(creation) = store.creation(request)? {
+    if let Some(creation) = store.get_creation(request)? {
         let instance = creation.instance;
         match instance.observed {
             ObservedState::Removed => return Ok(true),
@@ -65,7 +65,7 @@ pub(crate) fn remove_launch(
         return Ok(false);
     }
 
-    if let Some(intent) = store.run_intent(request)?
+    if let Some(intent) = store.get_run_intent(request)?
         && matches!(intent.state, RunState::Pending { .. })
     {
         store.cancel_run(request)?;
@@ -150,9 +150,9 @@ fn advance(
     };
     let now = host::boot_time()?;
     let candidate = store
-        .creation(rollout.selection.run_request)?
+        .get_creation(rollout.selection.run_request)?
         .map(|value| value.instance);
-    let old = store.get(rollout.previous_instance)?;
+    let old = store.find_instance(rollout.previous_instance)?;
     if matches!(
         rollout.phase,
         UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. }
@@ -205,7 +205,7 @@ fn advance(
                 }
             }
 
-            let revision = store.workload_revision(rollout.selection.revision)?;
+            let revision = store.find_workload_revision(rollout.selection.revision)?;
             if fault::run_blocked(root, "rollout_capacity", rollout.selection.run_request)? {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -215,7 +215,10 @@ fn advance(
             }
 
             if matches!(revision.spec.placement, super::Placement::Local) {
-                worker.admit_replacement(Footprint::from(&revision.spec.launch), &store.list()?)?;
+                worker.admit_replacement(
+                    Footprint::from(&revision.spec.launch),
+                    &store.list_instances()?,
+                )?;
             }
 
             store.request_revision_source(revision.id)?;
@@ -317,7 +320,7 @@ fn advance(
                 .into());
             }
 
-            let revision = store.workload_revision(rollout.selection.revision)?;
+            let revision = store.find_workload_revision(rollout.selection.revision)?;
             if !revision.spec.launch.published_ports.is_empty() {
                 let Some(publication) = crate::publication::acknowledged(root, workload.id)? else {
                     return Ok(());

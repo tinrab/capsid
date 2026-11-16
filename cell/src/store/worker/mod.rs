@@ -79,7 +79,7 @@ impl WorkerJournal {
         Ok(())
     }
 
-    pub fn save(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
+    pub fn put(&mut self, record: &WorkerRecord) -> Result<(), StoreError> {
         let tx = self.connection.write()?;
         let bytes = records::encode(record)?;
         let previous: Option<String> = tx

@@ -17,7 +17,7 @@ use crate::{
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
     storage::ArtifactCache,
-    store::{ControllerStore, Creation, StoreError},
+    store::{ControllerStore, Creation, NewInstance, StoreError},
     template::files,
     worker::Worker,
 };
@@ -100,18 +100,18 @@ pub enum RunResponse {
 }
 
 pub(crate) fn status(store: &ControllerStore, request: RequestId) -> Result<RunResponse, Error> {
-    if let Some(creation) = store.creation(request)? {
+    if let Some(creation) = store.get_creation(request)? {
         return Ok(RunResponse::Created(Box::new(creation)));
     }
 
     let intent = store
-        .run_intent(request)?
+        .get_run_intent(request)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "run request not found"))?;
     Ok(RunResponse::Pending(Box::new(intent)))
 }
 
 pub(crate) fn cancel(store: &mut ControllerStore, request: RequestId) -> Result<RunIntent, Error> {
-    if let Some(creation) = store.creation(request)? {
+    if let Some(creation) = store.get_creation(request)? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!(
@@ -134,7 +134,7 @@ fn local_capacity(
     if fault::run_blocked(root, "run_capacity", request)? {
         return Ok(false);
     }
-    match worker.admit_replacement(Footprint::from(spec), &store.list()?) {
+    match worker.admit_replacement(Footprint::from(spec), &store.list_instances()?) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
         Err(error) => Err(error.into()),
@@ -157,7 +157,11 @@ fn try_create(
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        return match store.create_targeted_run(request, input, spec, node, &candidates) {
+        return match store.create_instance(
+            NewInstance::new(request, spec)
+                .run(input)
+                .targeted(node, &candidates),
+        ) {
             Ok(creation) => Ok(Some(creation)),
             Err(StoreError::Busy(_)) => Ok(None),
             Err(error) => Err(error.into()),
@@ -169,7 +173,7 @@ fn try_create(
         return Ok(None);
     }
 
-    let creation = store.create_run(request, input, spec)?;
+    let creation = store.create_instance(NewInstance::new(request, spec).run(input))?;
     worker.reserve_attempt(&creation.instance)?;
     Ok(Some(creation))
 }
@@ -183,14 +187,14 @@ pub(crate) fn start(
     run: RunSpec,
     target: Option<NodeId>,
 ) -> Result<RunResponse, Error> {
-    if let Some(creation) = store.creation_for_run(request, &run)? {
+    if let Some(creation) = store.replay_create_run(request, &run)? {
         if creation.instance.worker != target {
             return Err(Error::conflict("run request belongs to another worker"));
         }
         return Ok(RunResponse::Created(Box::new(creation)));
     }
 
-    if let Some(intent) = store.run_intent(request)? {
+    if let Some(intent) = store.get_run_intent(request)? {
         if intent.run != run || intent.worker != target {
             return Err(Error::conflict(
                 "run request was already accepted with different creation input",
@@ -227,7 +231,7 @@ pub(crate) fn start(
                 .into());
             }
 
-            let record = store.template(template)?;
+            let record = store.find_template(template)?;
             let (manifest, mut spec) = files::select(root, &record, &run)?;
             spec.mounts = mounts;
             spec.workspaces = workspaces;
@@ -338,7 +342,7 @@ pub(crate) fn poll(
     images: &ImageJobs,
     pulls: &mut PullJobs,
 ) -> Result<(), Error> {
-    for intent in store.pending_runs()? {
+    for intent in store.list_pending_runs()? {
         if store.workload_launch(intent.request_id)? {
             continue;
         }

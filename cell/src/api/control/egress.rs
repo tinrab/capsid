@@ -23,23 +23,23 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::EgressRemove(request) => {
             encode(store.remove_egress(request.request_id, request.reference)?)
         }
-        Action::EgressList(after) => encode(store.egress_entries(after.as_deref())?),
+        Action::EgressList(after) => encode(store.list_egress_entries(after.as_deref())?),
         Action::EgressNamed(name) => encode(
             store
-                .egress_named(&name)?
+                .get_named_egress(&name)?
                 .ok_or_else(|| Error::not_found("network configuration not found"))?,
         ),
-        Action::EgressRevision(reference) => encode(store.egress_revision(reference)?),
-        Action::EgressGrant(id) => encode(store.egress_grant(id)?),
+        Action::EgressRevision(reference) => encode(store.find_egress_revision(reference)?),
+        Action::EgressGrant(id) => encode(store.find_egress_grant(id)?),
         Action::EgressInspection(id) => {
             let now = i64::try_from(host::unix_millis()?).map_err(io::Error::other)?;
             encode(store.inspect_egress_grant(id, now)?)
         }
         Action::EgressStatus(target) => {
             domain::SELECTOR.validate(&target)?;
-            let instance = store.get(&target)?;
+            let instance = store.find_instance(&target)?;
             let grant = store
-                .egress_grant_for_attempt(instance.attempt)?
+                .get_attempt_egress_grant(instance.attempt)?
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::NotFound,

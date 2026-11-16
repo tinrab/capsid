@@ -20,12 +20,14 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::Deploy(request) => {
             request.spec.validate()?;
             worker.validate_egress(request.spec.template.launch.egress)?;
-            if let Some(workload) = store.workload_deployment(request.request_id, &request.spec)? {
+            if let Some(workload) =
+                store.replay_deploy_workload(request.request_id, &request.spec)?
+            {
                 let mut inspection = runtime::inspect(root, store, workload)?;
-                inspection.submission = store.workload_selection(request.request_id)?;
+                inspection.submission = store.get_workload_selection(request.request_id)?;
                 inspection.job_submission = store
-                    .job_submission(request.request_id)?
-                    .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                    .get_job_submission(request.request_id)?
+                    .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
                     .transpose()?;
                 return encode(inspection);
             }
@@ -48,7 +50,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
 
             if !request.spec.template.launch.published_ports.is_empty() {
-                match store.workload(&request.spec.template.name) {
+                match store.find_workload(&request.spec.template.name) {
                     Ok(_) => {}
                     Err(StoreError::NotFound {
                         resource: Resource::Workload,
@@ -56,7 +58,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                     }) => {
                         worker.reserve_publications(store.publication_memory_mib()?);
                         worker.admit_publication(
-                            &store.list()?,
+                            &store.list_instances()?,
                             request
                                 .spec
                                 .template
@@ -73,15 +75,15 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let workload =
                 store.deploy_workload_with_source(request.request_id, request.spec, source)?;
             let mut inspection = runtime::inspect(root, store, workload)?;
-            inspection.submission = store.workload_selection(request.request_id)?;
+            inspection.submission = store.get_workload_selection(request.request_id)?;
             inspection.job_submission = store
-                .job_submission(request.request_id)?
-                .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                .get_job_submission(request.request_id)?
+                .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
                 .transpose()?;
             encode(inspection)
         }
-        Action::JobRuns(target) => encode(store.job_runs(&target)?),
-        Action::JobRun(target, id) => encode(store.job_run(&target, id)?),
+        Action::JobRuns(target) => encode(store.list_job_runs(&target)?),
+        Action::JobRun(target, id) => encode(store.find_job_run(&target, id)?),
         Action::JobRetry(target, request) => {
             let workload = store.retry_job(
                 &target,
@@ -91,18 +93,18 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             )?;
             let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
-                .job_submission(request.request_id)?
-                .map(|id| store.job_run(&inspection.workload.id.to_string(), id))
+                .get_job_submission(request.request_id)?
+                .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
                 .transpose()?;
             encode(inspection)
         }
         Action::WorkloadRevisions(target) => {
             let revisions = store
-                .workload_revisions(&target)?
+                .list_workload_revisions(&target)?
                 .into_iter()
                 .map(|revision| {
                     Ok(RevisionInspection {
-                        source: store.revision_source(revision.id)?,
+                        source: store.find_revision_source(revision.id)?,
                         revision,
                     })
                 })
@@ -113,39 +115,41 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let workload =
                 store.rollback_workload(&target, request.request_id, request.revision)?;
             let mut inspection = runtime::inspect(root, store, workload)?;
-            inspection.submission = store.workload_selection(request.request_id)?;
+            inspection.submission = store.get_workload_selection(request.request_id)?;
             encode(inspection)
         }
         Action::WorkloadScale(target, request) => {
             let workload = if let Some(workload) =
-                store.workload_scaling(&target, request.request_id, request.replicas)?
+                store.replay_scale_workload(&target, request.request_id, request.replicas)?
             {
                 workload
             } else {
                 store.scale_workload(&target, request.request_id, request.replicas)?
             };
             let mut inspection = runtime::inspect(root, store, workload)?;
-            inspection.submission = store.workload_selection(request.request_id)?;
+            inspection.submission = store.get_workload_selection(request.request_id)?;
             encode(inspection)
         }
         Action::Autoscale(target, request) => {
-            let workload = store.mutate_autoscale(&target, &request)?;
+            let workload = store.put_autoscale(&target, &request)?;
             encode(runtime::inspect(root, store, workload)?)
         }
         Action::AutoscaleQueue(target) => {
-            let workload = store.workload(&target)?;
+            let workload = store.find_workload(&target)?;
             encode(store.autoscale_queue(workload.id)?)
         }
         Action::AutoscaleQueueMutation(target, request) => {
-            encode(store.mutate_autoscale_queue(&target, &request, &host::boot_time()?)?)
+            encode(store.put_autoscale_queue(&target, &request, &host::boot_time()?)?)
         }
         Action::AutoscaleQueueReport(target, report) => {
             encode(store.report_autoscale_queue(&target, &report, &host::boot_time()?)?)
         }
-        Action::Workloads => encode(store.workloads()?),
-        Action::Workload(target) => {
-            encode(runtime::inspect(root, store, store.workload(&target)?)?)
-        }
+        Action::Workloads => encode(store.list_workloads()?),
+        Action::Workload(target) => encode(runtime::inspect(
+            root,
+            store,
+            store.find_workload(&target)?,
+        )?),
         Action::WorkloadRemove(target, request) => {
             let workload = store.remove_workload(&target, request.request_id)?;
             encode(runtime::inspect(root, store, workload)?)

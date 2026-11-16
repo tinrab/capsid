@@ -1,8 +1,7 @@
 use std::num::NonZeroU64;
 
 use super::*;
-
-use crate::host::StateLayout;
+use crate::{host::StateLayout, store::NewInstance};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -401,9 +400,9 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         serde_json::json!({"name":"remote", "image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let instance = store
-        .create_on(RequestId::new(), spec, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
-    store.observe(
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Running {
@@ -439,7 +438,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
         )
         .is_err()
     );
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(check(&store, &target, Access::Application).is_err());
     check(&store, &target, Access::Logs)?;
     Ok(())
@@ -457,9 +456,9 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
         "environment":{}, "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = store
-        .create_on(RequestId::new(), spec, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
-    store.observe(
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Pending {
@@ -473,7 +472,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
         attempt: instance.attempt,
     };
     assert!(check(&store, &target, Access::WorkspaceClient).is_err());
-    store.observe(
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Pending {

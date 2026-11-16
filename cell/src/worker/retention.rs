@@ -23,13 +23,13 @@ impl Worker {
             }
         }
 
-        for attempt in store.history_candidates(self.history_cursor)? {
+        for attempt in store.list_history_candidates(self.history_cursor)? {
             self.history_cursor = Some(attempt.instance);
             if store.checkpoint_pins_attempt(attempt.id)? {
                 continue;
             }
 
-            if store.get(attempt.instance)?.worker.is_some() {
+            if store.find_instance(attempt.instance)?.worker.is_some() {
                 continue;
             }
             if let Err(error) = self.collect_attempt(store, &attempt) {
@@ -55,7 +55,7 @@ impl Worker {
     }
 
     pub(crate) fn collect_remote_history(&mut self, intents: &mut WorkerJournal) -> io::Result<()> {
-        for attempt in intents.execution_collections(self.history_cursor)? {
+        for attempt in intents.list_execution_collections(self.history_cursor)? {
             self.history_cursor = Some(attempt.instance);
             match self
                 .collect_attempt_files(&attempt)
@@ -122,7 +122,7 @@ impl Worker {
         }
 
         record.cleanup = CleanupState::ResourcesRemoved;
-        self.journal.save(&record)?;
+        self.journal.put(&record)?;
         fault::point(&self.root, "history_files_removed", attempt.id)?;
         Ok(record)
     }
@@ -136,6 +136,7 @@ mod tests {
     use crate::{
         domain::{InstanceSpec, ObservedState, OperationKind, ProcessIdentity, RequestId},
         runtime::Firecracker,
+        store::NewInstance,
         supervisor,
         worker::{DriverPaths, RuntimeMode},
     };
@@ -164,17 +165,19 @@ mod tests {
             "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
             "resources":crate::domain::Resources::default()
         }))?;
-        let first = store.create(RequestId::new(), spec)?.instance;
+        let first = store
+            .create_instance(NewInstance::new(RequestId::new(), spec))?
+            .instance;
         for _ in 0..crate::retention::HISTORY_CAPACITY {
-            let value = store.get("history")?;
-            store.observe(
+            let value = store.find_instance("history")?;
+            store.observe_instance(
                 value.id,
                 value.attempt,
                 ObservedState::Stopped { outcome: None },
             )?;
-            store.request(value.id, RequestId::new(), OperationKind::Start)?;
+            store.request_operation(value.id, RequestId::new(), OperationKind::Start)?;
         }
-        let attempt = store.history_candidates(None)?.remove(0);
+        let attempt = store.list_history_candidates(None)?.remove(0);
         let path = root.attempt(attempt.id);
         fs::create_dir(&path)?;
         fs::write(path.join("sentinel"), "old")?;
@@ -187,7 +190,7 @@ mod tests {
             observed: first.observed.clone(),
             cleanup: CleanupState::TerminationConfirmed,
         };
-        worker.journal.save(&record)?;
+        worker.journal.put(&record)?;
         let mut snapshot = Snapshot {
             schema_version: versions::STATE,
             attempt: attempt.id,
@@ -213,7 +216,7 @@ mod tests {
         child.kill()?;
         child.wait()?;
         assert!(blocked.is_err());
-        let current = store.get("history")?;
+        let current = store.find_instance("history")?;
         let retained = root.attempt(current.attempt);
         fs::create_dir(&retained)?;
         fs::write(retained.join("sentinel"), "current")?;
@@ -222,7 +225,7 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(fs::read(retained.join("sentinel"))?, b"current");
         assert!(worker.journal.get(attempt.id)?.is_none());
-        assert_eq!(store.get("history")?.pruned_attempts, 1);
+        assert_eq!(store.find_instance("history")?.pruned_attempts, 1);
         Ok(())
     }
 }

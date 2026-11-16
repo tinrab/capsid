@@ -168,7 +168,7 @@ pub(crate) fn dispatch(
         _ => None,
     };
     if let Some(target) = checkpoint_target {
-        let instance = store.get(target)?;
+        let instance = store.find_instance(target)?;
         let lifecycle = matches!(
             action,
             Action::Start(..) | Action::Mutation(..) | Action::WorkspaceAttach(..)

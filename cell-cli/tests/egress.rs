@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell::store::NewInstance;
 use serde_json::{Value, json};
 
 struct Daemon(Child);
@@ -171,7 +172,9 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
         "resources":cell::domain::Resources::default(),
         "egress":cell::domain::EgressPolicy::Restricted(policy.reference)
     }))?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let now = i64::try_from(cell::host::unix_millis()?)?;
     let grant = store.issue_egress_grant(
         Issue {
@@ -201,7 +204,7 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     )?;
     store.reserve_egress_bytes(id, &handle, 7, now)?;
     store.dispatch_egress_operation(id, &handle, now)?;
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     drop(store);
 
     let binaries = root.path().join("bin");

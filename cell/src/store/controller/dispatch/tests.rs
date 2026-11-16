@@ -6,7 +6,7 @@ use crate::{
     execution::{ACTIVE_CAPACITY, Completion},
     host::StateLayout,
     logs::RetainedLog,
-    store::{Database, schema},
+    store::{Database, NewInstance, schema},
     worker::WorkerRecord,
 };
 
@@ -25,7 +25,7 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
         },
     );
     let instance = store
-        .create_on(RequestId::new(), selected, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), selected).on(node))?
         .instance;
     assert!(
         store
@@ -67,21 +67,20 @@ fn test_secret_release_requires_current_assignment_acknowledgement_and_running_a
                 .is_err()
         );
     }
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(
         store
             .secret_execution_instance(node, instance.id, instance.attempt, command.sequence)
             .is_err()
     );
     let ordinary = store
-        .create_on(
-            RequestId::new(),
-            {
+        .create_instance(
+            NewInstance::new(RequestId::new(), {
                 let mut spec = spec()?;
                 spec.name = "ordinary".into();
                 spec
-            },
-            Some(node),
+            })
+            .on(node),
         )?
         .instance;
     assert!(
@@ -98,7 +97,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
-        .create_on(RequestId::new(), spec()?, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec()?).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let proof = observation(
@@ -188,16 +187,16 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let request = RequestId::new();
-    let created = store.create_on(request, spec()?, Some(node))?;
+    let created = store.create_instance(NewInstance::new(request, spec()?).on(node))?;
     assert!(
         store
-            .create_on(request, spec()?, Some(NodeId::new()))
+            .create_instance(NewInstance::new(request, spec()?).on(NodeId::new()))
             .is_err()
     );
     let first = store.worker_command(node, None)?.ok_or("no command")?;
     assert_eq!(first.instance.id, created.instance.id);
     let bytes = serde_json::to_vec(&first)?;
-    store.request(created.instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.request_operation(created.instance.id, RequestId::new(), OperationKind::Stop)?;
     assert_eq!(
         serde_json::to_vec(&store.worker_command(node, None)?.ok_or("lost pending")?)?,
         bytes
@@ -216,7 +215,10 @@ fn test_command_retries_and_controller_recovery_preserve_the_original_pending_pa
     assert_eq!(next.sequence.get(), 2);
     assert_eq!(next.instance.desired, DesiredState::Stopped);
     assert!(store.worker_command(node, None).is_err());
-    assert_eq!(store.get("remote")?.attempt, created.instance.attempt);
+    assert_eq!(
+        store.find_instance("remote")?.attempt,
+        created.instance.attempt
+    );
     Ok(())
 }
 
@@ -226,7 +228,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let node = NodeId::new();
     let instance = store
-        .create_on(RequestId::new(), spec()?, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec()?).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let running = observation(
@@ -242,7 +244,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     store.worker_command(node, Some(&command_receipt(&command)?))?;
     store.worker_observation(node, &running)?;
     assert!(matches!(
-        store.get("remote")?.observed,
+        store.find_instance("remote")?.observed,
         ObservedState::Running { .. }
     ));
     let mut conflict = running.clone();
@@ -257,7 +259,7 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     )?;
     store.worker_observation(node, &pending)?;
     assert!(matches!(
-        store.get("remote")?.observed,
+        store.find_instance("remote")?.observed,
         ObservedState::Running { .. }
     ));
     assert!(!store.remote_restart_ready(&instance)?);
@@ -271,20 +273,20 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
     )?;
     store.worker_observation(node, &stopped)?;
     assert!(matches!(
-        store.get("remote")?.observed,
+        store.find_instance("remote")?.observed,
         ObservedState::Stopped { .. }
     ));
     assert!(store.remote_restart_ready(&instance)?);
     store.worker_observation(node, &running)?;
     assert!(matches!(
-        store.get("remote")?.observed,
+        store.find_instance("remote")?.observed,
         ObservedState::Stopped { .. }
     ));
     let accepted = command_receipt(&command)?;
     let stop = store
         .worker_command(node, Some(&accepted))?
         .ok_or("no terminal intent")?;
-    store.request(instance.id, RequestId::new(), OperationKind::Start)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Start)?;
     let start = store
         .worker_command(node, Some(&command_receipt(&stop)?))?
         .ok_or("no restart")?;
@@ -295,9 +297,12 @@ fn test_observations_require_command_acceptance_and_terminal_proof_and_reject_co
         CleanupState::TerminationConfirmed,
     )?;
     store.worker_observation(node, &delayed)?;
-    assert_eq!(store.get("remote")?.attempt, start.instance.attempt);
+    assert_eq!(
+        store.find_instance("remote")?.attempt,
+        start.instance.attempt
+    );
     assert!(matches!(
-        store.get("remote")?.observed,
+        store.find_instance("remote")?.observed,
         ObservedState::Pending { .. }
     ));
     assert!(store.worker_observation(NodeId::new(), &stopped).is_err());
@@ -311,7 +316,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
     let mut spec = spec()?;
     spec.auto_remove = true;
     let instance = store
-        .create_on(RequestId::new(), spec, Some(node))?
+        .create_instance(NewInstance::new(RequestId::new(), spec).on(node))?
         .instance;
     let command = store.worker_command(node, None)?.ok_or("no command")?;
     let receipt = command_receipt(&command)?;
@@ -333,7 +338,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
         serial: RetainedLog::default(),
     });
     store.worker_observation(node, &completed)?;
-    assert_eq!(store.get("remote")?.desired, DesiredState::Absent);
+    assert_eq!(store.find_instance("remote")?.desired, DesiredState::Absent);
     store.worker_observation(node, &completed)?;
     let remove = store
         .worker_command(node, Some(&receipt))?
@@ -342,7 +347,7 @@ fn test_completion_logs_cause_authoritative_removal_only_after_termination_proof
     assert_eq!(remove.instance.desired, DesiredState::Absent);
     assert_eq!(
         store
-            .completion_log(instance.id, false)?
+            .get_completion_log(instance.id, false)?
             .ok_or("no logs")?
             .bytes,
         b"done"
@@ -360,37 +365,37 @@ fn test_controller_capacity_admission_prevents_an_unacceptable_command_from_bloc
         let mut value = spec()?;
         value.name = format!("assigned-{index}");
         let request = RequestId::new();
-        let created = store.create_on(request, value.clone(), Some(node))?;
+        let created = store.create_instance(NewInstance::new(request, value.clone()).on(node))?;
         if index == 0 {
             first = Some((request, value, created.instance));
         }
     }
     let request = RequestId::new();
     assert!(matches!(
-        store.create_on(request, spec()?, Some(node)),
+        store.create_instance(NewInstance::new(request, spec()?).on(node)),
         Err(StoreError::Busy(_))
     ));
-    assert!(store.creation(request)?.is_none());
+    assert!(store.get_creation(request)?.is_none());
     let (original, specification, instance) = first.ok_or("missing first instance")?;
     assert_eq!(
         store
-            .create_on(original, specification, Some(node))?
+            .create_instance(NewInstance::new(original, specification).on(node))?
             .instance
             .id,
         instance.id
     );
-    store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    store.observe(
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Stop)?;
+    store.observe_instance(
         instance.id,
         instance.attempt,
         ObservedState::Stopped { outcome: None },
     )?;
-    store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
+    store.request_operation(instance.id, RequestId::new(), OperationKind::Remove)?;
     assert!(matches!(
-        store.create_on(request, spec()?, Some(node)),
+        store.create_instance(NewInstance::new(request, spec()?).on(node)),
         Err(StoreError::Busy(_))
     ));
-    store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
-    store.create_on(request, spec()?, Some(node))?;
+    store.observe_instance(instance.id, instance.attempt, ObservedState::Removed)?;
+    store.create_instance(NewInstance::new(request, spec()?).on(node))?;
     Ok(())
 }

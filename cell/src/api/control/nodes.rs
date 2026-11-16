@@ -21,8 +21,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             controllers::remove(root, store, member)?;
             encode(store.controllers())
         }
-        Action::NodePolicies => encode(store.node_policies()?),
-        Action::NodeLosses => encode(store.worker_losses()?),
+        Action::NodePolicies => encode(store.list_node_policies()?),
+        Action::NodeLosses => encode(store.list_worker_losses()?),
         Action::NodeDrain(node, Some(request)) => {
             encode(store.drain_node(node, request, host::unix_millis()?)?)
         }

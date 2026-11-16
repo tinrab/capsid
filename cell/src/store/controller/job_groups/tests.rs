@@ -1,6 +1,5 @@
 use super::*;
-
-use crate::host::StateLayout;
+use crate::{host::StateLayout, store::NewInstance};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -19,14 +18,14 @@ fn job(name: &str) -> Result<Spec> {
 
 fn observations(store: &ControllerStore, terminated: bool) -> Result<Vec<Observation>> {
     store
-        .group_memberships()?
+        .list_group_memberships()?
         .into_iter()
         .map(|member| {
-            let workload = store.workload(member.workload)?;
+            let workload = store.find_workload(member.workload)?;
             let run =
-                store.job_run(&workload.id.to_string(), workload.job.ok_or("missing run")?)?;
+                store.find_job_run(&workload.id.to_string(), workload.job.ok_or("missing run")?)?;
             let instance = store
-                .creation(workload.job_replica().ok_or("missing replica")?.run_request)?
+                .get_creation(workload.job_replica().ok_or("missing replica")?.run_request)?
                 .map(|creation| creation.instance);
             Ok(Observation {
                 member,
@@ -174,7 +173,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
         assert!(!store.group_launch_admitted(member.workload)?);
     }
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
-    assert_eq!(store.job_group("batch")?.state, State::Cancelled);
+    assert_eq!(store.find_job_group("batch")?.state, State::Cancelled);
     let remove = RequestId::new();
     store.remove_job_group("batch", remove)?;
     for member in members(&store.connection, Some(group.id))? {
@@ -193,7 +192,7 @@ fn test_queued_cancel_converges_and_old_receipts_cannot_target_a_reused_name() -
     assert_ne!(replacement.id, group.id);
     assert_eq!(store.cancel_job_group("batch", cancel)?.id, group.id);
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
-    assert_eq!(store.job_group("batch")?, replacement);
+    assert_eq!(store.find_job_group("batch")?, replacement);
     Ok(())
 }
 
@@ -233,7 +232,7 @@ fn test_replay_and_reopen_keep_membership_and_launch_denied_without_a_slot() -> 
     assert_eq!(membership.group, group.id);
     assert_eq!(membership.submission, submit);
     assert_eq!(membership.slot, None);
-    assert_eq!(store.workloads()?.len(), 1);
+    assert_eq!(store.list_workloads()?.len(), 1);
     assert!(!workloads::launch_allowed(&store.connection, launch)?);
     Ok(())
 }
@@ -248,7 +247,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     let retired = store.create_job_group(RequestId::new(), spec("retired")?)?;
     store.remove_job_group("retired", RequestId::new())?;
     store.reconcile_job_groups(&[], &now)?;
-    assert_eq!(store.job_group(retired.id)?.state, State::Removed);
+    assert_eq!(store.find_job_group(retired.id)?.state, State::Removed);
     let tx = store.connection.write()?;
     let count = receipts::count(&tx, RequestKind::JobGroup)?;
     for _ in count..job_group::MAX_REQUESTS as u64 - 2 {
@@ -276,12 +275,12 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
             .create_job_group(RequestId::new(), spec("excess")?)
             .is_err()
     );
-    assert_eq!(store.workloads()?.len(), 1);
+    assert_eq!(store.list_workloads()?.len(), 1);
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
     let cancel = RequestId::new();
     store.cancel_job_group("batch", cancel)?;
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
-    assert_eq!(store.job_group("batch")?.state, State::Cancelled);
+    assert_eq!(store.find_job_group("batch")?.state, State::Cancelled);
     assert!(store.cancel_job_group("batch", RequestId::new()).is_err());
     let remove = RequestId::new();
     let group = store.remove_job_group("batch", remove)?;
@@ -297,7 +296,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
         store.finish_workload_removal(workload.id)?;
     }
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
-    assert_eq!(store.job_group(group.id)?.state, State::Removed);
+    assert_eq!(store.find_job_group(group.id)?.state, State::Removed);
     assert_eq!(store.cancel_job_group("batch", cancel)?.id, group.id);
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     assert_eq!(
@@ -341,7 +340,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     store.finish_workload_removal(deleting.id)?;
     store.remove_job_group("batch", RequestId::new())?;
     store.reconcile_job_groups(&observations(&store, true)?, &crate::host::boot_time()?)?;
-    assert_eq!(store.job_group(group.id)?.state, State::Removed);
+    assert_eq!(store.find_job_group(group.id)?.state, State::Removed);
     assert_eq!(
         records::count(
             &store.connection,
@@ -369,7 +368,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
             .is_err()
     );
     assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, excess)?.is_none());
-    assert_eq!(store.workloads()?.len(), job_group::MAX_MEMBERS);
+    assert_eq!(store.list_workloads()?.len(), job_group::MAX_MEMBERS);
     assert_eq!(
         store.inspect_job_group("batch")?.members.len(),
         job_group::MAX_MEMBERS
@@ -378,7 +377,7 @@ fn test_member_limit_rejects_new_work_atomically_but_keeps_replay_available() ->
         store.submit_group_job("batch", first, job("first")?)?,
         original
     );
-    assert!(store.list()?.is_empty());
+    assert!(store.list_instances()?.is_empty());
     Ok(())
 }
 
@@ -391,7 +390,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
     let delayed = observations(&store, true)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
-    let revision = store.workload_revision(workload.revision)?;
+    let revision = store.find_workload_revision(workload.revision)?;
     let run = revision.spec.run(revision.id);
     let launch = workload.job_replica().ok_or("missing replica")?.run_request;
     store.cancel_job_group("batch", RequestId::new())?;
@@ -400,17 +399,15 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     )?;
     assert!(
         store
-            .create_run(
-                launch,
-                crate::domain::NamedCreation {
+            .create_instance(
+                NewInstance::new(launch, resolved).run(crate::domain::NamedCreation {
                     run,
                     manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
-                },
-                resolved
+                })
             )
             .is_err()
     );
-    assert!(store.list()?.is_empty());
+    assert!(store.list_instances()?.is_empty());
     store.reconcile_job_groups(&delayed, &now)?;
     assert_eq!(store.inspect_job_group("batch")?.occupied, 1);
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
@@ -431,7 +428,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
     let id = RequestId::new();
     assert!(store.submit_group_job("batch", id, service).is_err());
     assert!(receipts::get::<Request>(&store.connection, RequestKind::JobGroup, id)?.is_none());
-    assert!(store.workloads()?.is_empty());
+    assert!(store.list_workloads()?.is_empty());
     let original = RequestId::new();
     let workload = store.deploy_workload(original, job("existing")?)?;
     assert!(
@@ -445,7 +442,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
             .submit_group_job("batch", original, job("another")?)
             .is_err()
     );
-    assert_eq!(store.workloads()?, vec![workload]);
+    assert_eq!(store.list_workloads()?, vec![workload]);
     assert!(members(&store.connection, Some(group.id))?.is_empty());
     Ok(())
 }

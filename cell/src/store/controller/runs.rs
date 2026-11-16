@@ -19,6 +19,81 @@ use crate::{
 
 const MAX_PENDING_RUNS: u64 = 128;
 
+pub struct NewInstance<'a> {
+    pub request: RequestId,
+
+    pub spec: InstanceSpec,
+
+    pub run: Option<NamedCreation>,
+
+    pub(crate) placement: Placement<'a>,
+}
+
+impl<'a> NewInstance<'a> {
+    pub fn new(request: RequestId, spec: InstanceSpec) -> Self {
+        Self {
+            request,
+            spec,
+            run: None,
+            placement: Placement::Local,
+        }
+    }
+
+    pub fn run(mut self, input: NamedCreation) -> Self {
+        self.run = Some(input);
+        self
+    }
+
+    pub fn on(mut self, worker: NodeId) -> Self {
+        self.placement = Placement::Worker(worker);
+        self
+    }
+
+    pub(crate) fn targeted(mut self, worker: NodeId, candidates: &'a [Candidate]) -> Self {
+        self.placement = Placement::Targeted { worker, candidates };
+        self
+    }
+
+    pub(crate) fn scheduled(mut self, candidates: &'a [Candidate]) -> Self {
+        self.placement = Placement::Scheduled(candidates);
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Placement<'a> {
+    Local,
+
+    Worker(NodeId),
+
+    Targeted {
+        worker: NodeId,
+        candidates: &'a [Candidate],
+    },
+
+    Scheduled(&'a [Candidate]),
+}
+
+impl Placement<'_> {
+    pub(crate) fn from_worker(worker: Option<NodeId>) -> Self {
+        worker.map_or(Self::Local, Self::Worker)
+    }
+
+    fn target(self) -> Option<NodeId> {
+        match self {
+            Self::Worker(worker) | Self::Targeted { worker, .. } => Some(worker),
+            Self::Local | Self::Scheduled(_) => None,
+        }
+    }
+
+    fn candidates(&self) -> Option<&[Candidate]> {
+        match *self {
+            Self::Targeted { candidates, .. } | Self::Scheduled(candidates) => Some(candidates),
+            Self::Local | Self::Worker(_) => None,
+        }
+    }
+}
+
 const OPERATION_EXISTS: &str = "SELECT EXISTS(SELECT 1 FROM operations WHERE request = ?1)";
 
 const NAME_IN_USE: &str = "
@@ -38,11 +113,11 @@ const LOCAL_INSTANCES: &str = "
     )";
 
 impl ControllerStore {
-    pub fn run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
+    pub fn get_run_intent(&self, request: RequestId) -> Result<Option<RunIntent>, StoreError> {
         find_intent(&self.connection, request)
     }
 
-    pub fn creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
+    pub fn get_creation(&self, request: RequestId) -> Result<Option<Creation>, StoreError> {
         let tx = self.connection.snapshot()?;
         let Some(instance) = records::get(&tx, INSTANCE_BY_CREATION, [request])? else {
             return Ok(None);
@@ -137,7 +212,7 @@ impl ControllerStore {
         Ok(intent)
     }
 
-    pub fn pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
+    pub fn list_pending_runs(&self) -> Result<Vec<RunIntent>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM run_intents WHERE name IS NOT NULL ORDER BY rowid",
@@ -168,7 +243,7 @@ impl ControllerStore {
 
     pub fn cancel_run(&mut self, request: RequestId) -> Result<RunIntent, StoreError> {
         let intent = self
-            .run_intent(request)?
+            .get_run_intent(request)?
             .ok_or_else(|| StoreError::not_found(Resource::Run, request.to_string()))?;
         match intent.state {
             RunState::Pending { .. } => self.advance_run(request, RunState::Cancelled),
@@ -182,7 +257,7 @@ impl ControllerStore {
         }
     }
 
-    pub fn creation_for_request(
+    pub fn replay_create_instance(
         &self,
         request: RequestId,
         spec: &InstanceSpec,
@@ -190,7 +265,7 @@ impl ControllerStore {
         find_creation(&self.connection, request, CreationLookup::Resolved(spec))
     }
 
-    pub fn creation_for_run(
+    pub fn replay_create_run(
         &self,
         request: RequestId,
         input: &RunSpec,
@@ -198,72 +273,15 @@ impl ControllerStore {
         find_creation(&self.connection, request, CreationLookup::Named(input))
     }
 
-    pub fn create(
-        &mut self,
-        request: RequestId,
-        spec: InstanceSpec,
-    ) -> Result<Creation, StoreError> {
-        self.create_with_input(request, spec, None, None, None)
-    }
-
-    pub fn create_run(
-        &mut self,
-        request: RequestId,
-        input: NamedCreation,
-        spec: InstanceSpec,
-    ) -> Result<Creation, StoreError> {
-        self.create_with_input(request, spec, Some(input), None, None)
-    }
-
-    pub(crate) fn create_on(
-        &mut self,
-        request: RequestId,
-        spec: InstanceSpec,
-        worker: Option<NodeId>,
-    ) -> Result<Creation, StoreError> {
-        self.create_with_input(request, spec, None, worker, None)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn create_test_run_on(
-        &mut self,
-        request: RequestId,
-        input: NamedCreation,
-        spec: InstanceSpec,
-        worker: Option<NodeId>,
-    ) -> Result<Creation, StoreError> {
-        self.create_with_input(request, spec, Some(input), worker, None)
-    }
-
-    pub(crate) fn create_targeted_run(
-        &mut self,
-        request: RequestId,
-        input: NamedCreation,
-        spec: InstanceSpec,
-        worker: NodeId,
-        candidates: &[Candidate],
-    ) -> Result<Creation, StoreError> {
-        self.create_with_input(request, spec, Some(input), Some(worker), Some(candidates))
-    }
-
-    pub(crate) fn create_scheduled_run(
-        &mut self,
-        request: RequestId,
-        input: NamedCreation,
-        spec: InstanceSpec,
-        candidates: &[Candidate],
-    ) -> Result<Creation, StoreError> {
-        self.create_with_input(request, spec, Some(input), None, Some(candidates))
-    }
-
-    fn create_with_input(
-        &mut self,
-        request: RequestId,
-        mut spec: InstanceSpec,
-        input: Option<NamedCreation>,
-        target: Option<NodeId>,
-        candidates: Option<&[Candidate]>,
-    ) -> Result<Creation, StoreError> {
+    pub fn create_instance(&mut self, new: NewInstance<'_>) -> Result<Creation, StoreError> {
+        let NewInstance {
+            request,
+            mut spec,
+            run: input,
+            placement,
+        } = new;
+        let target = placement.target();
+        let candidates = placement.candidates();
         let status = self.connection.status();
         let several = status.voters.len() + status.learners.len() > 1;
         let tx = self.connection.write()?;

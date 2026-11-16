@@ -8,7 +8,7 @@ use crate::{
     },
     host::{self, StateLayout},
     runs::RunSource,
-    store::ControllerStore,
+    store::{ControllerStore, NewInstance},
     template::{CreateRequest, Manifest, State},
     versions,
 };
@@ -29,9 +29,11 @@ impl Fixture {
             "name":"source","image":"a".repeat(64),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
-        let source = store.create(RequestId::new(), spec.clone())?.instance;
-        store.request(source.id, RequestId::new(), OperationKind::Stop)?;
-        store.observe(
+        let source = store
+            .create_instance(NewInstance::new(RequestId::new(), spec.clone()))?
+            .instance;
+        store.request_operation(source.id, RequestId::new(), OperationKind::Stop)?;
+        store.observe_instance(
             source.id,
             source.attempt,
             ObservedState::Stopped { outcome: None },
@@ -87,23 +89,21 @@ impl Fixture {
         self.store.begin_pool_member(&member)?;
         let intent = self
             .store
-            .run_intent(member.run_request)?
+            .get_run_intent(member.run_request)?
             .ok_or("missing member intent")?;
         let RunSource::Template { manifest, spec, .. } = intent.source else {
             return Err("wrong member source".into());
         };
         let instance = self
             .store
-            .create_run(
-                member.run_request,
-                NamedCreation {
+            .create_instance(
+                NewInstance::new(member.run_request, *spec).run(NamedCreation {
                     run: intent.run,
                     manifest,
-                },
-                *spec,
+                }),
             )?
             .instance;
-        self.store.observe(
+        self.store.observe_instance(
             instance.id,
             instance.attempt,
             ObservedState::Running {
@@ -114,7 +114,7 @@ impl Fixture {
         self.store
             .observe_pool_member(&member, MemberState::Ready)?;
         let ready = super::member(&self.store.connection, member.run_request)?;
-        Ok((ready, self.store.get(instance.id)?))
+        Ok((ready, self.store.find_instance(instance.id)?))
     }
 
     fn claim(&mut self) -> Result<Claim> {
@@ -232,7 +232,7 @@ fn test_empty_pool_pins_a_deleting_template_and_replenishes_from_its_accepted_so
     fixture.store.begin_pool_member(&member)?;
     let intent = fixture
         .store
-        .run_intent(member.run_request)?
+        .get_run_intent(member.run_request)?
         .ok_or("missing pinned launch")?;
     assert!(
         matches!(intent.source,RunSource::Template { template,.. } if template == fixture.pool.template)
@@ -284,7 +284,10 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
             .end_pool_claim(&active.id.to_string(), End::Cancelled, None)?;
     assert_eq!(after_disconnect.state, active.state);
     assert_eq!(
-        fixture.store.pool_claim(waiting.request.request_id)?.state,
+        fixture
+            .store
+            .find_pool_claim(waiting.request.request_id)?
+            .state,
         cancelled.state
     );
     Ok(())
@@ -304,7 +307,7 @@ fn test_pool_uncommitted_members_and_lifecycle_mutations_are_fenced() -> Result 
     assert!(
         fixture
             .store
-            .request(instance.id, RequestId::new(), OperationKind::Stop)
+            .request_operation(instance.id, RequestId::new(), OperationKind::Stop)
             .is_err()
     );
     fixture.store.end_pool_claim(
@@ -350,7 +353,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
         0,
     )?;
     fixture.store.recover_pool_waiters()?;
-    let cancelled = fixture.store.pool_claim(reserved.id)?;
+    let cancelled = fixture.store.find_pool_claim(reserved.id)?;
     assert!(matches!(
         cancelled.state,
         ClaimState::Retiring {
@@ -359,7 +362,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
         }
     ));
     assert!(matches!(
-        fixture.store.pool_claim(queued.id)?.state,
+        fixture.store.find_pool_claim(queued.id)?.state,
         ClaimState::Ended {
             selection: None,
             reason: End::Cancelled
@@ -389,8 +392,8 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     let mut recovered = ControllerStore::open(&path)?;
     let later = host::boot_time()?.after(60_000);
     assert!(recovered.allocate_pool_member(failed.id, &later)?.is_none());
-    assert!(recovered.pool_members(failed.id)?.is_empty());
-    recovered.mutate_pool(
+    assert!(recovered.list_pool_members(failed.id)?.is_empty());
+    recovered.put_pool(
         "agents",
         pool::ChangeRequest {
             request_id: RequestId::new(),
@@ -398,6 +401,6 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
         },
     )?;
     assert!(recovered.allocate_pool_member(failed.id, &later)?.is_some());
-    assert_eq!(recovered.pool("agents")?.failures, 0);
+    assert_eq!(recovered.find_pool("agents")?.failures, 0);
     Ok(())
 }

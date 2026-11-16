@@ -132,8 +132,8 @@ impl ControllerStore {
     }
 
     pub fn inspect_private_network(&self, target: &str) -> Result<Inspection, StoreError> {
-        let network = self.private_network(target)?;
-        let instances = self.list()?;
+        let network = self.find_private_network(target)?;
+        let instances = self.list_instances()?;
         let roles = instances
             .iter()
             .map(|instance| Ok((instance.id, self.private_role(instance)?)))
@@ -207,7 +207,7 @@ impl ControllerStore {
         request: &ConnectRequest,
         worker: Option<NodeId>,
     ) -> Result<(NetworkId, ServiceId, ServicePort), StoreError> {
-        let source = self.get(request.instance)?;
+        let source = self.find_instance(request.instance)?;
         // The owning worker checks its live local attempt before
         // asking. A job can connect before its first application observation
         // reaches the controller. Pending intent remains bound to that worker
@@ -227,7 +227,7 @@ impl ControllerStore {
         let attachment = source.spec.private_network.as_ref().ok_or_else(|| {
             StoreError::Conflict("caller has no private network attachment".into())
         })?;
-        let network = self.private_network(&attachment.network.to_string())?;
+        let network = self.find_private_network(&attachment.network.to_string())?;
         let service = network
             .services
             .iter()
@@ -267,8 +267,8 @@ impl ControllerStore {
         worker: Option<NodeId>,
     ) -> Result<(ServiceId, Vec<Instance>), StoreError> {
         let (network, service, binding) = self.private_source(request, worker)?;
-        let caller = self.get(request.instance)?.spec.egress;
-        let mut instances = self.list()?;
+        let caller = self.find_instance(request.instance)?.spec.egress;
+        let mut instances = self.list_instances()?;
         instances.sort_by_key(|i| i.id);
         let mut targets = Vec::new();
         let mut broader = false;
@@ -305,9 +305,9 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<Instance, StoreError> {
         let (network, current, binding) = self.private_source(request, Some(worker))?;
-        let instance = self.get(target)?;
+        let instance = self.find_instance(target)?;
         if !self
-            .get(request.instance)?
+            .find_instance(request.instance)?
             .spec
             .egress
             .covers(&instance.spec.egress)
@@ -332,11 +332,11 @@ impl ControllerStore {
         Ok(instance)
     }
 
-    pub fn private_network(&self, target: &str) -> Result<Network, StoreError> {
+    pub fn find_private_network(&self, target: &str) -> Result<Network, StoreError> {
         records::find_named(&self.connection, target)
     }
 
-    pub fn private_networks(&self) -> Result<Vec<Network>, StoreError> {
+    pub fn list_private_networks(&self) -> Result<Vec<Network>, StoreError> {
         records::list(
             &self.connection,
             "SELECT record FROM private_networks WHERE name IS NOT NULL ORDER BY name",

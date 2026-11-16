@@ -16,6 +16,7 @@ use crate::{
     retention, runs,
     runtime::Channel,
     storage::ArtifactCache,
+    store::{NewInstance, Placement},
     supervisor::SupervisorConfig,
 };
 
@@ -31,13 +32,13 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     } = owners;
     match action {
         Action::ReserveUpload(bytes, reply) => {
-            let reservation = worker.reserve_upload(bytes, &store.list()?)?;
+            let reservation = worker.reserve_upload(bytes, &store.list_instances()?)?;
             // Dropping a disconnected receiver also drops its reservation.
             let _ = reply.send(reservation);
             Ok(Value::Null)
         }
         Action::TcpAttach(target, port) => {
-            let instance = store.get(&target)?;
+            let instance = store.find_instance(&target)?;
             if !matches!(
                 instance.observed,
                 ObservedState::Running { application_ready, .. }
@@ -81,8 +82,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             })
         }
         Action::Run(request) => {
-            if store.creation(request.request_id)?.is_none()
-                && store.run_intent(request.request_id)?.is_none()
+            if store.get_creation(request.request_id)?.is_none()
+                && store.get_run_intent(request.request_id)?.is_none()
             {
                 store.check_secret_bindings(
                     secret_key,
@@ -92,8 +93,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
 
             if let Some(node) = request.worker
-                && store.creation(request.request_id)?.is_none()
-                && store.run_intent(request.request_id)?.is_none()
+                && store.get_creation(request.request_id)?.is_none()
+                && store.get_run_intent(request.request_id)?.is_none()
             {
                 cluster::require_worker(root, node)?;
                 cluster::egress::require(root, node, request.run.launch.egress)?;
@@ -116,7 +117,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::RunStatus(id) => encode(runs::status(store, id)?),
         Action::CancelRun(id) => encode(runs::cancel(store, id)?),
         Action::Create(request, transfer) => {
-            if let Some(creation) = store.creation_for_request(request.request_id, &request.spec)? {
+            if let Some(creation) =
+                store.replay_create_instance(request.request_id, &request.spec)?
+            {
                 if creation.instance.worker != request.worker {
                     return Err(Error::conflict("request ID belongs to another worker"));
                 }
@@ -150,22 +153,25 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 worker.validate(&request.spec)?;
             }
 
-            let creation = store.create_on(request.request_id, request.spec, request.worker)?;
+            let creation = store.create_instance(NewInstance {
+                placement: Placement::from_worker(request.worker),
+                ..NewInstance::new(request.request_id, request.spec)
+            })?;
             if let Some(transfer) = transfer {
                 guard.consume(transfer)?;
             }
             encode(creation)
         }
-        Action::List => encode(store.list()?),
-        Action::Get(target) => encode(store.get(&target)?),
-        Action::Operation(id) => encode(store.operation(id)?),
+        Action::List => encode(store.list_instances()?),
+        Action::Get(target) => encode(store.find_instance(&target)?),
+        Action::Operation(id) => encode(store.find_operation(id)?),
         Action::Attempts(target, selected) => match selected {
-            Some(id) => encode(store.attempt(&target, id)?),
-            None => encode(store.attempts(&target)?),
+            Some(id) => encode(store.find_attempt(&target, id)?),
+            None => encode(store.list_attempts(&target)?),
         },
         Action::Start(target, request) => {
-            let instance = store.get(&target)?;
-            if let Some(operation) = store.operation_for_request(
+            let instance = store.find_instance(&target)?;
+            if let Some(operation) = store.get_operation_for_request(
                 request.request_id,
                 instance.id,
                 OperationKind::Start,
@@ -226,13 +232,17 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             )?;
             retention::admit_metadata(root)?;
             encode(StartReply::Accepted {
-                operation: store.request(instance.id, request.request_id, OperationKind::Start)?,
+                operation: store.request_operation(
+                    instance.id,
+                    request.request_id,
+                    OperationKind::Start,
+                )?,
             })
         }
         Action::Mutation(target, request, action) => {
-            let instance = store.get(&target)?;
+            let instance = store.find_instance(&target)?;
             if let Some(operation) =
-                store.operation_for_request(request.request_id, instance.id, action)?
+                store.get_operation_for_request(request.request_id, instance.id, action)?
             {
                 return encode(operation);
             }
@@ -249,10 +259,10 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                     "instance is in use by a file-management operation",
                 ));
             }
-            encode(store.request(instance.id, request.request_id, action)?)
+            encode(store.request_operation(instance.id, request.request_id, action)?)
         }
         Action::CopyEndpoint(target, request) => {
-            let instance = store.get(&target)?;
+            let instance = store.find_instance(&target)?;
             attachments::check_expected(&instance, request.expected_attempt)?;
             if let Some(node) = instance.worker {
                 if request.expected_attempt.is_none() {
@@ -355,7 +365,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                     });
                 }
 
-                let attempt = management.start(&instance, id, worker, &store.list()?)?;
+                let attempt = management.start(&instance, id, worker, &store.list_instances()?)?;
                 return encode(CopyTarget::Managed {
                     attempt,
                     staging: root.join("management").join(attempt.to_string()),
@@ -375,7 +385,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             })
         }
         Action::RemoteManagementAccepted(id) => {
-            let lease = store.management_lease(id)?;
+            let lease = store.find_management_lease(id)?;
             if lease.intent.desired != Desired::Open
                 || lease.state.terminated()
                 || host::unix_millis()? >= lease.intent.expires_ms

@@ -91,7 +91,7 @@ impl ControllerStore {
         Ok(history_count(&self.connection, id)? < HISTORY_CAPACITY)
     }
 
-    pub(crate) fn history_candidates(
+    pub(crate) fn list_history_candidates(
         &self,
         after: Option<InstanceId>,
     ) -> Result<Vec<Attempt>, StoreError> {

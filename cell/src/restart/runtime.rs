@@ -21,7 +21,7 @@ pub(crate) fn poll(
     management: &management::Jobs,
 ) -> io::Result<()> {
     let now = host::boot_time()?;
-    let instances = store.list()?;
+    let instances = store.list_instances()?;
     if instances.iter().all(|instance| {
         instance.spec.restart.is_never() || instance.desired == DesiredState::Absent
     }) {
@@ -67,7 +67,7 @@ fn admit(
             Ok(candidates)
         }
         None => {
-            worker.admit_restart(instance, &store.list()?)?;
+            worker.admit_restart(instance, &store.list_instances()?)?;
             Ok(Vec::new())
         }
     }
@@ -228,7 +228,7 @@ fn advance(
                 Err(error) => return Err(io::Error::other(error)),
             };
             if started && instance.worker.is_none() {
-                worker.reserve_attempt(&store.get(instance.id)?)?;
+                worker.reserve_attempt(&store.find_instance(instance.id)?)?;
                 fault::point(root, "restart_committed", plan.start_request)?;
             }
         }

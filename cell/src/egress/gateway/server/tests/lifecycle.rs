@@ -11,7 +11,7 @@ use crate::{
         gateway::Authorized,
         grants::{Handle, Issue, Scope, State, Usage},
     },
-    store::ControllerStore,
+    store::{ControllerStore, NewInstance},
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -67,7 +67,9 @@ fn fixture() -> Result<Fixture> {
         "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
         "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
-    let instance = store.create(RequestId::new(), spec)?.instance;
+    let instance = store
+        .create_instance(NewInstance::new(RequestId::new(), spec))?
+        .instance;
     let grant = store.issue_egress_grant(
         Issue {
             request_id: RequestId::new(),
@@ -140,7 +142,7 @@ async fn test_revoked_authority_still_collects_pending_cleanup_without_restoring
         _ = &mut collecting => return Err("cleanup collector ended".into()),
         result = tokio::time::timeout(Duration::from_secs(2), observed) => result??,
     }
-    let retained = lock(&authority.store)?.egress_grant(grant.id)?;
+    let retained = lock(&authority.store)?.find_egress_grant(grant.id)?;
     assert_eq!(
         retained.usage,
         Usage {

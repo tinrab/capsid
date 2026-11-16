@@ -202,7 +202,7 @@ impl WorkerJournal {
         })
     }
 
-    pub(crate) fn worker_volumes(&self) -> Result<Vec<Volume>, StoreError> {
+    pub(crate) fn list_worker_volumes(&self) -> Result<Vec<Volume>, StoreError> {
         worker_volumes(&self.connection)
     }
 
