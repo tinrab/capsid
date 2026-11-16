@@ -26,7 +26,6 @@ const MAX_OPEN_FILES: u64 = 128;
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
 const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_DIAGNOSTIC_BYTES: usize = 4096;
-const NOBODY: u32 = 65534;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Config {
@@ -179,11 +178,7 @@ fn prepare(root: &Path, config: &Config, claims: &mut DiskClaims) -> Result<()> 
         &publication,
     )?;
     if config.mode == RuntimeMode::Jailed {
-        rustix::fs::chown(
-            &data,
-            Some(rustix::process::Uid::from_raw(NOBODY)),
-            Some(rustix::process::Gid::from_raw(NOBODY)),
-        )?;
+        host::chown_nobody(&data)?;
     }
 
     File::open(&data)?.sync_all()?;

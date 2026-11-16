@@ -14,6 +14,27 @@ use crate::error::{Category, Error, Result};
 
 const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
 
+// The jailer runs the VMM, and the files it opens, as the unprivileged nobody user.
+pub(crate) const NOBODY: u32 = 65534;
+
+pub(crate) fn chown_nobody(path: &Path) -> io::Result<()> {
+    rustix::fs::chown(
+        path,
+        Some(rustix::fs::Uid::from_raw(NOBODY)),
+        Some(rustix::fs::Gid::from_raw(NOBODY)),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn fchown_nobody(file: &File) -> io::Result<()> {
+    rustix::fs::fchown(
+        file,
+        Some(rustix::fs::Uid::from_raw(NOBODY)),
+        Some(rustix::fs::Gid::from_raw(NOBODY)),
+    )?;
+    Ok(())
+}
+
 pub fn read_toml<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result<T> {
     let bytes = read_bounded(File::open(path)?, max_bytes)?;
     let text = str::from_utf8(&bytes).map_err(|error| {

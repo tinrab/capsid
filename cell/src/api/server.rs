@@ -31,7 +31,7 @@ use crate::{
     error::{Error, Result},
     host,
     host::StateLayout,
-    management::Recovery,
+    management::Disposal,
     preparation::Images,
     private_network::GatewayKind,
     pruning, pull, recovery,
@@ -112,7 +112,7 @@ pub async fn serve(
         mode,
         paths.clone(),
         images.management_runtime(),
-        Recovery::Release,
+        Disposal::Release,
     )?;
     let publishers = crate::publication::Controller::open(&root, paths.cell.clone())?;
     let volumes = crate::volume::Controller::open(&root, paths.cell, mode, paths.docker.as_ref())?;

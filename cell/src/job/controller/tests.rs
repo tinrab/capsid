@@ -53,7 +53,7 @@ impl Fixture {
         let mode = RuntimeMode::DiagnosticUnjailed;
         let worker = Worker::open(WorkerConfig::new(state.clone(), mode, paths.clone()))?;
         let management =
-            management::Controller::open(&state, mode, paths, None, management::Recovery::Release)?;
+            management::Controller::open(&state, mode, paths, None, management::Disposal::Release)?;
         let mut store = ControllerStore::open(&state.controller_db())?;
         let policy = store.put_egress(
             RequestId::new(),

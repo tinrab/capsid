@@ -1,6 +1,5 @@
 mod capture;
 pub(crate) mod controller;
-pub(crate) mod firecracker;
 pub(crate) mod quota;
 pub(crate) mod restore;
 
@@ -30,6 +29,15 @@ pub const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 pub const DISK_HEADROOM: u64 = 20 * 1024 * 1024 * 1024;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureFailure {
+    pub version: u32,
+    pub checkpoint: Uuid,
+    pub source_resumed: bool,
+    pub error: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

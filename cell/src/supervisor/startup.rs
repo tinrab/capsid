@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{AttemptId, restart::BootTime},
     error::{Error, Result},
-    host,
+    host, versions,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -31,7 +31,7 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
     let path = directory.join("startup.json");
     let mut timeline = if matches!(boundary, Boundary::Preparation) {
         Timeline {
-            version: 1,
+            version: versions::STATE_RECORD,
             attempt,
             preparation_started: now.clone(),
             files_ready: None,
@@ -41,7 +41,7 @@ pub(crate) fn record(directory: &Path, attempt: AttemptId, boundary: Boundary) -
     } else {
         host::read_json::<Timeline>(&path)?
     };
-    if timeline.version != 1
+    if timeline.version != versions::STATE_RECORD
         || timeline.attempt != attempt
         || !timeline.preparation_started.reached_by(&now)
     {

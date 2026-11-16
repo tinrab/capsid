@@ -32,7 +32,10 @@ use crate::{
     host::systemd,
     image::{self, Content},
     logs::RetainedLog,
-    runtime::Channel,
+    runtime::{
+        Channel,
+        firecracker::{Drive, VmConfig},
+    },
     storage::{ArtifactCache, Writer, WriterKind},
     supervisor::{self, ProcessState, RuntimeMode},
     versions,
@@ -43,7 +46,6 @@ const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const NOBODY: u32 = 65534;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -313,23 +315,18 @@ fn stage_vm(
     allocate(&vm.join("application.ext4"), disks.output_mib)?;
     for name in ["input.ext4", "work.ext4", "application.ext4"] {
         if config.mode == RuntimeMode::Jailed {
-            rustix::fs::chown(
-                vm.join(name),
-                Some(rustix::process::Uid::from_raw(NOBODY)),
-                Some(rustix::process::Gid::from_raw(NOBODY)),
-            )?;
+            host::chown_nobody(&vm.join(name))?;
         }
 
         let mode = if name == "input.ext4" { 0o444 } else { 0o600 };
         fs::set_permissions(vm.join(name), fs::Permissions::from_mode(mode))?;
     }
 
-    host::atomic_json(&vm.join("config.json"), &vmm_config(config, vm))?;
-    fs::set_permissions(vm.join("config.json"), fs::Permissions::from_mode(0o444))?;
+    vmm_config(config, vm).write(&vm.join("config.json"))?;
     Ok(())
 }
 
-fn vmm_config(config: &Config, vm: &Path) -> serde_json::Value {
+fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
     let path = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
@@ -337,17 +334,17 @@ fn vmm_config(config: &Config, vm: &Path) -> serde_json::Value {
             vm.join(name).display().to_string()
         }
     };
-    serde_json::json!({
-        "boot-source":{"kernel_image_path":path("vmlinux"),"boot_args":format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init {}={}",KERNEL_ARGUMENT,config.attempt)},
-        "machine-config":{"vcpu_count":BUILDER_VCPUS,"mem_size_mib":BUILDER_GUEST_MIB},
-        "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")},
-        "drives":[
-            {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},
-            {"drive_id":"input","path_on_host":path("input.ext4"),"is_root_device":false,"is_read_only":true},
-            {"drive_id":"work","path_on_host":path("work.ext4"),"is_root_device":false,"is_read_only":false,"cache_type":"Writeback"},
-            {"drive_id":"output","path_on_host":path("application.ext4"),"is_root_device":false,"is_read_only":false,"cache_type":"Writeback"}
-        ]
-    })
+    VmConfig::create(
+        path("vmlinux"),
+        &format!("{KERNEL_ARGUMENT}={}", config.attempt),
+        BUILDER_VCPUS,
+        BUILDER_GUEST_MIB,
+        path("vsock.sock"),
+    )
+    .drive(Drive::root("runtime", path("runtime.ext4")))
+    .drive(Drive::read_only("input", path("input.ext4")))
+    .drive(Drive::writable("work", path("work.ext4")))
+    .drive(Drive::writable("output", path("application.ext4")))
 }
 
 fn builder_command(root: &Path, config: &Config, vm: &Path) -> io::Result<Command> {
@@ -374,9 +371,9 @@ fn builder_command(root: &Path, config: &Config, vm: &Path) -> io::Result<Comman
                 .arg("--exec-file")
                 .arg(&firecracker.firecracker)
                 .arg("--uid")
-                .arg(NOBODY.to_string())
+                .arg(host::NOBODY.to_string())
                 .arg("--gid")
-                .arg(NOBODY.to_string())
+                .arg(host::NOBODY.to_string())
                 .args(["--cgroup-version", "2", "--parent-cgroup"])
                 .arg(systemd::slice_cgroup(config.attempt))
                 .arg("--chroot-base-dir")

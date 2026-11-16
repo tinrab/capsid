@@ -15,7 +15,7 @@ use std::{
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{host, image::FIRECRACKER_VERSION, runtime::docker::Engine};
+use crate::{host, image::FIRECRACKER_VERSION, runtime::docker::Engine, versions};
 
 #[derive(Debug)]
 pub struct DoctorOptions {
@@ -116,7 +116,7 @@ pub fn inspect(options: &DoctorOptions) -> DoctorReport {
         )))
     };
     let mut report = DoctorReport {
-        schema_version: 1,
+        schema_version: versions::DOCTOR_REPORT,
         checks: vec![Check::from_result(
             "platform",
             platform,
@@ -202,9 +202,9 @@ fn inspect_host(options: &DoctorOptions, report: &mut DoctorReport) {
 fn probe_kvm() -> Result<String, ProbeError> {
     let kvm = kvm_ioctls::Kvm::new().map_err(failed("open /dev/kvm"))?;
     let version = kvm.get_api_version();
-    if version != 12 {
+    if version != KVM_API_VERSION {
         return Err(ProbeError::Unmet(format!(
-            "unsupported KVM API version {version}; expected 12"
+            "unsupported KVM API version {version}; expected {KVM_API_VERSION}"
         )));
     }
 
@@ -228,6 +228,7 @@ fn executable(name: &str) -> Result<PathBuf, ProbeError> {
 
 // These fixed host utilities produce small outputs. Bound their execution time
 // so an unavailable system manager cannot hang the whole diagnostic command.
+const KVM_API_VERSION: i32 = 12;
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
 const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 

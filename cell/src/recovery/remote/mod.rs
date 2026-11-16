@@ -45,7 +45,7 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Re
     let path = root.controller_db();
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     store::check_recovery_projection(&connection, &path)?;
-    let (_, instances): (_, Vec<Instance>) = records(
+    let instances: Vec<Instance> = records(
         &path,
         "SELECT id,record FROM instances WHERE json_extract(record,'$.worker') IS
             NOT NULL ORDER BY id",
@@ -89,7 +89,7 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<Re
         }
     }
 
-    let (_, leases): (_, Vec<ManagementLease>) =
+    let leases: Vec<ManagementLease> =
         records(&path, "SELECT id,record FROM remote_management ORDER BY id")?;
     for lease in leases.into_iter().filter(|lease| !lease.state.released()) {
         blockers.push(Blocker::RemoteManagement {

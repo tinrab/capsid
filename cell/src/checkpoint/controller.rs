@@ -1,8 +1,6 @@
 use std::{fs, io, path::Path};
 
-use serde::Deserialize;
-
-use super::{CaptureIntent, Checkpoint, Manifest, State, directory};
+use super::{CaptureFailure, CaptureIntent, Checkpoint, Manifest, State, directory};
 use crate::{
     controller::Context,
     domain::ObservedState,
@@ -11,15 +9,6 @@ use crate::{
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CaptureFailure {
-    version: u32,
-    checkpoint: uuid::Uuid,
-    source_resumed: bool,
-    error: String,
-}
 
 pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
     let Context {
@@ -98,7 +87,7 @@ pub(crate) fn poll(context: &mut Context<'_>) -> Result<()> {
 
 fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
     let attempt = root.attempt(record.source_attempt);
-    let failure = match host::read_json::<CaptureFailure>(&attempt.join("checkpoint-error.json")) {
+    let failure = match host::read_json::<CaptureFailure>(&attempt.checkpoint_failure()) {
         Ok(failure) if failure.checkpoint == record.id => Some(failure),
         Ok(_) => None,
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -182,9 +171,9 @@ fn capture(root: &Path, record: &mut Checkpoint) -> Result<()> {
         if let ProcessState::Running { process } = &snapshot.runtime {
             host::terminate_process(process)?;
         }
-    } else if !attempt.join("checkpoint.json").try_exists()? {
+    } else if !attempt.checkpoint_intent().try_exists()? {
         host::atomic_json(
-            &attempt.join("checkpoint.json"),
+            &attempt.checkpoint_intent(),
             &CaptureIntent {
                 version: versions::STATE_RECORD,
                 id: record.id,

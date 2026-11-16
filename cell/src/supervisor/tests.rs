@@ -1,9 +1,9 @@
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, io, os::unix::fs::PermissionsExt};
 
 use super::*;
 use crate::{
-    domain::Runtime,
-    host::{StateLayout, private_directory},
+    domain::{InstanceId, Runtime},
+    host::{self, StateLayout, private_directory},
     runtime::{Firecracker, RuntimeConfig},
 };
 
@@ -59,14 +59,14 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
             grace_ms: 0,
         },
     )?;
-    run(temporary.path(), attempt)?;
+    supervise_attempt(temporary.path(), attempt)?;
     let snapshot: Snapshot = host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }
     ));
     assert_eq!(snapshot.observed, ObservedState::Stopped { outcome: None });
-    assert!(run(temporary.path(), attempt).is_err());
+    assert!(supervise_attempt(temporary.path(), attempt).is_err());
     Ok(())
 }
 

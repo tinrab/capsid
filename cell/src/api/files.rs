@@ -16,7 +16,10 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) async fn abandon(state: &ApiState, id: AttemptId) {
-    if let Err(error) = state.management_close(id, true).await {
+    if let Err(error) = state
+        .management_close(id, management::Disposal::Release)
+        .await
+    {
         eprintln!("management copy cleanup: {error}");
     }
 }
@@ -90,7 +93,9 @@ async fn wait_ready(state: &ApiState, id: AttemptId) -> Result<Channel> {
 }
 
 async fn close_and_wait(state: &ApiState, id: AttemptId) -> Result<()> {
-    state.management_close(id, false).await?;
+    state
+        .management_close(id, management::Disposal::Retain)
+        .await?;
     host::poll_until_async(STOP_TIMEOUT, POLL_INTERVAL, || async move {
         match management_state(state, id).await? {
             management::State::Terminated { error: None } => Ok(Some(())),

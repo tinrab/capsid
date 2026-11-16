@@ -79,6 +79,26 @@ impl AttemptDir {
         self.0.join("stop.json")
     }
 
+    pub fn lock(&self) -> PathBuf {
+        self.0.join("supervisor.lock")
+    }
+
+    pub fn checkpoint_intent(&self) -> PathBuf {
+        self.0.join("checkpoint.json")
+    }
+
+    pub fn checkpoint_handled(&self) -> PathBuf {
+        self.0.join("checkpoint-handled.json")
+    }
+
+    pub fn checkpoint_failure(&self) -> PathBuf {
+        self.0.join("checkpoint-error.json")
+    }
+
+    pub fn network_cleanup_failure(&self) -> PathBuf {
+        self.0.join("network-cleanup-error.json")
+    }
+
     pub fn launch_intent(&self) -> PathBuf {
         self.0.join("launch.intent")
     }

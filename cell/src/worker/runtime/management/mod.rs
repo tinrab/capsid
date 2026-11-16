@@ -236,7 +236,7 @@ impl Coordinator {
             worker.mode,
             worker.paths.clone(),
             None,
-            management::Recovery::Retain,
+            management::Disposal::Retain,
         )?;
         let intents = journal.list_management_intents()?;
         for id in jobs.ids() {
@@ -341,7 +341,7 @@ impl Coordinator {
                         journal.record_management_receipt(intent.id, &receipt)?;
                     }
                     if self.jobs.ids().contains(&intent.id) {
-                        self.jobs.close(intent.id, false)?;
+                        self.jobs.close(intent.id, management::Disposal::Retain)?;
                     }
                 }
                 Operation::Status => {}
@@ -401,10 +401,12 @@ impl Coordinator {
                 || owner.is_none_or(Owner::closing)
                 || self.recovered.contains(&intent.id);
             if closing {
-                self.jobs.close(
-                    intent.id,
-                    fact.terminated() && owner.is_none_or(Owner::released),
-                )?;
+                let disposal = if fact.terminated() && owner.is_none_or(Owner::released) {
+                    management::Disposal::Release
+                } else {
+                    management::Disposal::Retain
+                };
+                self.jobs.close(intent.id, disposal)?;
             }
         } else if !fact.terminated() {
             if journal.management_started(intent.id)? {

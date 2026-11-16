@@ -25,12 +25,12 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         paths.clone(),
         BuilderConcurrency::default(),
     )?;
-    let mut management = crate::management::Controller::open(
+    let mut management = management::Controller::open(
         &root,
         RuntimeMode::DiagnosticUnjailed,
         paths,
         None,
-        crate::management::Recovery::Release,
+        Disposal::Release,
     )?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     ArtifactCache::configure(&root, None)?;

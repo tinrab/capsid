@@ -16,9 +16,11 @@ use crate::{
     error::{Category, Error, Result},
     host, image,
     pruning::Roots,
+    versions,
 };
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 const TRANSFER_RETENTION_MS: u64 = 60_000;
 const UPLOAD_DEADLINE_MS: u64 = 120_000;
 const MAX_LEASES: usize = 4096;
@@ -146,7 +148,7 @@ impl ArtifactCache {
         let existing = host::read_json_optional::<Config>(&path)?;
         if existing
             .as_ref()
-            .is_some_and(|config| config.schema_version != 1)
+            .is_some_and(|config| config.schema_version != versions::ARTIFACT_CACHE)
         {
             return Err(Error::internal("unsupported artifact-cache schema"));
         }
@@ -154,7 +156,7 @@ impl ArtifactCache {
         let limit = limit_bytes
             .or_else(|| existing.as_ref().map(|config| config.limit_bytes))
             .unwrap_or(DEFAULT_LIMIT);
-        if limit == 0 || limit > 1024 * 1024 * 1024 * 1024 {
+        if limit == 0 || limit > MAX_LIMIT_BYTES {
             return Err(Error::invalid(
                 "cache limit must be between 1 byte and 1 TiB",
             ));
@@ -163,7 +165,7 @@ impl ArtifactCache {
         host::atomic_json(
             &path,
             &Config {
-                schema_version: 1,
+                schema_version: versions::ARTIFACT_CACHE,
                 limit_bytes: limit,
             },
         )?;

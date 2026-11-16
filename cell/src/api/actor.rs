@@ -95,8 +95,12 @@ impl Actor {
             Message::ManagementState { id, reply } => {
                 let _ = reply.send(self.management.state(id));
             }
-            Message::ManagementClose { id, release, reply } => {
-                let _ = reply.send(self.management.close(id, release));
+            Message::ManagementClose {
+                id,
+                disposal,
+                reply,
+            } => {
+                let _ = reply.send(self.management.close(id, disposal));
             }
             Message::Api { action, reply } => self.api(*action, reply),
             Message::Worker { request, reply } => {

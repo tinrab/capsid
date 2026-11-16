@@ -1,26 +1,19 @@
-use std::{collections::HashSet, ffi::OsStr, fs, io, path::Path, process};
-
-pub(crate) fn check(root: &Path) -> Result<()> {
-    match fs::symlink_metadata(root.recovery_marker()) {
-        Ok(_) => Err(Error::internal(
-            "state recovery is incomplete: verify restored content and worker ownership before removing recovery.json",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
+mod remote;
 
 use std::{
-    collections::HashMap,
-    fs::{File, OpenOptions},
-    io::Read,
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{self, Read},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process,
 };
 
+pub use remote::{RemoteInstance, RemoteVolume};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -39,16 +32,22 @@ use crate::{
     worker::{CleanupState, WorkerRecord},
 };
 
-mod remote;
+pub(crate) fn check(root: &Path) -> Result<()> {
+    match fs::symlink_metadata(root.recovery_marker()) {
+        Ok(_) => Err(Error::internal(
+            "state recovery is incomplete: verify restored content and worker ownership before removing recovery.json",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
 
-pub use remote::{RemoteInstance, RemoteVolume};
-
-fn controller_attempts(root: &Path) -> Result<(u32, HashMap<AttemptId, InstanceId>)> {
-    let (schema, history): (_, Vec<Attempt>) = records(
+fn controller_attempts(root: &Path) -> Result<HashMap<AttemptId, InstanceId>> {
+    let history: Vec<Attempt> = records(
         &root.controller_db(),
         "SELECT id,record FROM attempt_history",
     )?;
-    let (_, instances): (_, Vec<Instance>) =
+    let instances: Vec<Instance> =
         records(&root.controller_db(), "SELECT id,record FROM instances")?;
     let mut attempts: HashMap<_, _> = history
         .into_iter()
@@ -63,7 +62,7 @@ fn controller_attempts(root: &Path) -> Result<(u32, HashMap<AttemptId, InstanceI
             ));
         }
     }
-    Ok((schema, attempts))
+    Ok(attempts)
 }
 
 pub(crate) fn check_worker_history(root: &Path) -> Result<()> {
@@ -73,9 +72,8 @@ pub(crate) fn check_worker_history(root: &Path) -> Result<()> {
         Ok(_) => {}
     }
 
-    let (_, attempts) = controller_attempts(root)?;
-    let (_, workers): (_, Vec<WorkerRecord>) =
-        records(&root.worker_db(), "SELECT id,record FROM attempts")?;
+    let attempts = controller_attempts(root)?;
+    let workers: Vec<WorkerRecord> = records(&root.worker_db(), "SELECT id,record FROM attempts")?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
             && attempts.get(&worker.attempt) != Some(&worker.instance)
@@ -183,10 +181,6 @@ pub struct Inventory {
 
     pub fenced: bool,
 
-    pub controller_schema: u32,
-
-    pub worker_schema: u32,
-
     pub quiescent: bool,
 
     pub disks: usize,
@@ -200,6 +194,41 @@ pub struct Inventory {
 
 pub fn inspect(root: &Path) -> Result<Inventory> {
     let root = fs::canonicalize(root)?;
+    let _lock = lock_node(&root)?;
+    let mut blockers = Vec::new();
+    let remote_instances = remote::inspect(&root, &mut blockers)?;
+    attempt_blockers(&root, &mut blockers)?;
+    let disks = disk_blockers(&root, &mut blockers)?;
+    preparation_blockers(&root, &mut blockers)?;
+    blockers.extend(
+        management::recovery_blockers(&root)?
+            .into_iter()
+            .map(|attempt| Blocker::Management { attempt }),
+    );
+    publisher_blockers(&root, &mut blockers)?;
+    let remote_volumes = volume_blockers(&root, &mut blockers)?;
+    blockers.extend(
+        processes(&root)?
+            .into_iter()
+            .map(|identity| Blocker::Process { identity }),
+    );
+    let fenced = fs::symlink_metadata(root.recovery_marker())
+        .ignore_not_found()?
+        .is_some();
+    Ok(Inventory {
+        schema_version: versions::STORE_SCHEMA,
+        state_dir: root,
+        host_boot_id: host::boot_id()?,
+        fenced,
+        quiescent: blockers.is_empty(),
+        disks,
+        remote_instances,
+        remote_volumes,
+        blockers,
+    })
+}
+
+fn lock_node(root: &Path) -> Result<File> {
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -210,15 +239,12 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
             "another daemon or recovery operation owns this node: {error}"
         ))
     })?;
-    let (controller_schema, attempts) = controller_attempts(&root)?;
-    let (worker_schema, workers): (_, Vec<WorkerRecord>) =
-        records(&root.worker_db(), "SELECT id,record FROM attempts")?;
-    let (_, preparations): (_, Vec<Preparation>) = records(
-        &root.join("images.db"),
-        "SELECT id,record FROM preparations",
-    )?;
-    let mut blockers = Vec::new();
-    let remote_instances = remote::inspect(&root, &mut blockers)?;
+    Ok(lock)
+}
+
+fn attempt_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
+    let attempts = controller_attempts(root)?;
+    let workers: Vec<WorkerRecord> = records(&root.worker_db(), "SELECT id,record FROM attempts")?;
     let boot = host::boot_id()?;
     for worker in workers {
         if worker.cleanup != CleanupState::ResourcesRemoved
@@ -242,12 +268,15 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
             }
         }
     }
+    Ok(())
+}
 
+fn disk_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<usize> {
     let RecoveryInventory {
         disks,
-        unresolved_groups: groups,
-    } = crate::disk::recovery_inventory(&root)?;
-    let disk_count = disks.len();
+        unresolved_groups,
+    } = crate::disk::recovery_inventory(root)?;
+    let count = disks.len();
     for (disk, ownership) in disks {
         if !matches!(ownership, Ownership::Available | Ownership::Removed) {
             blockers.push(Blocker::Disk { disk, ownership });
@@ -255,66 +284,80 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
     }
 
     blockers.extend(
-        groups
+        unresolved_groups
             .into_iter()
             .map(|attempt| Blocker::DiskGroup { attempt }),
     );
+    Ok(count)
+}
+
+fn preparation_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     blockers.extend(
-        crate::preparation::recovery_blockers(&root)?
+        crate::preparation::recovery_blockers(root)?
             .into_iter()
             .map(|(id, reason)| Blocker::Preparation { id, reason }),
     );
+    let preparations: Vec<Preparation> = records(
+        &root.join("images.db"),
+        "SELECT id,record FROM preparations",
+    )?;
     blockers.extend(
         preparations
             .into_iter()
             .filter(|job| job.cleanup != CleanupState::ResourcesRemoved)
             .map(|job| Blocker::PendingPreparation { id: job.id }),
     );
-    blockers.extend(
-        management::recovery_blockers(&root)?
-            .into_iter()
-            .map(|attempt| Blocker::Management { attempt }),
-    );
+    Ok(())
+}
+
+fn publisher_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<()> {
     for directory in entries(&root.join("publishers"))? {
         let workload = directory
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid publisher directory"))?
             .parse::<WorkloadId>()?;
-        if !publication::stopped(&root, workload)? {
+        if !publication::stopped(root, workload)? {
             blockers.push(Blocker::Publisher { workload });
         }
     }
+    Ok(())
+}
 
-    let (_, volumes): (_, Vec<Volume>) =
-        records(&root.controller_db(), "SELECT id,record FROM volumes")?;
-    let volume_ids: HashSet<_> = volumes
+fn volume_blockers(root: &Path, blockers: &mut Vec<Blocker>) -> Result<Vec<RemoteVolume>> {
+    let volumes: Vec<Volume> = records(&root.controller_db(), "SELECT id,record FROM volumes")?;
+    let local: HashSet<_> = volumes
         .iter()
         .filter(|volume| volume.worker.is_none())
         .map(|volume| volume.id)
         .collect();
     let mut remote_volumes = Vec::new();
     for volume in volumes {
-        if let Some(node) = volume.worker {
-            if volume.state != VolumeState::Removed {
-                if volume.state != VolumeState::Ready {
-                    blockers.push(Blocker::RemoteVolume {
-                        node,
-                        volume: volume.id,
-                        attempt: volume.attempt,
-                    });
-                }
-
-                remote_volumes.push(RemoteVolume {
-                    node,
-                    volume: volume.id,
-                    attempt: volume.attempt,
-                    state: volume.state,
-                });
+        let Some(node) = volume.worker else {
+            if volume::controller::reserves_resources(root, &volume)? {
+                blockers.push(Blocker::Volume { id: volume.id });
             }
-        } else if volume::controller::reserves_resources(&root, &volume)? {
-            blockers.push(Blocker::Volume { id: volume.id });
+
+            continue;
+        };
+        if volume.state == VolumeState::Removed {
+            continue;
         }
+
+        if volume.state != VolumeState::Ready {
+            blockers.push(Blocker::RemoteVolume {
+                node,
+                volume: volume.id,
+                attempt: volume.attempt,
+            });
+        }
+
+        remote_volumes.push(RemoteVolume {
+            node,
+            volume: volume.id,
+            attempt: volume.attempt,
+            state: volume.state,
+        });
     }
 
     for directory in entries(&root.join("volumes"))? {
@@ -323,32 +366,11 @@ pub fn inspect(root: &Path) -> Result<Inventory> {
             .and_then(|name| name.to_str())
             .ok_or_else(|| Error::internal("invalid volume directory"))?
             .parse::<VolumeId>()?;
-        if !volume_ids.contains(&id) {
+        if !local.contains(&id) {
             blockers.push(Blocker::Volume { id });
         }
     }
-
-    blockers.extend(
-        processes(&root)?
-            .into_iter()
-            .map(|identity| Blocker::Process { identity }),
-    );
-    let fenced = fs::symlink_metadata(root.recovery_marker())
-        .ignore_not_found()?
-        .is_some();
-    Ok(Inventory {
-        schema_version: versions::STORE_SCHEMA,
-        state_dir: root,
-        host_boot_id: host::boot_id()?,
-        fenced,
-        controller_schema,
-        worker_schema,
-        quiescent: blockers.is_empty(),
-        disks: disk_count,
-        remote_instances,
-        remote_volumes,
-        blockers,
-    })
+    Ok(remote_volumes)
 }
 
 pub(crate) fn regular(path: &Path) -> Result<()> {
@@ -414,7 +436,7 @@ impl RecordKey for Preparation {
     }
 }
 
-fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> Result<(u32, Vec<T>)> {
+fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> Result<Vec<T>> {
     regular(path)?;
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -441,7 +463,7 @@ fn records<T: DeserializeOwned + RecordKey>(path: &Path, sql: &str) -> Result<(u
 
         records.push(record);
     }
-    Ok((version, records))
+    Ok(records)
 }
 
 fn processes(root: &Path) -> Result<Vec<ProcessIdentity>> {

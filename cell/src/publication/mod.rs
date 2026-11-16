@@ -565,7 +565,7 @@ impl Ports {
     }
 }
 
-pub fn run(root: &Path, id: WorkloadId) -> Result<()> {
+pub fn serve_publisher(root: &Path, id: WorkloadId) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = directory(&root, id);
     host::private_directory(&dir)?;

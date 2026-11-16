@@ -1,3 +1,6 @@
+mod api;
+mod config;
+
 use std::{
     env,
     fs::{self, File, OpenOptions},
@@ -6,11 +9,14 @@ use std::{
     process::{self, Command},
 };
 
+pub(crate) use api::{VmState, create_snapshot, load_snapshot, set_state, state};
 use cell_protocol::boot::Platform;
+pub(crate) use config::{Drive, VmConfig};
 use rustix::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    checkpoint,
     disk::DiskClaims,
     domain::{DiskStagingId, EgressPolicy},
     error::{Error, Result},
@@ -81,29 +87,48 @@ pub(crate) fn prepare(
 ) -> Result<()> {
     let root = directory(state, config);
     host::private_directory(&root)?;
+    validate_private_attachment(config)?;
+    link_boot_files(state, config, &root)?;
+    let private = state.join("instances").join(config.instance.to_string());
+    host::private_directory(&private)?;
+    if config.restore.is_some() {
+        checkpoint::restore::prepare(state, config, &root)?;
+    }
+
+    let disk = private.join("private.ext4");
+    ensure_private_disk(state, config, claims, &private, &disk)?;
+    if !root.join("private.ext4").exists() {
+        fs::hard_link(&disk, root.join("private.ext4"))?;
+    }
+
+    vm_config(state, config, &root)?.write(&root.join("config.json"))
+}
+
+fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
+    match (&config.spec.private_network, &config.private_context) {
+        (None, None) => Ok(()),
+        (Some(attachment), Some(context))
+            if context.instance == config.instance
+                && context.attempt == config.attempt
+                && &context.attachment == attachment =>
+        {
+            context.network.validate_attachment(attachment)
+        }
+        _ => Err(Error::internal(
+            "private attachment does not match trusted launch context",
+        )),
+    }
+}
+
+fn link_boot_files(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<()> {
     let image = PreparedImage::load(
         &state
             .join("images")
             .join(&config.spec.image)
             .join("prepared.json"),
     )?;
-    match (&config.spec.private_network, &config.private_context) {
-        (None, None) => {}
-        (Some(attachment), Some(context))
-            if context.instance == config.instance
-                && context.attempt == config.attempt
-                && &context.attachment == attachment =>
-        {
-            context.network.validate_attachment(attachment)?;
-        }
-        _ => {
-            return Err(Error::internal(
-                "private attachment does not match trusted launch context",
-            ));
-        }
-    }
-
-    let assets = match &config.purpose {
+    // A file-management boot runs its own kernel and runtime instead of the image's.
+    let management = match &config.purpose {
         Purpose::Files {
             runtime: Some(runtime),
             ..
@@ -114,119 +139,113 @@ pub(crate) fn prepare(
         }
         _ => None,
     };
-    for (source, name) in [
-        (
-            assets
-                .as_ref()
-                .map_or(image.kernel.path(), |a| a.kernel.path.as_path()),
-            "vmlinux",
-        ),
-        (
-            assets
-                .as_ref()
-                .map_or(image.runtime.path(), |a| a.runtime.path.as_path()),
-            "runtime.ext4",
-        ),
-        (image.application.path(), "application.ext4"),
-    ] {
-        let target = root.join(name);
-        if !target.exists() {
-            match (name, assets) {
-                ("vmlinux", Some(assets)) => assets.kernel.install(&target)?,
-                ("runtime.ext4", Some(assets)) => assets.runtime.install(&target)?,
-                _ => fs::hard_link(source, &target)?,
+    let kernel = root.join("vmlinux");
+    let runtime = root.join("runtime.ext4");
+    match management {
+        Some(assets) => {
+            if !kernel.exists() {
+                assets.kernel.install(&kernel)?;
+            }
+            if !runtime.exists() {
+                assets.runtime.install(&runtime)?;
+            }
+        }
+        None => {
+            if !kernel.exists() {
+                fs::hard_link(image.kernel.path(), &kernel)?;
+            }
+            if !runtime.exists() {
+                fs::hard_link(image.runtime.path(), &runtime)?;
             }
         }
     }
 
-    let private = state.join("instances").join(config.instance.to_string());
-    host::private_directory(&private)?;
-    if config.restore.is_some() {
-        crate::checkpoint::restore::prepare(state, config, &root)?;
+    let application = root.join("application.ext4");
+    if !application.exists() {
+        fs::hard_link(image.application.path(), &application)?;
+    }
+    Ok(())
+}
+
+fn ensure_private_disk(
+    state: &Path,
+    config: &SupervisorConfig,
+    claims: &mut DiskClaims,
+    private: &Path,
+    disk: &Path,
+) -> Result<()> {
+    if disk.try_exists()? {
+        return Ok(());
     }
 
-    let disk = private.join("private.ext4");
-    if (config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }))
-        && !disk.try_exists()?
-    {
+    if config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }) {
         return Err(Error::not_found(
             "retained instance writable disk is missing; refusing to create an empty replacement",
         ));
     }
 
-    if !disk.exists()
-        && let Some(template) = config.template
-    {
-        files::instantiate(state, template, &config.spec, &disk)?;
+    if let Some(template) = config.template {
+        files::instantiate(state, template, &config.spec, disk)?;
         if config.mode == RuntimeMode::Jailed {
-            rustix::fs::chown(
-                &disk,
-                Some(rustix::process::Uid::from_raw(65534)),
-                Some(rustix::process::Gid::from_raw(65534)),
-            )?;
-            File::open(&disk)?.sync_all()?;
+            host::chown_nobody(disk)?;
+            File::open(disk)?.sync_all()?;
+        }
+        if disk.exists() {
+            return Ok(());
         }
     }
 
-    if !disk.exists() {
-        let staging_id = DiskStagingId::new();
-        let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&staging)?;
-        rustix::fs::fallocate(
-            &file,
-            rustix::fs::FallocateFlags::empty(),
-            0,
-            u64::from(config.spec.resources.writable_mib) * 1024 * 1024,
-        )?;
-        file.sync_all()?;
-        let owner = host::process_identity(process::id())?;
-        // Preserve the exact executable inode even during a developer rebuild.
-        let mut command = Invocation::new(
-            state,
-            Task::FormatPrivateDisk {
-                instance: config.instance,
-                attempt: config.attempt,
-                staging: staging_id,
-                owner,
-            },
-        )
-        .command("/proc/self/exe");
-        claims.format(state, &mut command)?;
-        rustix::fs::fallocate(
-            &file,
-            rustix::fs::FallocateFlags::empty(),
-            0,
-            u64::from(config.spec.resources.writable_mib) * 1024 * 1024,
-        )?;
-        if file.metadata()?.blocks().saturating_mul(512)
-            < u64::from(config.spec.resources.writable_mib) * 1024 * 1024
-        {
-            return Err(Error::internal(
-                "private backing did not retain its full physical allocation",
-            ));
-        }
+    format_private_disk(state, config, claims, private, disk)
+}
 
-        if config.mode == RuntimeMode::Jailed {
-            rustix::fs::chown(
-                &staging,
-                Some(rustix::process::Uid::from_raw(65534)),
-                Some(rustix::process::Gid::from_raw(65534)),
-            )?;
-        }
-
-        fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
-        File::open(&staging)?.sync_all()?;
-        host::rename_durable(&staging, &disk)?;
+fn format_private_disk(
+    state: &Path,
+    config: &SupervisorConfig,
+    claims: &mut DiskClaims,
+    private: &Path,
+    disk: &Path,
+) -> Result<()> {
+    let size = u64::from(config.spec.resources.writable_mib) * 1024 * 1024;
+    let staging_id = DiskStagingId::new();
+    let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size)?;
+    file.sync_all()?;
+    let owner = host::process_identity(process::id())?;
+    // Preserve the exact executable inode even during a developer rebuild.
+    let mut command = Invocation::new(
+        state,
+        Task::FormatPrivateDisk {
+            instance: config.instance,
+            attempt: config.attempt,
+            staging: staging_id,
+            owner,
+        },
+    )
+    .command("/proc/self/exe");
+    claims.format(state, &mut command)?;
+    rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, size)?;
+    if file.metadata()?.blocks().saturating_mul(512) < size {
+        return Err(Error::internal(
+            "private backing did not retain its full physical allocation",
+        ));
     }
 
-    if !root.join("private.ext4").exists() {
-        fs::hard_link(&disk, root.join("private.ext4"))?;
+    if config.mode == RuntimeMode::Jailed {
+        host::chown_nobody(&staging)?;
     }
 
+    fs::set_permissions(&staging, fs::Permissions::from_mode(0o600))?;
+    File::open(&staging)?.sync_all()?;
+    host::rename_durable(&staging, disk)?;
+    Ok(())
+}
+
+fn vm_config(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<VmConfig> {
     let path = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
             format!("/{name}")
@@ -237,18 +256,19 @@ pub(crate) fn prepare(
         }
     };
     let boot = runtime::boot_config(config, Platform::Vm)?.kernel_argument()?;
-    let mut json = serde_json::json!({
-        "boot-source": {"kernel_image_path": path("vmlinux"), "boot_args": format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init {boot}")},
-        "machine-config": {"vcpu_count": config.spec.resources.vcpus, "mem_size_mib": config.spec.resources.memory_mib},
-        "drives": [
-            {"drive_id":"runtime","path_on_host":path("runtime.ext4"),"is_root_device":true,"is_read_only":true},
-            {"drive_id":"application","path_on_host":path("application.ext4"),"is_root_device":false,"is_read_only":true},
-            {"drive_id":"private","path_on_host":path("private.ext4"),"is_root_device":false,"is_read_only":false,"cache_type":"Writeback"}
-        ],
-        "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")}
-    });
+    let resources = &config.spec.resources;
+    let mut vm = VmConfig::create(
+        path("vmlinux"),
+        &boot,
+        u64::from(resources.vcpus),
+        u64::from(resources.memory_mib),
+        path("vsock.sock"),
+    )
+    .drive(Drive::root("runtime", path("runtime.ext4")))
+    .drive(Drive::read_only("application", path("application.ext4")))
+    .drive(Drive::writable("private", path("private.ext4")));
     if config.spec.egress != EgressPolicy::None || config.private_context.is_some() {
-        json["network-interfaces"] = serde_json::json!([{"iface_id":"eth0","host_dev_name":"guest0","guest_mac":"02:fc:00:00:00:02"}]);
+        vm = vm.with_network();
     }
 
     for (index, mount) in config.spec.mounts.iter().enumerate() {
@@ -259,14 +279,10 @@ pub(crate) fn prepare(
         }
 
         fs::hard_link(&backing, root.join(&name))?;
-        json["drives"].as_array_mut().ok_or_else(|| Error::internal("missing VM drives"))?.push(serde_json::json!({
-            "drive_id":format!("volume-{index}"),"path_on_host":path(&name),"is_root_device":false,"is_read_only":mount.read_only,"cache_type":"Writeback"
-        }));
+        let id = format!("volume-{index}");
+        vm = vm.drive(Drive::cached(&id, path(&name), mount.read_only));
     }
-
-    host::atomic_json(&root.join("config.json"), &json)?;
-    fs::set_permissions(root.join("config.json"), fs::Permissions::from_mode(0o444))?;
-    Ok(())
+    Ok(vm)
 }
 
 pub(crate) fn command(
@@ -293,15 +309,11 @@ pub(crate) fn command(
                 .arg(config.attempt.to_string())
                 .arg("--exec-file")
                 .arg(&firecracker.firecracker)
-                .args([
-                    "--uid",
-                    "65534",
-                    "--gid",
-                    "65534",
-                    "--cgroup-version",
-                    "2",
-                    "--parent-cgroup",
-                ])
+                .arg("--uid")
+                .arg(host::NOBODY.to_string())
+                .arg("--gid")
+                .arg(host::NOBODY.to_string())
+                .args(["--cgroup-version", "2", "--parent-cgroup"])
                 .arg(systemd::slice_cgroup(config.attempt))
                 .arg("--chroot-base-dir")
                 .arg(state.join("jails"))

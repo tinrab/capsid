@@ -37,8 +37,6 @@ pub use server::serve;
 
 pub use crate::cluster::attachments::Usage as AttachmentUsage;
 
-use crate::runtime::Channel;
-
 const UPLOAD_CONCURRENCY: u32 = 2;
 
 pub const VERSION_HEADER: &str = "x-cell-api";
@@ -74,8 +72,10 @@ use crate::{
     egress::grants::CredentialRequest,
     error::{Error, Result},
     ledger::Commits,
+    management::{self, Disposal},
     netns::NetworkOptions,
     preparation::BuilderConcurrency,
+    runtime::Channel,
     storage::ArtifactCache,
     supervisor::RuntimeMode,
 };
@@ -254,11 +254,11 @@ enum Message {
     },
     ManagementState {
         id: AttemptId,
-        reply: oneshot::Sender<Result<crate::management::State, Error>>,
+        reply: oneshot::Sender<Result<management::State, Error>>,
     },
     ManagementClose {
         id: AttemptId,
-        release: bool,
+        disposal: Disposal,
         reply: oneshot::Sender<Result<(), Error>>,
     },
     Api {
@@ -353,14 +353,18 @@ impl ApiState {
         .map(Json)
     }
 
-    async fn management_state(&self, id: AttemptId) -> Result<crate::management::State, Error> {
+    async fn management_state(&self, id: AttemptId) -> Result<management::State, Error> {
         self.control(|reply| Message::ManagementState { id, reply })
             .await
     }
 
-    async fn management_close(&self, id: AttemptId, release: bool) -> Result<(), Error> {
-        self.control(|reply| Message::ManagementClose { id, release, reply })
-            .await
+    async fn management_close(&self, id: AttemptId, disposal: Disposal) -> Result<(), Error> {
+        self.control(|reply| Message::ManagementClose {
+            id,
+            disposal,
+            reply,
+        })
+        .await
     }
 }
 

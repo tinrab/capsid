@@ -6,6 +6,7 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -37,9 +38,30 @@ fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
         })
 }
 
-pub(crate) enum Recovery {
-    Release,
+const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+// Whether a job's record is kept after its helper is collected. A released
+// job is deleted; a retained one stays for its owner to read the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Disposal {
     Retain,
+
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    Open,
+
+    Closing,
+
+    // The supervisor and its runtime are confirmed gone.
+    Terminated,
+
+    // The attempt directory and jail are removed.
+    Collected,
 }
 
 struct Boot {
@@ -56,11 +78,26 @@ struct Job {
     source_attempt: AttemptId,
     request: RequestId,
     config: SupervisorConfig,
-    closing: bool,
-    released: bool,
-    terminated: bool,
-    collected: bool,
+    phase: Phase,
+    disposal: Disposal,
     error: Option<String>,
+}
+
+impl Job {
+    fn validate(&self, attempt: AttemptId) -> bool {
+        self.version == versions::STATE_RECORD
+            && self.config.attempt == attempt
+            && self.instance == self.config.instance
+            && matches!(self.config.purpose, Purpose::Files { .. })
+    }
+
+    fn terminated(&self) -> bool {
+        self.phase >= Phase::Terminated
+    }
+
+    fn close(&mut self) {
+        self.phase = self.phase.max(Phase::Closing);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,7 +128,7 @@ impl Controller {
         mode: RuntimeMode,
         paths: DriverPaths,
         assets: Option<supervisor::ManagementRuntime>,
-        recovery: Recovery,
+        disposal: Disposal,
     ) -> Result<Self> {
         let directory = root.join("management");
         host::private_directory(&directory)?;
@@ -149,12 +186,7 @@ impl Controller {
                 }
                 Err(error) => return Err(error.into()),
             };
-            if job.version != 1
-                || job.config.attempt != attempt
-                || job.instance != job.config.instance
-                || !matches!(job.config.purpose, Purpose::Files { .. })
-                || jobs.len() >= MAX_JOBS
-            {
+            if !job.validate(attempt) || jobs.len() >= MAX_JOBS {
                 return Err(Error::internal(
                     "invalid management job identity, role, or count",
                 ));
@@ -162,8 +194,8 @@ impl Controller {
 
             // HTTP tasks from the old controller no longer exist. Stop and
             // collect their helper before permitting another writer.
-            job.closing = true;
-            job.released = matches!(recovery, Recovery::Release);
+            job.close();
+            job.disposal = disposal;
             host::atomic_json(&path, &job)?;
             jobs.insert(attempt, job);
         }
@@ -191,7 +223,7 @@ impl Controller {
     pub fn busy(&self, instance: InstanceId) -> bool {
         self.jobs
             .values()
-            .any(|job| job.instance == instance && !job.terminated)
+            .any(|job| job.instance == instance && !job.terminated())
     }
 
     pub fn reservations(&self) -> Result<Reservations> {
@@ -204,7 +236,7 @@ impl Controller {
                 };
                 Ok(sum
                     + Reservations {
-                        memory_mib: if job.terminated {
+                        memory_mib: if job.terminated() {
                             0
                         } else {
                             crate::worker::admission::reserved_memory_mib(&job.config.spec)?
@@ -325,7 +357,7 @@ impl Controller {
         }
 
         let job = Job {
-            version: 1,
+            version: versions::STATE_RECORD,
             instance: instance.id,
             source_attempt: instance.attempt,
             request: boot.request,
@@ -348,10 +380,8 @@ impl Controller {
                 mode: self.mode,
                 runtime: self.paths.runtime(instance.spec.runtime)?,
             },
-            closing: false,
-            released: false,
-            terminated: false,
-            collected: false,
+            phase: Phase::Open,
+            disposal: Disposal::Retain,
             error: None,
         };
         host::private_directory(&self.directory(attempt))?;
@@ -362,25 +392,19 @@ impl Controller {
         Ok(attempt)
     }
 
-    pub fn close(&mut self, id: AttemptId, release: bool) -> Result<()> {
+    pub fn close(&mut self, id: AttemptId, disposal: Disposal) -> Result<()> {
+        let path = self.directory(id).join("job.json");
         let job = self
             .jobs
             .get_mut(&id)
             .ok_or_else(|| Error::not_found("management job not found"))?;
-        if job.closing && (!release || job.released) {
+        if job.phase >= Phase::Closing && job.disposal >= disposal {
             return Ok(());
         }
 
-        job.closing = true;
-        job.released |= release;
-        Ok(host::atomic_json(
-            &self
-                .root
-                .join("management")
-                .join(id.to_string())
-                .join("job.json"),
-            job,
-        )?)
+        job.close();
+        job.disposal = job.disposal.max(disposal);
+        Ok(host::atomic_json(&path, job)?)
     }
 
     pub fn state(&self, id: AttemptId) -> Result<State> {
@@ -388,14 +412,14 @@ impl Controller {
             .jobs
             .get(&id)
             .ok_or_else(|| Error::not_found("management job not found"))?;
-        if job.collected {
+        if job.phase == Phase::Collected {
             return Ok(State::Terminated {
                 error: job.error.clone(),
             });
         }
 
         let snapshot = self.snapshot(id)?;
-        if !job.closing
+        if job.phase == Phase::Open
             && snapshot
                 .is_some_and(|snapshot| matches!(snapshot.observed, ObservedState::Running { .. }))
         {
@@ -414,9 +438,7 @@ impl Controller {
             {
                 Ok(Some(snapshot))
             }
-            Ok(_) => Err(Error::internal(
-                "management snapshot identity or version mismatch",
-            )),
+            Ok(_) => Err(Error::internal("invalid file-management snapshot")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -462,160 +484,197 @@ impl Controller {
     }
 
     fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> Result<bool> {
-        let id = job.config.attempt;
-        let directory = self.root.attempt(id);
-        let was_terminated = job.terminated;
-        let was_closing = job.closing;
+        let phase = job.phase;
         let had_error = job.error.is_some();
-        if !job.terminated {
-            host::private_directory(&directory)?;
-            if !directory.supervisor().try_exists()? {
-                host::atomic_json(&directory.supervisor(), &job.config)?;
+        if !job.terminated() {
+            if self.watch(job, worker)?.is_break() {
+                return Ok(false);
             }
 
-            if job.closing && !directory.stop().try_exists()? {
-                host::atomic_json(
-                    &directory.stop(),
-                    &StopIntent {
-                        requested_ms: host::unix_millis()?,
-                        grace_ms: 0,
-                    },
-                )?;
-            }
-
-            // A missing snapshot is bootstrap, not proof of no launch. A
-            // duplicate supervisor must acquire the same claim and observe stop.
-            let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
-                Ok(snapshot)
-                    if snapshot.attempt == id
-                        && snapshot.schema_version == versions::STATE_RECORD =>
-                {
-                    Some(snapshot)
-                }
-                Ok(_) => return Err(Error::internal("invalid file-management snapshot")),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            if let Some(snapshot) = snapshot {
-                if matches!(
-                    snapshot.observed,
-                    ObservedState::Unknown { .. } | ObservedState::Failed { .. }
-                ) {
-                    if job.error.is_none() {
-                        job.error = Some(format!("file-management guest: {:?}", snapshot.observed));
-                    }
-
-                    job.closing = true;
-                }
-                if snapshot.host_boot_id != host::boot_id()?
-                    || !host::process_is_live(&snapshot.supervisor)?
-                {
-                    let dead = snapshot.host_boot_id != host::boot_id()?
-                        || match &snapshot.runtime {
-                            ProcessState::NotStarted | ProcessState::Exited { .. } => true,
-                            ProcessState::Running { process } => {
-                                if host::process_is_live(process)? {
-                                    host::terminate_process(process)?;
-                                    false
-                                } else {
-                                    true
-                                }
-                            }
-                            ProcessState::Starting => DiskLease::owner_terminated(
-                                &self.root,
-                                Disk::Instance(job.instance),
-                                id,
-                            )?,
-                        };
-                    if dead && service_stopped(job.config.mode, id)? {
-                        job.terminated = true;
-                        let clean_result = matches!(snapshot.runtime, ProcessState::Exited { .. })
-                            && matches!(snapshot.observed, ObservedState::Stopped { .. });
-                        if !job.closing || !clean_result {
-                            job.error.get_or_insert_with(|| {
-                                "file-management supervisor ended without a confirmed clean result".to_owned()
-                            });
-                        }
-                    }
-                }
-            } else if self
-                .launches
-                .get(&id)
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
-            {
-                // Persist the launch marker before the external launcher. Stop
-                // recovery can safely retry only the unclaimed bootstrap.
-                if !directory.launch_intent().try_exists()? {
-                    fs::write(
-                        directory.launch_intent(),
-                        b"file-management supervisor bootstrap\n",
-                    )?;
-                    File::open(directory.launch_intent())?.sync_all()?;
-                    host::sync_directory(&directory)?;
-                }
-
-                if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
-                    return Ok(false);
-                }
-
-                self.launches.insert(id, Instant::now());
-                worker.launch_supervisor(id, &job.config.spec)?;
-            }
-            if !job.terminated && (job.closing != was_closing || job.error.is_some() != had_error) {
+            if !job.terminated() && (job.phase != phase || job.error.is_some() != had_error) {
                 self.save(job)?;
             }
         }
 
-        if job.terminated {
-            // This durable proof precedes deleting the supervisor snapshot.
-            if !was_terminated && let Err(error) = self.save(job) {
-                job.terminated = false;
+        if !job.terminated() {
+            return Ok(false);
+        }
+        self.collect(job, phase)
+    }
+
+    fn watch(&mut self, job: &mut Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+        let id = job.config.attempt;
+        let directory = self.root.attempt(id);
+        host::private_directory(&directory)?;
+        if !directory.supervisor().try_exists()? {
+            host::atomic_json(&directory.supervisor(), &job.config)?;
+        }
+
+        if job.phase == Phase::Closing && !directory.stop().try_exists()? {
+            host::atomic_json(
+                &directory.stop(),
+                &StopIntent {
+                    requested_ms: host::unix_millis()?,
+                    grace_ms: 0,
+                },
+            )?;
+        }
+
+        // A missing snapshot is bootstrap, not proof of no launch. A
+        // duplicate supervisor must acquire the same claim and observe stop.
+        match self.snapshot(id)? {
+            Some(snapshot) => {
+                self.observe(job, &snapshot)?;
+                Ok(ControlFlow::Continue(()))
+            }
+            None => self.launch(job, worker),
+        }
+    }
+
+    fn observe(&self, job: &mut Job, snapshot: &Snapshot) -> Result<()> {
+        if matches!(
+            snapshot.observed,
+            ObservedState::Unknown { .. } | ObservedState::Failed { .. }
+        ) {
+            if job.error.is_none() {
+                job.error = Some(format!("file-management guest: {:?}", snapshot.observed));
+            }
+
+            job.close();
+        }
+
+        let old_boot = snapshot.host_boot_id != host::boot_id()?;
+        if !old_boot && host::process_is_live(&snapshot.supervisor)? {
+            return Ok(());
+        }
+
+        let id = job.config.attempt;
+        let ended = old_boot || self.runtime_ended(job, snapshot)?;
+        if !ended || !service_stopped(job.config.mode, id)? {
+            return Ok(());
+        }
+
+        let clean = matches!(snapshot.runtime, ProcessState::Exited { .. })
+            && matches!(snapshot.observed, ObservedState::Stopped { .. });
+        if job.phase != Phase::Closing || !clean {
+            job.error.get_or_insert_with(|| {
+                "file-management supervisor ended without a confirmed clean result".to_owned()
+            });
+        }
+
+        job.phase = Phase::Terminated;
+        Ok(())
+    }
+
+    fn runtime_ended(&self, job: &Job, snapshot: &Snapshot) -> Result<bool> {
+        match &snapshot.runtime {
+            ProcessState::NotStarted | ProcessState::Exited { .. } => Ok(true),
+            ProcessState::Running { process } => {
+                if host::process_is_live(process)? {
+                    host::terminate_process(process)?;
+                    Ok(false)
+                } else {
+                    Ok(true)
+                }
+            }
+            ProcessState::Starting => Ok(DiskLease::owner_terminated(
+                &self.root,
+                Disk::Instance(job.instance),
+                job.config.attempt,
+            )?),
+        }
+    }
+
+    fn launch(&mut self, job: &Job, worker: &mut Worker) -> Result<ControlFlow<()>> {
+        let id = job.config.attempt;
+        if self
+            .launches
+            .get(&id)
+            .is_some_and(|last| last.elapsed() < LAUNCH_RETRY_INTERVAL)
+        {
+            return Ok(ControlFlow::Continue(()));
+        }
+
+        // Persist the launch marker before the external launcher. Stop
+        // recovery can safely retry only the unclaimed bootstrap.
+        let directory = self.root.attempt(id);
+        if !directory.launch_intent().try_exists()? {
+            fs::write(
+                directory.launch_intent(),
+                b"file-management supervisor bootstrap\n",
+            )?;
+            File::open(directory.launch_intent())?.sync_all()?;
+            host::sync_directory(&directory)?;
+        }
+
+        if fault::run_blocked(&self.root, "management_bootstrap", job.request)? {
+            return Ok(ControlFlow::Break(()));
+        }
+
+        self.launches.insert(id, Instant::now());
+        worker.launch_supervisor(id, &job.config.spec)?;
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn collect(&self, job: &mut Job, phase: Phase) -> Result<bool> {
+        // This durable proof precedes deleting the supervisor snapshot.
+        if phase < Phase::Terminated
+            && let Err(error) = self.save(job)
+        {
+            job.phase = phase;
+            return Err(error);
+        }
+
+        let id = job.config.attempt;
+        let directory = self.root.attempt(id);
+        if directory.try_exists()? {
+            fs::remove_dir_all(&directory)?;
+        }
+
+        let jail = self.root.join("jails/firecracker").join(id.to_string());
+        if jail.try_exists()? {
+            fs::remove_dir_all(jail)?;
+        }
+
+        if job.phase < Phase::Collected {
+            job.phase = Phase::Collected;
+            if let Err(error) = self.save(job) {
+                job.phase = Phase::Terminated;
                 return Err(error);
             }
+        }
 
-            if directory.try_exists()? {
-                fs::remove_dir_all(&directory)?;
-            }
-
-            let jail = self.root.join("jails/firecracker").join(id.to_string());
-            if jail.try_exists()? {
-                fs::remove_dir_all(jail)?;
-            }
-
-            if !job.collected {
-                job.collected = true;
-                if let Err(error) = self.save(job) {
-                    job.collected = false;
-                    return Err(error);
-                }
-            }
-            if job.released {
-                let active = self.directory(id);
-                let garbage = self.root.join("management-gc").join(id.to_string());
-                if active.try_exists()? {
-                    if garbage.try_exists()? {
-                        return Err(Error::internal("management garbage identity collision"));
-                    }
-
-                    fs::rename(active, &garbage)?;
-                    host::sync_directory(self.root.join("management"))?;
-                    host::sync_directory(self.root.join("management-gc"))?;
-                }
-
-                if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
-                    return Ok(false);
-                }
-
-                if garbage.try_exists()? {
-                    fs::remove_dir_all(garbage)?;
-                }
-
-                host::sync_directory(self.root.join("management"))?;
-                host::sync_directory(self.root.join("management-gc"))?;
-                return Ok(true);
-            }
+        if job.disposal == Disposal::Release {
+            return self.discard(job);
         }
         Ok(false)
+    }
+
+    fn discard(&self, job: &Job) -> Result<bool> {
+        let id = job.config.attempt;
+        let active = self.directory(id);
+        let garbage = self.root.join("management-gc").join(id.to_string());
+        if active.try_exists()? {
+            if garbage.try_exists()? {
+                return Err(Error::internal("management garbage identity collision"));
+            }
+
+            fs::rename(active, &garbage)?;
+            host::sync_directory(self.root.join("management"))?;
+            host::sync_directory(self.root.join("management-gc"))?;
+        }
+
+        if fault::run_blocked(&self.root, "management_gc_renamed", job.request)? {
+            return Ok(false);
+        }
+
+        if garbage.try_exists()? {
+            fs::remove_dir_all(garbage)?;
+        }
+
+        host::sync_directory(self.root.join("management"))?;
+        host::sync_directory(self.root.join("management-gc"))?;
+        Ok(true)
     }
 }
 
@@ -649,14 +708,10 @@ pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<AttemptId>> {
         }
 
         let job: Job = host::read_json(&path)?;
-        if job.version != 1
-            || job.config.attempt != attempt
-            || job.instance != job.config.instance
-            || !matches!(job.config.purpose, Purpose::Files { .. })
-        {
+        if !job.validate(attempt) {
             return Err(Error::internal("invalid management recovery receipt"));
         }
-        if !job.terminated || !job.released {
+        if !job.terminated() || job.disposal != Disposal::Release {
             blocked.push(attempt);
         }
     }

@@ -10,10 +10,11 @@ use cell_protocol::checkpoint::{Action, Phase};
 use sha2::{Digest as _, Sha256};
 
 pub(crate) use super::RestoreSource as Intent;
-use super::{Manifest, TIMEOUT, capture, directory, firecracker, open_file, validate};
+use super::{Manifest, TIMEOUT, capture, directory, open_file, validate};
 use crate::{
     error::{Error, Result},
     host::{self, IgnoreNotFound},
+    runtime::firecracker::{self, VmState},
     supervisor::{RuntimeMode, SupervisorConfig},
 };
 
@@ -87,11 +88,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
     for name in ["restore-memory", "restore-machine"] {
         let file = open_file(&vm.join(name))?;
         if config.mode == RuntimeMode::Jailed {
-            rustix::fs::fchown(
-                &file,
-                Some(rustix::fs::Uid::from_raw(65534)),
-                Some(rustix::fs::Gid::from_raw(65534)),
-            )?;
+            host::fchown_nobody(&file)?;
         }
 
         file.set_permissions(fs::Permissions::from_mode(0o400))?;
@@ -99,11 +96,7 @@ pub(crate) fn prepare(root: &Path, config: &SupervisorConfig, vm: &Path) -> Resu
 
     if config.mode == RuntimeMode::Jailed {
         let file = open_file(&vm.join("restore-private"))?;
-        rustix::fs::fchown(
-            &file,
-            Some(rustix::fs::Uid::from_raw(65534)),
-            Some(rustix::fs::Gid::from_raw(65534)),
-        )?;
+        host::fchown_nobody(&file)?;
     }
 
     let private = root.join("instances").join(config.instance.to_string());
@@ -166,23 +159,15 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> Result<()> {
             name.to_owned()
         }
     };
-    firecracker::request(
+    firecracker::load_snapshot(
         &api,
-        "PUT",
-        "/snapshot/load",
-        &serde_json::json!({
-            "snapshot_path":file("restore-machine"), "mem_backend":{"backend_type":"File","backend_path":file("restore-memory")},
-            "resume_vm":false, "vsock_override":{"uds_path":file("vsock.sock")}
-        }),
+        &file("restore-machine"),
+        &file("restore-memory"),
+        &file("vsock.sock"),
     )?;
     // All application tasks were stopped by guest PID 1 before capture. Resume
     // the VCPUs to rebind that agent before releasing any application task.
-    firecracker::request(
-        &api,
-        "PATCH",
-        "/vm",
-        &serde_json::json!({"state":"Resumed"}),
-    )?;
+    firecracker::set_state(&api, VmState::Resumed)?;
     host::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         BIND_POLL_INTERVAL,
