@@ -47,7 +47,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     assert_eq!(probe(&state).await?.node, first.node);
     assert!(crate::cluster::probe(&state).await.is_err());
     assert!(crate::cluster::renew(&state).await.is_err());
-    let before = worker::load_membership_as(&state, Role::Proxy)?;
+    let before = membership::load_membership_as(&state, Role::Proxy)?;
     let der = pki::certificates(&before.certificate.certificate)?;
     let (_, parsed) =
         x509_parser::parse_x509_certificate(der[0].as_ref()).map_err(|_| "bad certificate")?;
@@ -82,7 +82,7 @@ async fn test_proxy_credentials_enroll_renew_and_revoke_without_worker_privilege
     assert_eq!(second.node, first.node);
     assert_eq!(second.role, Role::Proxy);
     assert_ne!(second.certificate_sha256, first.certificate_sha256);
-    let after = worker::load_membership_as(&state, Role::Proxy)?;
+    let after = membership::load_membership_as(&state, Role::Proxy)?;
     assert_ne!(before.key, after.key);
     service.revoke(root.path().into(), first.node).await?;
     assert!(probe(&state).await.is_err());
@@ -160,7 +160,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         renew(&state).await?.certificate_sha256,
         accepted.member.certificate_sha256
     );
-    let retained = worker::load_membership_as(&state, Role::Proxy)?;
+    let retained = membership::load_membership_as(&state, Role::Proxy)?;
     assert_eq!(retained.key, new_key.serialize_pem());
     assert!(!state.enrollment_pending().exists());
     assert!(!state.renewal_pending().exists());

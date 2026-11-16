@@ -3,8 +3,9 @@ use std::{fs, path::PathBuf};
 use super::*;
 use crate::{
     cluster::{
-        self, CERT_SECONDS, Enrollment, Service, now, transport,
-        worker::{Membership, load_membership, verify_as},
+        self, CERT_SECONDS, Enrollment, Service,
+        membership::{Membership, load_membership, verify_as},
+        now, transport,
     },
     host::{self, StateLayout},
     store::WorkerJournal,

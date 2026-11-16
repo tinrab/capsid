@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
     client::Client,
-    cluster::{guest, sessions::Session},
+    cluster::{guest_calls, sessions::Session},
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity, Runtime},
     error::{Category, Error},
     host,
@@ -328,7 +328,7 @@ async fn authority(context: &Context, operation: GuestOperation) -> io::Result<G
                 let session = (*context.session.borrow()).ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotConnected, "worker is disconnected")
                 })?;
-                Ok(guest::call(&context.root, session, call).await?)
+                Ok(guest_calls::call(&context.root, session, call).await?)
             }
         }
     };

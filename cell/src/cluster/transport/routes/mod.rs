@@ -24,7 +24,7 @@ use crate::{
         Enrollment, Renewal, Role,
         controllers::{self, artifacts},
         dispatch::{self, Call, Caller},
-        egress, guest, now, peers,
+        egress_authority, guest_calls, now, peers,
         proxy::relay,
         registry::Registry,
         sessions::{Connect, Disconnect, Heartbeat},
@@ -166,9 +166,9 @@ async fn execute(
                     .map_err(|_| Error::denied("enrolled network authority denied"))?,
             ),
             channel: if route == Route::EgressCredential {
-                egress::Channel::Credential
+                egress_authority::Channel::Credential
             } else {
-                egress::Channel::Grant
+                egress_authority::Channel::Grant
             },
         },
         Route::Private => Call::PrivateServices(
@@ -422,7 +422,7 @@ async fn guest(
         .await
         .map_err(|_| Error::invalid("cluster request exceeds its size limit"))?
         .to_bytes();
-    let request: guest::Request = parse(&body, "invalid guest request")?;
+    let request: guest_calls::Request = parse(&body, "invalid guest request")?;
     let owner = context
         .execution
         .get()

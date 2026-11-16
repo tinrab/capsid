@@ -5,9 +5,10 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Certificate, MemberInfo, Role, digest, pki, present, private_read,
+    Certificate, MemberInfo, Role, digest,
+    membership::{load_membership_as, lock, remove_synced, verify_as},
+    pki, present, private_read,
     registry::Registry,
-    worker::{load_membership_as, lock, remove_synced, verify_as},
 };
 use crate::{
     domain::{ClusterId, NodeId, RequestId},

@@ -1,4 +1,4 @@
-use std::{io, num::NonZeroU64, path::Path};
+use std::{num::NonZeroU64, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -152,12 +152,8 @@ pub(crate) fn execute(
                     return Err(Error::denied("enrolled network authority denied"));
                 }
 
-                let key = key.ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        "broker credential authority unavailable",
-                    )
-                })?;
+                let key =
+                    key.ok_or_else(|| Error::busy("broker credential authority unavailable"))?;
                 let value =
                     store.egress_credential(&request.handle, request.operation, key, now)?;
                 // This endpoint returns only bounded raw bytes, never JSON values.

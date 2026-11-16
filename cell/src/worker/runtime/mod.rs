@@ -31,7 +31,7 @@ pub(crate) use management::Handle as ManagementHandle;
 #[derive(Clone, Default)]
 pub(crate) struct Authority {
     pub secrets: Option<crate::cluster::secret_environment::Source>,
-    pub egress: Option<crate::cluster::egress::Source>,
+    pub egress: Option<crate::cluster::egress_authority::Source>,
 }
 
 struct Enrolled<'a> {

@@ -9,10 +9,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
+    membership::{load_membership, renew_locked, save_controllers},
     now, private_read,
     sessions::{Ack, Connect, Connected, Disconnect, Heartbeat, Session},
     transport,
-    worker::{load_membership, renew_locked, save_controllers},
 };
 use crate::{
     cluster::transport::Route,
@@ -330,7 +330,7 @@ pub async fn serve_with_connectivity(
         _ => None,
     };
     crate::node::validate_labels(&labels)?;
-    let _lock = super::worker::lock(&root)?;
+    let _lock = super::membership::lock(&root)?;
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
     if super::present(&root.recovery_pending())? {
@@ -387,7 +387,7 @@ pub async fn serve_with_connectivity(
     let status_path = root.join("agent-status.json");
     host::atomic_json(&status_path, &record)?;
     let secret_source = super::secret_environment::Source::create(root.clone())?;
-    let egress = super::egress::Authority::start(root.clone())?;
+    let egress = super::egress_authority::Authority::start(root.clone())?;
     let workspace_gateway = crate::workspace::gateway::Service::start(
         root.clone(),
         mode,
@@ -428,7 +428,7 @@ pub async fn serve_with_connectivity(
     };
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let execution = super::execution::Delivery::start(root.clone())?;
+    let execution = super::delivery::Delivery::start(root.clone())?;
     let attachments =
         super::attachments::worker::Attachments::start(root.clone(), worker.management());
     let private = if connectivity.ingress() {
@@ -487,7 +487,7 @@ pub async fn serve_with_connectivity(
             _=interrupt.recv()=>break,
             result=client.tick(report)=>result,
         };
-        execution.update(result.as_ref().ok().map(|ack|super::execution::Assignment { session: ack.session, volumes: ack.volumes }));
+        execution.update(result.as_ref().ok().map(|ack|super::delivery::Assignment { session: ack.session, volumes: ack.volumes }));
         attachments.update(result.as_ref().ok().map(|ack|ack.session));
         secret_source.update(result.as_ref().ok().map(|ack|ack.session));
         egress.source().update(result.as_ref().ok().map(|ack|ack.session));

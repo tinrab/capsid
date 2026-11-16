@@ -27,7 +27,7 @@ pub const BULK_PROTOCOL: &str = "cell-bulk-v1";
 pub const DATA_PROTOCOL: &str = "cell-data-v1";
 
 pub async fn inspect(root: &Path, role: Role) -> Result<serde_json::Value> {
-    let member = super::worker::load_membership_as(root, role)?;
+    let member = super::membership::load_membership_as(root, role)?;
     let data = match role {
         Role::Worker => serde_json::to_value(super::connectivity::Connectivity::load(root)?)?,
         Role::Proxy => {
@@ -132,22 +132,22 @@ pub struct ReplaceRequest {
 }
 
 pub async fn bind(root: &Path, role: Role) -> Result<Binding> {
-    let _lock = super::worker::lock(root)?;
-    let member = super::worker::load_membership_as(root, role)?;
+    let _lock = super::membership::lock(root)?;
+    let member = super::membership::load_membership_as(root, role)?;
     let network = super::p2p::Network::client(root, &member.cluster).await?;
     let result = bind_locked(root, role).await;
     super::p2p::Network::finish(network, result).await
 }
 
 pub(crate) async fn bind_locked(root: &Path, role: Role) -> Result<Binding> {
-    let member = super::worker::load_membership_as(root, role)?;
+    let member = super::membership::load_membership_as(root, role)?;
     bind_membership(root, role, &member).await
 }
 
 pub(crate) async fn bind_membership(
     root: &Path,
     role: Role,
-    member: &super::worker::Membership,
+    member: &super::membership::Membership,
 ) -> Result<Binding> {
     let identity = PeerIdentity::load(&root.join("peer"))?;
     let path = root.join("peer-binding.pending.json");
@@ -198,7 +198,7 @@ pub(crate) async fn bind_membership(
     host::atomic_json(&root.join("peer-binding.json"), &binding)?;
     host::atomic_json(&retained, &request)?;
     if super::present(&path)? {
-        super::worker::remove_synced(&path)?;
+        super::membership::remove_synced(&path)?;
     }
     Ok(binding)
 }
@@ -208,7 +208,7 @@ pub fn replacement_proof(
     identity_directory: &Path,
     role: Role,
 ) -> Result<BindRequest> {
-    let member = super::worker::load_membership_as(root, role)?;
+    let member = super::membership::load_membership_as(root, role)?;
     BindRequest::sign(
         &PeerIdentity::load(identity_directory)?,
         &member.certificate.member,
@@ -323,7 +323,7 @@ pub(crate) struct Check {
 }
 
 pub(crate) async fn current_binding(
-    member: &super::worker::Membership,
+    member: &super::membership::Membership,
     peer: PeerId,
 ) -> Result<Binding> {
     let binding: Binding = super::transport::request(
@@ -349,7 +349,7 @@ pub(crate) async fn current_binding(
 
 pub(crate) async fn local_binding(
     root: &Path,
-    member: &super::worker::Membership,
+    member: &super::membership::Membership,
 ) -> Result<Binding> {
     let own = PeerIdentity::load(&super::p2p::local_directory(root))?.peer_id();
     let binding = current_binding(member, own).await?;

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use tokio::{net::UnixStream, sync::watch};
 
 use super::{
-    Availability, backend::Backend, ingress, p2p, pki, registry::Registry, sessions::Session,
-    transport, worker::load_membership, worker_inventory,
+    Availability, backend::Backend, ingress, membership::load_membership, p2p, pki,
+    registry::Registry, sessions::Session, transport, worker_inventory,
 };
 use crate::{
     client::Stream,

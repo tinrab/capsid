@@ -14,10 +14,10 @@ use uuid::Uuid;
 use super::{Claim, Failure, Operation, Poll, Ticket, direct, direct::Handshake};
 use crate::{
     cluster::{
+        membership::load_membership,
         polling::{SessionPoller, SessionWork},
         sessions::Session,
         transport::{self, Route},
-        worker::load_membership,
     },
     domain::{AttemptId, DesiredState, ObservedState},
     error::{Category, Error, Result},

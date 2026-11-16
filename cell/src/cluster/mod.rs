@@ -3,11 +3,13 @@ pub(crate) mod attachments;
 mod backend;
 pub mod connectivity;
 pub(crate) mod controllers;
+mod credential_recovery;
+mod delivery;
 mod dispatch;
-pub(crate) mod egress;
-mod execution;
-pub(crate) mod guest;
+pub(crate) mod egress_authority;
+pub(crate) mod guest_calls;
 pub(crate) mod ingress;
+mod membership;
 mod p2p;
 pub mod peers;
 mod pki;
@@ -15,12 +17,10 @@ mod polling;
 pub(crate) mod private_services;
 mod protection;
 pub mod proxy;
-mod recovery;
 mod registry;
 pub(crate) mod secret_environment;
 pub(crate) mod sessions;
 mod transport;
-mod worker;
 pub(crate) mod workspaces;
 
 use std::{
@@ -34,21 +34,21 @@ use std::{
 
 use cell_protocol::read_bounded;
 pub use controllers::join_controller;
+pub use credential_recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
 pub(crate) use dispatch::{
     Request as ControlRequest, execute as execute_control, placement_candidates,
     require_secret_worker, require_worker, worker_inventory,
 };
+pub use membership::{join, probe, renew};
 pub(crate) use p2p::{
     configure as install_peer_profile, connect_destination,
     memory_reservation as peer_memory_reservation, normalize_profile as normalize_peer_profile,
 };
 pub(crate) use protection::protected_addresses;
-pub use recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Availability, Node};
 use sha2::{Digest, Sha256};
 pub use transport::Service;
-pub use worker::{join, probe, renew};
 
 use crate::{
     domain::{ClusterId, NodeId, RequestId},

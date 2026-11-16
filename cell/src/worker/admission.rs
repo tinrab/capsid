@@ -5,7 +5,7 @@ use rustix::fs::MetadataExt;
 use super::Worker;
 use crate::{
     admission::{self, Footprint, Reservations, UploadAllocation, reserved_memory_mib},
-    cluster::{self, egress::MEMORY_MIB},
+    cluster::{self, egress_authority::MEMORY_MIB},
     domain::{
         Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
         StartupStage,

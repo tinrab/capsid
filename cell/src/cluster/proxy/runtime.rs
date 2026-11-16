@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    super::{Role, now, private_read, transport, worker},
+    super::{Role, membership, now, private_read, transport},
     routes::{Close, Observation, Poll, Snapshot},
 };
 use crate::{
@@ -59,7 +59,7 @@ pub struct Status {
 }
 
 pub fn status(root: &Path) -> Result<Status> {
-    let member = worker::load_membership_as(root, Role::Proxy)?;
+    let member = membership::load_membership_as(root, Role::Proxy)?;
     let mut status: Status = private_read(&root.join("proxy-status.json"))?;
     if status.node != member.certificate.member.node {
         return Err(Error::internal("proxy status belongs to another node"));
@@ -74,8 +74,8 @@ pub fn status(root: &Path) -> Result<Status> {
 }
 
 pub async fn release(root: &Path) -> Result<()> {
-    let _lock = worker::lock(root)?;
-    let member = worker::load_membership_as(root, Role::Proxy)?;
+    let _lock = membership::lock(root)?;
+    let member = membership::load_membership_as(root, Role::Proxy)?;
     let mut status: Status = private_read(&root.join("proxy-status.json"))?;
     if status.node != member.certificate.member.node
         || status.host_boot_id == host::boot_id()? && host::process_is_live(&status.process)?
@@ -108,7 +108,7 @@ pub async fn release(root: &Path) -> Result<()> {
 
 fn validate(
     snapshot: &Snapshot,
-    member: &worker::Membership,
+    member: &membership::Membership,
     previous: Option<&Snapshot>,
     ports: &[PublishedPort],
 ) -> Result<()> {
@@ -157,7 +157,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<
         ));
     }
 
-    let _lock = worker::lock(root)?;
+    let _lock = membership::lock(root)?;
     if super::super::present(&root.recovery_pending())? {
         return Err(Error::internal(
             "finish pending proxy credential recovery before serving",
@@ -170,7 +170,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<
         ));
     }
 
-    let mut member = worker::load_membership_as(root, Role::Proxy)?;
+    let mut member = membership::load_membership_as(root, Role::Proxy)?;
     let control = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -182,8 +182,8 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> Result<
 
     let result = (|| {
         if super::super::present(&root.renewal_pending())? {
-            control.block_on(worker::renew_as_locked(root, Role::Proxy))?;
-            member = worker::load_membership_as(root, Role::Proxy)?;
+            control.block_on(membership::renew_as_locked(root, Role::Proxy))?;
+            member = membership::load_membership_as(root, Role::Proxy)?;
         }
 
         if network.is_some() {
@@ -199,7 +199,7 @@ fn serve_running(
     service: String,
     ports: Vec<PublishedPort>,
     control: &tokio::runtime::Runtime,
-    member: &mut worker::Membership,
+    member: &mut membership::Membership,
 ) -> Result<()> {
     let definition = Definition { service, ports };
     let file = root.join("proxy-definition.json");
@@ -267,8 +267,8 @@ fn serve_running(
     let run = (|| -> Result<()> {
         while !stopping.load(Ordering::Acquire) {
             if member.certificate.member.expires_at <= now()? + 3600 {
-                match control.block_on(worker::renew_as_locked(root, Role::Proxy)) {
-                    Ok(_) => *member = worker::load_membership_as(root, Role::Proxy)?,
+                match control.block_on(membership::renew_as_locked(root, Role::Proxy)) {
+                    Ok(_) => *member = membership::load_membership_as(root, Role::Proxy)?,
                     Err(error)
                         if error.category() == Category::PermissionDenied
                             || member.certificate.member.expires_at <= now()? =>
@@ -313,7 +313,7 @@ fn serve_running(
                     pending = None;
                     host::atomic_json(&root.join("proxy-route.json"), &snapshot)?;
                     if !snapshot.controllers.is_empty() {
-                        worker::save_controllers(root, &snapshot.controllers)?;
+                        membership::save_controllers(root, &snapshot.controllers)?;
                     }
 
                     previous = Some(snapshot.clone());

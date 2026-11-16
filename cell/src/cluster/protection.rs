@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use super::{Identity, connectivity::Connectivity, present, private_read, worker::Membership};
+use super::{Identity, connectivity::Connectivity, membership::Membership, present, private_read};
 use crate::{error::Result, host::StateLayout};
 
 pub(crate) fn protected_addresses(root: &Path) -> Result<BTreeSet<Ipv4Addr>> {

@@ -1,7 +1,7 @@
 use axum::http::Method;
 
 use crate::{
-    cluster::{BODY_LIMIT, Role, controllers, dispatch::EXECUTION_BODY_LIMIT, egress},
+    cluster::{BODY_LIMIT, Role, controllers, dispatch::EXECUTION_BODY_LIMIT, egress_authority},
     error::{Error, Result},
 };
 
@@ -182,7 +182,7 @@ impl Route {
 
     pub(crate) fn request_limit(self) -> usize {
         match self {
-            Self::Egress | Self::EgressCredential => egress::BODY_LIMIT,
+            Self::Egress | Self::EgressCredential => egress_authority::BODY_LIMIT,
             Self::Raft | Self::JoinController | Self::ControllerArtifact => controllers::BODY_LIMIT,
             Self::Execution
             | Self::SecretEnvironment
@@ -197,7 +197,7 @@ impl Route {
     pub(crate) fn response_limit(self) -> usize {
         match self {
             Self::EgressCredential => MAX_CREDENTIAL_BYTES,
-            Self::Egress => egress::RESPONSE_LIMIT,
+            Self::Egress => egress_authority::RESPONSE_LIMIT,
             Self::Artifact | Self::Attachments => EXECUTION_BODY_LIMIT,
             route => route.request_limit(),
         }

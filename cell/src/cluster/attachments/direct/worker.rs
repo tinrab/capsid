@@ -12,8 +12,8 @@ use crate::{
     client::Stream,
     cluster::{
         self,
+        membership::load_membership,
         transport::{self, Route},
-        worker::load_membership,
     },
     error::{Error, Result},
     host,

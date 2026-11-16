@@ -9,10 +9,10 @@ use tokio::task::JoinSet;
 
 use super::{
     dispatch::{Asset, CHUNK_BYTES, Image, Poll, Polled},
+    membership::load_membership,
     polling::{SessionPoller, SessionWork},
     sessions::Session,
     transport::{self, Route},
-    worker::load_membership,
 };
 use crate::{
     domain::{AttemptId, DesiredState, InstanceId, TransferId},

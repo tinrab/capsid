@@ -248,10 +248,7 @@ impl Broker {
             key: issued.key,
         };
         let id = delegation.ticket.id;
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock unavailable"))?;
+        let mut entries = host::lock(&self.entries);
         if self.stop.is_cancelled()
             || super::at_capacity(&entries, plan.worker, delegation.ticket.operation.is_data())
         {
@@ -295,7 +292,7 @@ impl Broker {
             loop {
                 tokio::select! {_=stop.cancelled()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
                 let Some(broker)=broker.upgrade() else {break;};
-                let Ok(mut entries)=broker.entries.lock() else {break;};
+                let mut entries = host::lock(&broker.entries);
                 let Some(entry)=entries.get(&id) else {break;};
                 if entry.deadline<=Instant::now() {if let Some(entry)=entries.remove(&id){entry.cancel.cancel();}break;}
             }
@@ -304,10 +301,7 @@ impl Broker {
     }
 
     pub(crate) fn direct_target(&self, request: &Request) -> Result<(Target, Access, Plan)> {
-        let entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock unavailable"))?;
+        let entries = host::lock(&self.entries);
         let entry = entries
             .get(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment grant"))?;
@@ -320,10 +314,7 @@ impl Broker {
     }
 
     pub(crate) fn direct_apply(&self, request: &Request, ready: bool) -> Result<Reply> {
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock unavailable"))?;
+        let mut entries = host::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("attachment grant expired"))?;

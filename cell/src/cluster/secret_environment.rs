@@ -14,7 +14,7 @@ use crate::{
     cluster::transport::Route,
     domain::{AttemptId, Instance, InstanceId},
     error::{Error, Result},
-    host::StateLayout,
+    host::{self, StateLayout},
     secrets::LaunchEnvironment,
     store::WorkerJournal,
 };
@@ -73,7 +73,8 @@ impl Source {
     }
 
     pub(crate) fn update(&self, session: Option<Session>) {
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = host::lock(&self.state);
             if state.session != session
                 || state
                     .delivery
@@ -88,7 +89,7 @@ impl Source {
     }
 
     pub(crate) fn error(&self) -> Option<String> {
-        self.state.lock().ok().and_then(|state| state.error.clone())
+        host::lock(&self.state).error.clone()
     }
 
     pub(crate) fn fetch(&self, instance: &Instance) -> Result<Option<LaunchEnvironment>> {
@@ -96,10 +97,7 @@ impl Source {
             return Ok(None);
         }
 
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| pending("secret source is unavailable"))?;
+        let mut state = host::lock(&self.state);
         let Some(session) = state.session else {
             state.error = Some("secret launch is waiting for a current controller session".into());
             return Err(pending(
@@ -183,7 +181,7 @@ impl Source {
         let (command, membership) = tokio::task::spawn_blocking(move || {
             let command =
                 WorkerJournal::open(&root.worker_db())?.accepted_execution_command(&selected)?;
-            let membership = super::worker::load_membership(&root)?;
+            let membership = super::membership::load_membership(&root)?;
             Ok::<_, io::Error>((command, membership))
         })
         .await??;

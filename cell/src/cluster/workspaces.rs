@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use tokio_rustls::TlsConnector;
 
 use super::{
+    membership::load_membership,
     pki,
     registry::Registry,
     sessions::Session,
     transport::{self, Route},
-    worker::load_membership,
 };
 use crate::{
     client::Attachment,

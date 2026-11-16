@@ -157,7 +157,7 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         assert_eq!(bindings[0].peer, worker_peer);
         assert_eq!(bindings[0].generation, 2);
         assert_eq!(Identity::load(&worker.join("peer"))?.peer_id(), worker_peer);
-        let member = cluster::worker::load_membership(&worker)?;
+        let member = cluster::membership::load_membership(&worker)?;
         let mut network = super::Network::start(&worker, &member.cluster)?
             .ok_or("missing worker peer runtime")?;
         network.require_data()?;
@@ -453,7 +453,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let grant = service.token(controller.clone(), role, 900).await?;
         let file = temporary.path().join("grant.json");
         host::atomic_json(&file, &grant)?;
-        let enrolled = cluster::worker::join_as(&node, &file, None, role).await?;
+        let enrolled = cluster::membership::join_as(&node, &file, None, role).await?;
         let networking = peers::inspect(&node, role).await?;
         assert_eq!(networking["node"], serde_json::json!(enrolled.node));
         assert_eq!(networking["local_peer"], serde_json::json!(old));
@@ -466,12 +466,12 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
         assert!(!node.join("peer-activation.json").exists());
         {
-            let _running = cluster::worker::lock(&node)?;
+            let _running = cluster::membership::lock(&node)?;
             assert!(peers::activate(&node, old, &replacement, role).is_err());
             assert!(peers::configure_profile(&node, &original).is_err());
         }
         {
-            let member = cluster::worker::load_membership_as(&node, role)?;
+            let member = cluster::membership::load_membership_as(&node, role)?;
             let network =
                 super::Network::start(&node, &member.cluster)?.ok_or("missing runtime")?;
             assert!(peers::activate(&node, old, &replacement, role).is_err());
@@ -498,7 +498,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
             peer: new,
         };
         host::atomic_json(&node.join("peer-activation.json"), &intent)?;
-        let member = cluster::worker::load_membership_as(&node, role)?;
+        let member = cluster::membership::load_membership_as(&node, role)?;
         assert!(super::Network::start(&node, &member.cluster).is_err());
         assert!(!node.join("peer/peer.sock").exists());
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
@@ -628,8 +628,8 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
         host::atomic_json(&file, &grant)?;
         cluster::join(root, &file, None).await?;
     }
-    let source_member = cluster::worker::load_membership(&source)?;
-    let destination_member = cluster::worker::load_membership(&destination)?;
+    let source_member = cluster::membership::load_membership(&source)?;
+    let destination_member = cluster::membership::load_membership(&destination)?;
     let source_network =
         super::Network::start(&source, &source_member.cluster)?.ok_or("missing source runtime")?;
     let mut destination_network = super::Network::start(&destination, &destination_member.cluster)?
@@ -753,7 +753,7 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let enrolled = cluster::join(&node, &file, None).await?;
     let proof = cluster::peers::replacement_proof(&node, &replacement, Role::Worker)?;
     service.replace_peer(controller.clone(), old, proof).await?;
-    let member = cluster::worker::load_membership(&node)?;
+    let member = cluster::membership::load_membership(&node)?;
     // Peer replacement retires peer authority. The independently selected TCP
     // control certificate still authenticates this same enrolled node.
     let authenticated: cluster::MemberInfo = cluster::transport::request(

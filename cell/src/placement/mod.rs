@@ -187,7 +187,7 @@ fn select_for<'a>(
         let mut gpus = usize::from(spec.resources.gpus);
         let mut ram = memory(spec)
             .saturating_add(if candidate.report.has(Capability::RestrictedEgress) {
-                crate::cluster::egress::MEMORY_MIB
+                crate::cluster::egress_authority::MEMORY_MIB
             } else {
                 0
             })

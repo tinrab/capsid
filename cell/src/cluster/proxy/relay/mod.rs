@@ -1,6 +1,6 @@
 mod runtime;
 
-use std::{collections::BTreeMap, io, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 pub use runtime::{Connectivity, Status, serve, status};
 use rusqlite::{OptionalExtension, params};
@@ -361,12 +361,8 @@ pub(crate) fn peer_actor(
             |row| row.get(0),
         )
         .optional()?;
-    let record: Record = serde_json::from_str(&record.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotConnected,
-            "proxy has no active peer ingress",
-        )
-    })?)?;
+    let record = record.ok_or_else(|| Error::busy("proxy has no active peer ingress"))?;
+    let record: Record = serde_json::from_str(&record)?;
     if record.node != node
         || record.request.destination != (Destination::Libp2p { peer })
         || !fresh(&record, current(connection)?, host::boot_time()?.millis)

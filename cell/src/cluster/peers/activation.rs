@@ -4,7 +4,7 @@ use cell_p2p::{Config, Identity, IdentityStore, PeerId};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    cluster::{self, Role, private_read, worker},
+    cluster::{self, Role, membership, private_read},
     domain::{ClusterId, NodeId},
     error::{Error, Result},
     host,
@@ -13,7 +13,7 @@ use crate::{
 };
 
 pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::MemoryReservation> {
-    let _node = worker::lock(root)?;
+    let _node = membership::lock(root)?;
     let directory = root.join("peer");
     let _store = IdentityStore::open(&directory)?;
     let peer = Identity::load(&directory)?.peer_id();
@@ -31,11 +31,11 @@ pub fn configure_profile(root: &Path, profile: &Config) -> Result<cell_p2p::Memo
     let (cluster, require_data) = if let Some(path) = identity {
         let identity: cluster::Identity = private_read(&path)?;
         (identity.info, false)
-    } else if let Some((cluster, role)) = worker::pending_authority(root)? {
+    } else if let Some((cluster, role)) = membership::pending_authority(root)? {
         (cluster, role == Role::Worker && peer_data_selected(root)?)
     } else {
-        let member: worker::Membership = private_read(&root.membership())?;
-        let member = worker::load_membership_as(root, member.certificate.member.role)?;
+        let member: membership::Membership = private_read(&root.membership())?;
+        let member = membership::load_membership_as(root, member.certificate.member.role)?;
         let data = member.certificate.member.role == Role::Worker && peer_data_selected(root)?;
         (member.cluster, data)
     };
@@ -74,8 +74,8 @@ pub fn activate(
     identity_directory: &Path,
     role: Role,
 ) -> Result<Activation> {
-    let _node = worker::lock(root)?;
-    let membership = worker::load_membership_as(root, role)?;
+    let _node = membership::lock(root)?;
+    let membership = membership::load_membership_as(root, role)?;
     let directory = root.join("peer");
     let mut store = IdentityStore::open(&directory)?;
     let current = Identity::load(&directory)?.peer_id();

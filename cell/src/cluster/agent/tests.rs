@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
 use super::{
-    super::{Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership},
+    super::{Endpoint, Enrollment, Role, Service, membership::Membership, pki, registry::Registry},
     *,
 };
 use crate::{

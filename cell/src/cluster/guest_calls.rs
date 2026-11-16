@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{sessions::Session, transport, worker::load_membership};
+use super::{membership::load_membership, sessions::Session, transport};
 use crate::{
     cluster::transport::Route,
     error::Result,

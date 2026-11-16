@@ -22,11 +22,12 @@ use super::{
     Endpoint, Identity, Info,
     attachments::direct,
     backend::Backend,
-    digest, now,
+    digest,
+    membership::load_membership,
+    now,
     p2p::{self, Origin},
     pki, private_read, private_services,
     sessions::Session,
-    worker::load_membership,
 };
 use crate::{
     client::Stream,

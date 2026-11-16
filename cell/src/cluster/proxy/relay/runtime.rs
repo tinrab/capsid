@@ -28,12 +28,13 @@ use super::{Poll, Snapshot};
 use crate::{
     client::Stream,
     cluster::{
-        self, Role, attachments, connectivity, ingress, now,
+        self, Role, attachments, connectivity, ingress,
+        membership::{self, Membership},
+        now,
         p2p::{self, Network},
         peers::{self, DATA_PROTOCOL},
         pki, private_read, private_services,
         transport::{self, Route},
-        worker::{self, Membership},
     },
     domain::{AgentTag, NodeId, ProcessIdentity},
     error::{Category, Error, Result},
@@ -109,7 +110,7 @@ pub struct Status {
 }
 
 pub fn status(root: &Path) -> Result<Status> {
-    let member = worker::load_membership_as(root, Role::Proxy)?;
+    let member = membership::load_membership_as(root, Role::Proxy)?;
     let mut value: Status = private_read(&root.join(STATUS))?;
     if value.node != member.certificate.member.node {
         return Err(Error::internal("relay status belongs to another node"));
@@ -279,7 +280,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
         .validate()?;
     }
 
-    let _lock = worker::lock(root)?;
+    let _lock = membership::lock(root)?;
     if root.recovery_pending().try_exists()? || root.join("proxy-definition.json").try_exists()? {
         return Err(Error::conflict(
             "finish pending recovery and use a separate identity from service proxy state",
@@ -310,7 +311,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
         Connectivity::Tcp { .. } => 0,
     };
     if cluster::present(&root.renewal_pending())? {
-        worker::renew_as_locked(root, Role::Proxy).await?;
+        membership::renew_as_locked(root, Role::Proxy).await?;
     }
 
     if network.is_some() {
@@ -377,7 +378,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> Result<()> {
 }
 
 fn member_of(root: &Path) -> Result<Membership> {
-    worker::load_membership_as(root, Role::Proxy)
+    membership::load_membership_as(root, Role::Proxy)
 }
 
 struct Relay<'a> {
@@ -434,7 +435,7 @@ impl<'a> Relay<'a> {
 
     async fn tick(&mut self) -> Result<()> {
         if self.member.certificate.member.expires_at <= now()? + RENEW_BEFORE {
-            worker::renew_as_locked(self.root, Role::Proxy).await?;
+            membership::renew_as_locked(self.root, Role::Proxy).await?;
             self.member = member_of(self.root)?;
         }
 

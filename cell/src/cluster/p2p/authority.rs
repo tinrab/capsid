@@ -41,7 +41,7 @@ pub(crate) async fn with_authority<F: Future<Output = Result<()>>>(
 }
 
 async fn authorize(root: &Path, role: cluster::Role, remote: PeerId) -> Result<Authority> {
-    let member = cluster::worker::load_membership_as(root, role)?;
+    let member = cluster::membership::load_membership_as(root, role)?;
     host::with_deadline(AUTHORITY_TIMEOUT, "peer authority check", async {
         let local = peers::local_binding(root, &member).await?;
         let remote = if member.cluster.libp2p == Some(remote) {

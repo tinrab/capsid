@@ -208,9 +208,7 @@ pub(crate) struct DataPermit {
 
 impl Drop for DataPermit {
     fn drop(&mut self) {
-        if let Ok(mut grants) = self.grants.lock() {
-            grants.remove(&self.grant);
-        }
+        host::lock(&self.grants).remove(&self.grant);
     }
 }
 
@@ -287,9 +285,7 @@ struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        if let Ok(mut entries) = self.broker.entries.lock()
-            && let Some(entry) = entries.remove(&self.id)
-        {
+        if let Some(entry) = host::lock(&self.broker.entries).remove(&self.id) {
             entry.cancel.cancel();
         }
     }
@@ -304,10 +300,7 @@ impl Broker {
         }))
         .try_acquire_owned()
         .map_err(|_| Error::busy("workspace data capacity is unavailable"))?;
-        let mut grants = self
-            .data_grants
-            .lock()
-            .map_err(|_| Error::internal("workspace data admission is unavailable"))?;
+        let mut grants = host::lock(&self.data_grants);
         if !grants.insert(grant) {
             return Err(Error::conflict(
                 "workspace grant already has an owned data stream",
@@ -321,10 +314,7 @@ impl Broker {
     }
 
     pub(crate) fn usage(&self) -> Result<Usage> {
-        let entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
+        let entries = host::lock(&self.entries);
         let pending = entries
             .values()
             .filter(|e| {
@@ -375,10 +365,7 @@ impl Broker {
         let cancel = self.stop.child_token();
         let (response, receive) = oneshot::channel();
         {
-            let mut entries = self
-                .entries
-                .lock()
-                .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
+            let mut entries = host::lock(&self.entries);
             if self.stop.is_cancelled() || at_capacity(&entries, target.node, operation.is_data()) {
                 return Err(Error::busy("remote attachment capacity is unavailable"));
             }
@@ -433,10 +420,7 @@ impl Broker {
     }
 
     pub(crate) fn poll(&self, session: Session, worker: &Inspection) -> Result<Vec<u8>> {
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
+        let mut entries = host::lock(&self.entries);
         let now = Instant::now();
         let mut tickets = Vec::new();
         let mut bytes = 2usize;
@@ -472,18 +456,12 @@ impl Broker {
     }
 
     fn claimed(&self, id: Uuid) -> Result<bool> {
-        let entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
+        let entries = host::lock(&self.entries);
         Ok(entries.get(&id).is_some_and(|entry| entry.claimed))
     }
 
     pub(crate) fn claim(&self, request: Claim) -> Result<Claimed> {
-        let mut entries = self
-            .entries
-            .lock()
-            .map_err(|_| Error::internal("attachment broker lock is unavailable"))?;
+        let mut entries = host::lock(&self.entries);
         let entry = entries
             .get_mut(&request.ticket)
             .ok_or_else(|| Error::denied("unknown or expired attachment ticket"))?;
@@ -511,7 +489,8 @@ impl Broker {
 
     pub(crate) async fn shutdown(&self) {
         self.stop.cancel();
-        if let Ok(mut entries) = self.entries.lock() {
+        {
+            let mut entries = host::lock(&self.entries);
             entries.clear();
         }
 

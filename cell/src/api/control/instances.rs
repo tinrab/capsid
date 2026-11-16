@@ -97,7 +97,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 && store.get_run_intent(request.request_id)?.is_none()
             {
                 cluster::require_worker(root, node)?;
-                cluster::egress::require(root, node, request.run.launch.egress)?;
+                cluster::egress_authority::require(root, node, request.run.launch.egress)?;
                 if !request.run.launch.secret_environment.is_empty() {
                     cluster::require_secret_worker(root, node)?;
                 }
@@ -129,7 +129,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             store.validate_private_attachment(request.spec.private_network.as_ref())?;
             if let Some(node) = request.worker {
                 cluster::require_worker(root, node)?;
-                cluster::egress::require(root, node, request.spec.egress)?;
+                cluster::egress_authority::require(root, node, request.spec.egress)?;
                 if request.spec.private_network.is_some() {
                     private_services::require(root, node)?;
                 }
@@ -216,7 +216,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
 
             if let Some(node) = instance.worker {
                 cluster::require_worker(root, node)?;
-                cluster::egress::require(root, node, instance.spec.egress)?;
+                cluster::egress_authority::require(root, node, instance.spec.egress)?;
                 if instance.spec.private_network.is_some() {
                     private_services::require(root, node)?;
                 }

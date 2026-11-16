@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Identity,
     attachments::{self, Access, Broker, Target, direct},
-    egress, guest as guest_calls, private_services,
+    egress_authority, guest_calls, private_services,
     proxy::routes as proxy_routes,
     registry::Registry,
     secret_environment,
@@ -100,8 +100,8 @@ pub(crate) struct Caller {
 
 pub(crate) enum Call {
     Egress {
-        request: Box<egress::Request>,
-        channel: egress::Channel,
+        request: Box<egress_authority::Request>,
+        channel: egress_authority::Channel,
     },
     WorkspaceData(workspaces::Request),
     PrivateServices(private_services::Request),
@@ -122,7 +122,7 @@ impl Call {
     pub(crate) fn termination(&self) -> Option<AttemptId> {
         match self {
             Self::Egress { request, .. } => match &request.action {
-                egress::Action::Terminated { owner, .. } => Some(owner.attempt),
+                egress_authority::Action::Terminated { owner, .. } => Some(owner.attempt),
                 _ => None,
             },
             _ => None,
@@ -312,7 +312,7 @@ impl Worker<'_, '_> {
         let Caller { peer, epoch } = self.caller;
         let (peer, epoch) = (peer.as_str(), *epoch);
         match call {
-            Call::Egress { request, channel } => egress::execute(
+            Call::Egress { request, channel } => egress_authority::execute(
                 self.store,
                 self.registry,
                 peer,
