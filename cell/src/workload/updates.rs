@@ -4,6 +4,7 @@ use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
 use crate::{
     domain::{DesiredState, Instance, ObservedState, OperationKind, RequestId, RunState},
     fault, host,
+    host::StateLayout,
     logs::RetainedLog,
     management::Jobs,
     runs::RunError,
@@ -36,7 +37,7 @@ pub(crate) fn remove_launch(
                     return Ok(false);
                 }
 
-                let directory = root.join("attempts").join(instance.attempt.to_string());
+                let directory = root.attempt(instance.attempt);
                 let read = |name: &str| -> io::Result<RetainedLog> {
                     match host::read_json(&directory.join(name)) {
                         Ok(value) => Ok(value),

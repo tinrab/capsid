@@ -6,6 +6,7 @@ use super::*;
 use crate::{
     domain::{AttemptId, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime},
     guest::Budget,
+    host::StateLayout,
     ledger::Binding,
     workload::AcquisitionState,
 };
@@ -75,7 +76,7 @@ fn denied(result: std::result::Result<(String, Workload), StoreError>) -> bool {
 #[test]
 fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
@@ -148,7 +149,7 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
 #[test]
 fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
@@ -172,7 +173,7 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
 #[test]
 fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
@@ -192,7 +193,7 @@ fn test_a_sandbox_without_a_budget_cannot_start_children() -> Result {
 #[test]
 fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
@@ -258,7 +259,7 @@ fn lead(name: &str, children: Budget) -> std::result::Result<Spec, serde_json::E
 #[test]
 fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
@@ -303,7 +304,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
 #[test]
 fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {
@@ -365,7 +366,7 @@ fn test_commands_reach_only_a_parents_own_running_children_in_their_current_atte
     };
 
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(
         RequestId::new(),
         crate::ledger::Spec {

@@ -8,6 +8,7 @@ use crate::{
     domain::{
         CleanupState, NamedCreation, NodeId, PreparationId, RunSource, Runtime, WorkerRecord,
     },
+    host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
 };
 
@@ -15,7 +16,7 @@ use crate::{
 fn test_volume_location_binds_replays_and_partitions_provisioning_capacity()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let request = RequestId::new();
@@ -91,7 +92,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity()
 #[test]
 fn test_mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let volume = store.create_volume_on(
         RequestId::new(),
@@ -139,7 +140,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result<(), Box<
 fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity()
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
-    let path = temporary.path().join("controller.db");
+    let path = temporary.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let original = store.create(RequestId::new(), spec("copy"))?.instance;
     let action = cell_protocol::copy::Action::Upload {
@@ -237,7 +238,7 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
 fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let request = RequestId::new();
     let mut input = spec("ephemeral");
@@ -506,7 +507,7 @@ fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
 fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("controller.db");
+    let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let request = RequestId::new();
     let input = named("original")?;
@@ -562,7 +563,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal()
 fn test_creation_retry_survives_database_reopen_without_allocating_another_attempt()
 -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("controller.db");
+    let path = dir.path().controller_db();
     let request = RequestId::new();
     let first = ControllerStore::open(&path)?.create(request, spec("hello"))?;
     let mut reopened = ControllerStore::open(&path)?;
@@ -591,7 +592,7 @@ fn test_creation_retry_survives_database_reopen_without_allocating_another_attem
 fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reuse()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let spec = VolumeSpec {
         runtime: Default::default(),
         filesystem: crate::volume::Filesystem::Ext4,
@@ -667,7 +668,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
 fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let allocation = VolumeSpec {
         runtime: Default::default(),
@@ -735,7 +736,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
 fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let original = store.create(RequestId::new(), spec("restart"))?.instance;
     assert!(matches!(
@@ -815,7 +816,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt()
 fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution()
 -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("controller.db");
+    let path = dir.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let instance = store.create(RequestId::new(), spec("hello"))?.instance;
     let request = RequestId::new();
@@ -856,7 +857,7 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
 fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result<(), Box<dyn Error>>
 {
     let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&dir.path().controller_db())?;
     let request = RequestId::new();
     let creation = store.create(request, spec("hello"))?;
     let old = creation.instance;
@@ -892,7 +893,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box
         },
         cleanup: CleanupState::Pending,
     };
-    let path = dir.path().join("worker.db");
+    let path = dir.path().worker_db();
     WorkerJournal::open(&path)?.save(&record)?;
     let journal = WorkerJournal::open(&path)?;
     assert_eq!(
@@ -906,7 +907,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box
 fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending()
 -> Result<(), Box<dyn Error>> {
     let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&dir.path().controller_db())?;
     let creation = store.create(RequestId::new(), spec("hello"))?;
     let instance = creation.instance;
     let first = store.request(instance.id, RequestId::new(), OperationKind::Stop)?;

@@ -13,7 +13,7 @@ use super::{Action, ApiError, ApiState, CopyRequest, Message, client_disconnecte
 use crate::{
     cluster::attachments::{self as transport, Operation, Target},
     domain::{AttemptId, Instance, ObservedState},
-    host,
+    host::{self, StateLayout},
     runs::RunError,
     runtime::Channel,
     store::{ControllerStore, StoreError},
@@ -160,16 +160,12 @@ fn select_command(
         .into());
     }
 
-    let channel = match host::read_json::<SupervisorConfig>(
-        &root
-            .join("attempts")
-            .join(instance.attempt.to_string())
-            .join("supervisor.json"),
-    ) {
-        Ok(config) => Some(Channel::of(root, &config)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let channel =
+        match host::read_json::<SupervisorConfig>(&root.attempt(instance.attempt).supervisor()) {
+            Ok(config) => Some(Channel::of(root, &config)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
     Ok(Selection::Local {
         channel,
         attempt: instance.attempt,

@@ -8,6 +8,7 @@ use crate::{
     },
     drain::DrainRequest,
     egress::EgressPolicy,
+    host::StateLayout,
     job::Outcome,
     node::{Capability, Capacity, Ingress, Scheduling},
     private_network::Attachment,
@@ -21,7 +22,7 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 #[test]
 fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacity() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let mut candidates = [candidate(0), candidate(16)];
     let target = candidates[0].node;
@@ -71,7 +72,7 @@ fn test_targeted_run_waits_for_its_worker_and_replays_without_rechecking_capacit
 #[test]
 fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let target = candidate(0);
     let (named, mut spec) = input("invalid-storage")?;
     spec.mounts.push(crate::volume::Mount {
@@ -99,7 +100,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
 #[test]
 fn test_peer_networking_memory_remains_reserved_before_workload_placement() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut worker = candidate(1);
     worker.report.capacity.memory_total_mib = 800;
     worker.report.capacity.memory_available_mib = 800;
@@ -126,7 +127,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     use crate::store::job_groups::Observation;
 
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let group = store.create_job_group(
         RequestId::new(),
@@ -256,8 +257,8 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
 #[test]
 fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&root.path().join("controller.db"))?;
-    let connection = Connection::open(root.path().join("controller.db"))?;
+    let _store = ControllerStore::open(&root.path().controller_db())?;
+    let connection = Connection::open(root.path().controller_db())?;
     let (_, mut spec) = input("private-capability")?;
     spec.private_network = Some(Attachment {
         network: NetworkId::new(),
@@ -331,8 +332,8 @@ fn test_private_placement_requires_direct_gateway_and_reserves_private_helpers()
 #[test]
 fn test_secret_workloads_require_the_supported_worker_delivery_capability() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&root.path().join("controller.db"))?;
-    let connection = Connection::open(root.path().join("controller.db"))?;
+    let _store = ControllerStore::open(&root.path().controller_db())?;
+    let connection = Connection::open(root.path().controller_db())?;
     let (_, mut spec) = input("secret-capability")?;
     spec.secret_environment.insert(
         "TOKEN".into(),
@@ -377,7 +378,7 @@ fn test_secret_workloads_require_the_supported_worker_delivery_capability() -> R
 fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_still_replay()
 -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let workers = [candidate(2), candidate(2)];
     store.drain_node(
         workers[0].node,
@@ -432,7 +433,7 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
     use crate::volume::{Mount, VolumeSpec, VolumeState};
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let workers = [candidate(2), candidate(8)];
     let volume_spec = VolumeSpec {
@@ -500,8 +501,8 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
 #[test]
 fn test_published_services_require_an_active_data_route_with_the_supported_protocol() -> Result {
     let root = tempfile::tempdir()?;
-    let _store = ControllerStore::open(&root.path().join("controller.db"))?;
-    let connection = Connection::open(root.path().join("controller.db"))?;
+    let _store = ControllerStore::open(&root.path().controller_db())?;
+    let connection = Connection::open(root.path().controller_db())?;
     let (_, mut spec) = input("published")?;
     spec.published_ports = vec!["127.0.0.1:18080:8080".parse()?];
     let mut worker = candidate(2);
@@ -601,7 +602,7 @@ fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<d
 #[test]
 fn test_stale_capacity_cannot_allocate_the_same_cpu_twice_and_replay_keeps_its_node() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let candidates = [candidate(1)];
     let request = RequestId::new();

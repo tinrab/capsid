@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
-    host,
+    host::{self, StateLayout},
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +62,7 @@ pub(crate) fn recovery_request_as(
 ) -> io::Result<RecoveryRequest> {
     let _lock = lock(root)?;
     let membership = load_membership_as(root, role)?;
-    let path = root.join("recovery.pending.json");
+    let path = root.recovery_pending();
     let pending: Pending = if present(&path)? && !replace_pending {
         private_read(&path)?
     } else {
@@ -112,7 +112,7 @@ pub(crate) async fn recover_as(
         ));
     }
 
-    let path = root.join("recovery.pending.json");
+    let path = root.recovery_pending();
     if present(&path)? {
         let pending: Pending = private_read(&path)?;
         if pending.request != response.request {
@@ -139,8 +139,8 @@ pub(crate) async fn recover_as(
         }
 
         let result = verify_as(&membership, role).await?;
-        host::atomic_json(&root.join("membership.json"), &membership)?;
-        let renewal = root.join("renewal.pending.json");
+        host::atomic_json(&root.membership(), &membership)?;
+        let renewal = root.renewal_pending();
         if present(&renewal)? {
             remove_synced(&renewal)?;
         }

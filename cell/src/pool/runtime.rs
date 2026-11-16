@@ -4,6 +4,7 @@ use super::{ClaimState, Deadline, End, MemberState, State};
 use crate::{
     domain::{DesiredState, Instance, ObservedState, RunState},
     fault, host,
+    host::StateLayout,
     runs::RunError,
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
@@ -19,10 +20,7 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
         return Ok(false);
     }
 
-    let status = root
-        .join("attempts")
-        .join(instance.attempt.to_string())
-        .join("status.json");
+    let status = root.attempt(instance.attempt).status();
     let Some(snapshot): Option<Snapshot> = host::read_json_optional(&status)? else {
         return Ok(false);
     };
@@ -39,8 +37,8 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
 }
 
 fn arm(root: &Path, claim: &super::Claim, selection: &super::Selection) -> io::Result<()> {
-    let directory = root.join("attempts").join(selection.attempt.to_string());
-    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+    let directory = root.attempt(selection.attempt);
+    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     if config.attempt != selection.attempt || config.instance != selection.instance {
         return Err(io::Error::other(
             "pool deadline owner does not match supervisor",

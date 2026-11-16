@@ -57,6 +57,7 @@ use crate::{
         NodeId, ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId,
         RunIntent, RunSpec, RunState, StartupStage, VolumeId,
     },
+    host::StateLayout,
     ledger::Commits,
     logs::{COMPLETION_RETENTION, RetainedLog},
     restart::{Origin, Phase, Policy},
@@ -211,7 +212,7 @@ fn worker_authority(connection: &Connection) -> Result<Option<AuthorityEpoch>, S
 }
 
 pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
-    let path = root.join("worker.db");
+    let path = root.worker_db();
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
@@ -243,7 +244,7 @@ pub(crate) fn check_controller_binding(root: &Path) -> Result<(), StoreError> {
     execution::read(&connection)?;
     management::check_worker_tables(&connection)?;
     if let Some(epoch) = worker_authority(&connection)? {
-        authority::check_bound_epoch(&root.join("controller.db"), &epoch)?;
+        authority::check_bound_epoch(&root.controller_db(), &epoch)?;
     }
     Ok(())
 }

@@ -6,6 +6,7 @@ use std::{
 use cell::{
     domain::{AttemptId, InstanceId, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
+    host::StateLayout,
     runtime::Channel,
     store::{ControllerStore, WorkerJournal},
 };
@@ -57,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "version" => serde_json::json!({"cluster_protocol_version":cell::versions::CLUSTER}),
         "source" | "step" => {
             std::fs::create_dir_all(&root)?;
-            let mut source = ControllerStore::open(&root.join("controller.db"))?;
+            let mut source = ControllerStore::open(&root.controller_db())?;
             let instance = if action == "source" {
                 let request: Source = serde_json::from_slice(&input)?;
                 source.create(request.request_id, request.spec)?.instance
@@ -76,16 +77,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "apply" => {
             let delivery: Delivery = serde_json::from_slice(&input)?;
             serde_json::to_value(
-                WorkerJournal::open(&root.join("worker.db"))?.accept_execution(&delivery)?,
+                WorkerJournal::open(&root.worker_db())?.accept_execution(&delivery)?,
             )?
         }
-        "observations" => serde_json::to_value(
-            WorkerJournal::open(&root.join("worker.db"))?.execution_observations()?,
-        )?,
+        "observations" => {
+            serde_json::to_value(WorkerJournal::open(&root.worker_db())?.execution_observations()?)?
+        }
         "ack" => {
             let request: Ack = serde_json::from_slice(&input)?;
             serde_json::to_value(
-                WorkerJournal::open(&root.join("worker.db"))?.acknowledge_execution(
+                WorkerJournal::open(&root.worker_db())?.acknowledge_execution(
                     request.instance,
                     request.attempt,
                     request.sequence,
@@ -94,12 +95,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "guest" => {
             let request: Guest = serde_json::from_slice(&input)?;
-            let config: cell::supervisor::SupervisorConfig = cell::host::read_json(
-                &root
-                    .join("attempts")
-                    .join(request.attempt.to_string())
-                    .join("supervisor.json"),
-            )?;
+            let config: cell::supervisor::SupervisorConfig =
+                cell::host::read_json(&root.attempt(request.attempt).supervisor())?;
             if config.attempt != request.attempt {
                 return Err("guest attempt mismatch".into());
             }

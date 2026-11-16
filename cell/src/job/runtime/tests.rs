@@ -8,6 +8,7 @@ use crate::{
         grants::{Handle, Issue, Scope, Target},
     },
     error::Category,
+    host::StateLayout,
     restart::BootTime,
     runtime::Firecracker,
     supervisor::RuntimeMode,
@@ -59,7 +60,7 @@ impl Fixture {
         let worker = Worker::open(state.clone(), mode, paths.clone())?;
         let management =
             management::Jobs::open(&state, mode, paths, None, management::Recovery::Release)?;
-        let mut store = ControllerStore::open(&state.join("controller.db"))?;
+        let mut store = ControllerStore::open(&state.controller_db())?;
         let policy = store.put_egress(
             RequestId::new(),
             "agent",
@@ -208,13 +209,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
                 reason: Some(PendingReason::ResourceCapacity),
             }
         );
-        assert!(
-            !fixture
-                .state
-                .join("attempts")
-                .join(fixture.instance.attempt.to_string())
-                .exists()
-        );
+        assert!(!fixture.state.attempt(fixture.instance.attempt).exists());
     }
     assert!(flag.with_extension("reached").exists());
     fixture
@@ -251,7 +246,7 @@ fn test_preparation_survives_controller_reopen_without_spending_attempts_or_time
             attempt: fixture.instance.attempt
         }
     );
-    let path = fixture.state.join("controller.db");
+    let path = fixture.state.controller_db();
     drop(fixture.store);
     fixture.store = ControllerStore::open(&path)?;
     fixture.poll(121000)?;

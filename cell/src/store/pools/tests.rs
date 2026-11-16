@@ -7,7 +7,7 @@ use crate::{
         AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
         RunSource,
     },
-    host,
+    host::{self, StateLayout},
     store::ControllerStore,
     template::{CreateRequest, Manifest, State},
     versions,
@@ -24,7 +24,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&directory.path().controller_db())?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"source","image":"a".repeat(64),"argv":["/bin/sleep","infinity"],"env":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
@@ -325,7 +325,7 @@ fn test_pool_claim_recovery_preserves_captured_attempt_and_deadline() -> Result 
     let accepted = fixture
         .store
         .activate_pool_claim(reserved.request.request_id)?;
-    let path = fixture._directory.path().join("controller.db");
+    let path = fixture._directory.path().controller_db();
     drop(fixture.store);
     let mut recovered = ControllerStore::open(&path)?;
     recovered.recover_pool_waiters()?;
@@ -385,7 +385,7 @@ fn test_pool_failure_stop_survives_reopen_and_requires_explicit_resume() -> Resu
     failed.retry_at = Some(host::boot_time()?.after(1000));
     failed.blocked = Some("replenishment stopped after five failures; resume to retry".into());
     store.observe_pool(&fixture.pool, &failed)?;
-    let path = fixture._directory.path().join("controller.db");
+    let path = fixture._directory.path().controller_db();
     drop(store);
     let mut recovered = ControllerStore::open(&path)?;
     let later = host::boot_time()?.after(60_000);

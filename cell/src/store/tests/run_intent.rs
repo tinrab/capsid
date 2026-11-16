@@ -1,6 +1,9 @@
 use super::*;
-use crate::domain::{
-    NamedCreation, PreparationId, PullPolicy, ResourceLimits, RunSource, RunStage, Runtime,
+use crate::{
+    domain::{
+        NamedCreation, PreparationId, PullPolicy, ResourceLimits, RunSource, RunStage, Runtime,
+    },
+    host::StateLayout,
 };
 
 fn input(name: &str) -> RunSpec {
@@ -72,7 +75,7 @@ fn named(run: &RunSpec) -> Result<NamedCreation, std::io::Error> {
 fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_capacity()
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&temporary.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&temporary.path().controller_db())?;
     let first = RequestId::new();
     store.begin_run(first, input("first"), source())?;
     for index in 1..128 {
@@ -98,7 +101,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
 fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
-    let path = temporary.path().join("controller.db");
+    let path = temporary.path().controller_db();
     let request = RequestId::new();
     let run = input("pending");
     let mut store = ControllerStore::open(&path)?;
@@ -154,7 +157,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
 fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<(), Box<dyn Error>>
 {
     let temporary = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&temporary.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&temporary.path().controller_db())?;
     let request = RequestId::new();
     let run = input("cancelled");
     store.begin_run(request, run.clone(), source())?;
@@ -182,7 +185,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<
 fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name()
 -> Result<(), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&temporary.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&temporary.path().controller_db())?;
     let request = RequestId::new();
     let run = input("failed");
     store.begin_run(request, run.clone(), source())?;

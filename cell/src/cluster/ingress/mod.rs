@@ -32,7 +32,7 @@ use crate::{
         AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RevisionId,
         WorkloadId,
     },
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     node::{Ingress, Inspection},
     ports::PublishedPort,
     runtime::Channel,
@@ -219,7 +219,7 @@ impl Configuration {
     pub(crate) fn install(&self, root: &Path) -> io::Result<()> {
         self.validate()?;
         let file = path(root, self.workload, self.target.attempt);
-        supervisor::private_directory(
+        host::private_directory(
             file.parent()
                 .ok_or_else(|| io::Error::other("ingress route has no parent"))?,
         )?;
@@ -410,7 +410,7 @@ pub(crate) fn prepare(
         );
     }
 
-    supervisor::private_directory(
+    host::private_directory(
         path.parent()
             .ok_or_else(|| io::Error::other("ingress credential has no parent"))?,
     )?;
@@ -639,7 +639,7 @@ where
 }
 
 fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
-    let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     let instance = journal.execution_instance(grant.instance)?;
     if journal.node_id().map_err(io::Error::other)? != grant.node
         || instance.attempt != grant.attempt
@@ -656,18 +656,8 @@ fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
         ));
     }
 
-    let config: SupervisorConfig = host::read_json(
-        &root
-            .join("attempts")
-            .join(grant.attempt.to_string())
-            .join("supervisor.json"),
-    )?;
-    let status: supervisor::Snapshot = host::read_json(
-        &root
-            .join("attempts")
-            .join(grant.attempt.to_string())
-            .join("status.json"),
-    )?;
+    let config: SupervisorConfig = host::read_json(&root.attempt(grant.attempt).supervisor())?;
+    let status: supervisor::Snapshot = host::read_json(&root.attempt(grant.attempt).status())?;
     if config.instance != grant.instance
         || config.attempt != grant.attempt
         || config.publisher != Some(grant.workload)

@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    host::StateLayout,
     runtime::{Channel, docker},
     versions,
 };
@@ -97,9 +98,9 @@ impl Jobs {
         recovery: Recovery,
     ) -> io::Result<Self> {
         let directory = root.join("management");
-        supervisor::private_directory(&directory)?;
+        host::private_directory(&directory)?;
         let garbage = root.join("management-gc");
-        supervisor::private_directory(&garbage)?;
+        host::private_directory(&garbage)?;
         // Only a job with durable termination proof is renamed here. Partial
         // recursive collection never destroys the active job's recovery record.
         for entry in fs::read_dir(&garbage)? {
@@ -110,7 +111,7 @@ impl Jobs {
                 .ok_or_else(|| io::Error::other("invalid management garbage name"))?
                 .parse::<AttemptId>()
                 .map_err(io::Error::other)?;
-            supervisor::private_directory(&entry.path())?;
+            host::private_directory(&entry.path())?;
             fs::remove_dir_all(entry.path())?;
         }
 
@@ -324,13 +325,7 @@ impl Jobs {
             staging_bytes(boot.runtime.as_ref()).div_ceil(1024 * 1024),
         )?;
         let attempt = boot.id;
-        if self.directory(attempt).try_exists()?
-            || self
-                .root
-                .join("attempts")
-                .join(attempt.to_string())
-                .try_exists()?
-        {
+        if self.directory(attempt).try_exists()? || self.root.attempt(attempt).try_exists()? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "management identity has prior recovery metadata",
@@ -367,7 +362,7 @@ impl Jobs {
             collected: false,
             error: None,
         };
-        supervisor::private_directory(&self.directory(attempt))?;
+        host::private_directory(&self.directory(attempt))?;
         self.save(&job)?;
         self.jobs.insert(attempt, job);
         // Poll owns bootstrap from this point; failure or controller loss never
@@ -421,13 +416,7 @@ impl Jobs {
     }
 
     fn snapshot(&self, id: AttemptId) -> io::Result<Option<Snapshot>> {
-        match host::read_json::<Snapshot>(
-            &self
-                .root
-                .join("attempts")
-                .join(id.to_string())
-                .join("status.json"),
-        ) {
+        match host::read_json::<Snapshot>(&self.root.attempt(id).status()) {
             Ok(snapshot)
                 if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
             {
@@ -482,19 +471,19 @@ impl Jobs {
 
     fn advance(&mut self, job: &mut Job, worker: &mut Worker) -> io::Result<bool> {
         let id = job.config.attempt;
-        let directory = self.root.join("attempts").join(id.to_string());
+        let directory = self.root.attempt(id);
         let was_terminated = job.terminated;
         let was_closing = job.closing;
         let had_error = job.error.is_some();
         if !job.terminated {
-            supervisor::private_directory(&directory)?;
-            if !directory.join("supervisor.json").try_exists()? {
-                host::atomic_json(&directory.join("supervisor.json"), &job.config)?;
+            host::private_directory(&directory)?;
+            if !directory.supervisor().try_exists()? {
+                host::atomic_json(&directory.supervisor(), &job.config)?;
             }
 
-            if job.closing && !directory.join("stop.json").try_exists()? {
+            if job.closing && !directory.stop().try_exists()? {
                 host::atomic_json(
-                    &directory.join("stop.json"),
+                    &directory.stop(),
                     &StopIntent {
                         requested_ms: host::unix_millis()?,
                         grace_ms: 0,
@@ -504,7 +493,7 @@ impl Jobs {
 
             // A missing snapshot is bootstrap, not proof of no launch. A
             // duplicate supervisor must acquire the same claim and observe stop.
-            let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
+            let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
                 Ok(snapshot)
                     if snapshot.attempt == id && snapshot.schema_version == versions::STATE =>
                 {
@@ -563,12 +552,12 @@ impl Jobs {
             {
                 // Persist the launch marker before the external launcher. Stop
                 // recovery can safely retry only the unclaimed bootstrap.
-                if !directory.join("launch.intent").try_exists()? {
+                if !directory.launch_intent().try_exists()? {
                     fs::write(
-                        directory.join("launch.intent"),
+                        directory.launch_intent(),
                         b"file-management supervisor bootstrap\n",
                     )?;
-                    File::open(directory.join("launch.intent"))?.sync_all()?;
+                    File::open(directory.launch_intent())?.sync_all()?;
                     host::sync_directory(&directory)?;
                 }
 

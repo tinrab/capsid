@@ -7,6 +7,7 @@ use crate::{
         EgressPolicy,
         access::{Destination, Operation, Permission},
     },
+    host::StateLayout,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -110,7 +111,7 @@ fn test_exhausted_allowance_is_distinct_from_pending_cleanup_and_does_not_add_ch
 #[test]
 fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_launch() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let Fixture {
         mut store, grant, ..
     } = fixture(&path)?;
@@ -419,7 +420,7 @@ fn test_cancellation_after_dispatch_retains_uncertainty_instead_of_claiming_no_e
 #[test]
 fn test_reconstruction_retains_dispatch_uncertainty_byte_credit_and_cleanup_ownership() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let Fixture {
         mut store,
         grant,
@@ -531,7 +532,7 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&root.path().join("controller.db"))?;
+    } = fixture(&root.path().controller_db())?;
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;
@@ -663,7 +664,7 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&root.path().join("controller.db"))?;
+    } = fixture(&root.path().controller_db())?;
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;

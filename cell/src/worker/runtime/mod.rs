@@ -12,6 +12,7 @@ use crate::{
     admission::Reservations,
     domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, WorkerRecord},
     egress::grants::{Handle, Scope},
+    host::StateLayout,
     logs::RetainedLog,
     node::{Capability, Inspection},
     secrets::{HostKey, LaunchEnvironment},
@@ -137,7 +138,7 @@ impl Runtime {
         }
 
         let mut intents =
-            WorkerJournal::open(&worker.root.join("worker.db")).map_err(io::Error::other)?;
+            WorkerJournal::open(&worker.root.worker_db()).map_err(io::Error::other)?;
         intents.check_execution_history()?;
         let known = intents.worker_volumes()?;
         let volume_root = worker.root.join("volumes");

@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::host::StateLayout;
+
 #[test]
 fn test_absence_allows_startup_without_creating_state() -> io::Result<()> {
     let root = tempfile::tempdir()?;
@@ -11,7 +13,7 @@ fn test_absence_allows_startup_without_creating_state() -> io::Result<()> {
 #[test]
 fn test_every_existing_fence_blocks_without_parsing_it() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("recovery.json");
+    let path = root.path().recovery_marker();
     for bytes in [b"".as_slice(), b"partial", b"{\"schema_version\":999}"] {
         fs::write(&path, bytes)?;
         assert!(check(root.path()).is_err());
@@ -26,7 +28,7 @@ fn test_every_existing_fence_blocks_without_parsing_it() -> io::Result<()> {
 #[test]
 fn test_dangling_fence_cannot_bypass_recovery() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    std::os::unix::fs::symlink("missing", root.path().join("recovery.json"))?;
+    std::os::unix::fs::symlink("missing", root.path().recovery_marker())?;
     assert!(check(root.path()).is_err());
     Ok(())
 }
@@ -34,9 +36,8 @@ fn test_dangling_fence_cannot_bypass_recovery() -> io::Result<()> {
 pub(crate) fn node() -> io::Result<tempfile::TempDir> {
     let root = tempfile::tempdir()?;
     fs::write(root.path().join("daemon.lock"), b"")?;
-    crate::store::ControllerStore::open(&root.path().join("controller.db"))
-        .map_err(io::Error::other)?;
-    crate::store::WorkerJournal::open(&root.path().join("worker.db")).map_err(io::Error::other)?;
+    crate::store::ControllerStore::open(&root.path().controller_db()).map_err(io::Error::other)?;
+    crate::store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
     let images = Connection::open(root.path().join("images.db")).map_err(io::Error::other)?;
     images
         .execute_batch(
@@ -50,10 +51,10 @@ pub(crate) fn node() -> io::Result<tempfile::TempDir> {
 #[test]
 fn test_inventory_preserves_the_fence_and_rejects_an_active_daemon_lock() -> io::Result<()> {
     let root = node()?;
-    fs::write(root.path().join("recovery.json"), b"partial")?;
+    fs::write(root.path().recovery_marker(), b"partial")?;
     let report = inspect(root.path())?;
     assert!(report.quiescent && report.fenced);
-    assert_eq!(fs::read(root.path().join("recovery.json"))?, b"partial");
+    assert_eq!(fs::read(root.path().recovery_marker())?, b"partial");
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -74,16 +75,16 @@ fn test_controller_rollback_cannot_hide_a_completed_worker_attempt() -> io::Resu
         observed: crate::domain::ObservedState::Stopped { outcome: None },
         cleanup: CleanupState::TerminationConfirmed,
     };
-    let mut worker = crate::store::WorkerJournal::open(&root.path().join("worker.db"))
-        .map_err(io::Error::other)?;
+    let mut worker =
+        crate::store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
     worker.save(&record).map_err(io::Error::other)?;
-    let database_before = fs::read(root.path().join("worker.db"))?;
+    let database_before = fs::read(root.path().worker_db())?;
     let wal_before = fs::read(root.path().join("worker.db-wal"))?;
     assert!(check_worker_history(root.path()).is_err());
     let report = inspect(root.path())?;
     assert!(!report.quiescent);
     assert!(report.blockers.iter().any(|blocker| matches!(blocker, Blocker::UnrecognizedAttempt { attempt, .. } if *attempt == record.attempt)));
-    assert_eq!(fs::read(root.path().join("worker.db"))?, database_before);
+    assert_eq!(fs::read(root.path().worker_db())?, database_before);
     assert_eq!(fs::read(root.path().join("worker.db-wal"))?, wal_before);
     Ok(())
 }
@@ -146,7 +147,7 @@ fn test_unknown_database_versions_and_symlink_receipts_fail_closed() -> io::Resu
 #[test]
 fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
     let root = node()?;
-    let mut controller = crate::store::ControllerStore::open(&root.path().join("controller.db"))
+    let mut controller = crate::store::ControllerStore::open(&root.path().controller_db())
         .map_err(io::Error::other)?;
     let spec: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"example","image":"image","argv":["/app"],"env":{},
@@ -157,8 +158,8 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
         .create(crate::domain::RequestId::new(), spec)
         .map_err(io::Error::other)?
         .instance;
-    let mut worker = crate::store::WorkerJournal::open(&root.path().join("worker.db"))
-        .map_err(io::Error::other)?;
+    let mut worker =
+        crate::store::WorkerJournal::open(&root.path().worker_db()).map_err(io::Error::other)?;
     worker
         .save(&WorkerRecord {
             instance: instance.id,
@@ -177,9 +178,8 @@ fn test_the_current_attempt_need_not_already_be_in_history() -> io::Result<()> {
 #[test]
 fn test_a_new_node_does_not_require_an_existing_worker_database() -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    crate::store::ControllerStore::open(&root.path().join("controller.db"))
-        .map_err(io::Error::other)?;
+    crate::store::ControllerStore::open(&root.path().controller_db()).map_err(io::Error::other)?;
     check_worker_history(root.path())?;
-    assert!(!root.path().join("worker.db").exists());
+    assert!(!root.path().worker_db().exists());
     Ok(())
 }

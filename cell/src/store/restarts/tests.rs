@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::{
     domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime},
+    host::StateLayout,
     restart::{Policy, delay_ms},
 };
 
@@ -44,7 +45,7 @@ fn schedule(store: &mut ControllerStore, instance: &Instance) -> Result<Plan, St
 fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attempt()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("controller.db");
+    let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let first = instance(&mut store, Policy::OnFailure)?;
     store.observe(
@@ -81,7 +82,7 @@ fn test_backoff_deadline_and_retry_identity_survive_reopen_and_commit_one_attemp
 fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_later_manual_start()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("controller.db");
+    let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     store.observe(
@@ -111,7 +112,7 @@ fn test_stop_cancels_backoff_atomically_and_an_old_stop_retry_cannot_suspend_a_l
 fn test_quiescing_unknown_execution_preserves_its_original_uncertain_history()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let first = instance(&mut store, Policy::UnlessStopped)?;
     let unknown = ObservedState::Unknown {
         reason: "lost supervisor".into(),

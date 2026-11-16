@@ -11,6 +11,7 @@ use super::*;
 use crate::{
     cluster::Service,
     domain::{InstanceSpec, RequestId},
+    host::StateLayout,
     ledger::{AppendRequest, LeaseRequest, LeaseToken, Query, Spec, Writer},
     store::{ControllerStore, NOT_LEADER, StoreError},
     testing::free_address,
@@ -41,7 +42,7 @@ impl Controller {
 
 async fn first() -> Result<Controller> {
     let root = tempfile::tempdir()?;
-    let store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let store = ControllerStore::open(&root.path().controller_db())?;
     let service = Service::default();
     service
         .initialize(
@@ -66,7 +67,7 @@ async fn join(leader: &Controller) -> Result<Controller> {
     let root = tempfile::tempdir()?;
     let node = NodeId::new();
     join_cluster(root.path(), &grant, node, address()?).await?;
-    let store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let store = ControllerStore::open(&root.path().controller_db())?;
     let service = Service::default();
     service.resume(root.path(), node).await?;
     Ok(Controller {
@@ -201,7 +202,7 @@ async fn test_three_controllers_replicate_and_keep_ledger_fencing_after_the_lead
     wait(|| Ok(entries(follower.store()?).is_ok_and(|e| e == expected))).await?;
 
     // The old leader restarts from its own state and rejoins as a follower.
-    let store = ControllerStore::open(&a.root.path().join("controller.db"))?;
+    let store = ControllerStore::open(&a.root.path().controller_db())?;
     a.store = Some(store);
     let node = Identity::clone(&private_read::<Identity>(
         &a.root.path().join("cluster/identity.json"),
@@ -341,7 +342,7 @@ async fn test_commit_latency_with_one_and_three_controllers() -> Result {
             limits: Default::default(),
         },
     )?;
-    let path = a.root.path().join("controller.db");
+    let path = a.root.path().controller_db();
     let (total, slowest) = load(&path, writers, each)?;
     println!(
         "one controller: {} appends in {total:?} ({:?} each), slowest {slowest:?}",

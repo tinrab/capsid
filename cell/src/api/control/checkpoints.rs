@@ -8,7 +8,7 @@ use crate::{
     api::{Action, ApiError, encode},
     checkpoint::{State, quota},
     domain::{DesiredState, OperationKind},
-    host,
+    host::{self, StateLayout},
     supervisor::SupervisorConfig,
     worker::IntentStore,
 };
@@ -80,12 +80,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                     "checkpoint has no complete manifest".into(),
                 )
             })?;
-            let config: SupervisorConfig = host::read_json(
-                &root
-                    .join("attempts")
-                    .join(checkpoint.source_attempt.to_string())
-                    .join("supervisor.json"),
-            )?;
+            let config: SupervisorConfig =
+                host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
             manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
             quota::reserve(root, manifest.stored_bytes())?;
             worker.admit_restart(&instance, &store.list()?)?;

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, DesiredState, ObservedState},
-    host,
+    host::{self, StateLayout},
     logs::RetainedLog,
     remote_management::{self, Desired},
     runtime::Channel,
@@ -175,7 +175,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         validate_workspace_action(action)?;
     }
 
-    let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     if journal.node_id().map_err(io::Error::other)? != ticket.target.node
         || ticket.target.node != session.node
     {
@@ -232,9 +232,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         ));
     }
 
-    let directory = root
-        .join("attempts")
-        .join(ticket.target.attempt.to_string());
+    let directory = root.attempt(ticket.target.attempt);
     if let Operation::Logs { offset, serial } = ticket.operation {
         let name = if serial {
             "serial-log.json"
@@ -257,7 +255,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         ));
     }
 
-    let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+    let snapshot: Snapshot = host::read_json(&directory.status())?;
     if snapshot.attempt != ticket.target.attempt
         || snapshot.host_boot_id != host::boot_id()?
         || !host::process_is_live(&snapshot.supervisor)?
@@ -268,7 +266,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> io::Res
         ));
     }
 
-    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     let socket = Channel::of(root, &config);
     match &ticket.operation {
         Operation::WorkspaceClient { request_id, action } => {
@@ -550,7 +548,7 @@ fn wait_management_image(
     id: AttemptId,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
-    let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     loop {
         if cancel.is_cancelled() {
             return Err(io::ErrorKind::ConnectionAborted.into());

@@ -3,6 +3,7 @@ use std::{error::Error, path::PathBuf};
 use super::*;
 use crate::{
     domain::{Instance, InstanceSpec, RequestId, Runtime},
+    host::StateLayout,
     runtime::Channel,
     volume::{Filesystem, Mount, VolumeSpec, VolumeState},
 };
@@ -11,7 +12,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let volume = store.create_volume(
         RequestId::new(),
         VolumeSpec {

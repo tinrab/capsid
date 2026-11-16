@@ -781,6 +781,8 @@ fn state_name(state: &State) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use cell::host::StateLayout;
+
     use super::*;
 
     #[test]
@@ -807,7 +809,7 @@ mod tests {
     fn test_pending_placement_identifies_the_original_run_and_tracks_changed_blockers()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let mut store = cell::store::ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = cell::store::ControllerStore::open(&root.path().controller_db())?;
         let mut workload = store.deploy_workload(
             RequestId::new(),
             serde_json::from_value(serde_json::json!({

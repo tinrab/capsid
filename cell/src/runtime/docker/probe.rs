@@ -29,7 +29,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{AGENT, Client, Docker, POLL, call, inspect};
-use crate::{host, supervisor::private_directory};
+use crate::host::{self, private_directory};
 
 const IMAGE: &str = "cell-probe:1";
 const LABEL: &str = "cell.probe";

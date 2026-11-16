@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, DesiredState, InstanceId, TransferId},
-    host,
+    host::{self, StateLayout},
     private_network::Network,
     remote_management::Desired,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
@@ -76,7 +76,7 @@ impl Task {
                         Err(e) => Some(e.to_string()),
                     };
                     if let Some((id, management)) = active {
-                        let wanted = WorkerJournal::open(&root.join("worker.db"))
+                        let wanted = WorkerJournal::open(&root.worker_db())
                             .map_err(io::Error::other)
                             .and_then(|journal| wanted(&journal, id, management));
                         if !matches!(wanted, Ok(true)) {
@@ -143,7 +143,7 @@ async fn poll(
     prefer_management: bool,
     volumes: bool,
 ) -> io::Result<Option<Image>> {
-    let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     let observation = journal.execution_observations()?.into_iter().next();
     let application = if request_image {
         journal

@@ -12,7 +12,7 @@ use rustix::fs::MetadataExt;
 use super::{Lease, NetworkLease, SLOTS, command};
 use crate::{
     cluster,
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     supervisor::{ProcessState, Snapshot},
     versions,
 };
@@ -23,7 +23,7 @@ pub(crate) fn apply_existing(
     apply: bool,
 ) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let Some(entries) = fs::read_dir(root.join("attempts")).ignore_not_found()? else {
+    let Some(entries) = fs::read_dir(root.attempts()).ignore_not_found()? else {
         return Ok(());
     };
     let boot = host::boot_id()?;

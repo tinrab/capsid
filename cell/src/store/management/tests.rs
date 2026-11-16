@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     domain::{CleanupState, ClusterId, OperationKind, RequestId, Runtime, WorkerRecord},
     execution::{Command, Delivery},
+    host::StateLayout,
     node::{Capability, Capacity, Scheduling},
     placement::{self, Candidate},
 };
@@ -21,8 +22,8 @@ struct Fixture {
 impl Fixture {
     fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
-        let mut source = ControllerStore::open(&root.path().join("controller.db"))?;
-        let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
+        let mut source = ControllerStore::open(&root.path().controller_db())?;
+        let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         let node = worker.node_id()?;
         let cluster = ClusterId::new();
         worker.join_cluster(cluster, &"c".repeat(64), crate::cluster::Role::Worker)?;
@@ -301,12 +302,12 @@ fn test_source_reconstruction_and_worker_reopen_preserve_close_and_unproven_owne
     f.source.close_management(lease.intent.id)?;
     f.deliver()?;
     f.send_observation()?;
-    let controller = f.root.path().join("controller.db");
+    let controller = f.root.path().controller_db();
     drop(f.source);
     fs::remove_file(&controller)?;
     f.source = ControllerStore::open(&controller)?;
     drop(f.worker);
-    f.worker = WorkerJournal::open(&f.root.path().join("worker.db"))?;
+    f.worker = WorkerJournal::open(&f.root.path().worker_db())?;
     assert_eq!(
         f.source.management_lease(lease.intent.id)?.intent.desired,
         Desired::Closed
@@ -504,7 +505,7 @@ fn test_expiration_closes_without_releasing_disk_and_missing_worker_projection_i
         .connection
         .execute("DROP TABLE execution_management", [])?;
     drop(f.worker);
-    assert!(WorkerJournal::open(&f.root.path().join("worker.db")).is_err());
+    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
     Ok(())
 }
 
@@ -799,8 +800,8 @@ fn test_missing_current_launch_marker_is_refused_without_silently_repairing_owne
         [],
     )?;
     drop(f.worker);
-    assert!(WorkerJournal::open(&f.root.path().join("worker.db")).is_err());
-    let raw = Connection::open(f.root.path().join("worker.db"))?;
+    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
+    let raw = Connection::open(f.root.path().worker_db())?;
     assert!(raw.query_row(
         "SELECT json_type(record,'$.started') IS NULL FROM execution_management",
         [],

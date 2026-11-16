@@ -16,6 +16,7 @@ use crate::{
     egress::{self, grants::Scope},
     error::Category,
     fault, host,
+    host::{AttemptDir, StateLayout},
     logs::RetainedLog,
     runtime::docker,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
@@ -93,11 +94,8 @@ impl Worker {
         all: &[Instance],
         store: &mut impl IntentStore,
     ) -> io::Result<()> {
-        let directory = self
-            .root
-            .join("attempts")
-            .join(instance.attempt.to_string());
-        let snapshot = match host::read_json::<Snapshot>(&directory.join("status.json")) {
+        let directory = self.root.attempt(instance.attempt);
+        let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
             Ok(value)
                 if value.attempt == instance.attempt && value.schema_version == versions::STATE =>
             {
@@ -115,7 +113,7 @@ impl Worker {
             && observed.host_boot_id == self.boot
             && !host::process_is_live(&observed.supervisor)?
         {
-            let final_snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+            let final_snapshot: Snapshot = host::read_json(&directory.status())?;
             if final_snapshot.attempt != observed.attempt
                 || final_snapshot.supervisor != observed.supervisor
                 || final_snapshot.host_boot_id != observed.host_boot_id
@@ -198,7 +196,7 @@ impl Worker {
                 }
 
                 disk::collect_attempt(&self.root, attempt.id)?;
-                let owned = self.root.join("attempts").join(attempt.id.to_string());
+                let owned = self.root.attempt(attempt.id);
                 if owned.try_exists()? {
                     fs::remove_dir_all(owned)?;
                 }
@@ -211,10 +209,7 @@ impl Worker {
                     fs::remove_dir_all(jail)?;
                 }
                 if attempt.id != instance.attempt {
-                    for parent in [
-                        self.root.join("attempts"),
-                        self.root.join("jails/firecracker"),
-                    ] {
+                    for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
                         if parent.exists() {
                             host::sync_directory(parent)?;
                         }
@@ -239,7 +234,7 @@ impl Worker {
             }
 
             for parent in [
-                self.root.join("attempts"),
+                self.root.attempts(),
                 self.root.join("instances"),
                 self.root.join("jails/firecracker"),
             ] {
@@ -362,7 +357,7 @@ impl Worker {
             let termination_confirmed = journal
                 .as_ref()
                 .is_some_and(|record| record.cleanup != CleanupState::Pending);
-            if !termination_confirmed && directory.join("supervisor.json").exists() {
+            if !termination_confirmed && directory.supervisor().exists() {
                 self.stop(instance, &directory)?;
             }
 
@@ -370,10 +365,7 @@ impl Worker {
                 return self.stop(instance, &directory);
             }
 
-            if !termination_confirmed
-                && snapshot.is_none()
-                && directory.join("launch.intent").exists()
-            {
+            if !termination_confirmed && snapshot.is_none() && directory.launch_intent().exists() {
                 self.retry_bootstrap(instance, store)?;
                 return Ok(());
             }
@@ -413,7 +405,7 @@ impl Worker {
             }
         }
 
-        if directory.join("launch.intent").exists() {
+        if directory.launch_intent().exists() {
             if snapshot.is_none() {
                 self.retry_bootstrap(instance, store)?;
             }
@@ -457,7 +449,7 @@ impl Worker {
         if let Err(error) = self.prepare_and_launch(instance, store) {
             if error.kind() == io::ErrorKind::WouldBlock
                 && !Category::retained(&error).is_some_and(Category::is_terminal_startup_rejection)
-                && !directory.join("launch.intent").exists()
+                && !directory.launch_intent().exists()
             {
                 let pending = ObservedState::Pending {
                     stage: StartupStage::Preparation,
@@ -473,7 +465,7 @@ impl Worker {
             }
 
             // No launch is replayed after an uncertain external process-creation response.
-            let observed = if directory.join("launch.intent").exists() {
+            let observed = if directory.launch_intent().exists() {
                 ObservedState::Unknown {
                     reason: format!("launch did not complete: {error}"),
                 }
@@ -620,12 +612,7 @@ impl Worker {
                 || snapshot
                     .as_ref()
                     .is_some_and(|s| s.host_boot_id == self.boot && s.creation_uncertain()))
-            && self
-                .root
-                .join("attempts")
-                .join(instance.attempt.to_string())
-                .join("launch.intent")
-                .exists()
+            && self.root.attempt(instance.attempt).launch_intent().exists()
         {
             return Err(io::Error::other(
                 "VMM creation has no authoritative result; termination remains uncertain",
@@ -651,18 +638,8 @@ impl Worker {
             }
         }
 
-        egress::cleanup(
-            &self
-                .root
-                .join("attempts")
-                .join(instance.attempt.to_string()),
-            instance.attempt,
-        )?;
-        let config_path = self
-            .root
-            .join("attempts")
-            .join(instance.attempt.to_string())
-            .join("supervisor.json");
+        egress::cleanup(&self.root.attempt(instance.attempt), instance.attempt)?;
+        let config_path = self.root.attempt(instance.attempt).supervisor();
         match host::read_json::<SupervisorConfig>(&config_path) {
             Ok(config) if config.instance == instance.id && config.attempt == instance.attempt => {
                 restore::release_inputs(&self.root, &config)?;
@@ -695,10 +672,10 @@ impl Worker {
         Ok(())
     }
 
-    pub(crate) fn stop(&self, instance: &Instance, directory: &Path) -> io::Result<()> {
-        if !directory.join("stop.json").exists() {
+    pub(crate) fn stop(&self, instance: &Instance, directory: &AttemptDir) -> io::Result<()> {
+        if !directory.stop().exists() {
             host::atomic_json(
-                &directory.join("stop.json"),
+                &directory.stop(),
                 &StopIntent {
                     requested_ms: host::unix_millis()?,
                     grace_ms: 1500,
@@ -707,7 +684,7 @@ impl Worker {
         }
 
         if instance.spec.runtime == Runtime::Docker {
-            if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.join("status.json"))
+            if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.status())
                 && !host::process_is_live(&snapshot.supervisor)?
                 && matches!(snapshot.runtime, ProcessState::Running { .. })
             {
@@ -719,7 +696,7 @@ impl Worker {
         if self.mode == RuntimeMode::Jailed {
             // The service supervisor handles the normal deadline. systemd remains
             // the authority if a supervisor was killed and only its VMM survived.
-            let snapshot = host::read_json_optional::<Snapshot>(&directory.join("status.json"))?;
+            let snapshot = host::read_json_optional::<Snapshot>(&directory.status())?;
             if let Some(snapshot) = snapshot
                 && !host::process_is_live(&snapshot.supervisor)?
             {
@@ -731,7 +708,7 @@ impl Worker {
                     return Err(io::Error::other("systemd could not stop the VM unit"));
                 }
             }
-        } else if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.join("status.json"))
+        } else if let Ok(snapshot) = host::read_json::<Snapshot>(&directory.status())
             && snapshot.host_boot_id == self.boot
             && !host::process_is_live(&snapshot.supervisor)?
             && let ProcessState::Running { process } = &snapshot.runtime

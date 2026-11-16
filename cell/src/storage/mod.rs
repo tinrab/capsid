@@ -15,7 +15,6 @@ use crate::{
     domain::{ProcessIdentity, TransferId},
     host, image,
     pruning::Roots,
-    supervisor,
 };
 
 const DEFAULT_LIMIT: u64 = 8 * 1024 * 1024 * 1024;
@@ -139,8 +138,8 @@ impl ArtifactCache {
         let cache = Self {
             root: root.to_owned(),
         };
-        supervisor::private_directory(&cache.directory())?;
-        supervisor::private_directory(&cache.directory().join("leases"))?;
+        host::private_directory(&cache.directory())?;
+        host::private_directory(&cache.directory().join("leases"))?;
         let guard = cache.lock()?;
         let path = cache.directory().join("config.json");
         let existing = host::read_json_optional::<Config>(&path)?;
@@ -334,7 +333,7 @@ impl CacheLock {
 
         let id = Uuid::new_v4();
         let directory = self.cache.directory().join("leases").join(id.to_string());
-        supervisor::private_directory(&directory)?;
+        host::private_directory(&directory)?;
         host::atomic_json(&directory.join("record.json"), &lease)?;
         host::sync_directory(self.cache.directory().join("leases"))?;
         Ok(Writer {

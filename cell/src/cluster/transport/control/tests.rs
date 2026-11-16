@@ -7,7 +7,6 @@ use super::*;
 use crate::{
     cluster::{self, peers::BindRequest},
     domain::RequestId,
-    supervisor,
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -16,7 +15,7 @@ fn fixture()
 -> std::result::Result<(tempfile::TempDir, Context, cluster::Certificate, String), Box<dyn Error>> {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
-    supervisor::private_directory(&directory)?;
+    host::private_directory(&directory)?;
     let identity = pki::bootstrap(NodeId::new(), "127.0.0.1:19000".parse()?)?;
     Registry::initialize(&directory, &identity)?;
     let mut registry = Registry::open(&directory, &identity)?;

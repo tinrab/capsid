@@ -4,7 +4,7 @@ use super::*;
 fn test_cached_reuse_holds_its_own_gc_pin_without_a_staging_copy() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
-        supervisor::private_directory(&root.path().join(name))?;
+        host::private_directory(&root.path().join(name))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
@@ -107,7 +107,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
-        supervisor::private_directory(&root.path().join(name))?;
+        host::private_directory(&root.path().join(name))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(8192))?;
     let object = ObjectSpec {
@@ -152,7 +152,7 @@ fn test_receipt_expiry_and_dead_owners_release_reservations_without_reaping_live
         .directory()
         .join("leases")
         .join(Uuid::new_v4().to_string());
-    supervisor::private_directory(&orphan)?;
+    host::private_directory(&orphan)?;
     guard.reap()?;
     assert!(!directory.exists() && !orphan.exists());
     assert_eq!(guard.usage()?.leases, 0);
@@ -165,7 +165,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     for name in ["artifacts", "images"] {
-        supervisor::private_directory(&root.path().join(name))?;
+        host::private_directory(&root.path().join(name))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(16 * 1024))?;
     let transfer = TransferId::new();
@@ -206,7 +206,7 @@ fn test_reservations_bound_concurrent_writers_and_publication_preserves_existing
     assert_eq!(target.metadata()?.ino(), inode);
     second.finish()?;
     let linked = root.path().join("images").join("a".repeat(64));
-    supervisor::private_directory(&linked)?;
+    host::private_directory(&linked)?;
     fs::hard_link(target, linked.join(object.digest.hex()))?;
     assert_eq!(cache.lock()?.usage()?.used_bytes, 4096);
     cache.lock()?.consume(transfer)?;

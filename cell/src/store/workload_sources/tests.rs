@@ -1,5 +1,5 @@
 use super::*;
-use crate::{domain::NamedCreation, workload::Spec};
+use crate::{domain::NamedCreation, host::StateLayout, workload::Spec};
 
 fn definition() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
@@ -21,7 +21,7 @@ fn ready(revision: &Revision) -> Result<AcquisitionState, Box<dyn std::error::Er
 fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its_cache_root()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let receipt = RequestId::new();
     let mut workload = store.deploy_workload(receipt, definition()?)?;
@@ -56,7 +56,7 @@ fn test_ready_selection_survives_no_replicas_reopen_and_replay_then_releases_its
 fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_transaction()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let workload = store.deploy_workload(RequestId::new(), definition()?)?;
     let revision = store.workload_revision(workload.revision)?;
     let source = store.request_revision_source(revision.id)?;
@@ -89,7 +89,7 @@ fn test_deletion_fences_creation_and_late_source_progress_in_the_acceptance_tran
 fn test_pending_source_limit_preserves_existing_progress_and_rejected_identity()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let workload = store.deploy_workload(RequestId::new(), definition()?)?;
     let revision = store.workload_revision(workload.revision)?;
     let first = store.request_revision_source(revision.id)?;

@@ -611,6 +611,7 @@ mod tests {
     use super::*;
     use crate::{
         domain::Runtime,
+        host::StateLayout,
         restart::Policy,
         store::{Instance, InstanceSpec},
     };
@@ -670,7 +671,7 @@ mod tests {
     fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
+        let path = root.path().controller_db();
         let mut store = ControllerStore::open(&path)?;
         let instance = running(&mut store, "session")?;
         let create = CreateRequest {
@@ -722,7 +723,7 @@ mod tests {
     fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.path().controller_db())?;
         let instance = running(&mut store, "session")?;
         let created = store.create_checkpoint(&CreateRequest {
             request_id: RequestId::new(),

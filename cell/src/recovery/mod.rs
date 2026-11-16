@@ -3,7 +3,7 @@ use std::{collections::HashSet, ffi::OsStr, fs, io, path::Path, process};
 use crate::versions;
 
 pub(crate) fn check(root: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(root.join("recovery.json")) {
+    match fs::symlink_metadata(root.recovery_marker()) {
         Ok(_) => Err(io::Error::other(
             "state recovery is incomplete: verify restored content and worker ownership before removing recovery.json",
         )),
@@ -32,7 +32,7 @@ use crate::{
         Attempt, AttemptId, CleanupState, Instance, InstanceId, NodeId, PreparationId,
         ProcessIdentity, VolumeId, WorkerRecord, WorkloadId,
     },
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     management,
     preparation::Preparation,
     publication,
@@ -46,12 +46,12 @@ pub use remote::{RemoteInstance, RemoteVolume};
 
 fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, InstanceId>)> {
     let (schema, history): (_, Vec<Attempt>) = records(
-        &root.join("controller.db"),
+        &root.controller_db(),
         versions::STATE,
         "SELECT id,record FROM attempt_history",
     )?;
     let (_, instances): (_, Vec<Instance>) = records(
-        &root.join("controller.db"),
+        &root.controller_db(),
         versions::STATE,
         "SELECT id,record FROM instances",
     )?;
@@ -72,7 +72,7 @@ fn controller_attempts(root: &Path) -> io::Result<(u32, HashMap<AttemptId, Insta
 }
 
 pub(crate) fn check_worker_history(root: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(root.join("worker.db")) {
+    match fs::symlink_metadata(root.worker_db()) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
         Ok(_) => {}
@@ -80,7 +80,7 @@ pub(crate) fn check_worker_history(root: &Path) -> io::Result<()> {
 
     let (_, attempts) = controller_attempts(root)?;
     let (_, workers): (_, Vec<WorkerRecord>) = records(
-        &root.join("worker.db"),
+        &root.worker_db(),
         versions::STATE,
         "SELECT id,record FROM attempts",
     )?;
@@ -220,7 +220,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
     })?;
     let (controller_schema, attempts) = controller_attempts(&root)?;
     let (worker_schema, workers): (_, Vec<WorkerRecord>) = records(
-        &root.join("worker.db"),
+        &root.worker_db(),
         versions::STATE,
         "SELECT id,record FROM attempts",
     )?;
@@ -300,7 +300,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
     }
 
     let (_, volumes): (_, Vec<Volume>) = records(
-        &root.join("controller.db"),
+        &root.controller_db(),
         versions::STATE,
         "SELECT id,record FROM volumes",
     )?;
@@ -350,7 +350,7 @@ pub fn inspect(root: &Path) -> io::Result<Inventory> {
             .into_iter()
             .map(|identity| Blocker::Process { identity }),
     );
-    let fenced = fs::symlink_metadata(root.join("recovery.json"))
+    let fenced = fs::symlink_metadata(root.recovery_marker())
         .ignore_not_found()?
         .is_some();
     Ok(Inventory {

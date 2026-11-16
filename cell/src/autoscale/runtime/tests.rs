@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     autoscale::Policy,
     domain::{ProcessIdentity, WorkloadId},
+    host::StateLayout,
 };
 
 fn time(millis: u64) -> BootTime {
@@ -122,7 +123,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         workload::Spec,
     };
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let specification: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers","kind":"service","image":"fixture","egress":"none","replicas":2,
         "autoscale":{"scale_up_window_ms":1000,"scale_down_window_ms":4000,"cooldown_ms":1000,

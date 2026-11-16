@@ -21,11 +21,10 @@ use super::{
 };
 use crate::{
     domain::NodeId,
-    host,
+    host::{self, StateLayout},
     store::{
         ControllerStore, NOT_LEADER, Replicated, WorkerJournal, has_local_instances, prepare_join,
     },
-    supervisor,
 };
 
 pub(crate) const RAFT_PATH: &str = "/controller/v1/raft";
@@ -145,7 +144,7 @@ pub(crate) fn remove(root: &Path, store: &ControllerStore, member: u64) -> io::R
 pub(crate) async fn serve(root: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
     let request: Request = serde_json::from_slice(body)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid raft request"))?;
-    let response = crate::store::serve_raft(&root.join("controller.db"), request).await?;
+    let response = crate::store::serve_raft(&root.controller_db(), request).await?;
     serde_json::to_vec(&response).map_err(io::Error::other)
 }
 
@@ -153,8 +152,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     let request: JoinRequest = serde_json::from_slice(body)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid join request"))?;
     Endpoint::try_from(request.address)?;
-    let controller =
-        Replicated::open_registry(&root.join("controller.db")).map_err(io::Error::other)?;
+    let controller = Replicated::open_registry(&root.controller_db()).map_err(io::Error::other)?;
     if !controller.leader() {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, NOT_LEADER));
     }
@@ -168,8 +166,7 @@ pub(crate) fn join(root: &Path, identity: &Identity, body: &[u8]) -> io::Result<
     }
 
     // Another leader could not reach instances on this controller's host.
-    let state =
-        Replicated::open_controller(&root.join("controller.db")).map_err(io::Error::other)?;
+    let state = Replicated::open_controller(&root.controller_db()).map_err(io::Error::other)?;
     if has_local_instances(&state).map_err(io::Error::other)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -205,7 +202,7 @@ pub async fn join_controller(
 ) -> io::Result<u64> {
     let grant: super::Grant = private_read(enrollment_file)?;
     grant.cluster.validate()?;
-    let node = WorkerJournal::open(&root.join("worker.db"))
+    let node = WorkerJournal::open(&root.worker_db())
         .and_then(|journal| journal.node_id())
         .map_err(io::Error::other)?;
     join_cluster(root, &grant, node, address).await
@@ -245,9 +242,9 @@ async fn join_cluster(
         return Err(io::Error::other("join reply belongs to another cluster"));
     }
 
-    supervisor::private_directory(&directory)?;
+    host::private_directory(&directory)?;
     prepare_join(
-        &root.join("controller.db"),
+        &root.controller_db(),
         reply.member,
         &reply.epoch.parse().map_err(io::Error::other)?,
     )

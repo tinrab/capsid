@@ -6,7 +6,9 @@ use crate::{
     domain::{AgentId, AgentTag, Instance, NodeId, ObservedState, OperationKind, RequestId},
     egress::{EgressPolicy, access},
     execution::{self, Command},
-    host, versions,
+    host,
+    host::StateLayout,
+    versions,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -87,7 +89,7 @@ impl Fixture {
             host::boot_time()?.millis,
         )?;
         drop(registry);
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.path().controller_db())?;
         let policy = store.put_egress(
             RequestId::new(),
             "agent",
@@ -289,7 +291,7 @@ fn test_original_owner_cleanup_survives_replacement_on_another_node_without_rest
     fixture.peer = owner_peer;
     fixture.session = owner_session;
     // Reopen from disk; the previous owner must close the state first.
-    let path = fixture.root.path().join("controller.db");
+    let path = fixture.root.path().controller_db();
     drop(mem::replace(
         &mut fixture.store,
         ControllerStore::open(Path::new(":memory:"))?,

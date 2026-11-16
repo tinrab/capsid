@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
 
@@ -80,6 +80,28 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     read_json(path).ignore_not_found()
+}
+
+pub fn private_directory(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.is_dir()
+                || metadata.uid() != rustix::process::geteuid().as_raw()
+                || metadata.permissions().mode() & 0o077 != 0
+            {
+                return Err(io::Error::other(format!(
+                    "{} must be an owned private directory; existing directories are never chmodded implicitly",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path),
+        Err(error) => Err(error),
+    }
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {

@@ -12,7 +12,7 @@ use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
 
 use super::{AuthorityEpoch, StoreError};
-use crate::{ledger::Commits, versions};
+use crate::{host::StateLayout, ledger::Commits, versions};
 
 pub(crate) const FIRST_MEMBER: NodeId = 1;
 
@@ -218,7 +218,7 @@ impl Leadership {
 fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
     if path == Path::new(":memory:") {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("controller.db");
+        let path = directory.path().controller_db();
         return start(&path, Some(directory)).map(Arc::new);
     }
 

@@ -5,6 +5,7 @@ use crate::{
     domain::{
         DesiredState, Instance, InstanceSpec, NamedCreation, OperationKind, RunSource, RunSpec,
     },
+    host::StateLayout,
     job::Outcome,
     volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
@@ -21,7 +22,7 @@ fn instance_spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Er
 #[test]
 fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_loss() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let first = drain::DrainRequest {
@@ -84,7 +85,7 @@ fn test_policy_replay_cannot_undo_resume_or_newer_drain_and_survives_projection_
 #[test]
 fn test_draining_refuses_new_explicit_work_storage_and_starts_but_preserves_receipts() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let request = RequestId::new();
     let spec = instance_spec("accepted")?;
@@ -221,7 +222,7 @@ fn bound_workload(
 #[test]
 fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanup() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "job")?;
     let now = crate::host::unix_millis()?;
@@ -285,7 +286,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
 fn test_drain_uses_one_stable_rollout_and_failed_replacement_requires_new_operator_intent() -> Result
 {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
     let (workload, instance) = bound_workload(&mut store, node, "service")?;
     let now = crate::host::unix_millis()?;

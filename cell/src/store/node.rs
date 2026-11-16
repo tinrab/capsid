@@ -6,6 +6,7 @@ use super::{StoreError, WorkerJournal};
 use crate::{
     cluster::Role,
     domain::{ClusterId, NodeId},
+    host::StateLayout,
 };
 
 pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreError> {
@@ -74,7 +75,7 @@ pub(crate) fn read_cluster(
 }
 
 pub(crate) fn cluster_worker(root: &Path) -> Result<bool, StoreError> {
-    let path = root.join("worker.db");
+    let path = root.worker_db();
     match fs::symlink_metadata(&path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -147,7 +148,7 @@ pub(crate) fn check_worker_cluster(
     ca: &str,
     role: Role,
 ) -> Result<(), StoreError> {
-    let path = root.join("worker.db");
+    let path = root.worker_db();
     if !fs::symlink_metadata(&path)?.file_type().is_file() {
         return Err(StoreError::Conflict(
             "worker journal must be a regular file".into(),
@@ -172,7 +173,7 @@ pub(crate) fn check_enrollment_state(
     ca: &str,
     role: Role,
 ) -> Result<(), StoreError> {
-    let path = root.join("worker.db");
+    let path = root.worker_db();
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -214,17 +215,16 @@ mod tests {
     #[test]
     fn test_worker_identity_survives_reopen_and_controller_rebuild() -> Result {
         let root = tempfile::tempdir()?;
-        let path = root.path().join("worker.db");
-        let mut controller =
-            super::super::ControllerStore::open(&root.path().join("controller.db"))?;
+        let path = root.path().worker_db();
+        let mut controller = super::super::ControllerStore::open(&root.path().controller_db())?;
         let mut journal = WorkerJournal::open(&path)?;
         let id = journal.node_id()?;
         journal.bind_authority(&controller.authority_epoch()?)?;
         drop(journal);
         let expected_epoch = controller.authority_epoch()?;
         drop(controller);
-        fs::remove_file(root.path().join("controller.db"))?;
-        controller = super::super::ControllerStore::open(&root.path().join("controller.db"))?;
+        fs::remove_file(root.path().controller_db())?;
+        controller = super::super::ControllerStore::open(&root.path().controller_db())?;
         assert_eq!(controller.authority_epoch()?, expected_epoch);
         assert_eq!(WorkerJournal::open(&path)?.node_id()?, id);
         assert_ne!(
@@ -242,7 +242,7 @@ mod tests {
             "UPDATE node_identity SET node='not-a-node-id'",
         ] {
             let root = tempfile::tempdir()?;
-            let path = root.path().join("worker.db");
+            let path = root.path().worker_db();
             let journal = WorkerJournal::open(&path)?;
             journal.connection.execute_batch(damage)?;
             drop(journal);
@@ -251,7 +251,7 @@ mod tests {
                 super::super::check_controller_binding(root.path()).is_err(),
                 "{damage}"
             );
-            assert!(!root.path().join("controller.db").exists());
+            assert!(!root.path().controller_db().exists());
             assert_eq!(fs::read(&path)?, before);
             assert!(WorkerJournal::open(&path).is_err(), "{damage}");
         }
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {
         let root = tempfile::tempdir()?;
-        let path = root.path().join("worker.db");
+        let path = root.path().worker_db();
         let cluster = ClusterId::new();
         let ca = "b".repeat(64);
         let mut journal = WorkerJournal::open(&path)?;
@@ -283,7 +283,7 @@ mod tests {
     fn test_modern_role_damage_is_rejected_before_migration_can_recreate_it() -> Result {
         for damage in ["DELETE FROM node_role", "DROP TABLE node_role"] {
             let root = tempfile::tempdir()?;
-            let path = root.path().join("worker.db");
+            let path = root.path().worker_db();
             let journal = WorkerJournal::open(&path)?;
             journal.connection.execute_batch(damage)?;
             drop(journal);

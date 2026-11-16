@@ -6,9 +6,8 @@ use super::{BULK_PROTOCOL, CONTROL_PROTOCOL, DATA_PROTOCOL, configure};
 use crate::{
     cluster::{self, Role, Service},
     domain::{NodeId, RequestId},
-    host,
+    host::{self, StateLayout},
     node::{Destination, Ingress},
-    supervisor,
     testing::free_address,
     versions,
 };
@@ -62,8 +61,8 @@ async fn test_independent_control_selection_preserves_peer_data_renewal_and_revo
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let worker = temporary.path().join("worker");
-        supervisor::private_directory(&controller)?;
-        supervisor::private_directory(&worker)?;
+        host::private_directory(&controller)?;
+        host::private_directory(&worker)?;
         let worker_identity = Identity::create(&worker.join("peer"))?;
         let worker_peer = worker_identity.peer_id();
         let peer_address = address()?;
@@ -294,7 +293,7 @@ fn test_worker_data_preflight_requires_its_control_peer_permission() -> Result {
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    supervisor::private_directory(&worker)?;
+    host::private_directory(&worker)?;
     let mut permission = permission(controller, vec![]);
     permission.protocols.remove(DATA_PROTOCOL);
     configure(&worker, &profile(address()?, vec![permission]))?;
@@ -315,7 +314,7 @@ fn test_retained_profile_cannot_disable_control_reservation_before_startup() -> 
     let root = tempfile::tempdir()?;
     let controller = Identity::create(&root.path().join("controller"))?.peer_id();
     let worker = root.path().join("worker");
-    supervisor::private_directory(&worker)?;
+    host::private_directory(&worker)?;
     configure(
         &worker,
         &profile(address()?, vec![permission(controller, vec![])]),
@@ -362,8 +361,8 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let initial = profile(address()?, vec![permission(controller, vec![])]);
     assert!(cluster::join(&node, &file, Some(&initial)).await.is_err());
     let key = fs::read(node.join("peer/identity.json"))?;
-    let pending = fs::read(node.join("enrollment.pending.json"))?;
-    assert!(node.join("worker.db").exists());
+    let pending = fs::read(node.enrollment_pending())?;
+    assert!(node.worker_db().exists());
 
     let mut invalid = initial.clone();
     invalid.peers[0].protocols.remove(CONTROL_PROTOCOL);
@@ -371,7 +370,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     assert!(cluster::join(&node, &file, Some(&invalid)).await.is_err());
     assert_eq!(fs::read(node.join("peer/config.json"))?, retained);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
-    assert_eq!(fs::read(node.join("enrollment.pending.json"))?, pending);
+    assert_eq!(fs::read(node.enrollment_pending())?, pending);
 
     let mut corrected = initial;
     corrected.limits.connections += 1;
@@ -380,7 +379,7 @@ async fn test_enrollment_preflight_preserves_key_and_intent_while_correcting_pro
     let actual: Config = super::private_read(&node.join("peer/config.json"))?;
     assert_eq!(serde_json::to_vec(&actual)?, serde_json::to_vec(&expected)?);
     assert_eq!(fs::read(node.join("peer/identity.json"))?, key);
-    assert_eq!(fs::read(node.join("enrollment.pending.json"))?, pending);
+    assert_eq!(fs::read(node.enrollment_pending())?, pending);
     Ok(())
 }
 
@@ -403,8 +402,8 @@ async fn test_invalid_enrollment_profile_has_no_key_journal_or_pending_intent() 
     assert!(cluster::join(&node, &file, Some(&invalid)).await.is_err());
     assert!(!node.join("peer/identity.json").exists());
     assert!(!node.join("peer/config.json").exists());
-    assert!(!node.join("worker.db").exists());
-    assert!(!node.join("enrollment.pending.json").exists());
+    assert!(!node.worker_db().exists());
+    assert!(!node.enrollment_pending().exists());
     Ok(())
 }
 
@@ -416,8 +415,8 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         let temporary = tempfile::tempdir()?;
         let controller = temporary.path().join("controller");
         let node = temporary.path().join("node");
-        supervisor::private_directory(&controller)?;
-        supervisor::private_directory(&node)?;
+        host::private_directory(&controller)?;
+        host::private_directory(&node)?;
         let old = Identity::create(&node.join("peer"))?.peer_id();
         let replacement = temporary.path().join("replacement");
         let new = Identity::create(&replacement)?.peer_id();
@@ -464,7 +463,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(networking["controller_peer"], serde_json::json!(control));
         assert_eq!(networking["authority_source"], "local_snapshot");
         assert_eq!(networking["runtime"]["available"], false);
-        let membership = fs::read(node.join("membership.json"))?;
+        let membership = fs::read(node.membership())?;
         let profile = fs::read(node.join("peer/config.json"))?;
         let original: Config = serde_json::from_slice(&profile)?;
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
@@ -508,7 +507,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(peers::activate(&node, old, &replacement, role)?, intent);
         assert_eq!(Identity::load(&node.join("peer"))?.peer_id(), new);
-        assert_eq!(fs::read(node.join("membership.json"))?, membership);
+        assert_eq!(fs::read(node.membership())?, membership);
         assert_eq!(fs::read(node.join("peer/config.json"))?, profile);
         // An installed local key has no authority until an administrator accepts it.
         assert!(peers::bind(&node, role).await.is_err());
@@ -521,7 +520,7 @@ async fn test_explicit_activation_preserves_node_history_and_requires_controller
         assert_eq!(bound.generation, accepted.generation);
         assert_eq!(bound.certificate_sha256, enrolled.certificate_sha256);
         assert!(peers::activate(&node, PeerId::random(), &replacement, role).is_err());
-        assert_eq!(fs::read(node.join("membership.json"))?, membership);
+        assert_eq!(fs::read(node.membership())?, membership);
         assert_eq!(fs::read(node.join("peer/config.json"))?, profile);
         assert!(!node.join("peer/peer.sock").exists());
         service.shutdown().await;
@@ -558,7 +557,7 @@ async fn test_private_tls_rejects_valid_certificate_from_a_different_enrolled_ou
     let source = temporary.path().join("source");
     let destination = temporary.path().join("destination");
     for root in [&controller, &source, &destination] {
-        supervisor::private_directory(root)?;
+        host::private_directory(root)?;
     }
     let source_peer = Identity::create(&source.join("peer"))?.peer_id();
     let destination_peer = Identity::create(&destination.join("peer"))?.peer_id();
@@ -717,8 +716,8 @@ async fn test_tcp_probe_rejects_retired_peer_binding_without_revoking_its_tls_ce
     let controller = temporary.path().join("controller");
     let node = temporary.path().join("worker");
     let replacement = temporary.path().join("replacement");
-    supervisor::private_directory(&controller)?;
-    supervisor::private_directory(&node)?;
+    host::private_directory(&controller)?;
+    host::private_directory(&node)?;
     let old = Identity::create(&node.join("peer"))?.peer_id();
     let new = Identity::create(&replacement)?.peer_id();
     let listen = address()?;

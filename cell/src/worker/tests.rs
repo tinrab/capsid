@@ -9,11 +9,13 @@ use crate::{
     },
     egress::EgressPolicy,
     error::Category,
+    host::StateLayout,
     image,
     job::{self, Outcome},
     private_network::Attachment,
     recovery,
     runtime::Firecracker,
+    supervisor,
     supervisor::{ProcessState, Snapshot},
     versions,
 };
@@ -22,7 +24,7 @@ use crate::{
 fn test_transient_admission_preserves_attempt_without_allocation_and_allows_cancellation()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, _) = admission_fixture()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     worker.reserve_auxiliary(None);
     for _ in 0..3 {
@@ -38,13 +40,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
             }
         );
         assert!(worker.journal.get(instance.attempt)?.is_none());
-        assert!(
-            !worker
-                .root
-                .join("attempts")
-                .join(instance.attempt.to_string())
-                .exists()
-        );
+        assert!(!worker.root.attempt(instance.attempt).exists());
         assert!(worker.children.is_empty());
     }
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
@@ -76,7 +72,7 @@ fn test_transient_admission_preserves_attempt_without_allocation_and_allows_canc
 fn test_permanent_admission_failure_is_not_hidden_by_capacity_pressure()
 -> Result<(), Box<dyn Error>> {
     let (root, mut worker, spec, path) = admission_fixture()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
     manifest
@@ -112,7 +108,7 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
             revision: NonZeroU64::MIN,
         },
     );
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     store.observe(
@@ -156,9 +152,8 @@ fn test_pending_diagnostics_change_without_rewinding_preparation_and_survive_reo
     assert!(
         !worker
             .root
-            .join("attempts")
-            .join(instance.attempt.to_string())
-            .join("launch.intent")
+            .attempt(instance.attempt)
+            .launch_intent()
             .exists()
     );
     assert!(worker.children.is_empty());
@@ -208,7 +203,7 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
             revision: NonZeroU64::MIN,
         },
     );
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     spec.name = "queued-first".into();
     let first = store.create(RequestId::new(), spec.clone())?.instance;
     spec.name = "queued-second".into();
@@ -262,7 +257,7 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
         (cell_protocol::VERSION + 1).into(),
     );
     fs::write(metadata, serde_json::to_vec(&manifest)?)?;
-    let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&worker.root.controller_db())?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     let failed = store.get(&instance.id.to_string())?;
@@ -279,15 +274,9 @@ fn test_unallocated_admission_failure_releases_capacity_but_launch_evidence_stay
         Reservations::default()
     );
     assert_eq!(worker.reserved_cpus(slice::from_ref(&failed), None)?, 0);
-    let directory = worker
-        .root
-        .join("attempts")
-        .join(failed.attempt.to_string());
-    supervisor::private_directory(&directory)?;
-    fs::write(
-        directory.join("launch.intent"),
-        "uncertain process creation",
-    )?;
+    let directory = worker.root.attempt(failed.attempt);
+    host::private_directory(&directory)?;
+    fs::write(directory.launch_intent(), "uncertain process creation")?;
     assert_eq!(
         worker.reserved_cpus(slice::from_ref(&failed), None)?,
         u64::from(failed.spec.resources.vcpus)
@@ -306,7 +295,7 @@ fn test_local_cpu_claims_block_new_starts_until_confirmed_termination() -> Resul
 {
     let (_root, mut worker, mut spec, _) = admission_fixture()?;
     spec.name = "cpu-candidate".into();
-    let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&worker.root.controller_db())?;
     let candidate = store.create(RequestId::new(), spec)?.instance;
     let count = thread::available_parallelism()?.get() / 32 + 1;
     let mut all = vec![candidate.clone()];
@@ -403,7 +392,7 @@ fn test_worker_capacity_refusals_are_retryable() -> Result<(), Box<dyn Error>> {
         PendingReason::from_io(&error),
         Some(PendingReason::DiskCapacity)
     );
-    let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&worker.root.controller_db())?;
     spec.name = "capacity".into();
     let mut instance = store.create(RequestId::new(), spec)?.instance;
     instance.worker = Some(worker.journal.node_id()?);
@@ -440,7 +429,7 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
 -> Result<(), Box<dyn Error>> {
     use std::collections::BTreeSet;
     let (_root, mut worker, _spec, _path) = admission_fixture()?;
-    let store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    let store = ControllerStore::open(&worker.root.controller_db())?;
     let all = store.list()?;
     let mut full = all.clone();
     let total = admission::host_memory()?.0;
@@ -533,7 +522,7 @@ fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_sp
             revision: NonZeroU64::MIN,
         },
     );
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     worker.reconcile_one(&instance, slice::from_ref(&instance), &mut store)?;
     let pending = store.get(&instance.id.to_string())?;
@@ -548,9 +537,8 @@ fn test_unavailable_key_preserves_preparation_attempt_and_allows_stop_without_sp
     assert!(
         !worker
             .root
-            .join("attempts")
-            .join(instance.attempt.to_string())
-            .join("launch.intent")
+            .attempt(instance.attempt)
+            .launch_intent()
             .exists()
     );
     assert!(worker.children.is_empty());
@@ -576,7 +564,7 @@ fn test_stopped_unclaimed_secret_attempt_can_bootstrap_cleanup_without_a_key()
             revision: NonZeroU64::MIN,
         },
     );
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
     let instance = store.get(&instance.id.to_string())?;
@@ -654,7 +642,7 @@ fn uncreated_attempt(
             docker: None,
         },
     )?;
-    let mut store = ControllerStore::open(&root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
         .create(
             RequestId::new(),
@@ -680,9 +668,9 @@ fn uncreated_attempt(
             },
         )?
         .instance;
-    let directory = root.join("attempts").join(instance.attempt.to_string());
-    supervisor::private_directory(&directory)?;
-    fs::write(directory.join("launch.intent"), "supervisor was requested")?;
+    let directory = root.attempt(instance.attempt);
+    host::private_directory(&directory)?;
+    fs::write(directory.launch_intent(), "supervisor was requested")?;
     let snapshot = Snapshot {
         schema_version: versions::STATE,
         attempt: instance.attempt,
@@ -720,7 +708,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released()
     private.egress = EgressPolicy::Public;
     assert_eq!(private.reserved_memory_mib()? - public, 64);
 
-    let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&worker.root.controller_db())?;
     let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
     snapshot.supervisor = host::process_identity(process.0.id())?;
     snapshot.runtime = ProcessState::Running {
@@ -729,11 +717,7 @@ fn test_network_memory_is_reserved_until_termination_proof_and_stays_released()
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(cell_protocol::ExitOutcome::Code(0)),
     };
-    let path = worker
-        .root
-        .join("attempts")
-        .join(instance.attempt.to_string())
-        .join("status.json");
+    let path = worker.root.attempt(instance.attempt).status();
     host::atomic_json(&path, &snapshot)?;
     worker.reconcile(&mut store)?;
     // An application exit does not prove its VMM or DNS workers have ended.
@@ -791,22 +775,19 @@ fn test_unknown_outcome_releases_resources_only_after_actual_termination_proof()
         snapshot.observed = ObservedState::Unknown {
             reason: "network owner interrupted application execution".into(),
         };
-        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+        let mut store = ControllerStore::open(&worker.root.controller_db())?;
         store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
-        let directory = worker
-            .root
-            .join("attempts")
-            .join(instance.attempt.to_string());
+        let directory = worker.root.attempt(instance.attempt);
         if let Some(vmm) = vmm {
             if matches!(vmm, ProcessState::Running { .. }) {
                 snapshot.supervisor = host::process_identity(std::process::id())?;
             }
             snapshot.runtime = vmm;
-            host::atomic_json(&directory.join("status.json"), &snapshot)?;
+            host::atomic_json(&directory.status(), &snapshot)?;
         } else {
             // Missing metadata is not evidence that a previously admitted
             // execution stopped, even if its launch intent also vanished.
-            fs::remove_file(directory.join("launch.intent"))?;
+            fs::remove_file(directory.launch_intent())?;
             worker.journal.save(&WorkerRecord {
                 instance: instance.id,
                 attempt: instance.attempt,
@@ -867,13 +848,10 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
         application_ready: true,
         readiness: None,
     };
-    let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&worker.root.controller_db())?;
     store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
-    let directory = worker
-        .root
-        .join("attempts")
-        .join(instance.attempt.to_string());
-    host::atomic_json(&directory.join("status.json"), &snapshot)?;
+    let directory = worker.root.attempt(instance.attempt);
+    host::atomic_json(&directory.status(), &snapshot)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         worker.reconcile(&mut store)?;
@@ -889,7 +867,7 @@ fn test_dead_supervisor_stops_its_orphaned_vmm_without_changing_application_outc
     assert!(matches!(retained.observed, ObservedState::Unknown { .. }));
     assert_eq!(retained.desired, DesiredState::Running);
     assert_eq!(retained.attempt, instance.attempt);
-    assert!(directory.join("stop.json").exists());
+    assert!(directory.stop().exists());
     assert_eq!(
         worker
             .reservations(slice::from_ref(&retained), None)?
@@ -966,15 +944,8 @@ fn test_lost_supervisor_does_not_erase_a_confirmed_exit_from_the_worker_journal(
     snapshot.observed = ObservedState::Stopped {
         outcome: Some(cell_protocol::ExitOutcome::Code(7)),
     };
-    host::atomic_json(
-        &worker
-            .root
-            .join("attempts")
-            .join(instance.attempt.to_string())
-            .join("status.json"),
-        &snapshot,
-    )?;
-    let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
+    host::atomic_json(&worker.root.attempt(instance.attempt).status(), &snapshot)?;
+    let mut store = ControllerStore::open(&worker.root.controller_db())?;
     store.observe(instance.id, instance.attempt, snapshot.observed.clone())?;
     worker.reconcile(&mut store)?;
     assert_eq!(
@@ -998,14 +969,11 @@ fn test_missing_supervisor_metadata_keeps_stop_and_removal_ownership() -> Result
     for action in [OperationKind::Stop, OperationKind::Remove] {
         let (_files, mut worker, instance, _snapshot) = uncreated_attempt(EgressPolicy::None)?;
         let mut process = TestProcess(Command::new("sleep").arg("30").spawn()?);
-        let mut store = ControllerStore::open(&worker.root.join("controller.db"))?;
-        let directory = worker
-            .root
-            .join("attempts")
-            .join(instance.attempt.to_string());
-        fs::remove_file(directory.join("launch.intent"))?;
+        let mut store = ControllerStore::open(&worker.root.controller_db())?;
+        let directory = worker.root.attempt(instance.attempt);
+        fs::remove_file(directory.launch_intent())?;
         let private = worker.root.join("instances").join(instance.id.to_string());
-        supervisor::private_directory(&private)?;
+        host::private_directory(&private)?;
         fs::write(private.join("private.ext4"), "retain execution data")?;
         worker.journal.save(&WorkerRecord {
             instance: instance.id,
@@ -1066,7 +1034,7 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
-    let mut store = ControllerStore::open(&root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
         .create(
             RequestId::new(),
@@ -1099,14 +1067,14 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         ObservedState::Stopped { outcome: None },
     )?;
     store.request(instance.id, RequestId::new(), OperationKind::Remove)?;
-    let directory = root.join("attempts").join(instance.attempt.to_string());
-    supervisor::private_directory(&directory)?;
+    let directory = root.attempt(instance.attempt);
+    host::private_directory(&directory)?;
     fs::write(
-        directory.join("launch.intent"),
+        directory.launch_intent(),
         "supervisor metadata was removed first",
     )?;
     let private = root.join("instances").join(instance.id.to_string());
-    supervisor::private_directory(&private)?;
+    host::private_directory(&private)?;
     fs::write(private.join("private.ext4"), "retained data")?;
     let unrelated = root.join("instances/unrelated");
     fs::write(&unrelated, "preserve")?;
@@ -1150,7 +1118,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
         docker: None,
     };
     let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?;
-    let mut store = ControllerStore::open(&root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.controller_db())?;
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"completed","image":"a".repeat(64),"argv":["/app"],"env":{},"resources":ResourceLimits::default()}),
     )?;
@@ -1172,8 +1140,8 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
         },
     )?;
     for attempt in [first.attempt, last.attempt] {
-        let directory = root.join("attempts").join(attempt.to_string());
-        supervisor::private_directory(&directory)?;
+        let directory = root.attempt(attempt);
+        host::private_directory(&directory)?;
         fs::write(directory.join("retained"), "owned attempt")?;
         worker.journal.save(&WorkerRecord {
             instance: first.id,
@@ -1199,7 +1167,7 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
         ObservedState::Removed
     );
     for attempt in [first.attempt, last.attempt] {
-        assert!(!root.join("attempts").join(attempt.to_string()).exists());
+        assert!(!root.attempt(attempt).exists());
         assert_eq!(
             worker
                 .journal

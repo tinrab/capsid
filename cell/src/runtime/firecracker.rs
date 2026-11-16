@@ -14,10 +14,10 @@ use crate::{
     disk::DiskClaims,
     domain::DiskStagingId,
     egress::EgressPolicy,
-    host,
+    host::{self, StateLayout},
     image::PreparedImage,
     runtime,
-    supervisor::{Purpose, RuntimeMode, SupervisorConfig, private_directory},
+    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
     template::files,
     volume_jobs,
 };
@@ -36,10 +36,7 @@ pub(crate) fn directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
             .join("jails/firecracker")
             .join(config.attempt.to_string())
             .join("root"),
-        RuntimeMode::DiagnosticUnjailed => state
-            .join("attempts")
-            .join(config.attempt.to_string())
-            .join("vm"),
+        RuntimeMode::DiagnosticUnjailed => state.attempt(config.attempt).join("vm"),
     }
 }
 
@@ -49,7 +46,7 @@ pub(crate) fn prepare(
     claims: &mut DiskClaims,
 ) -> io::Result<()> {
     let root = directory(state, config);
-    private_directory(&root)?;
+    host::private_directory(&root)?;
     let image = PreparedImage::load(
         &state
             .join("images")
@@ -110,7 +107,7 @@ pub(crate) fn prepare(
     }
 
     let private = state.join("instances").join(config.instance.to_string());
-    private_directory(&private)?;
+    host::private_directory(&private)?;
     if config.restore.is_some() {
         crate::checkpoint::restore::prepare(state, config, &root)?;
     }

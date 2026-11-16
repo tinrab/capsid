@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     domain::{NamedCreation, PreparationId, SecretReference},
     egress::access::{Destination, Limits, Operation, Permission, Policy},
+    host::StateLayout,
     workload::{AcquisitionState, Spec},
 };
 
@@ -29,7 +30,7 @@ fn policy(host: &str) -> std::io::Result<Definition> {
 #[test]
 fn test_replay_and_pinned_revisions_survive_updates_removal_and_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let create = RequestId::new();
     let first = store.put_egress(create, "agent", None, policy("example.com:443")?)?;
@@ -135,7 +136,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let Definition::Policy(policy) = policy("api.example.com:443")? else {
         unreachable!()
     };
@@ -170,7 +171,7 @@ fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() ->
         b"second-value",
     )?;
     drop(store);
-    let store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let store = ControllerStore::open(&root.path().controller_db())?;
     assert_eq!(store.egress_revision(published.reference)?, published);
     let json = serde_json::to_string(&published)?;
     assert!(!json.contains("first-value") && !json.contains("second-value"));

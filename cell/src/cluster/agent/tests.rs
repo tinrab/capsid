@@ -4,7 +4,9 @@ use super::{
     super::{Endpoint, Enrollment, Role, Service, pki, registry::Registry, worker::Membership},
     *,
 };
-use crate::{domain::Runtime as InstanceRuntime, node::Capacity, testing::free_address};
+use crate::{
+    domain::Runtime as InstanceRuntime, host::StateLayout, node::Capacity, testing::free_address,
+};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -27,8 +29,8 @@ async fn fixture(
         .await?;
     let identity = transport::identity(root.path())?;
     let worker = root.path().join("worker");
-    crate::supervisor::private_directory(&worker)?;
-    let mut journal = WorkerJournal::open(&worker.join("worker.db"))?;
+    host::private_directory(&worker)?;
+    let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,
         &super::super::digest(info.ca_certificate.as_bytes()),
@@ -51,7 +53,7 @@ async fn fixture(
         past,
     )?;
     host::atomic_json(
-        &worker.join("membership.json"),
+        &worker.membership(),
         &Membership {
             cluster: info,
             key: key.serialize_pem(),
@@ -139,7 +141,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
         before.certificate.member.certificate_sha256
     );
     assert_ne!(super::super::digest(after.key.as_bytes()), old_key);
-    assert!(!worker.join("renewal.pending.json").exists());
+    assert!(!worker.renewal_pending().exists());
     assert_eq!(
         service.nodes(root.path().to_owned()).await?[0].availability,
         super::super::Availability::Online
@@ -195,7 +197,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         csr: pki::csr(&key)?,
     };
     host::atomic_json(
-        &worker.join("renewal.pending.json"),
+        &worker.renewal_pending(),
         &serde_json::json!({"request":request,"key":key.serialize_pem()}),
     )?;
     let accepted: super::super::Certificate = transport::request(
@@ -214,7 +216,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         after.certificate.member.certificate_sha256,
         accepted.member.certificate_sha256
     );
-    assert!(!worker.join("renewal.pending.json").exists());
+    assert!(!worker.renewal_pending().exists());
     let connection = rusqlite::Connection::open(root.path().join("controller.db.registry"))?;
     assert_eq!(
         connection.query_row("SELECT count(*) FROM certificates", [], |r| r
@@ -229,7 +231,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
 async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_session_creation()
 -> Result {
     let (root, service, worker, report) = fixture(2 * 24 * 3600).await?;
-    let original = fs::read(worker.join("membership.json"))?;
+    let original = fs::read(worker.membership())?;
     let mut client = ClientState::open(&worker)?;
     assert_eq!(
         client
@@ -241,10 +243,10 @@ async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_sess
         io::ErrorKind::PermissionDenied
     );
     assert_eq!(
-        super::super::digest(&fs::read(worker.join("membership.json"))?),
+        super::super::digest(&fs::read(worker.membership())?),
         super::super::digest(&original)
     );
-    assert!(!worker.join("renewal.pending.json").exists());
+    assert!(!worker.renewal_pending().exists());
     assert_eq!(
         service.nodes(root.path().to_owned()).await?[0].availability,
         super::super::Availability::NeverConnected

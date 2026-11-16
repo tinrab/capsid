@@ -50,9 +50,9 @@ pub use worker::{join, probe, renew};
 
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     node::Destination,
-    store, supervisor, versions,
+    store, versions,
 };
 
 const BODY_LIMIT: usize = 32 * 1024;
@@ -333,8 +333,8 @@ fn present(path: &Path) -> io::Result<bool> {
 
 pub(crate) fn check_standalone(root: &Path) -> io::Result<()> {
     if store::cluster_worker(root).map_err(io::Error::other)?
-        || present(&root.join("membership.json"))?
-        || present(&root.join("enrollment.pending.json"))?
+        || present(&root.membership())?
+        || present(&root.enrollment_pending())?
     {
         return Err(io::Error::other(
             "state is enrolled or enrolling as a cluster worker; standalone daemon startup is forbidden",
@@ -357,7 +357,7 @@ fn initialize(
     }
 
     let directory = root.join("cluster");
-    supervisor::private_directory(&directory)?;
+    host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)

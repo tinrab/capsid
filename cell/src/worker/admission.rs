@@ -12,6 +12,7 @@ use crate::{
     },
     egress::{EgressPolicy, protection},
     fault,
+    host::StateLayout,
     pull::ACQUISITION_RESERVATION,
     restart, retention,
     runtime::docker,
@@ -189,9 +190,8 @@ impl Worker {
         ) {
             return self
                 .root
-                .join("attempts")
-                .join(instance.attempt.to_string())
-                .join("launch.intent")
+                .attempt(instance.attempt)
+                .launch_intent()
                 .try_exists();
         }
         Ok(true)

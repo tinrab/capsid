@@ -19,6 +19,7 @@ use crate::{
         ProcessIdentity, RequestId,
     },
     execution::Delivery,
+    host::StateLayout,
     image::PreparedImage,
     node::Capability,
     runtime::{Channel, Firecracker},
@@ -41,12 +42,7 @@ impl Owned {
         worker: &Path,
         id: AttemptId,
     ) -> std::result::Result<Snapshot, Box<dyn Error>> {
-        let snapshot: Snapshot = host::read_json(
-            &worker
-                .join("attempts")
-                .join(id.to_string())
-                .join("status.json"),
-        )?;
+        let snapshot: Snapshot = host::read_json(&worker.attempt(id).status())?;
         self.processes.push(snapshot.supervisor.clone());
         if let ProcessState::Running { process } = &snapshot.runtime {
             self.processes.push(process.clone());
@@ -254,7 +250,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         success: false,
     };
     let worker_root = root.join("w");
-    crate::supervisor::private_directory(&worker_root)?;
+    host::private_directory(&worker_root)?;
     let cell =
         PathBuf::from(std::env::var_os("CELL_NATIVE_CELL").ok_or("CELL_NATIVE_CELL is required")?);
     let assets = PathBuf::from(
@@ -285,7 +281,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let image = install(&worker_root, &original)?;
     let management_image = variant(&worker_root, &original, &assets)?;
     let mut source = ControllerStore::open(&root.join("source.db"))?;
-    let mut journal = WorkerJournal::open(&worker_root.join("worker.db"))?;
+    let mut journal = WorkerJournal::open(&worker_root.worker_db())?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();
     journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;
@@ -320,12 +316,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     )?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, parent.attempt)?;
-    let app_config: SupervisorConfig = host::read_json(
-        &worker_root
-            .join("attempts")
-            .join(parent.attempt.to_string())
-            .join("supervisor.json"),
-    )?;
+    let app_config: SupervisorConfig =
+        host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
     let app_socket = Channel::of(&worker_root, &app_config);
     // A spawned shell is running before it necessarily writes its first file.
     let request_id = RequestId::new().to_string();
@@ -465,12 +457,8 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     let restarted = source.get("managed")?;
     wait(|| running(&journal, parent.id))?;
     owned.record(&worker_root, restarted.attempt)?;
-    let config: SupervisorConfig = host::read_json(
-        &worker_root
-            .join("attempts")
-            .join(restarted.attempt.to_string())
-            .join("supervisor.json"),
-    )?;
+    let config: SupervisorConfig =
+        host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
     let socket = Channel::of(&worker_root, &config);
     let mut result = socket.request(
         restarted.attempt,

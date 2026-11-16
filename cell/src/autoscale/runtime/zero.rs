@@ -9,6 +9,7 @@ use crate::{
         },
     },
     domain::{Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId},
+    host::StateLayout,
     restart::BootTime,
     store::ControllerStore,
     workload::{PublicationTarget, Spec, State},
@@ -25,7 +26,7 @@ fn time(millis: u64) -> BootTime {
 
 fn setup(replicas: u16) -> Result<(tempfile::TempDir, ControllerStore, Runtime, Authority)> {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let spec: Spec = serde_json::from_value(serde_json::json!({
         "name":"workers", "kind":"service", "image":"fixture", "egress":"none", "replicas":replicas,
         "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":1000,"scale_down_window_ms":2000,"cooldown_ms":1000,
@@ -128,7 +129,7 @@ fn test_zero_activation_requires_fresh_reports_and_replays_one_durable_launch() 
         accepted.revision
     );
     drop(store);
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let restarted = Runtime::new();
     for sequence in 3..=5 {
         let millis = sequence * 1000;

@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::Owners;
 use crate::{
     api::{Action, ApiError, encode},
-    host,
+    host::{self, StateLayout},
     private_network::Route,
     runtime::Channel,
     supervisor::SupervisorConfig,
@@ -25,12 +25,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 &store.get(&request.instance.to_string())?,
                 &request,
             )?;
-            let config: SupervisorConfig = host::read_json(
-                &root
-                    .join("attempts")
-                    .join(target.attempt.to_string())
-                    .join("supervisor.json"),
-            )?;
+            let config: SupervisorConfig =
+                host::read_json(&root.attempt(target.attempt).supervisor())?;
             if config.instance != target.id || config.attempt != target.attempt {
                 return Err(ApiError(
                     StatusCode::CONFLICT,

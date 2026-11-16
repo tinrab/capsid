@@ -20,7 +20,7 @@ use crate::{
     image::PreparedImage,
     storage::ArtifactCache,
     store::ControllerStore,
-    supervisor, versions,
+    versions,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -62,7 +62,7 @@ impl Lock {
 
     fn open(root: &Path, id: Uuid, shared: bool) -> io::Result<Self> {
         let locks = root.join("template-locks");
-        supervisor::private_directory(&locks)?;
+        host::private_directory(&locks)?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -171,8 +171,8 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
     let result = (|| {
         let image = image(root, &record.image)?;
         let destination = directory(root, record.id);
-        supervisor::private_directory(&root.join("templates"))?;
-        supervisor::private_directory(&destination)?;
+        host::private_directory(&root.join("templates"))?;
+        host::private_directory(&destination)?;
         let published = destination.join("manifest.json");
         if published.try_exists()? {
             let manifest: Manifest = host::read_json(&published)?;

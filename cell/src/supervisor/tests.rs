@@ -1,6 +1,9 @@
+use std::{fs, os::unix::fs::PermissionsExt};
+
 use super::*;
 use crate::{
     domain::Runtime,
+    host::{StateLayout, private_directory},
     runtime::{Firecracker, RuntimeConfig},
 };
 
@@ -8,7 +11,7 @@ use crate::{
 fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<()> {
     let temporary = tempfile::tempdir()?;
     let attempt = AttemptId::new();
-    let directory = temporary.path().join("attempts").join(attempt.to_string());
+    let directory = temporary.path().attempt(attempt);
     private_directory(&directory)?;
     let config = SupervisorConfig {
         restricted_context: None,
@@ -48,16 +51,16 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
             jailer: "/does/not/exist/jailer".into(),
         }),
     };
-    host::atomic_json(&directory.join("supervisor.json"), &config)?;
+    host::atomic_json(&directory.supervisor(), &config)?;
     host::atomic_json(
-        &directory.join("stop.json"),
+        &directory.stop(),
         &StopIntent {
             requested_ms: host::unix_millis()?,
             grace_ms: 0,
         },
     )?;
     run(temporary.path(), attempt)?;
-    let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+    let snapshot: Snapshot = host::read_json(&directory.status())?;
     assert!(matches!(
         snapshot.runtime,
         ProcessState::Exited { code: None }

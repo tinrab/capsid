@@ -5,7 +5,7 @@ use serde::Deserialize;
 use super::{CaptureIntent, Manifest, Record, State, directory, invalid};
 use crate::{
     domain::ObservedState,
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
@@ -96,9 +96,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
 }
 
 fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
-    let attempt = root
-        .join("attempts")
-        .join(record.source_attempt.to_string());
+    let attempt = root.attempt(record.source_attempt);
     let failure = match host::read_json::<CaptureFailure>(&attempt.join("checkpoint-error.json")) {
         Ok(failure) if failure.checkpoint == record.id => Some(failure),
         Ok(_) => None,
@@ -118,7 +116,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         return Ok(());
     }
 
-    let snapshot: Snapshot = host::read_json(&attempt.join("status.json"))?;
+    let snapshot: Snapshot = host::read_json(&attempt.status())?;
     if snapshot.attempt != record.source_attempt {
         return Err(invalid(
             "checkpoint source observation changed attempt identity",
@@ -144,7 +142,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
                 return Err(invalid("checkpoint manifest changed its accepted owner"));
             }
 
-            let config: SupervisorConfig = host::read_json(&attempt.join("supervisor.json"))?;
+            let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
             if manifest.spec != config.spec {
                 return Err(invalid(
                     "checkpoint manifest changed instance configuration",
@@ -172,7 +170,7 @@ fn capture(root: &Path, record: &mut Record) -> io::Result<()> {
         }
     } else if !host::process_is_live(&snapshot.supervisor)? {
         record.last_error = Some("source supervisor is unavailable; waiting for owned VMM termination before checkpoint recovery".into());
-        let config: SupervisorConfig = host::read_json(&attempt.join("supervisor.json"))?;
+        let config: SupervisorConfig = host::read_json(&attempt.supervisor())?;
         if config.instance != record.instance || config.attempt != record.source_attempt {
             return Err(invalid("checkpoint recovery changed the source VMM owner"));
         }

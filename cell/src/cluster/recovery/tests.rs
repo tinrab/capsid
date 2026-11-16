@@ -6,9 +6,8 @@ use crate::{
         self, CERT_SECONDS, Enrollment, Service, now, transport,
         worker::{Membership, load_membership, verify_as},
     },
-    host,
+    host::{self, StateLayout},
     store::WorkerJournal,
-    supervisor,
     testing::free_address,
 };
 
@@ -36,7 +35,7 @@ async fn fixture_transport(
     let endpoint = free_address()?.try_into()?;
     let service = Service::default();
     let worker = root.path().join("worker");
-    supervisor::private_directory(&worker)?;
+    host::private_directory(&worker)?;
     if peer {
         configure_peers(root.path(), &worker)?;
     }
@@ -53,7 +52,7 @@ async fn fixture_transport(
         )
         .await?;
     let identity = transport::identity(root.path())?;
-    let mut journal = WorkerJournal::open(&worker.join("worker.db"))?;
+    let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(info.id, &digest(info.ca_certificate.as_bytes()), role)?;
     let node = journal.node_id()?;
     drop(journal);
@@ -78,7 +77,7 @@ async fn fixture_transport(
         registry.bind_peer(&certificate.member.certificate_sha256, role, &request, past)?;
     }
     host::atomic_json(
-        &worker.join("membership.json"),
+        &worker.membership(),
         &Membership {
             cluster: info,
             key: key.serialize_pem(),
@@ -151,8 +150,8 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
 -> Result {
     for role in [Role::Worker, Role::Proxy] {
         let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, role, true).await?;
-        let original = fs::read(worker.join("membership.json"))?;
-        let journal = fs::read(worker.join("worker.db"))?;
+        let original = fs::read(worker.membership())?;
+        let journal = fs::read(worker.worker_db())?;
         let peer = cell_p2p::Identity::load(&worker.join("peer"))?.peer_id();
         let request = recovery_request_as(&worker, false, role)?;
         let response = service
@@ -161,12 +160,12 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
         let mut wrong = response.clone();
         wrong.certificate.certificate = load_membership_as(&worker, role)?.certificate.certificate;
         assert!(recover_as(&worker, wrong, role).await.is_err());
-        assert_eq!(fs::read(worker.join("membership.json"))?, original);
+        assert_eq!(fs::read(worker.membership())?, original);
         assert!(!worker.join("peer/peer.sock").exists());
         let recovered = recover_as(&worker, response.clone(), role).await?;
         assert_eq!(recovered.node, response.request.node);
         assert_eq!(recovered.role, role);
-        assert_eq!(fs::read(worker.join("worker.db"))?, journal);
+        assert_eq!(fs::read(worker.worker_db())?, journal);
         let bindings = service.peer_bindings(root.path().to_owned()).await?;
         assert_eq!(bindings[0].peer, peer);
         assert_eq!(bindings[0].generation, 2);
@@ -181,7 +180,7 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
             service.peer_bindings(root.path().to_owned()).await?[0].generation,
             2
         );
-        assert!(!worker.join("recovery.pending.json").exists());
+        assert!(!worker.recovery_pending().exists());
         assert!(!worker.join("peer/peer.sock").exists());
         service.shutdown().await;
     }
@@ -191,24 +190,24 @@ async fn test_expired_peer_credentials_rebind_before_installation_and_replay_wit
 #[tokio::test]
 async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publication() -> Result {
     let (root, service, worker) = fixture_transport(2 * CERT_SECONDS, Role::Worker, true).await?;
-    let original = fs::read(worker.join("membership.json"))?;
+    let original = fs::read(worker.membership())?;
     let request = recovery_request(&worker, false)?;
     let response = service
         .recover_credentials(root.path().to_owned(), request)
         .await?;
-    let pending: Pending = private_read(&worker.join("recovery.pending.json"))?;
+    let pending: Pending = private_read(&worker.recovery_pending())?;
     let mut member = load_membership(&worker)?;
     member.key = pending.key;
     member.certificate = response.certificate.clone();
     let network = cluster::p2p::Network::client(&worker, &member.cluster).await?;
     let binding = cluster::peers::bind_membership(&worker, Role::Worker, &member).await;
     cluster::p2p::Network::finish(network, binding).await?;
-    assert_eq!(fs::read(worker.join("membership.json"))?, original);
-    assert!(worker.join("recovery.pending.json").exists());
+    assert_eq!(fs::read(worker.membership())?, original);
+    assert!(worker.recovery_pending().exists());
     recover(&worker, response.clone()).await?;
     // Also resume after membership publication but before pending-file cleanup.
     host::atomic_json(
-        &worker.join("recovery.pending.json"),
+        &worker.recovery_pending(),
         &Pending {
             request: response.request.clone(),
             key: member.key,
@@ -219,7 +218,7 @@ async fn test_peer_recovery_resumes_after_binding_commit_before_membership_publi
         service.peer_bindings(root.path().to_owned()).await?[0].generation,
         2
     );
-    assert!(!worker.join("recovery.pending.json").exists());
+    assert!(!worker.recovery_pending().exists());
     assert!(!worker.join("peer/peer.sock").exists());
     service.shutdown().await;
     Ok(())
@@ -230,12 +229,12 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
 -> Result {
     let (root, service, worker) = fixture(2 * CERT_SECONDS).await?;
     let before = load_membership(&worker)?;
-    let journal = fs::read(worker.join("worker.db"))?;
+    let journal = fs::read(worker.worker_db())?;
     assert!(cluster::probe(&worker).await.is_err());
     assert!(cluster::renew(&worker).await.is_err());
     let request = recovery_request(&worker, false)?;
     assert!(recovery_request(&worker, false)? == request);
-    let pending = fs::read(worker.join("recovery.pending.json"))?;
+    let pending = fs::read(worker.recovery_pending())?;
     let response = service
         .recover_credentials(root.path().to_owned(), request.clone())
         .await?;
@@ -252,13 +251,13 @@ async fn test_expired_tls_credentials_recover_with_the_same_node_and_unchanged_w
         actual.certificate_sha256,
         before.certificate.member.certificate_sha256
     );
-    assert_eq!(fs::read(worker.join("worker.db"))?, journal);
+    assert_eq!(fs::read(worker.worker_db())?, journal);
     assert_eq!(
         recover(&worker, response).await?.certificate_sha256,
         actual.certificate_sha256
     );
-    assert!(!worker.join("renewal.pending.json").exists());
-    assert!(!worker.join("recovery.pending.json").exists());
+    assert!(!worker.renewal_pending().exists());
+    assert!(!worker.recovery_pending().exists());
     assert!(!pending.is_empty());
     service.shutdown().await;
     Ok(())
@@ -342,7 +341,7 @@ async fn test_failed_recovery_transaction_preserves_the_original_credential_and_
 async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_change_membership()
 -> Result {
     let (root, service, worker) = fixture(0).await?;
-    let original = fs::read(worker.join("membership.json"))?;
+    let original = fs::read(worker.membership())?;
     let request = recovery_request(&worker, false)?;
     let mut foreign = request.clone();
     foreign.cluster = ClusterId::new();
@@ -358,8 +357,8 @@ async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_ch
     let mut wrong_key = response.clone();
     wrong_key.certificate.certificate = load_membership(&worker)?.certificate.certificate;
     assert!(recover(&worker, wrong_key).await.is_err());
-    assert_eq!(fs::read(worker.join("membership.json"))?, original);
-    assert!(worker.join("recovery.pending.json").exists());
+    assert_eq!(fs::read(worker.membership())?, original);
+    assert!(worker.recovery_pending().exists());
     service.revoke(root.path().to_owned(), request.node).await?;
     assert!(
         service
@@ -368,7 +367,7 @@ async fn test_foreign_requests_wrong_response_keys_and_revoked_workers_cannot_ch
             .is_err()
     );
     assert!(recover(&worker, response).await.is_err());
-    assert_eq!(fs::read(worker.join("membership.json"))?, original);
+    assert_eq!(fs::read(worker.membership())?, original);
     service.shutdown().await;
     Ok(())
 }
@@ -398,7 +397,7 @@ async fn test_worker_lock_protects_preparation_and_installation_and_public_reque
 async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files() -> Result {
     let (root, service, proxy) = fixture_as(CERT_SECONDS + 60, Role::Proxy).await?;
     let before = load_membership_as(&proxy, Role::Proxy)?;
-    let journal = fs::read(proxy.join("worker.db"))?;
+    let journal = fs::read(proxy.worker_db())?;
     for name in [
         "proxy-definition.json",
         "proxy-route.json",
@@ -436,7 +435,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
         recovered.certificate_sha256,
         before.certificate.member.certificate_sha256
     );
-    assert_eq!(fs::read(proxy.join("worker.db"))?, journal);
+    assert_eq!(fs::read(proxy.worker_db())?, journal);
     for (name, bytes) in [
         "proxy-definition.json",
         "proxy-route.json",
@@ -480,7 +479,7 @@ async fn test_expired_proxy_recovery_preserves_its_role_journal_and_route_files(
 async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_actor_locks()
 -> Result {
     let (root, service, proxy) = fixture_as(0, Role::Proxy).await?;
-    let original = fs::read(proxy.join("membership.json"))?;
+    let original = fs::read(proxy.membership())?;
     let guard = lock(&proxy)?;
     assert!(cluster::proxy::recovery_request(&proxy, false).is_err());
     drop(guard);
@@ -493,7 +492,7 @@ async fn test_proxy_recovery_refuses_worker_entry_points_forged_roles_and_live_a
     let mut forged = response.clone();
     forged.certificate.member.role = Role::Worker;
     assert!(cluster::proxy::recover(&proxy, forged).await.is_err());
-    assert_eq!(fs::read(proxy.join("membership.json"))?, original);
+    assert_eq!(fs::read(proxy.membership())?, original);
     let guard = lock(&proxy)?;
     assert!(
         cluster::proxy::recover(&proxy, response.clone())

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     domain::{DesiredState, NamedCreation, ObservedState, OperationKind},
+    host::StateLayout,
     store::ControllerStore,
     workload::{Spec, UpdatePhase},
 };
@@ -59,7 +60,7 @@ fn bind(
 #[test]
 fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_intent() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let deploy = RequestId::new();
     let first = store.deploy_workload(deploy, spec(1)?)?;
@@ -113,7 +114,7 @@ fn test_count_only_changes_keep_template_and_receipts_never_reapply_historical_i
 #[test]
 fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomically() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec(1)?;
     definition.restart = crate::restart::Policy::UnlessStopped;
     let first = store.deploy_workload(RequestId::new(), definition)?;
@@ -142,7 +143,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
 #[test]
 fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
     let good = bind(&mut store, &first, 2)?;
     let one = store.scale_workload("web", RequestId::new(), 1)?;
@@ -162,7 +163,7 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
 #[test]
 fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_template() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec(3)?)?;
     for index in 0..3 {
         bind(&mut store, &first, index)?;
@@ -210,7 +211,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
 #[test]
 fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_allocation() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut job = spec(1)?;
     job.kind = Kind::Job;
     let first = store.deploy_workload(RequestId::new(), job)?;

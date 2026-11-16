@@ -7,6 +7,8 @@ use std::{
 
 use super::{Identity, connectivity::Connectivity, present, private_read, worker::Membership};
 
+use crate::host::StateLayout;
+
 pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>> {
     let mut addresses = BTreeSet::new();
     let mut add = |address: IpAddr| {
@@ -21,8 +23,8 @@ pub(crate) fn protected_addresses(root: &Path) -> io::Result<BTreeSet<Ipv4Addr>>
         }
     }
 
-    if present(&root.join("membership.json"))? {
-        let membership: Membership = private_read(&root.join("membership.json"))?;
+    if present(&root.membership())? {
+        let membership: Membership = private_read(&root.membership())?;
         for endpoint in membership.cluster.controllers {
             add(SocketAddr::from(endpoint).ip());
         }

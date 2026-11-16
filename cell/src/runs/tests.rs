@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     admission::Reservations,
     domain::{InstanceSpec, ObservedState, OperationKind},
+    host::StateLayout,
     runtime::Firecracker,
     supervisor::RuntimeMode,
     template::{CreateRequest, Manifest, State},
@@ -52,7 +53,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             Default::default(),
         )?;
         let mut pulls = PullJobs::open(root, Default::default())?;
-        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.controller_db())?;
         ArtifactCache::configure(root, None)?;
         let image = "a".repeat(64);
         prepared_metadata(root, &image)?;
@@ -129,7 +130,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         cancel(&mut store, cancelled)?;
         catalog.execute("DELETE FROM image_names", [])?;
         drop(store);
-        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.controller_db())?;
         assert!(matches!(
             start(root, &mut worker, &mut store, &images, request, run, target)?,
             RunResponse::Pending(_)
@@ -167,7 +168,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             worker.reservations(&store.list()?, None)?.memory_mib,
             created.instance.spec.reserved_memory_mib()?
         );
-        assert_eq!(std::fs::read_dir(root.join("attempts"))?.count(), 0);
+        assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     }
     Ok(())
 }
@@ -198,7 +199,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
         Default::default(),
     )?;
     let mut pulls = PullJobs::open(root.as_path(), Default::default())?;
-    let path = root.as_path().join("controller.db");
+    let path = root.as_path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"source", "image":"a".repeat(64), "argv":["/bin/sh"], "env":{},
@@ -272,10 +273,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     );
     assert!(store.creation(request)?.is_none());
     assert_eq!(store.list()?.len(), 1);
-    assert_eq!(
-        std::fs::read_dir(root.as_path().join("attempts"))?.count(),
-        0
-    );
+    assert_eq!(std::fs::read_dir(root.as_path().attempts())?.count(), 0);
     let mut conflicting = run;
     conflicting.name = "other".into();
     assert!(matches!(

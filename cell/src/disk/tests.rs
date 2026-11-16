@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     domain::{ObservedState, StartupStage},
-    versions,
+    supervisor, versions,
     volume::Ownership,
 };
 
@@ -29,7 +29,7 @@ fn test_stale_reserved_group_cannot_hide_a_formatter_published_before_parent_dea
         phase: GroupPhase::Reserved,
     };
     let path = group_path(root.path(), &owner);
-    supervisor::private_directory(
+    host::private_directory(
         path.parent()
             .ok_or_else(|| io::Error::other("missing parent"))?,
     )?;
@@ -56,7 +56,7 @@ fn test_stale_single_disk_reservation_cannot_hide_its_live_child() -> io::Result
     let stale = State::Reserved {
         owner: owner.clone(),
     };
-    supervisor::private_directory(&root.path().join("disk-leases"))?;
+    host::private_directory(&root.path().join("disk-leases"))?;
     host::atomic_json(
         &root
             .path()
@@ -263,7 +263,7 @@ fn test_replacement_parent_does_not_overwrite_old_receipts_before_rebinding_disk
         supervisor: host::process_identity(parent.0.id())?,
     };
     let old_path = group_path(root.path(), &owner);
-    supervisor::private_directory(
+    host::private_directory(
         old_path
             .parent()
             .ok_or_else(|| io::Error::other("no parent"))?,

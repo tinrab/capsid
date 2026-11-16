@@ -3,7 +3,10 @@ use std::{io, path::Path};
 use cell_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
-use crate::{domain::AttemptId, host};
+use crate::{
+    domain::AttemptId,
+    host::{self, StateLayout},
+};
 
 pub const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
 
@@ -82,7 +85,7 @@ pub(crate) fn local(
     } else {
         "application-log.json"
     };
-    let path = root.join("attempts").join(attempt.to_string()).join(name);
+    let path = root.attempt(attempt).join(name);
     let log = match host::read_json::<RetainedLog>(&path) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => RetainedLog::default(),

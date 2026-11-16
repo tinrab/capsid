@@ -40,6 +40,8 @@ use crate::{
     api::FOLLOWER_HEADER,
     autoscale::runtime::Runtime,
     cluster::Service,
+    host,
+    host::StateLayout,
     management::Recovery,
     preparation::ImageJobs,
     pruning::Pruner,
@@ -48,7 +50,7 @@ use crate::{
     secrets::HostKey,
     storage::ArtifactCache,
     store::{ControllerStore, Leadership},
-    supervisor::{self, RuntimeMode},
+    supervisor::RuntimeMode,
     template,
     worker::{DriverPaths, Worker},
 };
@@ -60,7 +62,7 @@ pub async fn serve(
     paths: DriverPaths,
     options: DaemonOptions,
 ) -> io::Result<()> {
-    supervisor::private_directory(&root)?;
+    host::private_directory(&root)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -88,7 +90,7 @@ pub async fn serve(
     crate::cluster::check_standalone(&root)?;
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
     // Preserve the existing formatter upgrade fence before either DB migrates.
-    let store = ControllerStore::open(&root.join("controller.db")).map_err(io::Error::other)?;
+    let store = ControllerStore::open(&root.controller_db()).map_err(io::Error::other)?;
     let leadership = store.leadership();
     let key_checked = match &secret_key {
         Some(key) => store.check_secret_key(key).map_err(io::Error::other)?,
@@ -140,7 +142,7 @@ pub async fn serve(
     let mut pruner = Pruner::open(&root)?;
     pruner.recover(&store, &mut images)?;
     if let Some(parent) = socket.parent() {
-        supervisor::private_directory(parent)?;
+        host::private_directory(parent)?;
     }
 
     if socket.exists() {

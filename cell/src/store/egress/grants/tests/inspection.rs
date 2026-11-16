@@ -11,12 +11,13 @@ use crate::{
         access::Destination,
         grants::{Allowance, Authorization, OperationFilter},
     },
+    host::StateLayout,
 };
 
 #[test]
 fn test_inspection_preserves_pins_balances_and_cleanup_ownership_after_revocation() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let Fixture {
         mut store,
         handle,
@@ -222,7 +223,7 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
     let root = tempfile::tempdir()?;
     let Fixture {
         mut store, grant, ..
-    } = fixture(&root.path().join("controller.db"))?;
+    } = fixture(&root.path().controller_db())?;
     let key_path = root.path().join("host.key");
     HostKey::create(&key_path)?;
     let key = HostKey::load(&key_path)?;

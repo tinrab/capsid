@@ -6,6 +6,7 @@ use serde::Serialize;
 use super::{Blocker, RecordKey, records};
 use crate::{
     domain::{AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId, VolumeId},
+    host::StateLayout,
     store::{self, ManagementLease},
     versions,
     volume::VolumeState,
@@ -40,7 +41,7 @@ impl RecordKey for ManagementLease {
 }
 
 pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Vec<RemoteInstance>> {
-    let path = root.join("controller.db");
+    let path = root.controller_db();
     let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(io::Error::other)?;
     store::check_recovery_projection(&connection, &path).map_err(io::Error::other)?;

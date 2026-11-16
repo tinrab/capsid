@@ -19,7 +19,7 @@ use crate::{
     host,
     image::PreparedImage,
     runtime::Channel,
-    supervisor::{self, RuntimeMode, SupervisorConfig},
+    supervisor::{RuntimeMode, SupervisorConfig},
     versions,
 };
 
@@ -51,7 +51,7 @@ pub(crate) fn capture(
         .saturating_add(private_bytes.saturating_mul(2))
         .saturating_add(2 * 1024 * 1024);
     let checkpoints = root.join("checkpoints");
-    supervisor::private_directory(&checkpoints)?;
+    host::private_directory(&checkpoints)?;
     super::quota::reserve(root, reserved)?;
     let destination = directory(root, intent.id);
     if destination.try_exists()? {
@@ -72,7 +72,7 @@ pub(crate) fn capture(
     let kernel = Artifact::inspect(image.kernel.path())?;
     let runtime = Artifact::inspect(image.runtime.path())?;
     let application = Artifact::inspect(image.application.path())?;
-    supervisor::private_directory(&destination)?;
+    host::private_directory(&destination)?;
     let stage = vm.join("checkpoint-stage");
     if stage.try_exists()? {
         return Err(io::Error::new(
@@ -81,7 +81,7 @@ pub(crate) fn capture(
         ));
     }
 
-    supervisor::private_directory(&stage)?;
+    host::private_directory(&stage)?;
     if config.mode == RuntimeMode::Jailed {
         rustix::fs::chown(
             &stage,

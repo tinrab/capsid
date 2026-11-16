@@ -213,7 +213,7 @@ fn execute(
     snapshot: &mut Snapshot,
 ) -> io::Result<Completed> {
     let vm = runtime_dir(root, config);
-    supervisor::private_directory(&vm)?;
+    host::private_directory(&vm)?;
     Channel::in_directory(&vm).check()?;
     for (asset, name) in [
         (&config.assets.kernel, "vmlinux"),
@@ -225,7 +225,7 @@ fn execute(
     }
 
     let input = directory.join("input");
-    supervisor::private_directory(&input)?;
+    host::private_directory(&input)?;
     let source = root.join("artifacts").join(config.request.archive.hex());
     if ContentDigest::read(File::open(&source)?)? != config.request.archive {
         return Err(io::Error::other(ImageFailure::new(

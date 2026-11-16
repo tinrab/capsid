@@ -29,6 +29,7 @@ use super::Budget;
 use crate::{
     domain::{AttemptId, ProcessIdentity, RequestId},
     fault, host,
+    host::{AttemptDir, StateLayout},
     logs::RetainedLog,
     private_network::Context,
     versions,
@@ -291,7 +292,7 @@ pub struct NetworkLease {
     parent: File,
     _reservation: UnixListener,
     lease: Lease,
-    directory: PathBuf,
+    directory: AttemptDir,
     dns: Option<Child>,
     dns_log: Option<thread::JoinHandle<io::Result<()>>>,
     before_vmm: bool,
@@ -312,7 +313,7 @@ pub struct NetworkPlan {
 
 impl NetworkLease {
     pub fn start(
-        directory: &Path,
+        directory: &AttemptDir,
         attempt: AttemptId,
         tap_uid: u32,
         plan: NetworkPlan,
@@ -439,7 +440,7 @@ impl NetworkLease {
             dns: None,
             options,
         };
-        host::atomic_json(&directory.join("network.json"), &lease)?;
+        host::atomic_json(&directory.network(), &lease)?;
         let mut network = Self {
             proxy: None,
             proxy_log: None,
@@ -448,7 +449,7 @@ impl NetworkLease {
             parent,
             _reservation: reservation,
             lease,
-            directory: directory.to_owned(),
+            directory: directory.clone(),
             dns: None,
             dns_log: None,
             before_vmm: true,
@@ -995,9 +996,8 @@ impl Drop for NetworkLease {
     }
 }
 
-pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
-    let Some(lease): Option<Lease> = host::read_json_optional(&directory.join("network.json"))?
-    else {
+pub fn cleanup(directory: &AttemptDir, attempt: AttemptId) -> io::Result<()> {
+    let Some(lease): Option<Lease> = host::read_json_optional(&directory.network())? else {
         return Ok(());
     };
     if lease.attempt != attempt || lease.schema_version != versions::STATE || lease.slot >= SLOTS {
@@ -1150,8 +1150,8 @@ fn cleanup_lease(lease: &Lease, checkpoint_directory: Option<&Path>) -> io::Resu
 
 fn helper_lease(root: &Path, attempt: AttemptId) -> io::Result<Lease> {
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
-    let directory = root.join("attempts").join(attempt.to_string());
-    let lease: Lease = host::read_json(&directory.join("network.json"))?;
+    let directory = root.attempt(attempt);
+    let lease: Lease = host::read_json(&directory.network())?;
     if lease.attempt != attempt
         || lease.host_boot_id != host::boot_id()?
         || !host::process_is_live(&lease.supervisor)?
@@ -1200,7 +1200,7 @@ pub fn run_proxy(root: &Path, attempt: AttemptId) -> io::Result<()> {
         )?;
     }
 
-    let directory = root.join("attempts").join(attempt.to_string());
+    let directory = root.attempt(attempt);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

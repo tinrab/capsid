@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     domain::{AttemptId, Instance, InstanceSpec, NodeId, OperationKind, RequestId, Runtime},
     guest::{GuestCall, GuestOperation, GuestReply},
+    host::StateLayout,
     ledger::{LeaseRequest, Limits, MAX_ENTRY_BYTES, RemoveRequest, SnapshotRequest},
     runs::RunError,
     store::{ControllerStore, StoreError},
@@ -30,7 +31,7 @@ fn append(data: Value) -> AppendRequest {
 #[test]
 fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let request = RequestId::new();
     let ledger = store.create_ledger(request, spec("tasks"))?;
     assert_eq!(store.create_ledger(request, spec("tasks"))?, ledger);
@@ -66,7 +67,7 @@ fn test_create_and_remove_replay_and_reject_reused_request_ids() -> Result {
 #[test]
 fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
     let first = append(json!({"task": 1}));
     assert_eq!(
@@ -113,7 +114,7 @@ fn test_appends_are_dense_ordered_and_replay_their_original_index() -> Result {
 #[test]
 fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("claims"))?.id;
     let mut first = append(json!({"claim": "a"}));
     first.expected_next = Some(1);
@@ -139,7 +140,7 @@ fn test_conditional_append_admits_exactly_one_writer_at_a_position() -> Result {
 #[test]
 fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store
         .create_ledger(
             RequestId::new(),
@@ -173,7 +174,7 @@ fn test_full_ledgers_reject_appends_without_partial_commits() -> Result {
 #[test]
 fn test_reads_are_bounded_and_resume_without_gaps() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("bulk"))?.id;
     for value in 0..300 {
         store.append_ledger(ledger, Writer::Operator, &append(json!(value)), 1)?;
@@ -249,7 +250,7 @@ fn execute(
 #[test]
 fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let tasks = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
     let results = store.create_ledger(RequestId::new(), spec("results"))?.id;
     let other = store.create_ledger(RequestId::new(), spec("other"))?.id;
@@ -350,7 +351,7 @@ fn test_guests_append_as_their_current_attempt_within_their_binding() -> Result 
 #[test]
 fn test_stale_and_stopped_attempts_cannot_append() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
     let instance = store
         .create(
@@ -386,7 +387,7 @@ fn test_stale_and_stopped_attempts_cannot_append() -> Result {
 #[test]
 fn test_bound_ledgers_cannot_be_removed_and_missing_ledgers_cannot_be_bound() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     store.create_ledger(RequestId::new(), spec("tasks"))?;
     assert!(matches!(
         store.create(
@@ -418,7 +419,7 @@ fn snapshot_request(index: u64, data: Value) -> SnapshotRequest {
 #[test]
 fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("events"))?.id;
     for value in 1..=5 {
         store.append_ledger(ledger, Writer::Operator, &append(json!(value)), 1)?;
@@ -470,7 +471,7 @@ fn test_snapshots_truncate_covered_entries_and_readers_resume_from_them() -> Res
 #[test]
 fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(RequestId::new(), spec("leader"))?.id;
     let first = store
         .create(
@@ -564,7 +565,7 @@ fn test_a_lease_admits_only_its_holder_and_ends_with_the_holders_attempt() -> Re
 #[test]
 fn test_accepted_appends_signal_their_ledger_including_controller_events() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let tasks = store.create_ledger(RequestId::new(), spec("tasks"))?.id;
     let events = store.create_ledger(RequestId::new(), spec("events"))?.id;
     let commits = store.ledger_commits();

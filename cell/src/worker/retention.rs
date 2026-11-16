@@ -5,6 +5,7 @@ use crate::{
     disk,
     domain::{Attempt, CleanupState, WorkerRecord},
     fault, host,
+    host::StateLayout,
     store::{ControllerStore, WorkerJournal},
     supervisor::{ProcessState, Snapshot},
     versions,
@@ -94,8 +95,8 @@ impl Worker {
             return Ok(record);
         }
 
-        let directory = self.root.join("attempts").join(attempt.id.to_string());
-        match host::read_json::<Snapshot>(&directory.join("status.json")) {
+        let directory = self.root.attempt(attempt.id);
+        match host::read_json::<Snapshot>(&directory.status()) {
             Ok(snapshot) => {
                 if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE {
                     return Err(io::Error::other(
@@ -121,10 +122,7 @@ impl Worker {
 
         fault::checkpoint(&self.root, "history_collecting", attempt.id)?;
         disk::collect_attempt(&self.root, attempt.id)?;
-        for parent in [
-            self.root.join("attempts"),
-            self.root.join("jails/firecracker"),
-        ] {
+        for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
             let path = parent.join(attempt.id.to_string());
             match fs::remove_dir_all(&path) {
                 Ok(()) => host::sync_directory(&parent)?,
@@ -162,9 +160,9 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");
-        supervisor::private_directory(&state)?;
+        host::private_directory(&state)?;
         let root = state.as_path();
-        let mut store = ControllerStore::open(&root.join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.controller_db())?;
         let mut worker = Worker::open(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,
@@ -192,7 +190,7 @@ mod tests {
             store.request(value.id, RequestId::new(), OperationKind::Start)?;
         }
         let attempt = store.history_candidates(None)?.remove(0);
-        let path = root.join("attempts").join(attempt.id.to_string());
+        let path = root.attempt(attempt.id);
         fs::create_dir(&path)?;
         fs::write(path.join("sentinel"), "old")?;
         assert!(worker.collect_attempt(&mut store, &attempt).is_err());
@@ -214,7 +212,7 @@ mod tests {
             disk_claims: supervisor::DiskClaimState::Unclaimed,
             observed: ObservedState::Stopped { outcome: None },
         };
-        host::atomic_json(&path.join("status.json"), &snapshot)?;
+        host::atomic_json(&path.status(), &snapshot)?;
         assert!(worker.collect_attempt(&mut store, &attempt).is_err());
         assert!(path.join("sentinel").exists());
         snapshot.supervisor = ProcessIdentity {
@@ -225,13 +223,13 @@ mod tests {
         snapshot.runtime = ProcessState::Running {
             process: host::process_identity(child.id())?,
         };
-        host::atomic_json(&path.join("status.json"), &snapshot)?;
+        host::atomic_json(&path.status(), &snapshot)?;
         let blocked = worker.collect_attempt(&mut store, &attempt);
         child.kill()?;
         child.wait()?;
         assert!(blocked.is_err());
         let current = store.get("history")?;
-        let retained = root.join("attempts").join(current.attempt.to_string());
+        let retained = root.attempt(current.attempt);
         fs::create_dir(&retained)?;
         fs::write(retained.join("sentinel"), "current")?;
         worker.collect_attempt(&mut store, &attempt)?;

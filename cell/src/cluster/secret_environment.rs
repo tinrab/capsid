@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 use super::sessions::Session;
 use crate::{
     domain::{AttemptId, Instance, InstanceId},
+    host::StateLayout,
     secrets::LaunchEnvironment,
     store::WorkerJournal,
 };
@@ -176,7 +177,7 @@ impl Source {
         let root = self.root.clone();
         let selected = instance.clone();
         let (command, membership) = tokio::task::spawn_blocking(move || {
-            let command = WorkerJournal::open(&root.join("worker.db"))
+            let command = WorkerJournal::open(&root.worker_db())
                 .map_err(io::Error::other)?
                 .accepted_execution_command(&selected)?;
             let membership = super::worker::load_membership(&root)?;
@@ -209,7 +210,7 @@ impl Source {
         let root = self.root.clone();
         let selected = instance.clone();
         let current = tokio::task::spawn_blocking(move || {
-            WorkerJournal::open(&root.join("worker.db"))
+            WorkerJournal::open(&root.worker_db())
                 .map_err(io::Error::other)?
                 .accepted_execution_command(&selected)
         })

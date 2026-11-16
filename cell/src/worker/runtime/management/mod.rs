@@ -11,7 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     domain::AttemptId,
-    host, image,
+    host,
+    host::StateLayout,
+    image,
     management::{self, Jobs},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
     runtime::Channel,
@@ -426,7 +428,7 @@ impl Coordinator {
             {
                 // The durable launch marker is false. Refuse contradictory disk evidence.
                 for path in [
-                    worker.root.join("attempts").join(intent.id.to_string()),
+                    worker.root.attempt(intent.id).into_path_buf(),
                     worker
                         .root
                         .join("jails/firecracker")

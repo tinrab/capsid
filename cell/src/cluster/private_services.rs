@@ -32,6 +32,7 @@ use super::{
 use crate::{
     client::Stream,
     domain::{AttemptId, DesiredState, InstanceId, NodeId, ServiceId},
+    host::StateLayout,
     node::{Capability, Ingress, Inspection},
     private_network::ConnectRequest,
     runtime::Channel,
@@ -319,7 +320,7 @@ async fn outgoing(root: &Path, mut stream: UnixStream, session: Option<Session>)
         tokio::time::timeout(forwarding::CONNECT_TIMEOUT, read(&mut stream))
             .await
             .map_err(io::Error::other)??;
-    let instance = WorkerJournal::open(&root.join("worker.db"))
+    let instance = WorkerJournal::open(&root.worker_db())
         .map_err(io::Error::other)?
         .execution_instance(source.instance)?;
     if instance.worker != Some(session.node) {
@@ -429,7 +430,7 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
         host,
         supervisor::{self, SupervisorConfig},
     };
-    let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     let instance = journal.execution_instance(dial.instance)?;
     if journal.node_id().map_err(io::Error::other)? != dial.destination_session.node
         || instance.attempt != dial.attempt
@@ -438,9 +439,9 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
         return Err(denied("private destination attempt is no longer active"));
     }
 
-    let directory = root.join("attempts").join(dial.attempt.to_string());
-    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-    let status: supervisor::Snapshot = host::read_json(&directory.join("status.json"))?;
+    let directory = root.attempt(dial.attempt);
+    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let status: supervisor::Snapshot = host::read_json(&directory.status())?;
     if config.instance != dial.instance
         || config.attempt != dial.attempt
         || config.spec != instance.spec

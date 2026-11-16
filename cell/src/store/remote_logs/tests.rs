@@ -6,6 +6,7 @@ use crate::{
         CleanupState, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId, WorkerRecord,
     },
     execution::{Observation, command_receipt},
+    host::StateLayout,
     logs::COMPLETION_RETENTION,
 };
 
@@ -30,7 +31,7 @@ fn completion(text: &str) -> std::io::Result<Completion> {
 fn test_terminal_receipts_retain_logs_before_retry_and_old_observations_cannot_replace_new_output()
 -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let first = store

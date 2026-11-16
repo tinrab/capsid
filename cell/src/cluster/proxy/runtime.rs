@@ -20,7 +20,7 @@ use super::{
 use crate::{
     cluster::{p2p::Network, peers},
     domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, WorkloadId},
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
     store::WorkerJournal,
@@ -160,7 +160,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
     }
 
     let _lock = worker::lock(root)?;
-    if super::super::present(&root.join("recovery.pending.json"))? {
+    if super::super::present(&root.recovery_pending())? {
         return Err(io::Error::other(
             "finish pending proxy credential recovery before serving",
         ));
@@ -183,7 +183,7 @@ pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Res
     }
 
     let result = (|| {
-        if super::super::present(&root.join("renewal.pending.json"))? {
+        if super::super::present(&root.renewal_pending())? {
             control.block_on(worker::renew_as_locked(root, Role::Proxy))?;
             member = worker::load_membership_as(root, Role::Proxy)?;
         }
@@ -216,7 +216,7 @@ fn serve_running(
         host::atomic_json(&file, &definition)?;
     }
 
-    let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
     let client = super::super::ingress::Client::create()?;
     let stopping = Arc::new(AtomicBool::new(false));

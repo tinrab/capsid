@@ -8,6 +8,7 @@ use cell_protocol::ContentDigest;
 use super::*;
 use crate::{
     domain::{InstanceSpec, ObservedState, Runtime, TransferId},
+    host::StateLayout,
     runtime::{Firecracker, RuntimeConfig},
     storage::{ObjectSpec, WriterKind},
     supervisor::{self, RuntimeMode},
@@ -17,7 +18,7 @@ use crate::{
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
     let root = tempfile::tempdir()?;
     for directory in ["artifacts", "images", "attempts", "conversions"] {
-        supervisor::private_directory(&root.path().join(directory))?;
+        host::private_directory(&root.path().join(directory))?;
     }
     let cache = ArtifactCache::configure(root.path(), Some(1024 * 1024))?;
     Ok((root, cache))
@@ -73,7 +74,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let created = store.create(
         RequestId::new(),
         InstanceSpec {
@@ -152,10 +153,10 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
 
     // An independently owned attempt is also a root without a controller row.
     let attempt = AttemptId::new();
-    let directory = root.path().join("attempts").join(attempt.to_string());
-    supervisor::private_directory(&directory)?;
+    let directory = root.path().attempt(attempt);
+    host::private_directory(&directory)?;
     host::atomic_json(
-        &directory.join("supervisor.json"),
+        &directory.supervisor(),
         &SupervisorConfig {
             restricted_context: None,
             template: None,
@@ -197,7 +198,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection()
         "assets",
     )?;
     let directory = root.path().join("conversions").join(key.hex());
-    supervisor::private_directory(&directory)?;
+    host::private_directory(&directory)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -289,7 +290,7 @@ fn test_restart_resumes_partial_deletion_without_collecting_new_references()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
-    let store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let store = ControllerStore::open(&root.path().controller_db())?;
     let mut images = catalog(root.path())?;
     let pruner = Pruner::open(root.path())?;
     let prepared = prepare(

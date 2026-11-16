@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     domain::{Instance, InstanceSpec, OperationKind, RunSpec},
+    host::StateLayout,
     runtime::Firecracker,
     template::Manifest,
     versions,
@@ -57,7 +58,7 @@ fn ready(store: &mut ControllerStore, record: &Record) -> Result<Record> {
 #[test]
 fn test_capture_receipt_survives_restart_and_blocks_source_mutations() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let (request, record) = capture(&mut store)?;
     assert!(
@@ -88,7 +89,7 @@ fn test_capture_receipt_survives_restart_and_blocks_source_mutations() -> Result
 #[test]
 fn test_deletion_preserves_accepted_consumer_and_rejects_new_consumers() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let (_, record) = capture(&mut store)?;
     let record = ready(&mut store, &record)?;
     let mut run: RunSpec = serde_json::from_value(serde_json::json!({
@@ -126,7 +127,7 @@ fn test_deletion_preserves_accepted_consumer_and_rejects_new_consumers() -> Resu
 #[test]
 fn test_deleted_name_reuse_cannot_redirect_capture_or_deletion_receipts() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let (request, original) = capture(&mut store)?;
     let remove = RequestId::new();
     let deleting = store.remove_template("python", remove)?;
@@ -149,7 +150,7 @@ fn test_deleted_name_reuse_cannot_redirect_capture_or_deletion_receipts() -> Res
 #[test]
 fn test_template_storage_budget_keeps_failed_reservation_out_of_catalogue() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     stopped(&mut store)?;
     let request = CreateRequest {
         request_id: RequestId::new(),
@@ -183,7 +184,7 @@ fn test_template_storage_budget_keeps_failed_reservation_out_of_catalogue() -> R
 #[test]
 fn test_created_and_stopped_clones_pin_template_until_instance_removal() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let (_, record) = capture(&mut store)?;
     ready(&mut store, &record)?;
     let mut spec = store.get("source")?.spec;
@@ -251,7 +252,7 @@ fn job_source(
 #[test]
 fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let (_, record) = capture(&mut store)?;
     let record = ready(&mut store, &record)?;
@@ -334,7 +335,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
 #[test]
 fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let (_, record) = capture(&mut store)?;
     let record = ready(&mut store, &record)?;
@@ -420,7 +421,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
         crate::supervisor::RuntimeMode::DiagnosticUnjailed,
         paths,
     )?;
-    let path = root.join("controller.db");
+    let path = root.controller_db();
     crate::storage::ArtifactCache::configure(&root, None)?;
     let mut store = ControllerStore::open(&path)?;
     let (_, record) = capture(&mut store)?;
@@ -463,7 +464,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
     if let Some(run) = job.job {
         assert_eq!(store.job_run(&job.id.to_string(), run)?.attempts, 0);
     }
-    assert_eq!(std::fs::read_dir(root.join("attempts"))?.count(), 0);
+    assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     assert_eq!(
         store.inspect_template("python")?.workload_consumers,
         vec![job.id]
@@ -474,7 +475,7 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
 #[test]
 fn test_job_template_reference_survives_stopping_and_releases_after_removal() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let (_, record) = capture(&mut store)?;
     let record = ready(&mut store, &record)?;
     let request = RequestId::new();
@@ -541,7 +542,7 @@ fn test_job_template_reference_survives_stopping_and_releases_after_removal() ->
 #[test]
 fn test_capture_rejects_a_source_that_can_restart_or_has_external_state() -> Result {
     let root = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.path().controller_db())?;
     let instance = stopped(&mut store)?;
     let baseline = serde_json::to_value(&instance.spec)?;
     for (key, value) in [

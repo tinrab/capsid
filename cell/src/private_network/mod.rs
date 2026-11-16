@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId},
+    host::StateLayout,
     ports::PublishedPort,
     runtime::Channel,
 };
@@ -366,9 +367,9 @@ pub(crate) fn verify_source(
         host,
         supervisor::{self, ProcessState, SupervisorConfig},
     };
-    let directory = root.join("attempts").join(request.attempt.to_string());
-    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-    let status: supervisor::Snapshot = host::read_json(&directory.join("status.json"))?;
+    let directory = root.attempt(request.attempt);
+    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let status: supervisor::Snapshot = host::read_json(&directory.status())?;
     let vmm_live = match &status.runtime {
         ProcessState::Running { process } => host::process_is_live(process)?,
         _ => false,

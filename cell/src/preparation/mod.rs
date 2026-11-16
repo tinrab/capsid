@@ -206,8 +206,8 @@ impl ImageJobs {
         paths: DriverPaths,
         concurrency: BuilderConcurrency,
     ) -> io::Result<Self> {
-        supervisor::private_directory(&root.join("preparations"))?;
-        supervisor::private_directory(&root.join("conversions"))?;
+        host::private_directory(&root.join("preparations"))?;
+        host::private_directory(&root.join("conversions"))?;
         let connection =
             store::open_version(&root.join("images.db"), 3).map_err(io::Error::other)?;
         connection
@@ -403,7 +403,7 @@ impl ImageJobs {
 
         if created {
             let directory = executor::directory(&self.root, job.id);
-            supervisor::private_directory(&directory)?;
+            host::private_directory(&directory)?;
             host::atomic_json(
                 &directory.join("config.json"),
                 &Config {
@@ -1028,10 +1028,10 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("owned");
-        supervisor::private_directory(&root)?;
-        supervisor::private_directory(&root.join("artifacts"))?;
+        host::private_directory(&root)?;
+        host::private_directory(&root.join("artifacts"))?;
         let assets = root.join("bundle");
-        supervisor::private_directory(&assets)?;
+        host::private_directory(&assets)?;
         let mut artifacts = serde_json::Map::new();
         for name in ["vmlinux", "builder.ext4", "runtime.ext4", "cell-agent"] {
             let bytes = name.as_bytes();

@@ -28,13 +28,13 @@ use crate::{
     },
     egress::{self, Budget, NetworkOptions, protection},
     error::Category,
-    host,
+    host::{self, StateLayout},
     node::{Capability, Capacity, Inspection, Scheduling},
     private_network::{GatewayKind, Network},
     runtime::{Docker, Firecracker, RuntimeConfig, docker},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
-    supervisor::{self, RuntimeMode},
+    supervisor::RuntimeMode,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -249,7 +249,7 @@ impl Worker {
             ));
         }
 
-        supervisor::private_directory(&root)?;
+        host::private_directory(&root)?;
         let root = fs::canonicalize(root)?;
         if let Some(docker) = &paths.docker {
             docker::ping(&docker.socket).map_err(|error| {
@@ -268,7 +268,7 @@ impl Worker {
             "instances",
             "jails",
         ] {
-            supervisor::private_directory(&root.join(name))?;
+            host::private_directory(&root.join(name))?;
         }
 
         if let Some(docker) = &mut paths.docker {
@@ -295,7 +295,7 @@ impl Worker {
             }
         }
 
-        let journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+        let journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
         let peer_network = cluster::peer_memory_reservation(&root)?;
         let mut worker = Self {
             private_api: None,

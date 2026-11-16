@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     domain::{self, NamedCreation, Runtime},
+    host::StateLayout,
     store::{InstanceSpec, OperationKind, Path, StartupStage},
 };
 
@@ -373,7 +374,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
 fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().join("controller.db");
+    let path = dir.path().controller_db();
     let create = RequestId::new();
     let remove = RequestId::new();
     let mut store = ControllerStore::open(&path)?;
@@ -413,7 +414,7 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses()
 fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
 -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&dir.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&dir.path().controller_db())?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let mut instance = InstanceSpec {
         isolation: Default::default(),

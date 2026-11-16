@@ -1,7 +1,10 @@
 use std::error::Error;
 
 use super::*;
-use crate::domain::{AttemptId, InstanceId, RevisionId};
+use crate::{
+    domain::{AttemptId, InstanceId, RevisionId},
+    host::StateLayout,
+};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -16,7 +19,7 @@ fn target() -> PublicationTarget {
 #[test]
 fn test_route_generations_advance_only_on_change_and_continue_after_reopening() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let workload = WorkloadId::new();
     let selected = vec![target()];
     let changed = {

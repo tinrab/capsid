@@ -16,7 +16,9 @@ use crate::{
         self, EgressPolicy,
         gateway::{self, Proxied},
     },
-    fault, host, image, ports,
+    fault, host,
+    host::StateLayout,
+    image, ports,
     private_network::{GatewayKind, Network},
     runtime::{Channel, docker},
     secrets::{self, LaunchEnvironment},
@@ -187,11 +189,8 @@ impl Worker {
             &instance.startup_workspaces,
         )?;
         drop(validation);
-        let directory = self
-            .root
-            .join("attempts")
-            .join(instance.attempt.to_string());
-        supervisor::private_directory(&directory)?;
+        let directory = self.root.attempt(instance.attempt);
+        host::private_directory(&directory)?;
         let private_context = instance
             .spec
             .private_network
@@ -250,11 +249,11 @@ impl Worker {
             runtime: self.paths.runtime(instance.spec.runtime)?,
         };
         Channel::of(&self.root, &config).check()?;
-        host::atomic_json(&directory.join("supervisor.json"), &config)?;
+        host::atomic_json(&directory.supervisor(), &config)?;
         let mut intent = File::options()
             .write(true)
             .create_new(true)
-            .open(directory.join("launch.intent"))?;
+            .open(directory.launch_intent())?;
         intent
             .write_all(b"Supervisor must durably claim this attempt before creating its VMM.\n")?;
         intent.sync_all()?;

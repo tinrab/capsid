@@ -23,7 +23,7 @@ use crate::{
     admission::{self, Reservations},
     client::Attachment,
     egress::protection,
-    host,
+    host::{self, StateLayout},
     node::{Destination, Ingress},
     versions,
 };
@@ -254,7 +254,7 @@ pub(crate) fn configure(root: &Path, config: &Config) -> io::Result<()> {
 
     if present(&root.join("cluster/identity.json"))?
         || present(&root.join("cluster/bootstrap.json"))?
-        || present(&root.join("membership.json"))?
+        || present(&root.membership())?
     {
         return Err(io::Error::other(
             "select libp2p before cluster bootstrap or node enrollment",

@@ -1,8 +1,10 @@
 use std::{io, process::ExitCode};
 
 use cell::{
-    domain::ProcessIdentity, egress, formatter, host, preparation, publication, supervisor,
-    volume_jobs,
+    domain::ProcessIdentity,
+    egress, formatter,
+    host::{self, StateLayout},
+    preparation, publication, supervisor, volume_jobs,
 };
 
 use crate::args::InternalCommands;
@@ -65,12 +67,8 @@ pub(crate) fn run(command: &InternalCommands) -> io::Result<ExitCode> {
         }
         InternalCommands::KillVmm { state_dir, attempt } => {
             let result = (|| -> io::Result<()> {
-                let snapshot: supervisor::Snapshot = host::read_json(
-                    &state_dir
-                        .join("attempts")
-                        .join(attempt.to_string())
-                        .join("status.json"),
-                )?;
+                let snapshot: supervisor::Snapshot =
+                    host::read_json(&state_dir.attempt(*attempt).status())?;
                 if snapshot.attempt != *attempt || snapshot.host_boot_id != host::boot_id()? {
                     return Err(io::Error::other(
                         "VMM identity does not belong to this boot attempt",

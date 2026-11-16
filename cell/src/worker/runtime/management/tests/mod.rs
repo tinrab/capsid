@@ -8,6 +8,7 @@ use crate::{
         RequestId, WorkerRecord,
     },
     execution::Delivery,
+    host::StateLayout,
     runtime::Firecracker,
     store::ControllerStore,
     supervisor::RuntimeMode,
@@ -32,7 +33,7 @@ fn stopped(
     paths: DriverPaths,
 ) -> std::result::Result<(Worker, WorkerJournal, Delivery), Box<dyn Error>> {
     let mut worker = Worker::open(root.into(), RuntimeMode::DiagnosticUnjailed, paths)?;
-    let mut journal = WorkerJournal::open(&root.join("worker.db"))?;
+    let mut journal = WorkerJournal::open(&root.worker_db())?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();
     journal.join_cluster(cluster, &"c".repeat(64), Role::Worker)?;

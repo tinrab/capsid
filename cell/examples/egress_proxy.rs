@@ -13,6 +13,7 @@ use cell::{
         gateway::{self, Authority, Authorized},
         grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
     },
+    host::StateLayout,
     store::ControllerStore,
 };
 use serde::Deserialize;
@@ -42,7 +43,7 @@ struct NetworkConfig {
 fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: NetworkConfig = serde_json::from_slice(&std::fs::read(path)?)?;
     let attempt = config.context.handle.scope.attempt;
-    let directory = config.root.join("attempts").join(attempt.to_string());
+    let directory = config.root.attempt(attempt);
     std::fs::create_dir_all(&directory)?;
     let mut lease = cell::egress::NetworkLease::start(
         &directory,
@@ -177,7 +178,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let config: Config = serde_json::from_slice(&std::fs::read(path)?)?;
     std::fs::create_dir_all(&config.root)?;
     let mut store =
-        ControllerStore::open(&config.root.join("controller.db")).map_err(io::Error::other)?;
+        ControllerStore::open(&config.root.controller_db()).map_err(io::Error::other)?;
     let mut permissions = Vec::new();
     for (authority, operation) in [
         ("page.fixture.test:80", Operation::Http),
@@ -234,7 +235,7 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
     let authority = Arc::new(Fixture {
         store: Mutex::new(store),
         handle,
-        database: config.root.join("controller.db"),
+        database: config.root.controller_db(),
         loss: Mutex::new(ReplyLoss::Idle),
     });
     let resolver = cell::egress::resolver::Resolver::create(

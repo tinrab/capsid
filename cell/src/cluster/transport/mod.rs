@@ -39,7 +39,7 @@ use crate::{
     client::{Attachment, Stream},
     domain::NodeId,
     egress::protection,
-    host,
+    host::{self, StateLayout},
     node::Destination,
     store::{NOT_LEADER, Replicated},
 };
@@ -522,7 +522,7 @@ async fn start(
         ));
     }
 
-    let controller = root.join("controller.db");
+    let controller = root.controller_db();
     let registry = operations
         .run(move || Replicated::open_registry(&controller).map_err(io::Error::other))
         .await?;
@@ -540,8 +540,8 @@ async fn start(
     let epoch_root = Arc::clone(&root);
     let epoch = operations
         .run(move || {
-            let controller = Replicated::open_registry(&epoch_root.join("controller.db"))
-                .map_err(io::Error::other)?;
+            let controller =
+                Replicated::open_registry(&epoch_root.controller_db()).map_err(io::Error::other)?;
             if !controller.leader() {
                 // Followers serve only controller traffic until they lead.
                 return Ok(NonZeroU64::MIN);

@@ -1,7 +1,7 @@
 use std::{error::Error, num::NonZeroU64};
 
 use super::*;
-use crate::{cluster::sessions::Session, domain::RequestId, volume::VolumeSpec};
+use crate::{cluster::sessions::Session, domain::RequestId, host::StateLayout, volume::VolumeSpec};
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
@@ -17,8 +17,8 @@ struct Fixture {
 impl Fixture {
     fn create() -> std::result::Result<Self, Box<dyn Error>> {
         let root = tempfile::tempdir()?;
-        let mut source = ControllerStore::open(&root.path().join("controller.db"))?;
-        let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
+        let mut source = ControllerStore::open(&root.path().controller_db())?;
+        let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         let cluster = ClusterId::new();
         worker.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
         let (agent, _) = worker.begin_agent()?;
@@ -77,7 +77,7 @@ fn test_worker_facts_require_current_catalogue_and_ready_storage_cannot_be_rewou
     let mut stale = f.session;
     stale.controller_epoch = NonZeroU64::new(2).ok_or("epoch")?;
     assert!(f.worker.accept_volumes(stale, &ready).is_err());
-    let reopened = WorkerJournal::open(&f.root.path().join("worker.db"))?;
+    let reopened = WorkerJournal::open(&f.root.path().worker_db())?;
     assert_eq!(reopened.worker_volumes()?[0].state, VolumeState::Ready);
     Ok(())
 }
@@ -134,7 +134,7 @@ fn test_lost_projection_and_ready_volume_without_history_fail_before_reprovision
     f.worker
         .connection
         .execute("DELETE FROM worker_volumes", [])?;
-    assert!(WorkerJournal::open(&f.root.path().join("worker.db")).is_err());
+    assert!(WorkerJournal::open(&f.root.path().worker_db()).is_err());
     Ok(())
 }
 

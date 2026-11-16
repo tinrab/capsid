@@ -32,7 +32,7 @@ use crate::{
         pki, private_read, transport, worker,
     },
     domain::{AgentTag, NodeId, ProcessIdentity},
-    host,
+    host::{self, StateLayout},
     node::{Destination, Ingress},
     store::WorkerJournal,
     versions,
@@ -249,9 +249,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
 
     let _lock = worker::lock(root)?;
     let mut member = worker::load_membership_as(root, Role::Proxy)?;
-    if root.join("recovery.pending.json").try_exists()?
-        || root.join("proxy-definition.json").try_exists()?
-    {
+    if root.recovery_pending().try_exists()? || root.join("proxy-definition.json").try_exists()? {
         return Err(io::Error::other(
             "finish pending recovery and use a separate identity from service proxy state",
         ));
@@ -285,7 +283,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
             .require_data()?,
         Connectivity::Tcp { .. } => 0,
     };
-    if crate::cluster::present(&root.join("renewal.pending.json"))? {
+    if crate::cluster::present(&root.renewal_pending())? {
         worker::renew_as_locked(root, Role::Proxy).await?;
         member = worker::load_membership_as(root, Role::Proxy)?;
     }
@@ -305,7 +303,7 @@ pub async fn serve(root: &Path, connectivity: Connectivity) -> io::Result<()> {
                 .peer_id()?,
         },
     };
-    let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     let (agent, mut epoch) = journal.begin_proxy().map_err(io::Error::other)?;
     let listener = match connectivity {
         Connectivity::Tcp { listen, .. } => Some(TcpListener::bind(listen).await?),

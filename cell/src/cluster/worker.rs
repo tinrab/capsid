@@ -15,9 +15,8 @@ use super::{
 };
 use crate::{
     domain::{NodeId, RequestId},
-    host,
+    host::{self, StateLayout},
     store::WorkerJournal,
-    supervisor,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -42,7 +41,7 @@ struct PendingRenewal {
 }
 
 pub(crate) fn pending_authority(root: &Path) -> io::Result<Option<(Info, Role)>> {
-    let path = root.join("enrollment.pending.json");
+    let path = root.enrollment_pending();
     if !present(&path)? {
         return Ok(None);
     }
@@ -71,7 +70,7 @@ pub(crate) fn save_controllers(root: &Path, controllers: &[Endpoint]) -> io::Res
 }
 
 pub(crate) fn load_membership_as(root: &Path, role: Role) -> io::Result<Membership> {
-    let mut member: Membership = private_read(&root.join("membership.json"))?;
+    let mut member: Membership = private_read(&root.membership())?;
     match private_read::<Vec<Endpoint>>(&root.join(CONTROLLERS)) {
         Ok(controllers) if !controllers.is_empty() => member.cluster.controllers = controllers,
         Ok(_) => {}
@@ -110,7 +109,7 @@ impl Drop for EnrollmentLock {
 }
 
 pub(crate) fn lock(root: &Path) -> io::Result<EnrollmentLock> {
-    supervisor::private_directory(root)?;
+    host::private_directory(root)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -196,7 +195,7 @@ fn prepare_enrollment(
     supplied: Option<&Config>,
     role: Role,
 ) -> io::Result<()> {
-    let membership_path = root.join("membership.json");
+    let membership_path = root.membership();
     if present(&membership_path)? {
         let membership = load_membership_as(root, role)?;
         if !membership.cluster.same_authority(&grant.cluster) {
@@ -264,7 +263,7 @@ fn prepare_enrollment(
     )
     .map_err(io::Error::other)?;
 
-    let pending_path = root.join("enrollment.pending.json");
+    let pending_path = root.enrollment_pending();
     if present(&pending_path)? {
         let pending: Pending = private_read(&pending_path)?;
         if !pending.grant.cluster.same_authority(&grant.cluster)
@@ -324,7 +323,7 @@ fn prepare_enrollment(
 }
 
 async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<MemberInfo> {
-    if present(&root.join("membership.json"))? {
+    if present(&root.membership())? {
         let member = load_membership_as(&root, role)?;
         if !member.cluster.same_authority(&grant.cluster) {
             return Err(io::Error::other(
@@ -337,8 +336,8 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
         }
 
         let result = verify_as(&member, role).await?;
-        if present(&root.join("enrollment.pending.json"))? {
-            remove_synced(&root.join("enrollment.pending.json"))?;
+        if present(&root.enrollment_pending())? {
+            remove_synced(&root.enrollment_pending())?;
         }
         return Ok(result);
     }
@@ -366,7 +365,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
     }
 
     crate::store::check_controller_binding(&root).map_err(io::Error::other)?;
-    let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+    let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
     if !journal.list().map_err(io::Error::other)?.is_empty() {
         return Err(io::Error::other("worker execution journal is not empty"));
     }
@@ -380,7 +379,7 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
         )
         .map_err(io::Error::other)?;
     drop(journal);
-    let pending_path = root.join("enrollment.pending.json");
+    let pending_path = root.enrollment_pending();
     let mut pending = if present(&pending_path)? {
         let pending: Pending = private_read(&pending_path)?;
         if pending.node != node
@@ -434,12 +433,12 @@ async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> io::Result<Memb
         certificate,
     };
     if membership.cluster.libp2p.is_some() {
-        host::atomic_json(&root.join("membership.json"), &membership)?;
+        host::atomic_json(&root.membership(), &membership)?;
         super::peers::bind_locked(&root, role).await?;
     }
 
     let result = verify_as(&membership, role).await?;
-    host::atomic_json(&root.join("membership.json"), &membership)?;
+    host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&pending_path)?;
     Ok(result)
 }
@@ -475,14 +474,14 @@ pub(crate) async fn renew_locked(root: &Path) -> io::Result<MemberInfo> {
 }
 
 pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<MemberInfo> {
-    if present(&root.join("recovery.pending.json"))? {
+    if present(&root.recovery_pending())? {
         return Err(io::Error::other(
             "finish pending credential recovery before renewing",
         ));
     }
 
     let mut membership = load_membership_as(root, role)?;
-    let path = root.join("renewal.pending.json");
+    let path = root.renewal_pending();
     let pending = if present(&path)? {
         private_read::<PendingRenewal>(&path)?
     } else {
@@ -525,12 +524,12 @@ pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<Membe
     membership.key = pending.key;
     membership.certificate = certificate;
     if membership.cluster.libp2p.is_some() {
-        host::atomic_json(&root.join("membership.json"), &membership)?;
+        host::atomic_json(&root.membership(), &membership)?;
         super::peers::bind_locked(root, role).await?;
     }
 
     let result = verify_as(&membership, role).await?;
-    host::atomic_json(&root.join("membership.json"), &membership)?;
+    host::atomic_json(&root.membership(), &membership)?;
     remove_synced(&path)?;
     Ok(result)
 }

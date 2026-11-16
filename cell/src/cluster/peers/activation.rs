@@ -7,7 +7,9 @@ use super::denied;
 use crate::{
     cluster::{self, Role, private_read, worker},
     domain::{ClusterId, NodeId},
-    host, versions,
+    host,
+    host::StateLayout,
+    versions,
 };
 
 pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::MemoryReservation> {
@@ -32,7 +34,7 @@ pub fn configure_profile(root: &Path, profile: &Config) -> io::Result<cell_p2p::
     } else if let Some((cluster, role)) = worker::pending_authority(root)? {
         (cluster, role == Role::Worker && peer_data_selected(root)?)
     } else {
-        let member: worker::Membership = private_read(&root.join("membership.json"))?;
+        let member: worker::Membership = private_read(&root.membership())?;
         let member = worker::load_membership_as(root, member.certificate.member.role)?;
         let data = member.certificate.member.role == Role::Worker && peer_data_selected(root)?;
         (member.cluster, data)

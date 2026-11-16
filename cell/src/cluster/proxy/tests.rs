@@ -10,9 +10,8 @@ use crate::{
         private_read, registry::Registry, transport,
     },
     domain::{NodeId, RequestId},
-    host,
+    host::{self, StateLayout},
     store::WorkerJournal,
-    supervisor,
     testing::free_address,
 };
 
@@ -113,8 +112,8 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let file = root.path().join("grant.json");
     host::atomic_json(&file, &grant)?;
     let state = root.path().join("proxy");
-    supervisor::private_directory(&state)?;
-    let mut journal = WorkerJournal::open(&state.join("worker.db"))?;
+    host::private_directory(&state)?;
+    let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
     journal.join_cluster(
         info.id,
@@ -125,7 +124,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     let key = KeyPair::generate()?;
     let csr = pki::csr(&key)?;
     host::atomic_json(
-        &state.join("enrollment.pending.json"),
+        &state.enrollment_pending(),
         &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
     )?;
     let enrollment = Enrollment {
@@ -137,7 +136,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     };
     let accepted: Certificate =
         transport::request(&info, None, Method::POST, "/cluster/v1/enroll", &enrollment).await?;
-    assert!(!state.join("membership.json").exists());
+    assert!(!state.membership().exists());
     assert_eq!(
         join(&state, &file, None).await?.certificate_sha256,
         accepted.member.certificate_sha256
@@ -148,7 +147,7 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
         csr: pki::csr(&new_key)?,
     };
     host::atomic_json(
-        &state.join("renewal.pending.json"),
+        &state.renewal_pending(),
         &serde_json::json!({"request":renewal,"key":new_key.serialize_pem()}),
     )?;
     let accepted: Certificate = transport::request(
@@ -165,8 +164,8 @@ async fn test_proxy_lost_enrollment_and_renewal_replies_resume_the_original_keys
     );
     let retained = worker::load_membership_as(&state, Role::Proxy)?;
     assert_eq!(retained.key, new_key.serialize_pem());
-    assert!(!state.join("enrollment.pending.json").exists());
-    assert!(!state.join("renewal.pending.json").exists());
+    assert!(!state.enrollment_pending().exists());
+    assert!(!state.renewal_pending().exists());
     service.shutdown().await;
     Ok(())
 }
@@ -192,11 +191,11 @@ async fn test_proxy_role_survives_missing_and_forged_membership_without_consumin
     host::atomic_json(&worker_file, &worker_grant)?;
     let state = root.path().join("proxy");
     let first = join(&state, &proxy_file, None).await?;
-    let mut member: serde_json::Value = private_read(&state.join("membership.json"))?;
+    let mut member: serde_json::Value = private_read(&state.membership())?;
     member["certificate"]["member"]["role"] = serde_json::json!("worker");
-    host::atomic_json(&state.join("membership.json"), &member)?;
+    host::atomic_json(&state.membership(), &member)?;
     assert!(crate::cluster::probe(&state).await.is_err());
-    fs::remove_file(state.join("membership.json"))?;
+    fs::remove_file(state.membership())?;
     assert!(
         crate::cluster::join(&state, &worker_file, None)
             .await

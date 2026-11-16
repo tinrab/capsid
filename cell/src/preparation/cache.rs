@@ -11,7 +11,7 @@ use cell_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::PreparedRecord;
-use crate::{host, image::PreparedImage, supervisor};
+use crate::{host, image::PreparedImage};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -45,7 +45,7 @@ pub(crate) struct Conversion {
 impl Conversion {
     pub fn claim(root: &Path, key: &ConversionKey) -> io::Result<Self> {
         let directory = root.join("conversions").join(key.hex());
-        supervisor::private_directory(&directory)?;
+        host::private_directory(&directory)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -135,7 +135,7 @@ mod tests {
         use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir()?;
         for name in ["artifacts", "images"] {
-            supervisor::private_directory(&root.path().join(name))?;
+            host::private_directory(&root.path().join(name))?;
         }
         let disk = ContentDigest::read(b"test artifact".as_slice())?;
         fs::write(

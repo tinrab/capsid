@@ -21,7 +21,7 @@ use crate::{
     cluster::{self, ingress::Client, proxy::routes},
     domain::{DesiredState, Instance, InstanceId, ObservedState, ProcessIdentity, WorkloadId},
     fault,
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     network::{Backends, Destination, Endpoint, Publications, Routing},
     ports::PublishedPort,
     restart::BootTime,
@@ -241,7 +241,7 @@ pub(crate) struct Jobs {
 
 impl Jobs {
     pub fn open(root: &Path, cell: PathBuf) -> io::Result<Self> {
-        supervisor::private_directory(&root.join("publishers"))?;
+        host::private_directory(&root.join("publishers"))?;
         Ok(Self {
             root: root.into(),
             cell,
@@ -302,7 +302,7 @@ impl Jobs {
         revision: &Revision,
     ) -> io::Result<()> {
         let dir = directory(&self.root, workload.id);
-        supervisor::private_directory(&dir)?;
+        host::private_directory(&dir)?;
         if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
             if !dir.join("stop.json").exists() {
                 host::atomic_json(
@@ -466,7 +466,7 @@ fn endpoint(
 ) -> io::Result<Endpoint> {
     use rusqlite::OptionalExtension;
     let connection = rusqlite::Connection::open_with_flags(
-        root.join("controller.db"),
+        root.controller_db(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .map_err(io::Error::other)?;
@@ -512,12 +512,7 @@ fn endpoint(
         });
     }
 
-    let backend: SupervisorConfig = host::read_json(
-        &root
-            .join("attempts")
-            .join(target.attempt.to_string())
-            .join("supervisor.json"),
-    )?;
+    let backend: SupervisorConfig = host::read_json(&root.attempt(target.attempt).supervisor())?;
     if backend.publisher != Some(id)
         || backend.instance != target.instance
         || backend.attempt != target.attempt
@@ -582,7 +577,7 @@ impl Listeners {
 pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = directory(&root, id);
-    supervisor::private_directory(&dir)?;
+    host::private_directory(&dir)?;
     let lock = OpenOptions::new()
         .read(true)
         .write(true)

@@ -66,7 +66,7 @@ fn desired_route(root: &Path, id: WorkloadId, targets: Vec<PublicationTarget>) -
 fn test_connection_samples_require_fresh_complete_current_route_accounting() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    supervisor::private_directory(&directory(root.path(), id))?;
+    host::private_directory(&directory(root.path(), id))?;
     desired_route(root.path(), id, vec![target()])?;
     let route = Route::read(&directory(root.path(), id).join("route.json"))?;
     let now = BootTime {
@@ -115,7 +115,7 @@ fn test_acknowledgement_requires_current_generation_complete_membership_and_no_e
 -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    supervisor::private_directory(&directory(root.path(), id))?;
+    host::private_directory(&directory(root.path(), id))?;
     desired_route(root.path(), id, vec![target(), target()])?;
     let route = Route::read(&directory(root.path(), id).join("route.json"))?;
     let snapshot = Snapshot {
@@ -166,7 +166,7 @@ fn test_withdrawal_can_acknowledge_an_unbound_recovering_publisher() -> io::Resu
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     let removed = target();
-    supervisor::private_directory(&directory(root.path(), id))?;
+    host::private_directory(&directory(root.path(), id))?;
     desired_route(root.path(), id, Vec::new())?;
     let route = Route::read(&directory(root.path(), id).join("route.json"))?;
     let path = directory(root.path(), id).join("status.json");
@@ -203,7 +203,7 @@ fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
     let removed = target();
-    supervisor::private_directory(&directory(root.path(), id))?;
+    host::private_directory(&directory(root.path(), id))?;
     desired_route(root.path(), id, vec![removed.clone()])?;
     assert!(withdrawn(root.path(), id, &[removed.instance])?.is_none());
     desired_route(root.path(), id, Vec::new())?;
@@ -223,7 +223,7 @@ fn test_dead_publisher_withdrawal_requires_a_safe_route_and_no_unpublished_owner
 fn test_unpublished_bootstrap_lock_prevents_premature_removal() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let id = WorkloadId::new();
-    supervisor::private_directory(&directory(root.path(), id))?;
+    host::private_directory(&directory(root.path(), id))?;
     let path = directory(root.path(), id).join("serve.lock");
     let lock = OpenOptions::new()
         .read(true)

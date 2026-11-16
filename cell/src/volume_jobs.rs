@@ -18,7 +18,7 @@ use crate::{
     fault, host,
     runtime::{Docker, docker},
     store::{ControllerStore, WorkerJournal},
-    supervisor::{self, RuntimeMode},
+    supervisor::RuntimeMode,
     volume::{Filesystem, Volume, VolumeSpec, VolumeState},
 };
 
@@ -213,7 +213,7 @@ impl Jobs {
         mode: RuntimeMode,
         docker: Option<Docker>,
     ) -> io::Result<Self> {
-        supervisor::private_directory(&root.join("volumes"))?;
+        host::private_directory(&root.join("volumes"))?;
         Ok(Self {
             root: root.to_owned(),
             cell,
@@ -276,7 +276,7 @@ impl Jobs {
                     self.launches.remove(&volume.id);
                 }
                 VolumeState::Creating => {
-                    supervisor::private_directory(&path)?;
+                    host::private_directory(&path)?;
                     if !path.join("config.json").try_exists()? {
                         host::atomic_json(
                             &path.join("config.json"),
@@ -587,12 +587,13 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::StateLayout;
 
     #[test]
     fn test_remote_storage_does_not_reserve_or_inspect_controller_disk_paths()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.path().controller_db())?;
         let volume = store.create_volume_on(
             crate::domain::RequestId::new(),
             VolumeSpec {
@@ -646,7 +647,7 @@ mod tests {
             state: VolumeState::Creating,
         };
         let path = directory(root.path(), volume.id);
-        supervisor::private_directory(&path)?;
+        host::private_directory(&path)?;
         host::atomic_json(
             &path.join("worker.json"),
             &WorkerStatus {

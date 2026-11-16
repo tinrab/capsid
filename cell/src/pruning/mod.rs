@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{AttemptId, PreparationId, RequestId},
     fault,
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     image,
     preparation::{ImageJobs, PreparedRecord},
     runs,
@@ -379,7 +379,7 @@ fn prepare(
 ) -> io::Result<Prepared> {
     fault::checkpoint(root, "prune_collecting", request_id)?;
     // Configs also protect uncertain/orphan supervisors absent from normal listings.
-    for entry in entries(&root.join("attempts"))? {
+    for entry in entries(&root.attempts())? {
         if entry
             .file_name()
             .to_str()

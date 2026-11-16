@@ -11,6 +11,7 @@ use super::connections;
 use crate::{
     cluster::{Identity, dispatch::CHUNK_BYTES, private_read},
     domain::TransferId,
+    host::StateLayout,
     image::{checksum, import_manifest, transfer_objects, valid_content_id},
     storage::{ArtifactCache, ManifestSpec, WriterKind},
     store::{Replicated, referenced_images},
@@ -94,8 +95,8 @@ async fn replicate(root: &Path) -> io::Result<()> {
     let (missing, peers) = {
         let root = root.to_owned();
         tokio::task::spawn_blocking(move || -> io::Result<_> {
-            let controller = Replicated::open_controller(&root.join("controller.db"))
-                .map_err(io::Error::other)?;
+            let controller =
+                Replicated::open_controller(&root.controller_db()).map_err(io::Error::other)?;
             let missing: Vec<_> = referenced_images(&controller)
                 .map_err(io::Error::other)?
                 .into_iter()

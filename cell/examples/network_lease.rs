@@ -4,6 +4,8 @@ use std::{
     path::Path,
 };
 
+use cell::host::StateLayout;
+
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
@@ -13,7 +15,7 @@ fn main() -> io::Result<()> {
         }
         ["hold", root, attempt] => {
             let attempt = attempt.parse().map_err(io::Error::other)?;
-            let directory = Path::new(root).join("attempts").join(format!("{attempt}"));
+            let directory = Path::new(root).attempt(attempt);
             fs::create_dir_all(&directory)?;
             let mut lease = cell::egress::NetworkLease::start(
                 &directory,
@@ -34,10 +36,10 @@ fn main() -> io::Result<()> {
             }
             lease.close()
         }
-        ["cleanup", root, attempt] => cell::egress::cleanup(
-            Path::new(root).join("attempts").join(attempt).as_path(),
-            attempt.parse().map_err(io::Error::other)?,
-        ),
+        ["cleanup", root, attempt] => {
+            let attempt = attempt.parse().map_err(io::Error::other)?;
+            cell::egress::cleanup(&Path::new(root).attempt(attempt), attempt)
+        }
         _ => Err(io::Error::other(
             "use hold ROOT ATTEMPT or cleanup ROOT ATTEMPT",
         )),

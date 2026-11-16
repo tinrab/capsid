@@ -8,7 +8,7 @@ use cell_protocol::{
 
 use crate::{
     domain::{DesiredState, Instance, ObservedState, ProcessIdentity},
-    host,
+    host::{self, StateLayout},
     runtime::Channel,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
 };
@@ -39,9 +39,9 @@ pub(crate) fn execution_endpoint(
     root: &Path,
     instance: &Instance,
 ) -> io::Result<(Channel, ProcessIdentity)> {
-    let directory = root.join("attempts").join(instance.attempt.to_string());
-    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
-    let snapshot: Snapshot = host::read_json(&directory.join("status.json"))?;
+    let directory = root.attempt(instance.attempt);
+    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
+    let snapshot: Snapshot = host::read_json(&directory.status())?;
     let live = match &snapshot.runtime {
         ProcessState::Running { process } => host::process_is_live(process)?,
         _ => false,

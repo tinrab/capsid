@@ -5,9 +5,8 @@ use registry::Registry;
 
 use super::*;
 use crate::{
-    host,
+    host::{self, StateLayout},
     store::{ControllerStore, WorkerJournal},
-    supervisor,
     testing::free_address,
     versions,
 };
@@ -119,8 +118,8 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let grant_path = root.path().join("grant.json");
     host::atomic_json(&grant_path, &grant)?;
     let state = root.path().join("worker");
-    supervisor::private_directory(&state)?;
-    let mut journal = WorkerJournal::open(&state.join("worker.db"))?;
+    host::private_directory(&state)?;
+    let mut journal = WorkerJournal::open(&state.worker_db())?;
     let node = journal.node_id()?;
     journal.join_cluster(
         info.id,
@@ -131,7 +130,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     let key = KeyPair::generate()?;
     let csr = pki::csr(&key)?;
     host::atomic_json(
-        &state.join("enrollment.pending.json"),
+        &state.enrollment_pending(),
         &serde_json::json!({"grant":grant,"node":node,"key":key.serialize_pem(),"csr":csr}),
     )?;
     let request = Enrollment {
@@ -143,7 +142,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
     };
     let accepted: Certificate =
         transport::request(&info, None, Method::POST, "/cluster/v1/enroll", &request).await?;
-    assert!(!state.join("membership.json").exists());
+    assert!(!state.membership().exists());
     let recovered = join(&state, &grant_path, None).await?;
     assert_eq!(
         recovered.certificate_sha256,
@@ -155,7 +154,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         csr: pki::csr(&new_key)?,
     };
     host::atomic_json(
-        &state.join("renewal.pending.json"),
+        &state.renewal_pending(),
         &serde_json::json!({"request":request,"key":new_key.serialize_pem()}),
     )?;
     let accepted: Certificate = transport::request(
@@ -171,8 +170,8 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
         recovered.certificate_sha256,
         accepted.member.certificate_sha256
     );
-    assert!(!state.join("enrollment.pending.json").exists());
-    assert!(!state.join("renewal.pending.json").exists());
+    assert!(!state.enrollment_pending().exists());
+    assert!(!state.renewal_pending().exists());
     service.shutdown().await;
     Ok(())
 }
@@ -248,7 +247,7 @@ fn test_bootstrap_retries_preserve_keys_rebuild_a_lost_registry_and_refuse_forei
 fn test_interrupted_bootstrap_resumes_a_staged_key_and_empty_registry() -> Result {
     let root = tempfile::tempdir()?;
     let directory = root.path().join("cluster");
-    supervisor::private_directory(&directory)?;
+    host::private_directory(&directory)?;
     let initial = pki::bootstrap(NodeId::new(), endpoint()?)?;
     host::atomic_json(&directory.join("bootstrap.json"), &initial)?;
     File::create(directory.join("registry.db"))?;
@@ -420,13 +419,13 @@ fn test_renewal_replays_the_same_certificate_and_revocation_denies_all_generatio
 fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_become_standalone()
 -> Result {
     let root = tempfile::tempdir()?;
-    let mut journal = WorkerJournal::open(&root.path().join("worker.db"))?;
+    let mut journal = WorkerJournal::open(&root.path().worker_db())?;
     let cluster = ClusterId::new();
     let ca = digest(b"test CA");
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     journal.join_cluster(cluster, &ca, Role::Worker)?;
     let controller_root = tempfile::tempdir()?;
-    let controller = ControllerStore::open(&controller_root.path().join("controller.db"))?;
+    let controller = ControllerStore::open(&controller_root.path().controller_db())?;
     assert!(
         journal
             .bind_authority(&controller.authority_epoch()?)
@@ -444,11 +443,11 @@ fn test_worker_binding_survives_credential_loss_and_cannot_change_cluster_or_bec
     );
     drop(journal);
     assert!(check_standalone(root.path()).is_err());
-    assert!(!root.path().join("controller.db").exists());
+    assert!(!root.path().controller_db().exists());
     for damage in ["DELETE FROM node_cluster", "DROP TABLE node_cluster"] {
         let temp = tempfile::tempdir()?;
-        drop(WorkerJournal::open(&temp.path().join("worker.db"))?);
-        let connection = rusqlite::Connection::open(temp.path().join("worker.db"))?;
+        drop(WorkerJournal::open(&temp.path().worker_db())?);
+        let connection = rusqlite::Connection::open(temp.path().worker_db())?;
         connection.execute_batch(damage)?;
         assert!(check_standalone(temp.path()).is_err());
     }
@@ -482,7 +481,7 @@ async fn test_real_tls_enrollment_rotation_controller_restart_and_revocation() -
             .await
             .is_err()
     );
-    let credentials: serde_json::Value = private_read(&state.join("membership.json"))?;
+    let credentials: serde_json::Value = private_read(&state.membership())?;
     let certificate = credentials["certificate"]["certificate"]
         .as_str()
         .ok_or("missing certificate")?;

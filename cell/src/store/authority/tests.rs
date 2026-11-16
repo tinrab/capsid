@@ -16,6 +16,7 @@ use crate::{
         DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits,
         Runtime,
     },
+    host::StateLayout,
     store::{ControllerStore, WorkerJournal, check_controller_binding},
 };
 
@@ -63,7 +64,7 @@ fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Re
     let root = tempfile::tempdir()?;
     let first = ControllerStore::open(&root.path().join("first.db"))?;
     let second = ControllerStore::open(&root.path().join("second.db"))?;
-    let path = root.path().join("worker.db");
+    let path = root.path().worker_db();
     let mut worker = WorkerJournal::open(&path)?;
     worker.bind_authority(&first.authority_epoch()?)?;
     worker.bind_authority(&first.authority_epoch()?)?;
@@ -81,9 +82,9 @@ fn test_worker_binding_is_repeatable_and_cannot_switch_controller_epochs() -> Re
 #[test]
 fn test_another_roots_history_is_rejected_before_controller_open() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let store = ControllerStore::open(&path)?;
-    let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
+    let mut worker = WorkerJournal::open(&root.path().worker_db())?;
     worker.bind_authority(&store.authority_epoch()?)?;
     drop(store);
     drop(worker);
@@ -100,11 +101,11 @@ fn test_another_roots_history_is_rejected_before_controller_open() -> Result {
 #[test]
 fn test_an_empty_staged_worker_database_is_not_modified_by_binding_preflight() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("worker.db");
+    let path = root.path().worker_db();
     File::create(&path)?;
     check_controller_binding(root.path())?;
     assert_eq!(fs::metadata(path)?.len(), 0);
-    assert!(!root.path().join("controller.db").exists());
+    assert!(!root.path().controller_db().exists());
     Ok(())
 }
 
@@ -115,8 +116,8 @@ fn test_missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Res
         "DROP TABLE controller_authority",
     ] {
         let root = tempfile::tempdir()?;
-        let store = ControllerStore::open(&root.path().join("controller.db"))?;
-        let mut worker = WorkerJournal::open(&root.path().join("worker.db"))?;
+        let store = ControllerStore::open(&root.path().controller_db())?;
+        let mut worker = WorkerJournal::open(&root.path().worker_db())?;
         worker.bind_authority(&store.authority_epoch()?)?;
         worker.connection.execute_batch(mutation)?;
         drop(worker);
@@ -131,7 +132,7 @@ fn test_missing_worker_binding_is_not_treated_as_a_fresh_initialization() -> Res
 #[test]
 fn test_a_restored_old_database_replays_every_committed_change() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let saved = root.path().join("old.db");
     let mut store = ControllerStore::open(&path)?;
     let create = RequestId::new();
@@ -169,7 +170,7 @@ fn test_a_restored_old_database_replays_every_committed_change() -> Result {
 #[test]
 fn test_missing_database_is_rebuilt_but_a_missing_log_is_not_replaced() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let created = store.create(RequestId::new(), spec("retained"))?;
     drop(store);
@@ -206,7 +207,7 @@ fn test_another_controllers_log_is_rejected() -> Result {
 #[test]
 fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     store.connection.execute_batch_unreplicated(
         "CREATE TRIGGER deny_apply BEFORE UPDATE ON raft_applied
@@ -244,7 +245,7 @@ fn rows(connection: &Connection) -> std::result::Result<i64, StoreError> {
 #[test]
 fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let saved = root.path().join("old.db");
     let mut store = probe(&path)?;
     save_database(&store, &saved)?;
@@ -264,7 +265,7 @@ fn test_snapshots_rebuild_a_database_older_than_the_retained_log() -> Result {
 #[test]
 fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = probe(&path)?;
     assert!(
         store
@@ -287,7 +288,7 @@ fn test_unaccepted_writes_are_rejected_and_rolled_back_savepoints_stay_absent() 
 #[test]
 fn test_offline_inspection_requires_every_committed_change_to_be_applied() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let saved = root.path().join("old.db");
     let mut store = probe(&path)?;
     save_database(&store, &saved)?;
@@ -329,7 +330,7 @@ fn test_crash_child() -> Result {
 fn test_sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result {
     for boundary in ["before_acceptance", "after_acceptance"] {
         let root = tempfile::tempdir()?;
-        let path = root.path().join("controller.db");
+        let path = root.path().controller_db();
         drop(probe(&path)?);
         let mut child = Command::new(std::env::current_exe()?)
             .args([
@@ -382,7 +383,7 @@ fn test_second_owner_child() -> Result {
 #[test]
 fn test_one_process_shares_the_group_and_another_process_is_refused() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut first = ControllerStore::open(&path)?;
     let second = ControllerStore::open(&path)?;
     assert_eq!(first.authority_epoch()?, second.authority_epoch()?);

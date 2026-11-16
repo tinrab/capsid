@@ -10,7 +10,7 @@ use crate::{
         private_services,
     },
     domain::{DesiredState, ObservedState, OperationKind},
-    host,
+    host::{self, StateLayout},
     management::preparation,
     node::Capability,
     remote_management::{Desired, Request},
@@ -60,7 +60,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 return Err(ApiError(StatusCode::FORBIDDEN, "guest port is not declared for this instance; declare a TCP publication when creating it".into()));
             }
 
-            let directory = root.join("attempts").join(instance.attempt.to_string());
+            let directory = root.attempt(instance.attempt);
             if let Some(node) = instance.worker {
                 return encode(tcp::Selection::Remote {
                     target: Target {
@@ -71,7 +71,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 });
             }
 
-            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
             encode(tcp::Selection::Local {
                 endpoint: GuestEndpoint {
                     channel: Channel::of(root, &config),
@@ -375,9 +375,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, ApiE
                 });
             }
 
-            let directory = root.join("attempts").join(instance.attempt.to_string());
+            let directory = root.attempt(instance.attempt);
             remote_attachment_guard(&instance)?;
-            let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+            let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
             let channel = Channel::of(root, &config);
             encode(CopyTarget::Running {
                 endpoint: GuestEndpoint {

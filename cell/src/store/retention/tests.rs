@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
+    host::StateLayout,
     restart::Origin,
 };
 
@@ -8,7 +9,7 @@ use crate::{
 fn test_collection_batches_rotate_between_owners_with_large_histories()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let mut store = ControllerStore::open(&directory.path().join("controller.db"))?;
+    let mut store = ControllerStore::open(&directory.path().controller_db())?;
     for name in ["one", "two"] {
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":name, "image":"a".repeat(64), "argv":["/bin/false"], "env":{},
@@ -48,7 +49,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories()
 fn test_collection_bounds_history_and_internal_receipts_without_forgetting_operator_replay()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
-    let path = directory.path().join("controller.db");
+    let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
         "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "env":{},

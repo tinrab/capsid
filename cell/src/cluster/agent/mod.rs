@@ -18,7 +18,7 @@ use super::{
 use crate::{
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     egress::{NetworkOptions, protection},
-    host,
+    host::{self, StateLayout},
     node::{Capability, Ingress, Inspection},
     recovery,
     store::WorkerJournal,
@@ -110,7 +110,7 @@ struct ClientState {
 
 impl ClientState {
     fn open(root: &Path) -> io::Result<Self> {
-        let mut journal = WorkerJournal::open(&root.join("worker.db")).map_err(io::Error::other)?;
+        let mut journal = WorkerJournal::open(&root.worker_db()).map_err(io::Error::other)?;
         let (tag, last_epoch) = journal.begin_agent().map_err(io::Error::other)?;
         Ok(Self {
             root: root.to_owned(),
@@ -136,7 +136,7 @@ impl ClientState {
         }
 
         if (membership.certificate.member.expires_at - current <= RENEW_BEFORE
-            || super::present(&self.root.join("renewal.pending.json"))?)
+            || super::present(&self.root.renewal_pending())?)
             && Instant::now() >= self.next_renewal
         {
             match renew_locked(&self.root).await {
@@ -336,7 +336,7 @@ pub async fn serve_with_connectivity(
     let _lock = super::worker::lock(&root)?;
     let root = fs::canonicalize(root)?;
     recovery::check(&root)?;
-    if super::present(&root.join("recovery.pending.json"))? {
+    if super::present(&root.recovery_pending())? {
         return Err(io::Error::other(
             "finish pending credential recovery before starting the worker",
         ));
@@ -366,7 +366,7 @@ pub async fn serve_with_connectivity(
             .require_data()?;
     }
 
-    if super::present(&root.join("renewal.pending.json"))? {
+    if super::present(&root.renewal_pending())? {
         renew_locked(&root).await?;
     }
 

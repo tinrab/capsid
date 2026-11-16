@@ -121,13 +121,18 @@ pub(crate) fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::RequestId, versions, workload::Spec};
+    use crate::{
+        domain::RequestId,
+        host::{self, StateLayout},
+        versions,
+        workload::Spec,
+    };
 
     #[test]
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.path().controller_db())?;
         let spec: Spec = serde_json::from_value(
             serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
             "http":{},"publish":["8080:80"],"egress":"none",
@@ -137,18 +142,18 @@ mod tests {
         let workload = store.deploy_workload(RequestId::new(), spec)?;
         let policy = store.autoscale(workload.id)?.ok_or("missing policy")?;
         let runtime = super::super::Runtime::new();
-        let now = crate::host::boot_time()?;
+        let now = host::boot_time()?;
         let directory = root.path().join("publishers").join(workload.id.to_string());
-        crate::supervisor::private_directory(&directory)?;
-        crate::host::atomic_json(
+        host::private_directory(&directory)?;
+        host::atomic_json(
             &directory.join("route.json"),
             &serde_json::json!({"version":versions::STATE,"generation":1,"targets":[]}),
         )?;
         let mut snapshot = serde_json::json!({"version":versions::STATE,"workload":workload.id,"host_boot_id":now.boot_id,
-            "process":crate::host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
+            "process":host::process_identity(std::process::id())?,"generation":1,"bound":true,"targets":[],"connections":{},"error":null,
             "metrics":{"version":versions::STATE,"collected_at":now},
             "http":{"limits":crate::workload::Http::default(),"policy_generation":policy.generation+1,"accepting":true,"waiting":4,"active":{},"failures":{}}});
-        crate::host::atomic_json(&directory.join("status.json"), &snapshot)?;
+        host::atomic_json(&directory.join("status.json"), &snapshot)?;
         runtime.one(root.path(), &mut store, policy.clone(), &now)?;
         assert_eq!(store.workload("api")?.desired_replicas, 0);
         snapshot["http"]["policy_generation"] = policy.generation.into();
@@ -156,13 +161,13 @@ mod tests {
             if elapsed == 1 {
                 snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1))?;
             }
-            crate::host::atomic_json(&directory.join("status.json"), &snapshot)?;
+            host::atomic_json(&directory.join("status.json"), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             runtime.one(root.path(), &mut store, current, &now.after(elapsed))?;
             assert_eq!(store.workload("api")?.desired_replicas, 0);
         }
         snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(1002))?;
-        crate::host::atomic_json(&directory.join("status.json"), &snapshot)?;
+        host::atomic_json(&directory.join("status.json"), &snapshot)?;
         let current = store_policy(&store, workload.id)?;
         runtime.one(root.path(), &mut store, current, &now.after(1002))?;
         let accepted = store.workload("api")?;
@@ -173,11 +178,11 @@ mod tests {
             .ok_or("missing decision")?;
         assert_eq!(decision.reason, "HTTP activation from zero");
         drop(store);
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.path().controller_db())?;
         let restarted = super::super::Runtime::new();
         for elapsed in [2002, 3002, 4002] {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(elapsed))?;
-            crate::host::atomic_json(&directory.join("status.json"), &snapshot)?;
+            host::atomic_json(&directory.join("status.json"), &snapshot)?;
             let current = store_policy(&store, workload.id)?;
             restarted.one(root.path(), &mut store, current, &now.after(elapsed))?;
             let pending = store.workload("api")?;

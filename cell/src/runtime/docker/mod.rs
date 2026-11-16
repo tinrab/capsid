@@ -35,7 +35,7 @@ use crate::{
     host::{self, IgnoreNotFound},
     image::ContainerImage,
     runtime::{self, Exit},
-    supervisor::{SupervisorConfig, private_directory},
+    supervisor::SupervisorConfig,
 };
 
 const TIMEOUT_SECS: u64 = 120;
@@ -94,7 +94,7 @@ pub(crate) fn prepare(
     image: &ContainerImage,
 ) -> io::Result<()> {
     let channel = channel_directory(state, config.instance);
-    private_directory(&channel)?;
+    host::private_directory(&channel)?;
     for entry in fs::read_dir(&channel)? {
         let entry = entry?;
         if entry.file_type()?.is_socket() || entry.file_name() == BOOT_FILE {
@@ -502,7 +502,7 @@ fn forgotten_images(state: &Path) -> PathBuf {
 
 pub(crate) fn forget_image(state: &Path, id: &str, manifest: &ContentDigest) -> io::Result<()> {
     let directory = forgotten_images(state);
-    private_directory(&directory)?;
+    host::private_directory(&directory)?;
     fs::write(directory.join(id), manifest.to_string())
 }
 

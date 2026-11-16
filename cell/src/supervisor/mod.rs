@@ -4,12 +4,9 @@ mod startup;
 use std::{
     env,
     ffi::OsString,
-    fs::{self, File},
+    fs::File,
     io,
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
-        net::UnixStream,
-    },
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{self, Stdio},
 };
@@ -29,7 +26,9 @@ use crate::{
         EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan,
         gateway::{self, Proxied},
     },
-    fault, host, image,
+    fault, host,
+    host::StateLayout,
+    image,
     network::Publications,
     preparation::assets::Asset,
     runtime::{Channel, Process, RuntimeConfig, docker, firecracker},
@@ -182,7 +181,7 @@ pub fn runtime_dir(state: &Path, config: &SupervisorConfig) -> PathBuf {
 }
 
 pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
-    let directory = state.join("attempts").join(attempt.to_string());
+    let directory = state.attempt(attempt);
     let lock = File::options()
         .read(true)
         .write(true)
@@ -190,7 +189,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         .truncate(false)
         .open(directory.join("supervisor.lock"))?;
     lock.try_lock().map_err(io::Error::other)?;
-    let config: SupervisorConfig = host::read_json(&directory.join("supervisor.json"))?;
+    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     if config.attempt != attempt {
         return Err(io::Error::other(
             "supervisor config has the wrong attempt identity",
@@ -227,7 +226,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         ));
     }
 
-    if directory.join("status.json").exists() {
+    if directory.status().exists() {
         return Err(io::Error::other(
             "a boot attempt cannot be launched a second time",
         ));
@@ -245,9 +244,9 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             reason: None,
         },
     };
-    let status_path = directory.join("status.json");
+    let status_path = directory.status();
     host::atomic_json(&status_path, &snapshot)?;
-    if directory.join("stop.json").exists() {
+    if directory.stop().exists() {
         snapshot.observed = ObservedState::Stopped { outcome: None };
         snapshot.runtime = ProcessState::Exited { code: None };
         return host::atomic_json(&status_path, &snapshot);
@@ -380,7 +379,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             ObservedState::Unknown {
                 reason: format!("private disk writer termination is uncertain: {error}"),
             }
-        } else if directory.join("stop.json").try_exists()? {
+        } else if directory.stop().try_exists()? {
             ObservedState::Stopped { outcome: None }
         } else {
             ObservedState::Failed {
@@ -395,7 +394,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
         return host::atomic_json(&status_path, &snapshot);
     }
 
-    if directory.join("stop.json").exists() {
+    if directory.stop().exists() {
         snapshot.observed = ObservedState::Stopped { outcome: None };
         snapshot.runtime = ProcessState::Exited { code: None };
         drop(publications);
@@ -449,7 +448,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     } else {
         None
     };
-    if directory.join("stop.json").exists() {
+    if directory.stop().exists() {
         drop(publications);
         if let Some(network) = &mut network {
             network.close()?;
@@ -607,28 +606,6 @@ fn publish_observation(
         publications.close();
     }
     host::atomic_json(path, snapshot)
-}
-
-pub fn private_directory(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.is_dir()
-                || metadata.uid() != rustix::process::geteuid().as_raw()
-                || metadata.permissions().mode() & 0o077 != 0
-            {
-                return Err(io::Error::other(format!(
-                    "{} must be an owned private directory; existing directories are never chmodded implicitly",
-                    path.display()
-                )));
-            }
-            Ok(())
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path),
-        Err(error) => Err(error),
-    }
 }
 
 #[cfg(test)]

@@ -2,13 +2,13 @@ use std::{fs, io, path::Path};
 
 use super::{DISK_HEADROOM, STORAGE_BUDGET, invalid, open_file};
 use crate::{
-    host::{self, IgnoreNotFound},
+    host::{self, IgnoreNotFound, StateLayout},
     supervisor::{self, SupervisorConfig},
 };
 
 pub(crate) fn reserve(root: &Path, additional: u64) -> io::Result<()> {
     let directory = root.join("checkpoints");
-    supervisor::private_directory(&directory)?;
+    host::private_directory(&directory)?;
     let used = used(root)?;
     let space = rustix::fs::statvfs(root)?;
     let available = space.f_bavail.saturating_mul(space.f_frsize);
@@ -44,7 +44,7 @@ pub(crate) fn used(root: &Path) -> io::Result<u64> {
         }
     }
 
-    let attempts = root.join("attempts");
+    let attempts = root.attempts();
     if attempts.try_exists()? {
         for attempt in fs::read_dir(attempts)? {
             let attempt = attempt?;
@@ -86,7 +86,7 @@ mod tests {
             .path()
             .join("checkpoints")
             .join(uuid::Uuid::new_v4().to_string());
-        supervisor::private_directory(&directory)?;
+        host::private_directory(&directory)?;
         let file = fs::File::create(directory.join("memory"))?;
         file.set_len(STORAGE_BUDGET)?;
         assert_eq!(used(root.path())?, STORAGE_BUDGET);

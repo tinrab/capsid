@@ -7,6 +7,7 @@ use crate::{
         WorkerRecord,
     },
     execution::{ACTIVE_CAPACITY, Completion},
+    host::StateLayout,
     logs::RetainedLog,
 };
 
@@ -186,7 +187,7 @@ fn observation(
 #[test]
 fn test_command_retries_and_controller_recovery_preserve_the_original_pending_payload() -> Result {
     let root = tempfile::tempdir()?;
-    let path = root.path().join("controller.db");
+    let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let node = NodeId::new();
     let request = RequestId::new();

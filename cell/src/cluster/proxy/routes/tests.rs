@@ -6,8 +6,9 @@ use super::*;
 use crate::{
     cluster::{self, Enrollment, pki},
     domain::{AgentId, RequestId},
+    host,
+    host::StateLayout,
     node::Destination,
-    supervisor,
     testing::free_address,
     versions,
 };
@@ -51,7 +52,7 @@ impl Fixture {
             now()?,
         )?;
         drop(registry);
-        let mut store = ControllerStore::open(&root.path().join("controller.db"))?;
+        let mut store = ControllerStore::open(&root.path().controller_db())?;
         let spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"base","egress":"none",
             "publish":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
@@ -62,7 +63,7 @@ impl Fixture {
             generation: 1,
             targets: Vec::new(),
         };
-        supervisor::private_directory(&root.path().join("publishers").join(workload.to_string()))?;
+        host::private_directory(&root.path().join("publishers").join(workload.to_string()))?;
         route.write(
             &root
                 .path()

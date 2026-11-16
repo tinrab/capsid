@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
     fault,
-    host::{self, IgnoreNotFound},
-    recovery, supervisor, versions,
+    host::{self, IgnoreNotFound, StateLayout},
+    recovery, versions,
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -255,7 +255,7 @@ impl DiskLease {
 
     fn locked(root: &Path, disk: Disk) -> io::Result<Self> {
         let directory = root.join("disk-leases");
-        supervisor::private_directory(&directory)?;
+        host::private_directory(&directory)?;
         let stem = disk.stem();
         let lock = OpenOptions::new()
             .read(true)
@@ -511,10 +511,7 @@ impl DiskClaims {
                 .take()
                 .ok_or_else(|| io::Error::other("missing formatter authorization pipe"))?
                 .write_all(b"G")?;
-            let stop = root
-                .join("attempts")
-                .join(self.record.owner.attempt.to_string())
-                .join("stop.json");
+            let stop = root.attempt(self.record.owner.attempt).stop();
             host::poll_until(
                 deadline.saturating_duration_since(Instant::now()),
                 FORMAT_POLL_INTERVAL,
@@ -583,7 +580,7 @@ impl DiskClaims {
             supervisor: host::process_identity(std::process::id())?,
         };
         let path = group_path(root, &owner);
-        supervisor::private_directory(
+        host::private_directory(
             path.parent()
                 .ok_or_else(|| io::Error::other("disk owner has no directory"))?,
         )?;

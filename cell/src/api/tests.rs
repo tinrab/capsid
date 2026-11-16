@@ -4,6 +4,7 @@ use super::*;
 use crate::{
     api::control::dispatch,
     domain::{NamedCreation, ObservedState, ResourceLimits, Runtime},
+    host::StateLayout,
     preparation::ImageJobs,
     pruning::Pruner,
     pull::PullJobs,
@@ -40,7 +41,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         None,
         crate::management::Recovery::Release,
     )?;
-    let mut store = ControllerStore::open(&root.join("controller.db"))?;
+    let mut store = ControllerStore::open(&root.controller_db())?;
     ArtifactCache::configure(&root, None)?;
     let mut pruner = Pruner::open(&root)?;
     let mut pulls = PullJobs::open(&root, Default::default())?;
@@ -126,7 +127,7 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         .is_err()
     );
     assert!(store.list()?.is_empty());
-    assert!(fs::read_dir(root.join("attempts"))?.next().is_none());
+    assert!(fs::read_dir(root.attempts())?.next().is_none());
 
     let request_id = RequestId::new();
     let run = RunSpec {
