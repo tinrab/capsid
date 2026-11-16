@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cell_p2p::{Config, Identity};
+use cell_p2p::{Config, Identity, PeerId};
 use rcgen::KeyPair;
 use serde::{Deserialize, Serialize};
 
@@ -230,42 +230,66 @@ fn prepare_enrollment(
     supplied: Option<&Config>,
     role: Role,
 ) -> Result<()> {
-    let membership_path = root.membership();
-    if present(&membership_path)? {
-        let membership = load_membership_as(root, role)?;
-        if !membership.cluster.same_authority(&grant.cluster) {
-            return Err(Error::internal(
-                "node already belongs to a different cluster authority",
-            ));
-        }
-
-        match grant.cluster.libp2p {
-            Some(_) => {
-                let identity = Identity::load(&root.join("peer"))?;
-                let retained: Config = private_read(&root.join("peer/config.json"))?;
-                let retained = super::p2p::prepare_profile(
-                    &retained,
-                    &grant.cluster,
-                    identity.peer_id(),
-                    PeerTraffic::Control,
-                )?;
-                if let Some(supplied) = supplied
-                    && serde_json::to_vec(&super::p2p::normalize_profile(supplied)?)?
-                        != serde_json::to_vec(&retained.config)?
-                {
-                    return Err(Error::internal(
-                        "enrolled peer profile changes require configure-peer",
-                    ));
-                }
-            }
-            None if supplied.is_some() => {
-                return Err(Error::internal("enrollment grant does not enable libp2p"));
-            }
-            None => {}
-        }
-        return Ok(());
+    if present(&root.membership())? {
+        return check_enrolled(root, grant, supplied, role);
     }
 
+    check_empty_state(root, grant)?;
+    crate::store::check_controller_binding(root)?;
+    crate::store::check_enrollment_state(
+        root,
+        grant.cluster.id,
+        &digest(grant.cluster.ca_certificate.as_bytes()),
+        role,
+    )?;
+    check_pending(root, grant)?;
+    match grant.cluster.libp2p {
+        Some(controller) => install_peer_profile(root, grant, supplied, controller),
+        None => {
+            if supplied.is_some() || present(&root.join("peer"))? {
+                return Err(Error::invalid("enrollment grant does not enable libp2p"));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_enrolled(root: &Path, grant: &Grant, supplied: Option<&Config>, role: Role) -> Result<()> {
+    let membership = load_membership_as(root, role)?;
+    if !membership.cluster.same_authority(&grant.cluster) {
+        return Err(Error::internal(
+            "node already belongs to a different cluster authority",
+        ));
+    }
+
+    match grant.cluster.libp2p {
+        Some(_) => {
+            let identity = Identity::load(&root.join("peer"))?;
+            let retained: Config = private_read(&root.join("peer/config.json"))?;
+            let retained = super::p2p::prepare_profile(
+                &retained,
+                &grant.cluster,
+                identity.peer_id(),
+                PeerTraffic::Control,
+            )?;
+            if let Some(supplied) = supplied
+                && serde_json::to_vec(&super::p2p::normalize_profile(supplied)?)?
+                    != serde_json::to_vec(&retained.config)?
+            {
+                return Err(Error::internal(
+                    "enrolled peer profile changes require configure-peer",
+                ));
+            }
+            Ok(())
+        }
+        None if supplied.is_some() => {
+            Err(Error::internal("enrollment grant does not enable libp2p"))
+        }
+        None => Ok(()),
+    }
+}
+
+fn check_empty_state(root: &Path, grant: &Grant) -> Result<()> {
     for entry in fs::read_dir(root)? {
         let name = entry?.file_name();
         if !(name == "peer" && grant.cluster.libp2p.is_some())
@@ -287,68 +311,62 @@ fn prepare_enrollment(
             ));
         }
     }
+    Ok(())
+}
 
-    crate::store::check_controller_binding(root)?;
-    crate::store::check_enrollment_state(
-        root,
-        grant.cluster.id,
-        &digest(grant.cluster.ca_certificate.as_bytes()),
-        role,
-    )?;
-
+fn check_pending(root: &Path, grant: &Grant) -> Result<()> {
     let pending_path = root.enrollment_pending();
-    if present(&pending_path)? {
-        let pending: Pending = private_read(&pending_path)?;
-        if !pending.grant.cluster.same_authority(&grant.cluster)
-            || pending.grant.role != grant.role
-            || pending.grant.expires_at != grant.expires_at
-            || pending.grant.token != grant.token
-        {
-            return Err(Error::internal(
-                "resume enrollment with its original node state and credential",
-            ));
-        }
-    } else {
+    if !present(&pending_path)? {
         if grant.expires_at <= super::now()? {
             return Err(Error::internal("enrollment credential has expired"));
         }
+        return Ok(());
     }
 
-    match grant.cluster.libp2p {
-        Some(controller) => {
-            let directory = root.join("peer");
-            let identity_path = directory.join("identity.json");
-            let identity = if present(&identity_path)? {
-                Identity::load(&directory)?
-            } else {
-                Identity::generate()
-            };
-            if identity.peer_id() == controller {
-                return Err(Error::invalid(
-                    "enrolled node cannot reuse the controller peer identity",
-                ));
-            }
-
-            let profile = match supplied {
-                Some(profile) => profile.clone(),
-                None => private_read(&directory.join("config.json"))
-                    .map_err(|error| error.context("libp2p enrollment requires --peer-config"))?,
-            };
-            let prepared = super::p2p::prepare_profile(
-                &profile,
-                &grant.cluster,
-                identity.peer_id(),
-                PeerTraffic::Control,
-            )?;
-            super::p2p::install_prepared(root, &identity, &prepared)?;
-        }
-        None => {
-            if supplied.is_some() || present(&root.join("peer"))? {
-                return Err(Error::invalid("enrollment grant does not enable libp2p"));
-            }
-        }
+    let pending: Pending = private_read(&pending_path)?;
+    if !pending.grant.cluster.same_authority(&grant.cluster)
+        || pending.grant.role != grant.role
+        || pending.grant.expires_at != grant.expires_at
+        || pending.grant.token != grant.token
+    {
+        return Err(Error::internal(
+            "resume enrollment with its original node state and credential",
+        ));
     }
     Ok(())
+}
+
+fn install_peer_profile(
+    root: &Path,
+    grant: &Grant,
+    supplied: Option<&Config>,
+    controller: PeerId,
+) -> Result<()> {
+    let directory = root.join("peer");
+    let identity_path = directory.join("identity.json");
+    let identity = if present(&identity_path)? {
+        Identity::load(&directory)?
+    } else {
+        Identity::generate()
+    };
+    if identity.peer_id() == controller {
+        return Err(Error::invalid(
+            "enrolled node cannot reuse the controller peer identity",
+        ));
+    }
+
+    let profile = match supplied {
+        Some(profile) => profile.clone(),
+        None => private_read(&directory.join("config.json"))
+            .map_err(|error| error.context("libp2p enrollment requires --peer-config"))?,
+    };
+    let prepared = super::p2p::prepare_profile(
+        &profile,
+        &grant.cluster,
+        identity.peer_id(),
+        PeerTraffic::Control,
+    )?;
+    super::p2p::install_prepared(root, &identity, &prepared)
 }
 
 async fn join_locked(root: PathBuf, grant: Grant, role: Role) -> Result<MemberInfo> {

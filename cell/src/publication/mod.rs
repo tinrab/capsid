@@ -40,8 +40,8 @@ use crate::{
     supervisor::SupervisorConfig,
     versions,
     workload::{
-        HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Revision, State,
-        Workload,
+        HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Replica, Revision,
+        State, Workload,
     },
 };
 
@@ -336,127 +336,148 @@ impl Controller {
             fs::remove_file(dir.join("stop.json"))?;
         }
 
-        let config = Config {
-            version: versions::STATE_RECORD,
-            workload: workload.id,
-            ports: revision.spec.launch.published_ports.clone(),
-            http: revision.spec.http.clone(),
-        };
-        match host::read_json::<Config>(&dir.join("config.json")) {
-            Ok(old)
-                if old.version == versions::STATE_RECORD
-                    && old.workload == workload.id
-                    && old.http == config.http
-                    && PublishedPort::same_bindings(&old.ports, &config.ports) => {}
-            Ok(_) => {
-                return Err(Error::internal(
-                    "publisher bindings differ from their immutable declaration",
-                ));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                host::atomic_json(&dir.join("config.json"), &config)?
-            }
-            Err(e) => return Err(e.into()),
-        }
-
+        let config = write_config(&dir, workload, revision)?;
         if config.http.is_some() {
-            let control = store.get_autoscale(workload.id)?;
-            let policy = http::Policy {
-                generation: control.as_ref().map_or(0, |control| control.generation),
-                accepting: workload.desired_replicas > 0
-                    || control
-                        .as_ref()
-                        .is_some_and(|control| control.mode.is_active()),
-            };
-            let path = dir.join("http-policy.json");
-            let current = host::read_json_optional::<http::Policy>(&path)?;
-            if current.as_ref() != Some(&policy) {
-                host::atomic_json(&path, &policy)?;
-            }
+            write_http_policy(&dir, store, workload)?;
         }
 
-        let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
-            cluster::placement_candidates(&self.root, &Default::default())?
-        } else {
-            Vec::new()
-        };
-        let targets = workload
-            .replicas
-            .iter()
-            .filter(|replica| matches!(replica.state, State::Bound { .. }))
-            .map(|replica| -> Result<_> {
-                Ok(store
-                    .get_creation(replica.run_request)?
-                    .and_then(|creation| {
-                        let instance = creation.instance;
-                        instance.serves_traffic().then_some(PublicationTarget {
-                            revision: replica.revision,
-                            instance: instance.id,
-                            attempt: instance.attempt,
-                        })
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let mut ready = Vec::new();
-        for target in targets {
-            if let Some(target) = target? {
-                let instance = store.find_instance(target.instance)?;
-                if let Some(node) = instance.worker {
-                    let Some(ingress) = nodes
-                        .iter()
-                        .find(|candidate| {
-                            candidate.node == node && cluster::ingress::capable(&candidate.report)
-                        })
-                        .and_then(|candidate| candidate.report.ingress)
-                    else {
-                        continue;
-                    };
-                    cluster::ingress::prepare(
-                        &self.root,
-                        workload.id,
-                        &target,
-                        node,
-                        ingress,
-                        &instance.spec.published_ports,
-                    )?;
-                }
-
-                ready.push(target);
-            }
-        }
-
-        let running = read_snapshot(&self.root, workload.id)?
-            .as_ref()
-            .map(alive)
-            .transpose()?
-            .unwrap_or(false);
-        if !running
-            && self
-                .retries
-                .get(&workload.id)
-                .is_none_or(|last| last.elapsed() >= RETRY_INTERVAL)
-        {
-            self.children.push(
-                Invocation::new(
-                    &self.root,
-                    Task::PublishService {
-                        workload: workload.id,
-                    },
-                )
-                .command(&self.cell)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()?,
-            );
-            self.retries.insert(workload.id, Instant::now());
-        }
-
+        let ready = self.ready_targets(store, workload, revision)?;
+        self.ensure_publisher(workload.id)?;
         let route = store.publish_route(workload.id, ready.clone())?;
         mirror(&self.root, workload.id, &route)?;
         cluster::ingress::retain(&self.root, workload.id, &ready)?;
         Ok(())
     }
+
+    fn ready_targets(
+        &self,
+        store: &ControllerStore,
+        workload: &Workload,
+        revision: &Revision,
+    ) -> Result<Vec<PublicationTarget>> {
+        let nodes = if matches!(revision.spec.placement, Placement::Cluster { .. }) {
+            cluster::placement_candidates(&self.root, &Default::default())?
+        } else {
+            Vec::new()
+        };
+        let mut ready = Vec::new();
+        for replica in &workload.replicas {
+            if !matches!(replica.state, State::Bound { .. }) {
+                continue;
+            }
+
+            let Some(target) = serving_target(store, replica)? else {
+                continue;
+            };
+            let instance = store.find_instance(target.instance)?;
+            if let Some(node) = instance.worker {
+                let Some(ingress) = nodes
+                    .iter()
+                    .find(|candidate| {
+                        candidate.node == node && cluster::ingress::capable(&candidate.report)
+                    })
+                    .and_then(|candidate| candidate.report.ingress)
+                else {
+                    continue;
+                };
+                cluster::ingress::prepare(
+                    &self.root,
+                    workload.id,
+                    &target,
+                    node,
+                    ingress,
+                    &instance.spec.published_ports,
+                )?;
+            }
+
+            ready.push(target);
+        }
+        Ok(ready)
+    }
+
+    fn ensure_publisher(&mut self, workload: WorkloadId) -> Result<()> {
+        let running = read_snapshot(&self.root, workload)?
+            .as_ref()
+            .map(alive)
+            .transpose()?
+            .unwrap_or(false);
+        if running
+            || self
+                .retries
+                .get(&workload)
+                .is_some_and(|last| last.elapsed() < RETRY_INTERVAL)
+        {
+            return Ok(());
+        }
+
+        self.children.push(
+            Invocation::new(&self.root, Task::PublishService { workload })
+                .command(&self.cell)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        self.retries.insert(workload, Instant::now());
+        Ok(())
+    }
+}
+
+fn write_config(dir: &Path, workload: &Workload, revision: &Revision) -> Result<Config> {
+    let config = Config {
+        version: versions::STATE_RECORD,
+        workload: workload.id,
+        ports: revision.spec.launch.published_ports.clone(),
+        http: revision.spec.http.clone(),
+    };
+    match host::read_json::<Config>(&dir.join("config.json")) {
+        Ok(old)
+            if old.version == versions::STATE_RECORD
+                && old.workload == workload.id
+                && old.http == config.http
+                && PublishedPort::same_bindings(&old.ports, &config.ports) =>
+        {
+            Ok(config)
+        }
+        Ok(_) => Err(Error::internal(
+            "publisher bindings differ from their immutable declaration",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            host::atomic_json(&dir.join("config.json"), &config)?;
+            Ok(config)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn write_http_policy(dir: &Path, store: &ControllerStore, workload: &Workload) -> Result<()> {
+    let control = store.get_autoscale(workload.id)?;
+    let policy = http::Policy {
+        generation: control.as_ref().map_or(0, |control| control.generation),
+        accepting: workload.desired_replicas > 0
+            || control
+                .as_ref()
+                .is_some_and(|control| control.mode.is_active()),
+    };
+    let path = dir.join("http-policy.json");
+    let current = host::read_json_optional::<http::Policy>(&path)?;
+    if current.as_ref() != Some(&policy) {
+        host::atomic_json(&path, &policy)?;
+    }
+    Ok(())
+}
+
+fn serving_target(store: &ControllerStore, replica: &Replica) -> Result<Option<PublicationTarget>> {
+    Ok(store
+        .get_creation(replica.run_request)?
+        .and_then(|creation| {
+            let instance = creation.instance;
+            instance.serves_traffic().then_some(PublicationTarget {
+                revision: replica.revision,
+                instance: instance.id,
+                attempt: instance.attempt,
+            })
+        }))
 }
 
 fn endpoint(

@@ -3,7 +3,7 @@ use std::{
     ffi::CString,
     fs::File,
     io::{self, Read, Write},
-    os::unix::process::CommandExt,
+    os::{fd::AsFd, unix::process::CommandExt},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -303,69 +303,9 @@ pub(crate) fn spawn(
 
     command.envs(&context.env);
     let (input, output) = if options.tty {
-        let master = File::from(pty::openpt(
-            OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
-        )?);
-        pty::grantpt(&master)?;
-        pty::unlockpt(&master)?;
-        let slave = File::from(
-            match pty::ioctl_tiocgptpeer(
-                &master,
-                OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
-            ) {
-                Ok(slave) => slave,
-                // Workaround: gVisor does not implement TIOCGPTPEER. Opening the
-                // peer by name is the older interface; inside the sandbox nothing
-                // can mount over its /dev/pts between the two calls.
-                Err(Errno::NOTTY) => rustix::fs::open(
-                    pty::ptsname(&master, Vec::new())?.as_c_str(),
-                    OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?,
-                Err(error) => return Err(error.into()),
-            },
-        );
-        // Grant the image user access to its terminal without exposing other PTYs.
-        rustix::fs::fchown(
-            &slave,
-            Some(rustix::fs::Uid::from_raw(context.identity.uid.as_raw())),
-            Some(rustix::fs::Gid::from_raw(context.identity.gid.as_raw())),
-        )?;
-        termios::tcsetwinsize(
-            &master,
-            winsize(initial_size.unwrap_or(Size {
-                rows: 24,
-                columns: 80,
-            })),
-        )?;
-        command
-            .stdin(Stdio::from(slave.try_clone()?))
-            .stdout(Stdio::from(slave.try_clone()?))
-            .stderr(Stdio::from(slave));
-        (Some(master.try_clone()?), vec![(master, false)])
+        terminal_streams(&mut command, context, initial_size)?
     } else {
-        let input = if options.stdin {
-            let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-            command.stdin(Stdio::from(read));
-            Some(File::from(write))
-        } else {
-            command.stdin(Stdio::null());
-            None
-        };
-        let (stdout_read, stdout_write) =
-            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-        let (stderr_read, stderr_write) =
-            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
-        command
-            .stdout(Stdio::from(stdout_write))
-            .stderr(Stdio::from(stderr_write));
-        (
-            input,
-            vec![
-                (File::from(stdout_read), false),
-                (File::from(stderr_read), true),
-            ],
-        )
+        pipe_streams(&mut command, options)?
     };
     // Finish all fallible descriptor setup before the executable can run.
     for file in input.iter().chain(output.iter().map(|(file, _)| file)) {
@@ -424,6 +364,78 @@ pub(crate) fn spawn(
     })
 }
 
+type Streams = (Option<File>, Vec<(File, bool)>);
+
+fn terminal_streams(
+    command: &mut Command,
+    context: &LaunchContext,
+    initial_size: Option<Size>,
+) -> Result<Streams> {
+    let master = File::from(pty::openpt(
+        OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
+    )?);
+    pty::grantpt(&master)?;
+    pty::unlockpt(&master)?;
+    let slave = File::from(
+        match pty::ioctl_tiocgptpeer(
+            &master,
+            OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC,
+        ) {
+            Ok(slave) => slave,
+            // Workaround: gVisor does not implement TIOCGPTPEER. Opening the
+            // peer by name is the older interface; inside the sandbox nothing
+            // can mount over its /dev/pts between the two calls.
+            Err(Errno::NOTTY) => rustix::fs::open(
+                pty::ptsname(&master, Vec::new())?.as_c_str(),
+                OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?,
+            Err(error) => return Err(error.into()),
+        },
+    );
+    // Grant the image user access to its terminal without exposing other PTYs.
+    rustix::fs::fchown(
+        &slave,
+        Some(rustix::fs::Uid::from_raw(context.identity.uid.as_raw())),
+        Some(rustix::fs::Gid::from_raw(context.identity.gid.as_raw())),
+    )?;
+    termios::tcsetwinsize(
+        &master,
+        winsize(initial_size.unwrap_or(Size {
+            rows: 24,
+            columns: 80,
+        })),
+    )?;
+    command
+        .stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+    Ok((Some(master.try_clone()?), vec![(master, false)]))
+}
+
+fn pipe_streams(command: &mut Command, options: Options) -> Result<Streams> {
+    let input = if options.stdin {
+        let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+        command.stdin(Stdio::from(read));
+        Some(File::from(write))
+    } else {
+        command.stdin(Stdio::null());
+        None
+    };
+    let (stdout_read, stdout_write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    let (stderr_read, stderr_write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)?;
+    command
+        .stdout(Stdio::from(stdout_write))
+        .stderr(Stdio::from(stderr_write));
+    Ok((
+        input,
+        vec![
+            (File::from(stdout_read), false),
+            (File::from(stderr_read), true),
+        ],
+    ))
+}
+
 struct Attachment(Arc<Mutex<State>>);
 
 impl Drop for Attachment {
@@ -441,37 +453,10 @@ fn attach(
     attempt: &str,
     stop: &AtomicBool,
 ) -> Result<()> {
-    let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
-        cell_guest::lock(registry, "session registry")?
-            .get(&request.exec_id)
-            .cloned()
-    } else {
-        None
+    let state = match claim(registry, &request, attempt)? {
+        Ok(state) => state,
+        Err(reason) => return Ok(write_frame(&mut wire, &Event::Rejected { reason })?),
     };
-    let Some(state) = state else {
-        return Ok(write_frame(
-            &mut wire,
-            &Event::Rejected {
-                reason: Rejection::Unknown,
-            },
-        )?);
-    };
-    let rejection = {
-        let mut state = cell_guest::lock(&state, "session state")?;
-        if state.attached {
-            Some(Rejection::Busy)
-        } else if request.offset > state.next {
-            Some(Rejection::OffsetAhead)
-        } else {
-            state.attached = true;
-            state.initial_attachment_deadline = None;
-            state.sent = request.offset;
-            None
-        }
-    };
-    if let Some(reason) = rejection {
-        return Ok(write_frame(&mut wire, &Event::Rejected { reason })?);
-    }
 
     let _attachment = Attachment(Arc::clone(&state));
     write_frame(&mut wire, &Event::Attached)?;
@@ -485,21 +470,7 @@ fn attach(
     let mut terminal_sent = false;
     while !stop.load(Ordering::Acquire) {
         let mut progress = false;
-        let mut descriptor = [rustix::event::PollFd::new(
-            &socket,
-            rustix::event::PollFlags::RDHUP,
-        )];
-        rustix::event::poll(
-            &mut descriptor,
-            Some(&rustix::event::Timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            }),
-        )?;
-        if descriptor[0]
-            .revents()
-            .intersects(rustix::event::PollFlags::RDHUP | rustix::event::PollFlags::HUP)
-        {
+        if hung_up(&socket)? {
             return Ok(());
         }
 
@@ -510,29 +481,7 @@ fn attach(
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
-            let mut state = cell_guest::lock(&state, "session state")?;
-            match input {
-                Input::Data { bytes }
-                    if bytes.len() <= CHUNK && state.options.stdin && !state.eof =>
-                {
-                    if state.outcome.is_none() {
-                        state.input.extend(bytes);
-                    }
-                }
-                Input::Resize { size } if state.options.tty => {
-                    size.validate()?;
-                    state.resize = Some(size);
-                }
-                Input::Eof if !state.options.tty => state.eof = true,
-                Input::Signal { signal } if matches!(signal, 1 | 2 | 3 | 15) => {
-                    if state.outcome.is_none() {
-                        state.signals.push_back(Signal::try_from(signal)?);
-                    }
-                }
-                _ => {
-                    return Err(Error::Rejected("invalid input for this command"));
-                }
-            }
+            cell_guest::lock(&state, "session state")?.apply(input)?;
         }
 
         let event = if pending.is_none() && !terminal_sent {
@@ -541,20 +490,7 @@ fn attach(
             None
         };
         if let Some(event) = event {
-            let next = match &event {
-                Event::Data { offset, bytes, .. } => *offset + bytes.len() as u64,
-                Event::Gap { offset } => *offset,
-                _ => offset,
-            };
-            let terminal = matches!(&event, Event::Exit { .. } | Event::Error { .. });
-            let mut bytes = Vec::new();
-            write_frame(&mut bytes, &event)?;
-            pending = Some(Pending {
-                bytes,
-                written: 0,
-                next,
-                terminal,
-            });
+            pending = Some(Pending::create(&event, offset)?);
         }
 
         if let Some(frame) = &mut pending {
@@ -583,6 +519,97 @@ fn attach(
         }
     }
     Ok(())
+}
+
+fn claim(
+    registry: &Registry,
+    request: &Attach,
+    attempt: &str,
+) -> Result<std::result::Result<Arc<Mutex<State>>, Rejection>> {
+    let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
+        cell_guest::lock(registry, "session registry")?
+            .get(&request.exec_id)
+            .cloned()
+    } else {
+        None
+    };
+    let Some(state) = state else {
+        return Ok(Err(Rejection::Unknown));
+    };
+    {
+        let mut claimed = cell_guest::lock(&state, "session state")?;
+        if claimed.attached {
+            return Ok(Err(Rejection::Busy));
+        }
+
+        if request.offset > claimed.next {
+            return Ok(Err(Rejection::OffsetAhead));
+        }
+
+        claimed.attached = true;
+        claimed.initial_attachment_deadline = None;
+        claimed.sent = request.offset;
+    }
+    Ok(Ok(state))
+}
+
+fn hung_up(socket: &impl AsFd) -> Result<bool> {
+    let mut descriptor = [rustix::event::PollFd::new(
+        socket,
+        rustix::event::PollFlags::RDHUP,
+    )];
+    rustix::event::poll(
+        &mut descriptor,
+        Some(&rustix::event::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        }),
+    )?;
+    Ok(descriptor[0]
+        .revents()
+        .intersects(rustix::event::PollFlags::RDHUP | rustix::event::PollFlags::HUP))
+}
+
+impl State {
+    fn apply(&mut self, input: Input) -> Result<()> {
+        match input {
+            Input::Data { bytes } if bytes.len() <= CHUNK && self.options.stdin && !self.eof => {
+                if self.outcome.is_none() {
+                    self.input.extend(bytes);
+                }
+            }
+            Input::Resize { size } if self.options.tty => {
+                size.validate()?;
+                self.resize = Some(size);
+            }
+            Input::Eof if !self.options.tty => self.eof = true,
+            Input::Signal { signal } if matches!(signal, 1 | 2 | 3 | 15) => {
+                if self.outcome.is_none() {
+                    self.signals.push_back(Signal::try_from(signal)?);
+                }
+            }
+            _ => return Err(Error::Rejected("invalid input for this command")),
+        }
+        Ok(())
+    }
+}
+
+impl Pending {
+    fn create(event: &Event, offset: u64) -> Result<Self> {
+        let next = match event {
+            Event::Data { offset, bytes, .. } => *offset + bytes.len() as u64,
+            Event::Gap { offset } => *offset,
+            _ => offset,
+        };
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, event)?;
+        Ok(Self {
+            bytes,
+            written: 0,
+            next,
+            terminal: matches!(event, Event::Exit { .. } | Event::Error { .. }),
+        })
+    }
 }
 
 pub(crate) struct Service(Server);

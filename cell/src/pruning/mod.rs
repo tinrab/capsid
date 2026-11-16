@@ -26,6 +26,8 @@ use crate::{
     workload::sources,
 };
 
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PruneRequest {
@@ -351,7 +353,44 @@ fn prepare(
     request_id: RequestId,
 ) -> Result<Prepared> {
     fault::point(root, "prune_collecting", request_id)?;
-    // Configs also protect uncertain/orphan supervisors absent from normal listings.
+    protect_supervisor_images(root, &mut roots)?;
+    let claims = claim_conversions(root, &mut roots)?;
+    // A cache-hit supervisor can finish after the controller captured its roots.
+    // It publishes Ready before releasing its conversion lock. Refresh snapshots
+    // after claiming those locks, so that handoff cannot lose the last reference.
+    roots.images.extend(crate::preparation::snapshot_images(
+        root,
+        &roots.preparations,
+    )?);
+    let required = roots.images.clone();
+    guard.protect(&mut roots)?;
+    protect_manifest_objects(root, &mut roots, &required)?;
+    let plan = Plan {
+        images: candidates(root, "images", &roots.images)?,
+        artifacts: candidates(root, "artifacts", &roots.objects)?,
+        conversions: claims
+            .owned
+            .into_iter()
+            .filter_map(|(key, record)| {
+                record
+                    .filter(|record| !roots.images.contains(&record.id))
+                    .map(|_| key)
+            })
+            .collect(),
+        used_before: guard.usage()?.used_bytes,
+        catalog: Vec::new(),
+        removed_images: 0,
+        removed_artifacts: 0,
+    };
+    Ok(Prepared {
+        guard,
+        _conversions: claims.locks,
+        plan,
+    })
+}
+
+// Configs also protect uncertain/orphan supervisors absent from normal listings.
+fn protect_supervisor_images(root: &Path, roots: &mut Roots) -> Result<()> {
     for entry in entries(&root.attempts())? {
         if entry
             .file_name()
@@ -361,6 +400,7 @@ fn prepare(
         {
             continue;
         }
+
         match host::read_json::<SupervisorConfig>(&entry.path().join("supervisor.json")) {
             Ok(config) => {
                 roots.images.insert(config.spec.image);
@@ -369,9 +409,19 @@ fn prepare(
             Err(error) => return Err(error.into()),
         }
     }
+    Ok(())
+}
 
-    let mut conversions = Vec::new();
-    let mut owned = Vec::new();
+struct Claims {
+    locks: Vec<File>,
+    owned: Vec<(String, Option<PreparedRecord>)>,
+}
+
+fn claim_conversions(root: &Path, roots: &mut Roots) -> Result<Claims> {
+    let mut claims = Claims {
+        locks: Vec::new(),
+        owned: Vec::new(),
+    };
     for entry in entries(&root.join("conversions"))? {
         let Some(key) = entry
             .file_name()
@@ -403,25 +453,25 @@ fn prepare(
             {
                 return Err(Error::internal("cached conversion identity is corrupt"));
             }
+
             if !claimed {
                 roots.images.insert(record.id.clone());
             }
         }
+
         if claimed {
-            owned.push((key, record));
-            conversions.push(lock);
+            claims.owned.push((key, record));
+            claims.locks.push(lock);
         }
     }
+    Ok(claims)
+}
 
-    // A cache-hit supervisor can finish after the controller captured its roots.
-    // It publishes Ready before releasing its conversion lock. Refresh snapshots
-    // after claiming those locks, so that handoff cannot lose the last reference.
-    roots.images.extend(crate::preparation::snapshot_images(
-        root,
-        &roots.preparations,
-    )?);
-    let required = roots.images.clone();
-    guard.protect(&mut roots)?;
+fn protect_manifest_objects(
+    root: &Path,
+    roots: &mut Roots,
+    required: &HashSet<String>,
+) -> Result<()> {
     for id in &roots.images {
         if !image::valid_content_id(id) {
             return Err(Error::internal(
@@ -439,7 +489,7 @@ fn prepare(
             Err(error) => return Err(error.into()),
         };
         let mut bytes = Vec::new();
-        file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
+        file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
         let (objects, _) = image::manifest_requirements(id, &bytes)?;
         roots.objects.extend(
             objects
@@ -447,40 +497,20 @@ fn prepare(
                 .map(|object| object.digest.hex().to_owned()),
         );
     }
+    Ok(())
+}
 
-    let candidates = |parent: &str, protected: &HashSet<String>| -> Result<Vec<String>> {
-        Ok(entries(&root.join(parent))?
-            .into_iter()
-            .filter_map(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .filter(|name| image::valid_content_id(name) && !protected.contains(*name))
-                    .map(str::to_owned)
-            })
-            .collect())
-    };
-    let plan = Plan {
-        images: candidates("images", &roots.images)?,
-        artifacts: candidates("artifacts", &roots.objects)?,
-        conversions: owned
-            .into_iter()
-            .filter_map(|(key, record)| {
-                record
-                    .filter(|record| !roots.images.contains(&record.id))
-                    .map(|_| key)
-            })
-            .collect(),
-        used_before: guard.usage()?.used_bytes,
-        catalog: Vec::new(),
-        removed_images: 0,
-        removed_artifacts: 0,
-    };
-    Ok(Prepared {
-        guard,
-        _conversions: conversions,
-        plan,
-    })
+fn candidates(root: &Path, parent: &str, protected: &HashSet<String>) -> Result<Vec<String>> {
+    Ok(entries(&root.join(parent))?
+        .into_iter()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .filter(|name| image::valid_content_id(name) && !protected.contains(*name))
+                .map(str::to_owned)
+        })
+        .collect())
 }
 
 fn remove_file(path: &Path) -> Result<()> {

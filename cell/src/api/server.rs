@@ -87,11 +87,7 @@ pub async fn serve(
         guest_gateway: Some(guest_gateway.handle()),
         private_gateway: Some(PrivateGateway {
             kind: GatewayKind::ControllerApi,
-            socket: if socket.is_absolute() {
-                socket.clone()
-            } else {
-                env::current_dir()?.join(&socket)
-            },
+            socket: absolute(&socket)?,
         }),
         private_networks: store.list_private_networks()?,
         secret_key: secret_key.clone(),
@@ -179,19 +175,34 @@ pub async fn serve(
     cluster.shutdown().await;
     workspace_gateway.shutdown().await;
     guest_gateway.shutdown().await;
+    drain(&draining_uploads, &socket, actor).await?;
+    drop(lock);
+    Ok(result?)
+}
+
+fn absolute(socket: &Path) -> Result<PathBuf> {
+    if socket.is_absolute() {
+        return Ok(socket.to_owned());
+    }
+    Ok(env::current_dir()?.join(socket))
+}
+
+async fn drain(
+    uploads: &Arc<Semaphore>,
+    socket: &Path,
+    actor: thread::JoinHandle<()>,
+) -> Result<()> {
     // A cancelled handler can leave a blocking cache reservation or fallocate
     // task running. Keep the daemon lock until those tasks relinquish their
     // permits, so a replacement daemon cannot forget their future disk budget.
-    let _uploads_drained = draining_uploads
+    let _uploads_drained = Arc::clone(uploads)
         .acquire_many_owned(UPLOAD_CONCURRENCY)
         .await
         .map_err(|_| Error::internal("upload admission stopped before shutdown drain"))?;
     let _ = fs::remove_file(socket);
     actor
         .join()
-        .map_err(|_| Error::internal("control worker panicked"))?;
-    drop(lock);
-    Ok(result?)
+        .map_err(|_| Error::internal("control worker panicked"))
 }
 
 fn lock_state(root: &Path) -> Result<File> {

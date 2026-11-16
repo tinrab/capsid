@@ -170,46 +170,16 @@ async fn poll(
     image: ImageRequest,
     volumes: bool,
 ) -> Result<Option<Image>> {
-    let request_image = image != ImageRequest::Busy;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     let observation = journal.list_execution_observations()?.into_iter().next();
-    let application = if request_image {
-        journal
-            .list_execution_instances()?
-            .into_iter()
-            .find(|instance| {
-                instance.desired == DesiredState::Running
-                    && !root
-                        .join("images")
-                        .join(&instance.spec.image)
-                        .join("prepared.json")
-                        .is_file()
-            })
-            .map(|instance| instance.id)
+    let (application, management_image) = if image == ImageRequest::Busy {
+        (None, None)
     } else {
-        None
+        let application = missing_application_image(root, &journal)?;
+        let helper = missing_management_image(root, &journal)?
+            .filter(|_| image == ImageRequest::Management || application.is_none());
+        (application, helper)
     };
-    let mut helper = None;
-    if request_image {
-        for intent in journal.list_management_intents()? {
-            if intent.desired == Desired::Open
-                && intent.runtime_image.as_ref().is_some_and(|image| {
-                    !root
-                        .join("images")
-                        .join(image)
-                        .join("prepared.json")
-                        .is_file()
-                })
-                && wanted(&journal, intent.instance, Some(intent.id))?
-            {
-                helper = Some(intent.id);
-                break;
-            }
-        }
-    }
-
-    let management_image =
-        helper.filter(|_| image == ImageRequest::Management || application.is_none());
     let request = Poll {
         volumes: volumes.then(|| journal.volume_report()).transpose()?,
         management_image,
@@ -236,18 +206,18 @@ async fn poll(
         ));
     }
 
-    if let Some(snapshot) = reply.volumes {
-        journal.accept_volumes(session, &snapshot)?;
+    if let Some(snapshot) = &reply.volumes {
+        journal.accept_volumes(session, snapshot)?;
     }
 
-    if let Some(networks) = reply.private_networks {
+    if let Some(networks) = &reply.private_networks {
         let path = root.join("private-networks.json");
-        if host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(&networks) {
-            host::atomic_json(&path, &networks)?;
+        if host::read_json::<Vec<Network>>(&path).ok().as_ref() != Some(networks) {
+            host::atomic_json(&path, networks)?;
         }
     }
 
-    if let Some(ack) = reply.acknowledged {
+    if let Some(ack) = &reply.acknowledged {
         if !observation.as_ref().is_some_and(|o| {
             o.instance.id == ack.instance
                 && o.instance.attempt == ack.attempt
@@ -261,7 +231,7 @@ async fn poll(
         journal.acknowledge_execution(ack.instance, ack.attempt, ack.sequence)?;
     }
 
-    if let Some(delivery) = reply.delivery {
+    if let Some(delivery) = &reply.delivery {
         if delivery.cluster != member.cluster.id
             || delivery.node != session.node
             || delivery.agent != session.agent
@@ -272,28 +242,65 @@ async fn poll(
             ));
         }
 
-        journal.accept_execution(&delivery)?;
+        journal.accept_execution(delivery)?;
     }
 
     if let Some(image) = &reply.image {
-        let expected = if let Some(id) = image.management {
-            journal
-                .list_management_intents()?
-                .into_iter()
-                .find(|intent| intent.id == id && intent.instance == image.instance)
-                .and_then(|intent| intent.runtime_image)
-        } else {
-            Some(journal.find_execution_instance(image.instance)?.spec.image)
-        };
-        if expected.as_deref() != Some(image.id.as_str())
-            || !wanted(&journal, image.instance, image.management)?
-        {
-            return Err(Error::denied(
-                "artifact reply is outside accepted worker image ownership",
-            ));
-        }
+        check_image_ownership(&journal, image)?;
     }
     Ok(reply.image)
+}
+
+fn prepared(root: &Path, image: &str) -> bool {
+    root.join("images")
+        .join(image)
+        .join("prepared.json")
+        .is_file()
+}
+
+fn missing_application_image(root: &Path, journal: &WorkerJournal) -> Result<Option<InstanceId>> {
+    Ok(journal
+        .list_execution_instances()?
+        .into_iter()
+        .find(|instance| {
+            instance.desired == DesiredState::Running && !prepared(root, &instance.spec.image)
+        })
+        .map(|instance| instance.id))
+}
+
+fn missing_management_image(root: &Path, journal: &WorkerJournal) -> Result<Option<AttemptId>> {
+    for intent in journal.list_management_intents()? {
+        if intent.desired == Desired::Open
+            && intent
+                .runtime_image
+                .as_ref()
+                .is_some_and(|image| !prepared(root, image))
+            && wanted(journal, intent.instance, Some(intent.id))?
+        {
+            return Ok(Some(intent.id));
+        }
+    }
+    Ok(None)
+}
+
+fn check_image_ownership(journal: &WorkerJournal, image: &Image) -> Result<()> {
+    let expected = if let Some(id) = image.management {
+        journal
+            .list_management_intents()?
+            .into_iter()
+            .find(|intent| intent.id == id && intent.instance == image.instance)
+            .and_then(|intent| intent.runtime_image)
+    } else {
+        Some(journal.find_execution_instance(image.instance)?.spec.image)
+    };
+    if expected.as_deref() != Some(image.id.as_str())
+        || !wanted(journal, image.instance, image.management)?
+    {
+        return Err(Error::denied(
+            "artifact reply is outside accepted worker image ownership",
+        ));
+    }
+    Ok(())
 }
 
 async fn install(root: &Path, session: Session, image: &Image) -> Result<()> {

@@ -162,35 +162,80 @@ fn reject(shared: &Shared, status: StatusCode, failure: Failure) -> Response<Res
     response
 }
 
+type Rejection = (StatusCode, Failure);
+
 pub(crate) async fn request(
     shared: Arc<Shared>,
     binding: PublishedPort,
     clock: Clock,
-    mut request: Request<Incoming>,
+    request: Request<Incoming>,
 ) -> std::result::Result<Response<ResponseBody>, Infallible> {
+    Ok(match handle(&shared, &binding, clock, request).await {
+        Ok(response) => response,
+        Err((status, failure)) => reject(&shared, status, failure),
+    })
+}
+
+async fn handle(
+    shared: &Arc<Shared>,
+    binding: &PublishedPort,
+    clock: Clock,
+    mut request: Request<Incoming>,
+) -> std::result::Result<Response<ResponseBody>, Rejection> {
+    check_request(shared, &request)?;
+    let mut lease = shared
+        .admit()
+        .map_err(|status| (status, Failure::Admission))?;
+    let limits = &shared.limits;
+    *lock(&clock) = Instant::now()
+        + Duration::from_millis(
+            limits.body_timeout_ms
+                + limits.activation_timeout_ms
+                + limits.upstream_timeout_ms
+                + limits.response_timeout_ms,
+        );
+
+    lease.clock = Some(clock);
+    let upload = tokio::time::timeout(
+        Duration::from_millis(limits.body_timeout_ms),
+        collect(request.body_mut(), limits.body_bytes, limits.header_bytes),
+    )
+    .await
+    .map_err(|_| (StatusCode::REQUEST_TIMEOUT, Failure::BodyTimeout))?
+    .map_err(|status| (status, Failure::RequestBody))?;
+    let (endpoint, port) = select_target(shared, binding, &mut lease).await?;
+    let (mut parts, _) = request.into_parts();
+    hop::strip(&mut parts.headers)
+        .map_err(|_| (StatusCode::BAD_REQUEST, Failure::InvalidHeaders))?;
+    parts.headers.remove(hyper::header::EXPECT);
+    let body = upload
+        .into_body(&mut parts.headers)
+        .map_err(|status| (status, Failure::RequestTrailers))?;
+    let request = Request::from_parts(parts, body);
+    tokio::time::timeout(
+        Duration::from_millis(limits.upstream_timeout_ms),
+        forward(endpoint, port, request, lease),
+    )
+    .await
+    .map_err(|_| (StatusCode::GATEWAY_TIMEOUT, Failure::UpstreamTimeout))?
+    .map_err(|_| (StatusCode::BAD_GATEWAY, Failure::UpstreamFailed))
+}
+
+fn check_request(
+    shared: &Shared,
+    request: &Request<Incoming>,
+) -> std::result::Result<(), Rejection> {
     if request.version() != Version::HTTP_11 {
-        return Ok(reject(
-            &shared,
-            StatusCode::HTTP_VERSION_NOT_SUPPORTED,
-            Failure::HttpVersion,
-        ));
+        return Err((StatusCode::HTTP_VERSION_NOT_SUPPORTED, Failure::HttpVersion));
     }
 
     if request.method() == Method::CONNECT || request.headers().contains_key(hyper::header::UPGRADE)
     {
-        return Ok(reject(
-            &shared,
-            StatusCode::NOT_IMPLEMENTED,
-            Failure::HttpUpgrade,
-        ));
+        return Err((StatusCode::NOT_IMPLEMENTED, Failure::HttpUpgrade));
     }
 
     if request.uri().scheme().is_some() || request.uri().authority().is_some() {
-        return Ok(reject(
-            &shared,
-            StatusCode::BAD_REQUEST,
-            Failure::OriginFormRequired,
-        ));
+        return Err((StatusCode::BAD_REQUEST, Failure::OriginFormRequired));
     }
 
     if request
@@ -200,100 +245,33 @@ pub(crate) async fn request(
         .and_then(|value| value.parse::<u64>().ok())
         .is_some_and(|length| length > u64::from(shared.limits.body_bytes))
     {
-        return Ok(reject(
-            &shared,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Failure::BodyLimit,
-        ));
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, Failure::BodyLimit));
     }
+    Ok(())
+}
 
-    let mut lease = match shared.admit() {
-        Ok(lease) => lease,
-        Err(status) => return Ok(reject(&shared, status, Failure::Admission)),
-    };
-    *lock(&clock) = Instant::now()
-        + Duration::from_millis(
-            shared.limits.body_timeout_ms
-                + shared.limits.activation_timeout_ms
-                + shared.limits.upstream_timeout_ms
-                + shared.limits.response_timeout_ms,
-        );
-
-    lease.clock = Some(clock);
-    let body = tokio::time::timeout(
-        Duration::from_millis(shared.limits.body_timeout_ms),
-        collect(
-            request.body_mut(),
-            shared.limits.body_bytes,
-            shared.limits.header_bytes,
-        ),
-    )
-    .await;
-    let upload = match body {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(status)) => return Ok(reject(&shared, status, Failure::RequestBody)),
-        Err(_) => {
-            return Ok(reject(
-                &shared,
-                StatusCode::REQUEST_TIMEOUT,
-                Failure::BodyTimeout,
-            ));
-        }
-    };
+async fn select_target(
+    shared: &Shared,
+    binding: &PublishedPort,
+    lease: &mut Admission,
+) -> std::result::Result<(Endpoint, NonZeroU16), Rejection> {
     let deadline = Instant::now() + Duration::from_millis(shared.limits.activation_timeout_ms);
     let mut cursor = shared.cursor.fetch_add(1, super::Ordering::Relaxed);
-    let (endpoint, port) = loop {
-        match lease.select(&binding, &mut cursor) {
-            Ok(Some(target)) => break target,
+    loop {
+        match lease.select(binding, &mut cursor) {
+            Ok(Some(target)) => return Ok(target),
             Err(_) => {
-                return Ok(reject(
-                    &shared,
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Failure::ServiceUnavailable,
-                ));
+                return Err((StatusCode::SERVICE_UNAVAILABLE, Failure::ServiceUnavailable));
             }
             Ok(None) => {}
         }
 
         if Instant::now() >= deadline {
-            return Ok(reject(
-                &shared,
-                StatusCode::GATEWAY_TIMEOUT,
-                Failure::ActivationTimeout,
-            ));
+            return Err((StatusCode::GATEWAY_TIMEOUT, Failure::ActivationTimeout));
         }
 
         tokio::time::sleep(ACTIVATION_POLL_INTERVAL).await;
-    };
-    let (mut parts, _) = request.into_parts();
-    if hop::strip(&mut parts.headers).is_err() {
-        return Ok(reject(
-            &shared,
-            StatusCode::BAD_REQUEST,
-            Failure::InvalidHeaders,
-        ));
     }
-
-    parts.headers.remove(hyper::header::EXPECT);
-    let body = match upload.into_body(&mut parts.headers) {
-        Ok(body) => body,
-        Err(status) => return Ok(reject(&shared, status, Failure::RequestTrailers)),
-    };
-    let request = Request::from_parts(parts, body);
-    let result = tokio::time::timeout(
-        Duration::from_millis(shared.limits.upstream_timeout_ms),
-        forward(endpoint, port, request, lease),
-    )
-    .await;
-    Ok(match result {
-        Ok(Ok(response)) => response,
-        Ok(Err(_)) => reject(&shared, StatusCode::BAD_GATEWAY, Failure::UpstreamFailed),
-        Err(_) => reject(
-            &shared,
-            StatusCode::GATEWAY_TIMEOUT,
-            Failure::UpstreamTimeout,
-        ),
-    })
 }
 
 async fn collect(

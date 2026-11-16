@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
@@ -162,24 +162,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             endpoint,
             peer_config,
             control_transport,
-        } => {
-            let libp2p = match peer_config {
-                Some(path) => Some(peer::profile(&path).await?),
-                None => None,
-            };
-            let control_transport = control_transport.unwrap_or(if libp2p.is_some() {
-                ControlTransport::Libp2p
-            } else {
-                ControlTransport::Tcp
-            });
-            let request = InitRequest {
-                endpoint,
-                libp2p,
-                control_transport,
-            };
-            let info: Info = client.post(route::CLUSTER, &request).await?;
-            output::print_json(&info)?;
-        }
+        } => init(client, endpoint, peer_config, control_transport).await?,
         Command::Relays => {
             let relays: Vec<relay::Inspection> = client.get(route::CLUSTER_RELAYS).await?;
             output::print_json(&relays)?;
@@ -196,18 +179,7 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             output,
             role,
             ttl_seconds,
-        } => {
-            let file = JsonFile::create(&output)?;
-            let grant: Grant = client
-                .post(route::CLUSTER_TOKENS, &TokenRequest { role, ttl_seconds })
-                .await?;
-            file.publish(&grant)?;
-            writeln!(
-                output::stdout(),
-                "enrollment file written: {}",
-                output.display()
-            )?;
-        }
+        } => token(client, &output, role, ttl_seconds).await?,
         Command::ProxyOwnership { node } => {
             let path = format!("{}/proxy-ownership", node_path(node));
             let ownership: Ownership = client.get(&path).await?;
@@ -262,26 +234,67 @@ pub(crate) async fn run(client: &Client, command: Command, json: bool) -> Result
             node,
             request,
             output,
-        } => {
-            let request = RecoveryRequest::read(&request)?;
-            if request.node != node {
-                return Err(Error::invalid(
-                    "recovery request does not match the selected node",
-                ));
-            }
-
-            let file = JsonFile::create(&output)?;
-            let certificate: RecoveryCertificate =
-                client.post(route::CLUSTER_RECOVER, &request).await?;
-            file.publish(&certificate)?;
-            writeln!(
-                output::stdout(),
-                "recovery certificate written: {}",
-                output.display()
-            )?;
-        }
+        } => recover(client, node, &request, &output).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+async fn init(
+    client: &Client,
+    endpoint: Endpoint,
+    peer_config: Option<PathBuf>,
+    control_transport: Option<ControlTransport>,
+) -> Result<()> {
+    let libp2p = match peer_config {
+        Some(path) => Some(peer::profile(&path).await?),
+        None => None,
+    };
+    let control_transport = control_transport.unwrap_or(if libp2p.is_some() {
+        ControlTransport::Libp2p
+    } else {
+        ControlTransport::Tcp
+    });
+    let request = InitRequest {
+        endpoint,
+        libp2p,
+        control_transport,
+    };
+    let info: Info = client.post(route::CLUSTER, &request).await?;
+    output::print_json(&info)?;
+    Ok(())
+}
+
+async fn token(client: &Client, output: &Path, role: Role, ttl_seconds: u32) -> Result<()> {
+    let file = JsonFile::create(output)?;
+    let grant: Grant = client
+        .post(route::CLUSTER_TOKENS, &TokenRequest { role, ttl_seconds })
+        .await?;
+    file.publish(&grant)?;
+    writeln!(
+        output::stdout(),
+        "enrollment file written: {}",
+        output.display()
+    )?;
+    Ok(())
+}
+
+async fn recover(client: &Client, node: NodeId, request: &Path, output: &Path) -> Result<()> {
+    let request = RecoveryRequest::read(request)?;
+    if request.node != node {
+        return Err(Error::invalid(
+            "recovery request does not match the selected node",
+        ));
+    }
+
+    let file = JsonFile::create(output)?;
+    let certificate: RecoveryCertificate = client.post(route::CLUSTER_RECOVER, &request).await?;
+    file.publish(&certificate)?;
+    writeln!(
+        output::stdout(),
+        "recovery certificate written: {}",
+        output.display()
+    )?;
+    Ok(())
 }
 
 fn node_path(node: NodeId) -> String {

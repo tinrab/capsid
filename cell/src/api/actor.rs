@@ -243,53 +243,20 @@ impl Actor {
             diagnostic::error!("shared resource reservations: {error}");
         }
 
-        report("run acquisition", runs::poll(&mut context, images, pulls));
-        report(
-            "job-group reconciliation",
-            job::group::controller::poll(&mut context),
+        reconcile_controllers(
+            &mut context,
+            images,
+            pulls,
+            management,
+            volumes,
+            workspaces,
+            templates,
         );
-        report(
-            "revision acquisition",
-            workload::sources::poll(&mut context, images, pulls),
-        );
-        report(
-            "workload reconciliation",
-            workload::controller::poll(&mut context, management),
-        );
-        report(
-            "remote management expiry",
-            context.store.expire_management(context.unix_ms),
-        );
-        report("file management", management.poll(context.worker));
-        report("volume provisioning", volumes.poll(&mut context));
-        report(
-            "workspace storage reconciliation",
-            workspaces.poll(&mut context),
-        );
-        report(
-            "job reconciliation",
-            job::controller::poll(&mut context, management),
-        );
-        report(
-            "checkpoint reconciliation",
-            checkpoint::controller::poll(&mut context),
-        );
-        report("filesystem templates", templates.poll(&mut context));
         report(
             "worker reconciliation",
             context.worker.reconcile(context.store),
         );
-        match pool_claims.cancel_disconnected(context.store) {
-            // Failed cancellation must not allow an unowned waiter to dispatch.
-            Err(error) => diagnostic::error!("sandbox pool cancellation: {error}"),
-            Ok(()) => {
-                report(
-                    "sandbox pool reconciliation",
-                    pool::controller::poll(&mut context),
-                );
-                report("sandbox pool replies", pool_claims.finish(context.store));
-            }
-        }
+        reconcile_pools(pool_claims, &mut context);
 
         report("service publications", publishers.poll(&mut context));
         report(
@@ -315,6 +282,60 @@ impl Actor {
                     .and_then(|instances| context.worker.reservations(&instances, None))
                     .and_then(|applications| images.reconcile(applications + helpers + reserved)),
             );
+        }
+    }
+}
+
+fn reconcile_controllers(
+    context: &mut Context<'_>,
+    images: &mut Images,
+    pulls: &mut pull::Controller,
+    management: &mut management::Controller,
+    volumes: &mut volume::Controller,
+    workspaces: &mut workspace::Controller,
+    templates: &mut template::Controller,
+) {
+    report("run acquisition", runs::poll(context, images, pulls));
+    report(
+        "job-group reconciliation",
+        job::group::controller::poll(context),
+    );
+    report(
+        "revision acquisition",
+        workload::sources::poll(context, images, pulls),
+    );
+    report(
+        "workload reconciliation",
+        workload::controller::poll(context, management),
+    );
+    report(
+        "remote management expiry",
+        context.store.expire_management(context.unix_ms),
+    );
+    report("file management", management.poll(context.worker));
+    report("volume provisioning", volumes.poll(context));
+    report("workspace storage reconciliation", workspaces.poll(context));
+    report(
+        "job reconciliation",
+        job::controller::poll(context, management),
+    );
+    report(
+        "checkpoint reconciliation",
+        checkpoint::controller::poll(context),
+    );
+    report("filesystem templates", templates.poll(context));
+}
+
+fn reconcile_pools(pool_claims: &mut pools::Pending, context: &mut Context<'_>) {
+    match pool_claims.cancel_disconnected(context.store) {
+        // Failed cancellation must not allow an unowned waiter to dispatch.
+        Err(error) => diagnostic::error!("sandbox pool cancellation: {error}"),
+        Ok(()) => {
+            report(
+                "sandbox pool reconciliation",
+                pool::controller::poll(context),
+            );
+            report("sandbox pool replies", pool_claims.finish(context.store));
         }
     }
 }

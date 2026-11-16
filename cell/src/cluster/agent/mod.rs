@@ -15,7 +15,7 @@ use super::{
     connectivity::Connectivity,
     delivery::{Assignment, Delivery},
     egress_authority, ingress,
-    membership::{self, load_membership, renew_locked, save_controllers},
+    membership::{self, Membership, load_membership, renew_locked, save_controllers},
     now,
     p2p::{Network, PeerIngress, PeerTraffic},
     present, private_read, private_services, secret_environment,
@@ -147,81 +147,8 @@ impl ClientState {
     }
 
     async fn tick(&mut self, report: Inspection) -> Result<Ack> {
-        let mut membership = load_membership(&self.root)?;
-        let current = now()?;
-        if current >= membership.certificate.member.expires_at {
-            return Err(Error::denied(
-                "worker certificate expired; recover credentials with the operator before restarting",
-            ));
-        }
-
-        if (membership.certificate.member.expires_at - current <= RENEW_BEFORE
-            || present(&self.root.renewal_pending())?)
-            && Instant::now() >= self.next_renewal
-        {
-            match renew_locked(&self.root).await {
-                Ok(_) => {
-                    membership = load_membership(&self.root)?;
-                    self.renewal_error = None;
-                }
-                Err(error)
-                    if matches!(
-                        error.category(),
-                        Category::PermissionDenied | Category::InvalidInput
-                    ) =>
-                {
-                    return Err(error);
-                }
-                Err(error) => {
-                    self.renewal_error = Some(diagnostic(&error));
-                    self.next_renewal = Instant::now() + RENEW_RETRY;
-                }
-            }
-        }
-
-        if self.session.is_none() {
-            let request = Connect {
-                protocol: versions::CLUSTER_PROTOCOL,
-                agent: self.tag,
-                boot_id: report.boot_id.clone(),
-                last_controller_epoch: self.last_epoch,
-            };
-            let connected: Connected = transport::request(
-                &membership.cluster,
-                Some(membership.credentials()),
-                Route::Connect,
-                &request,
-            )
-            .await?;
-            if connected.protocol != versions::CLUSTER_PROTOCOL
-                || connected.session.node != report.id
-                || connected.session.agent != self.tag
-            {
-                return Err(Error::invalid(
-                    "controller returned a different worker session",
-                ));
-            }
-
-            if connected.session.controller_epoch.get() < self.last_epoch {
-                return Err(Error::conflict(
-                    "controller incarnation moved backwards; restore accepted controller history",
-                ));
-            }
-
-            self.journal
-                .accept_controller_epoch(connected.session.controller_epoch)?;
-            if connected.session.controller_epoch.get() != self.last_epoch {
-                self.sequence = 0;
-                self.pending = None;
-            }
-
-            self.last_epoch = connected.session.controller_epoch.get();
-            self.session = Some(connected.session);
-        }
-
-        let session = self
-            .session
-            .ok_or_else(|| Error::internal("worker session was not established"))?;
+        let membership = self.renewed_membership().await?;
+        let session = self.connect(&membership, &report).await?;
         if self.pending.is_none() {
             let sequence = self
                 .sequence
@@ -272,6 +199,88 @@ impl ClientState {
             diagnostic::error!("worker controller list: {error}");
         }
         Ok(ack)
+    }
+
+    async fn renewed_membership(&mut self) -> Result<Membership> {
+        let membership = load_membership(&self.root)?;
+        let current = now()?;
+        if current >= membership.certificate.member.expires_at {
+            return Err(Error::denied(
+                "worker certificate expired; recover credentials with the operator before restarting",
+            ));
+        }
+
+        if (membership.certificate.member.expires_at - current > RENEW_BEFORE
+            && !present(&self.root.renewal_pending())?)
+            || Instant::now() < self.next_renewal
+        {
+            return Ok(membership);
+        }
+
+        match renew_locked(&self.root).await {
+            Ok(_) => {
+                self.renewal_error = None;
+                load_membership(&self.root)
+            }
+            Err(error)
+                if matches!(
+                    error.category(),
+                    Category::PermissionDenied | Category::InvalidInput
+                ) =>
+            {
+                Err(error)
+            }
+            Err(error) => {
+                self.renewal_error = Some(diagnostic(&error));
+                self.next_renewal = Instant::now() + RENEW_RETRY;
+                Ok(membership)
+            }
+        }
+    }
+
+    async fn connect(&mut self, membership: &Membership, report: &Inspection) -> Result<Session> {
+        if let Some(session) = self.session {
+            return Ok(session);
+        }
+
+        let request = Connect {
+            protocol: versions::CLUSTER_PROTOCOL,
+            agent: self.tag,
+            boot_id: report.boot_id.clone(),
+            last_controller_epoch: self.last_epoch,
+        };
+        let connected: Connected = transport::request(
+            &membership.cluster,
+            Some(membership.credentials()),
+            Route::Connect,
+            &request,
+        )
+        .await?;
+        if connected.protocol != versions::CLUSTER_PROTOCOL
+            || connected.session.node != report.id
+            || connected.session.agent != self.tag
+        {
+            return Err(Error::invalid(
+                "controller returned a different worker session",
+            ));
+        }
+
+        if connected.session.controller_epoch.get() < self.last_epoch {
+            return Err(Error::conflict(
+                "controller incarnation moved backwards; restore accepted controller history",
+            ));
+        }
+
+        self.journal
+            .accept_controller_epoch(connected.session.controller_epoch)?;
+        if connected.session.controller_epoch.get() != self.last_epoch {
+            self.sequence = 0;
+            self.pending = None;
+        }
+
+        self.last_epoch = connected.session.controller_epoch.get();
+        self.session = Some(connected.session);
+        Ok(connected.session)
     }
 
     async fn disconnect(&mut self) {
