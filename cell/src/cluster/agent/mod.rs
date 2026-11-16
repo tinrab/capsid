@@ -7,7 +7,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-
 use tokio::signal::unix::{SignalKind, signal};
 
 use super::{
@@ -24,6 +23,7 @@ use super::{
     transport::{self, Route},
 };
 use crate::{
+    cluster::PeerDigest,
     domain::{AgentTag, ClusterId, NodeId, ProcessIdentity},
     error::{Category, Error, Result},
     guest,
@@ -85,7 +85,7 @@ pub struct Record {
 
     pub state: State,
 
-    pub certificate_sha256: String,
+    pub certificate_sha256: PeerDigest,
 
     pub certificate_expires_at: i64,
 

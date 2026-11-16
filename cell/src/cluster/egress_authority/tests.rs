@@ -2,7 +2,7 @@ use std::{mem, path::Path};
 
 use super::*;
 use crate::{
-    cluster::{self, Enrollment, Role, pki, sessions},
+    cluster::{self, Enrollment, PeerDigest, Role, pki, sessions},
     domain::{
         AgentId, AgentTag, EgressPolicy, Instance, NodeId, ObservedState, OperationKind, RequestId,
     },
@@ -19,7 +19,7 @@ use crate::{
 struct Fixture {
     root: tempfile::TempDir,
     identity: cluster::Identity,
-    peer: String,
+    peer: PeerDigest,
     epoch: NonZeroU64,
     session: Session,
     store: ControllerStore,
@@ -410,7 +410,7 @@ fn test_launch_requires_accepted_command_and_recovers_one_grant() -> Result {
         },
     })?;
     // An unrelated authenticated transport identity cannot claim this session.
-    fixture.peer = "foreign-certificate".into();
+    fixture.peer = PeerDigest::of(b"foreign-certificate");
     assert!(fixture.request(fixture.launch()).is_err());
     Ok(())
 }

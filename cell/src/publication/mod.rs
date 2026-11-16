@@ -565,6 +565,10 @@ impl Ports {
     }
 }
 
+const PUBLISHER_TICK: Duration = Duration::from_millis(25);
+
+const PUBLISHER_REFRESH: Duration = Duration::from_secs(1);
+
 pub fn serve_publisher(root: &Path, id: WorkloadId) -> Result<()> {
     let root = fs::canonicalize(root)?;
     let dir = directory(&root, id);
@@ -593,7 +597,7 @@ pub fn serve_publisher(root: &Path, id: WorkloadId) -> Result<()> {
     PublishedPort::validate_all(&config.ports)?;
     host::detach_supervisor_session()?;
     fault::point(&root, "publisher_claimed", id)?;
-    let mut snapshot = Snapshot {
+    let snapshot = Snapshot {
         http: None,
         metrics: None,
         version: versions::STATE_RECORD,
@@ -607,123 +611,164 @@ pub fn serve_publisher(root: &Path, id: WorkloadId) -> Result<()> {
         error: None,
     };
     host::atomic_json(&dir.join("status.json"), &snapshot)?;
-    let routing = Routing::default();
-    let mut last_sample = Instant::now();
-    let mut last_resolution = Instant::now();
-    let mut publications = None;
-    let mut last_bind = None;
-    let mut route: Option<Route> = None;
-    let mut applied = false;
-    let mut remote_routes = false;
-    loop {
-        if dir.join("stop.json").exists() {
-            break;
-        }
-
-        let previous = snapshot.clone();
-        if publications.is_none()
-            && last_bind.is_none_or(|last: Instant| last.elapsed() >= Duration::from_secs(1))
-        {
-            last_bind = Some(Instant::now());
-            match Ports::bind(&config, routing.clone()) {
-                Ok(ports) => {
-                    publications = Some(ports);
-                    snapshot.bound = true;
-                    snapshot.error = None;
-                }
-                Err(e) => {
-                    snapshot.error = Some(reason::of(&e));
-                }
-            }
-        }
-
-        let desired = Route::read(&dir.join("route.json"));
-        match desired {
-            Ok(desired) if desired.follows(route.as_ref()) => {
-                if route.as_ref() != Some(&desired)
-                    || !applied
-                    || remote_routes && last_resolution.elapsed() >= Duration::from_secs(1)
-                {
-                    last_resolution = Instant::now();
-                    // Reserve the generation before validating membership or resolving backends.
-                    route = Some(desired.clone());
-                    let resolved = if !desired.valid() {
-                        Err(Error::internal(
-                            "publisher route set has duplicate identities or exceeds its target limit",
-                        ))
-                    } else {
-                        desired
-                            .targets
-                            .iter()
-                            .map(|target| endpoint(&root, id, &config, target))
-                            .collect::<Result<Vec<_>>>()
-                            .and_then(Backends::create)
-                    };
-                    match resolved {
-                        Ok(target) => {
-                            remote_routes = target.has_remote();
-                            routing.replace(target);
-                            snapshot.generation = desired.generation;
-                            snapshot.targets = desired.targets.clone();
-                            if snapshot.bound {
-                                snapshot.error = None;
-                            }
-
-                            applied = true;
-                        }
-                        Err(e) => {
-                            routing.clear();
-                            snapshot.targets.clear();
-                            snapshot.error = Some(reason::of(&e));
-                            applied = false;
-                        }
-                    }
-                }
-            }
-            _ => {
-                routing.clear();
-                snapshot.targets.clear();
-                snapshot.error = Some("publisher route is invalid or moved backwards".into());
-                applied = false;
-            }
-        }
-
-        if let Some(ports) = publications.as_mut() {
-            let (connections, http) = ports.sample(&dir.join("http-policy.json"))?;
-            if http != snapshot.http
-                || connections != snapshot.connections
-                || snapshot.generation != previous.generation
-                || snapshot.metrics.is_none()
-                || last_sample.elapsed() >= Duration::from_secs(1)
-            {
-                snapshot.http = http;
-                snapshot.connections = connections;
-                snapshot.metrics = Some(wire::ConnectionMetrics {
-                    version: versions::STATE_RECORD,
-                    collected_at: host::boot_time()?,
-                });
-                last_sample = Instant::now();
-            }
-        }
-
-        if snapshot != previous {
-            host::atomic_json(&dir.join("status.json"), &snapshot)?;
-        }
-
-        thread::sleep(Duration::from_millis(25));
+    let mut publisher = Publisher {
+        root,
+        dir,
+        config,
+        snapshot,
+        routing: Routing::default(),
+        ports: None,
+        last_bind: None,
+        last_sample: Instant::now(),
+        last_resolution: Instant::now(),
+        route: None,
+        applied: false,
+        remote_routes: false,
+    };
+    while !publisher.dir.join("stop.json").exists() {
+        publisher.tick()?;
+        thread::sleep(PUBLISHER_TICK);
     }
 
-    fault::point(&root, "publisher_stopping", id)?;
-    drop(publications);
-    snapshot.http = None;
-    snapshot.bound = false;
-    snapshot.targets.clear();
-    snapshot.connections.clear();
-    snapshot.metrics = None;
-    snapshot.error = None;
-    host::atomic_json(&dir.join("status.json"), &snapshot)?;
+    fault::point(&publisher.root, "publisher_stopping", id)?;
+    publisher.stop()?;
     drop(lock);
     Ok(())
+}
+
+struct Publisher {
+    root: PathBuf,
+    dir: PathBuf,
+    config: Config,
+    snapshot: Snapshot,
+    routing: Routing,
+    ports: Option<Ports>,
+    last_bind: Option<Instant>,
+    last_sample: Instant,
+    last_resolution: Instant,
+    route: Option<Route>,
+    applied: bool,
+    remote_routes: bool,
+}
+
+impl Publisher {
+    fn tick(&mut self) -> Result<()> {
+        let previous = self.snapshot.clone();
+        self.bind();
+        match Route::read(&self.dir.join("route.json")) {
+            Ok(desired) if desired.follows(self.route.as_ref()) => self.follow(desired),
+            _ => self.reject("publisher route is invalid or moved backwards".into()),
+        }
+
+        self.sample(&previous)?;
+        if self.snapshot != previous {
+            host::atomic_json(&self.dir.join("status.json"), &self.snapshot)?;
+        }
+        Ok(())
+    }
+
+    fn bind(&mut self) {
+        if self.ports.is_some()
+            || self
+                .last_bind
+                .is_some_and(|last| last.elapsed() < PUBLISHER_REFRESH)
+        {
+            return;
+        }
+
+        self.last_bind = Some(Instant::now());
+        match Ports::bind(&self.config, self.routing.clone()) {
+            Ok(ports) => {
+                self.ports = Some(ports);
+                self.snapshot.bound = true;
+                self.snapshot.error = None;
+            }
+            Err(e) => self.snapshot.error = Some(reason::of(&e)),
+        }
+    }
+
+    fn follow(&mut self, desired: Route) {
+        if self.route.as_ref() == Some(&desired)
+            && self.applied
+            && !(self.remote_routes && self.last_resolution.elapsed() >= PUBLISHER_REFRESH)
+        {
+            return;
+        }
+
+        self.last_resolution = Instant::now();
+        // Reserve the generation before validating membership or resolving backends.
+        self.route = Some(desired.clone());
+        match self.resolve(&desired) {
+            Ok(target) => {
+                self.remote_routes = target.has_remote();
+                self.routing.replace(target);
+                self.snapshot.generation = desired.generation;
+                self.snapshot.targets = desired.targets;
+                if self.snapshot.bound {
+                    self.snapshot.error = None;
+                }
+
+                self.applied = true;
+            }
+            Err(e) => self.reject(reason::of(&e)),
+        }
+    }
+
+    fn resolve(&self, desired: &Route) -> Result<Backends> {
+        if !desired.valid() {
+            return Err(Error::internal(
+                "publisher route set has duplicate identities or exceeds its target limit",
+            ));
+        }
+
+        desired
+            .targets
+            .iter()
+            .map(|target| endpoint(&self.root, self.config.workload, &self.config, target))
+            .collect::<Result<Vec<_>>>()
+            .and_then(Backends::create)
+    }
+
+    fn reject(&mut self, error: String) {
+        self.routing.clear();
+        self.snapshot.targets.clear();
+        self.snapshot.error = Some(error);
+        self.applied = false;
+    }
+
+    fn sample(&mut self, previous: &Snapshot) -> Result<()> {
+        let Some(ports) = self.ports.as_mut() else {
+            return Ok(());
+        };
+        let (connections, http) = ports.sample(&self.dir.join("http-policy.json"))?;
+        if http != self.snapshot.http
+            || connections != self.snapshot.connections
+            || self.snapshot.generation != previous.generation
+            || self.snapshot.metrics.is_none()
+            || self.last_sample.elapsed() >= PUBLISHER_REFRESH
+        {
+            self.snapshot.http = http;
+            self.snapshot.connections = connections;
+            self.snapshot.metrics = Some(wire::ConnectionMetrics {
+                version: versions::STATE_RECORD,
+                collected_at: host::boot_time()?,
+            });
+            self.last_sample = Instant::now();
+        }
+        Ok(())
+    }
+
+    fn stop(mut self) -> Result<()> {
+        drop(self.ports.take());
+        self.snapshot.http = None;
+        self.snapshot.bound = false;
+        self.snapshot.targets.clear();
+        self.snapshot.connections.clear();
+        self.snapshot.metrics = None;
+        self.snapshot.error = None;
+        host::atomic_json(&self.dir.join("status.json"), &self.snapshot)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

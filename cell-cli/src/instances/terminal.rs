@@ -177,7 +177,7 @@ impl Terminal {
     pub(crate) async fn run(
         mut self,
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-        mut offset: u64,
+        offset: u64,
     ) -> Result<ExitOutcome> {
         let mut resize = signal(SignalKind::window_change())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
@@ -218,66 +218,144 @@ impl Terminal {
                 }
             }
         }));
-        let mut pending = None;
-        let mut next_size = None;
-        let mut signals = BTreeSet::new();
-        let mut writable = true;
+        let mut exchange = Exchange {
+            offset,
+            pending: None,
+            next_size: None,
+            signals: BTreeSet::new(),
+            writable: true,
+        };
         let mut buffer = [0; CHUNK];
         loop {
-            if pending.is_none() {
-                pending = signals
-                    .pop_first()
-                    .map(|signal| Input::Signal { signal })
-                    .or_else(|| next_size.take().map(|size| Input::Resize { size }));
-            }
+            exchange.queue_control();
+            let writable = exchange.writable;
+            let pending = exchange.pending.is_some();
             tokio::select! {
                 event = incoming.recv() => {
-                    let event = event.ok_or_else(|| Error::internal("output reader stopped"))?;
-                    let event = event.map_err(|error| io::Error::new(error.kind(), format!("exec connection lost at output offset {offset}: {error}; retry the original request ID to reattach, command was not rerun")))?;
-                    match event {
-                        Event::Data { offset: start, stderr, bytes } if start == offset && bytes.len() <= CHUNK => {
-                            offset = offset.checked_add(bytes.len() as u64).ok_or_else(|| Error::internal("output offset overflow"))?;
-                            if stderr { io::stderr().write_all(&bytes)?; io::stderr().flush()?; }
-                            else { output::stdout().write_all(&bytes)?; output::stdout().flush()?; }
-                        }
-                        Event::Gap { offset: first } if first >= offset => {
-                            eprintln!("exec output bytes {offset}..{first} exceeded retained history");
-                            offset = first;
-                        }
-                        Event::Exit { outcome } => return Ok(outcome),
-                        Event::Error { message } => return Err(Error::internal(message)),
-                        _ => return Err(Error::internal("invalid streaming output or byte offset")),
+                    if let Some(outcome) = exchange.output(event)? {
+                        return Ok(outcome);
                     }
                 }
-                failure = failures.recv(), if writable => {
-                    // Output may still contain a confirmed exit after its input
-                    // closes. Keep draining instead of discarding that result.
-                    let _ = failure;
-                    writable = false; self.input = None; pending = None;
-                    signals.clear(); next_size = None;
-                }
-                permit = outgoing.reserve(), if writable && pending.is_some() => {
-                    match permit {
-                        Ok(permit) => if let Some(input) = pending.take() { permit.send(input); },
-                        Err(_) => { writable = false; self.input = None; pending = None; },
+                // Output may still contain a confirmed exit after its input
+                // closes. Keep draining instead of discarding that result.
+                _ = failures.recv(), if writable => self.stop_writing(&mut exchange),
+                permit = outgoing.reserve(), if writable && pending => match permit {
+                    Ok(permit) => {
+                        if let Some(input) = exchange.pending.take() {
+                            permit.send(input);
+                        }
                     }
-                }
-                count = read_input(&mut self.input, &mut buffer), if writable && pending.is_none() => {
-                    let count = count?;
-                    if count == 0 {
-                        self.input = None;
-                        if self.console.is_none() { pending = Some(Input::Eof); }
-                        else { return Err(Error::conflict("local terminal closed; guest command remains running")); }
-                    } else { pending = Some(Input::Data { bytes: buffer[..count].to_vec() }); }
+                    Err(_) => self.stop_writing(&mut exchange),
+                },
+                count = read_input(&mut self.input, &mut buffer), if writable && !pending => {
+                    self.read(&mut exchange, &buffer[..count?])?;
                 }
                 _ = resize.recv(), if writable && self.console.is_some() => {
-                    if let Some(console) = &self.console { next_size = Some(console.size()?); }
+                    exchange.next_size = self.console.as_ref().map(Console::size).transpose()?;
                 }
-                _ = interrupt.recv() => { if writable { signals.insert(2); } },
-                _ = terminate.recv() => { if writable { signals.insert(15); } },
-                _ = quit.recv() => { if writable { signals.insert(3); } },
-                _ = hangup.recv() => return Err(Error::conflict("local terminal hung up; guest command remains running")),
+                _ = interrupt.recv() => exchange.signal(2),
+                _ = terminate.recv() => exchange.signal(15),
+                _ = quit.recv() => exchange.signal(3),
+                _ = hangup.recv() => return Err(Error::conflict(HUNG_UP)),
             }
+        }
+    }
+
+    fn stop_writing(&mut self, exchange: &mut Exchange) {
+        self.input = None;
+        exchange.writable = false;
+        exchange.pending = None;
+        exchange.signals.clear();
+        exchange.next_size = None;
+    }
+
+    fn read(&mut self, exchange: &mut Exchange, bytes: &[u8]) -> Result<()> {
+        if !bytes.is_empty() {
+            exchange.pending = Some(Input::Data {
+                bytes: bytes.to_vec(),
+            });
+            return Ok(());
+        }
+
+        self.input = None;
+        if self.console.is_some() {
+            return Err(Error::conflict(
+                "local terminal closed; guest command remains running",
+            ));
+        }
+
+        exchange.pending = Some(Input::Eof);
+        Ok(())
+    }
+}
+
+const HUNG_UP: &str = "local terminal hung up; guest command remains running";
+
+struct Exchange {
+    offset: u64,
+    pending: Option<Input>,
+    next_size: Option<Size>,
+    signals: BTreeSet<i32>,
+    writable: bool,
+}
+
+impl Exchange {
+    fn queue_control(&mut self) {
+        if self.pending.is_none() {
+            self.pending = self
+                .signals
+                .pop_first()
+                .map(|signal| Input::Signal { signal })
+                .or_else(|| self.next_size.take().map(|size| Input::Resize { size }));
+        }
+    }
+
+    fn signal(&mut self, signal: i32) {
+        if self.writable {
+            self.signals.insert(signal);
+        }
+    }
+
+    fn output(&mut self, event: Option<io::Result<Event>>) -> Result<Option<ExitOutcome>> {
+        let offset = self.offset;
+        let event = event
+            .ok_or_else(|| Error::internal("output reader stopped"))?
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "exec connection lost at output offset {offset}: {error}; retry the original request ID to reattach, command was not rerun"
+                    ),
+                )
+            })?;
+        match event {
+            Event::Data {
+                offset: start,
+                stderr,
+                bytes,
+            } if start == offset && bytes.len() <= CHUNK => {
+                self.offset = offset
+                    .checked_add(bytes.len() as u64)
+                    .ok_or_else(|| Error::internal("output offset overflow"))?;
+                if stderr {
+                    let mut stderr = io::stderr();
+                    stderr.write_all(&bytes)?;
+                    stderr.flush()?;
+                } else {
+                    let mut stdout = output::stdout();
+                    stdout.write_all(&bytes)?;
+                    stdout.flush()?;
+                }
+                Ok(None)
+            }
+            Event::Gap { offset: first } if first >= offset => {
+                eprintln!("exec output bytes {offset}..{first} exceeded retained history");
+                self.offset = first;
+                Ok(None)
+            }
+            Event::Exit { outcome } => Ok(Some(outcome)),
+            Event::Error { message } => Err(Error::internal(message)),
+            _ => Err(Error::internal("invalid streaming output or byte offset")),
         }
     }
 }

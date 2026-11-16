@@ -11,6 +11,7 @@ pub(crate) mod guest_calls;
 pub(crate) mod ingress;
 mod membership;
 mod p2p;
+mod peer_digest;
 pub mod peers;
 mod pki;
 mod polling;
@@ -46,6 +47,7 @@ pub(crate) use p2p::{
     configure as install_peer_profile, connect_destination,
     memory_reservation as peer_memory_reservation, normalize_profile as normalize_peer_profile,
 };
+pub use peer_digest::PeerDigest;
 pub(crate) use protection::protected_addresses;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Availability, Node};
@@ -255,7 +257,7 @@ pub struct MemberInfo {
 
     pub expires_at: i64,
 
-    pub certificate_sha256: String,
+    pub certificate_sha256: PeerDigest,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     client::Stream,
-    cluster::transport::Route,
+    cluster::{PeerDigest, transport::Route},
     domain::{AttemptId, InstanceId, NodeId, ServiceId},
     error::{Error, Result},
     host::{self, ServiceTask, StateLayout},
@@ -49,7 +49,7 @@ pub(crate) enum Request {
     },
     Check {
         session: Session,
-        source_peer: String,
+        source_peer: PeerDigest,
         dial: Box<Dial>,
     },
 }
@@ -77,11 +77,11 @@ pub(crate) fn execute(
     root: &Path,
     store: &ControllerStore,
     registry: &mut Registry<'_>,
-    peer: &str,
+    peer: &PeerDigest,
     epoch: NonZeroU64,
     request: Request,
 ) -> Result<Vec<u8>> {
-    let authenticate = |registry: &mut Registry<'_>, peer: &str, session| {
+    let authenticate = |registry: &mut Registry<'_>, peer: &PeerDigest, session| {
         registry.with_execution(peer, session, epoch, |report| {
             if capable(report) {
                 Ok(())
@@ -322,7 +322,7 @@ where
         .1
         .peer_certificates()
         .and_then(|c| c.first())
-        .map(|c| super::digest(c.as_ref()))
+        .map(|c| PeerDigest::of(c.as_ref()))
         .ok_or_else(|| Error::denied("private source worker certificate required"))?;
     let dial: Dial = host::with_deadline(
         forwarding::CONNECT_TIMEOUT,

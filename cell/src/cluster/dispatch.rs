@@ -20,6 +20,7 @@ use super::{
     workspaces,
 };
 use crate::{
+    cluster::PeerDigest,
     domain::{AttemptId, DesiredState, InstanceId, NodeId},
     error::{Error, Result},
     execution::{Delivery, Observation, Receipt},
@@ -94,7 +95,7 @@ pub(crate) struct Asset {
 }
 
 pub(crate) struct Caller {
-    pub(crate) peer: String,
+    pub(crate) peer: PeerDigest,
     pub(crate) epoch: NonZeroU64,
 }
 
@@ -136,7 +137,7 @@ pub(crate) enum Request {
         call: Call,
     },
     WorkspaceDataCheck {
-        peer: String,
+        peer: PeerDigest,
         source: Source,
         node: NodeId,
     },
@@ -310,7 +311,7 @@ struct Worker<'a, 'r> {
 impl Worker<'_, '_> {
     fn execute(self, call: Call, secret_key: Option<&HostKey>) -> Result<Vec<u8>> {
         let Caller { peer, epoch } = self.caller;
-        let (peer, epoch) = (peer.as_str(), *epoch);
+        let epoch = *epoch;
         match call {
             Call::Egress { request, channel } => egress_authority::execute(
                 self.store,

@@ -38,6 +38,9 @@ const IMAGE: &str = "cell-probe:1";
 const LABEL: &str = "cell.probe";
 const DEADLINE: Duration = Duration::from_secs(30);
 
+const UNREACHABLE: &str =
+    "the container cannot reach the host over its channel; the runtime needs --host-uds=all";
+
 impl Engine {
     pub(crate) fn probe(
         &self,
@@ -165,7 +168,7 @@ async fn exchange(
                 if !running || Instant::now() >= deadline {
                     let output = output(client, name).await;
                     return Err(Error::internal(if output.is_empty() {
-                        "the container cannot reach the host over its channel; the runtime needs --host-uds=all".to_owned()
+                        UNREACHABLE.to_owned()
                     } else {
                         format!("the probe container failed: {output}")
                     }));

@@ -8,7 +8,7 @@ use rcgen::KeyPair;
 
 use super::*;
 use crate::{
-    cluster::{Enrollment, Role, registry::Registry, testing::reporting},
+    cluster::{Enrollment, PeerDigest, Role, registry::Registry, testing::reporting},
     domain::{AgentId, AgentTag, AttemptId, InstanceId},
     error::{self, Category},
     logs::LogStream,
@@ -48,7 +48,7 @@ async fn test_delegated_tls_certificate_rejects_a_substituted_outer_proxy() -> R
                 node,
                 role,
                 peer: cell_p2p::PeerId::random(),
-                certificate_sha256: "a".repeat(64),
+                certificate_sha256: PeerDigest::of(b"a"),
                 expires_at: cluster::now()? + 60,
                 generation: 1,
                 revoked: false,
@@ -157,7 +157,7 @@ impl Fixture {
                 controller_epoch: self.plan.epoch,
             },
             ticket: value.ticket.id,
-            certificate_sha256: cluster::digest(leaf.as_ref()),
+            certificate_sha256: PeerDigest::of(leaf.as_ref()),
             action: Action::Claim,
         })
     }
@@ -236,9 +236,10 @@ async fn test_direct_tickets_claim_once_and_retain_scope_until_the_closed_respon
     request.action = Action::Check;
     assert!(broker.direct_apply(&request, true).is_err());
     request.action = Action::Claim;
-    request.certificate_sha256.push('0');
+    let certificate = request.certificate_sha256.clone();
+    request.certificate_sha256 = PeerDigest::of(b"another certificate");
     assert!(broker.direct_apply(&request, true).is_err());
-    request.certificate_sha256.pop();
+    request.certificate_sha256 = certificate;
     let node = request.session.node;
     request.session.node = NodeId::new();
     assert!(broker.direct_apply(&request, true).is_err());

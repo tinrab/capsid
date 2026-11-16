@@ -72,6 +72,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(3);
 
+const DATA_UNAVAILABLE: &str = "peer ingress requires its data protocol, controller permission, and at least three management stream permits";
+
 pub(crate) async fn connect_destination(
     directory: Option<&Path>,
     destination: Destination,
@@ -322,12 +324,22 @@ impl Network {
         let mut incoming = mem::replace(&mut self.incoming, receiver);
         let stop = self.stop.clone();
         self.api.spawn(async move {
-            loop {tokio::select! {_=stop.cancelled()=>return Ok(()),stream=incoming.recv()=>if stream.is_none(){return Ok(());}}}
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => return Ok(()),
+                    stream = incoming.recv() => {
+                        if stream.is_none() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
         });
     }
 
     pub fn require_data(&self) -> Result<usize> {
-        self.data_streams.ok_or_else(||Error::invalid("peer ingress requires its data protocol, controller permission, and at least three management stream permits"))
+        self.data_streams
+            .ok_or_else(|| Error::invalid(DATA_UNAVAILABLE))
     }
 
     pub fn peer_id(&self) -> Result<PeerId> {
@@ -527,9 +539,7 @@ pub(crate) fn validate_profile(
             .saturating_sub(config.limits.management_reserved),
     );
     if traffic == PeerTraffic::Data && data_streams.is_none() {
-        return Err(Error::invalid(
-            "peer ingress requires its data protocol, controller permission, and at least three management stream permits",
-        ));
+        return Err(Error::invalid(DATA_UNAVAILABLE));
     }
     Ok(data_streams)
 }

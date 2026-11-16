@@ -5,7 +5,7 @@ use rcgen::KeyPair;
 use super::*;
 use crate::{
     cluster::{
-        self, Enrollment, pki,
+        self, Enrollment, PeerDigest, pki,
         pki::Credentials,
         sessions::{Connect, Heartbeat},
         transport::Route,
@@ -21,9 +21,9 @@ struct Fixture {
     root: tempfile::TempDir,
     identity: cluster::Identity,
     proxy: NodeId,
-    proxy_peer: String,
+    proxy_peer: PeerDigest,
     worker: NodeId,
-    worker_peer: String,
+    worker_peer: PeerDigest,
     epoch: NonZeroU64,
     session: cluster::sessions::Session,
     report: Heartbeat,
@@ -40,7 +40,7 @@ impl Fixture {
         )?;
         let mut registry = Registry::open(&root.path().join("cluster"), &identity)?;
         let epoch = registry.next_controller_epoch()?;
-        let mut enroll = |role| -> Result<(NodeId, String)> {
+        let mut enroll = |role| -> Result<(NodeId, PeerDigest)> {
             let node = NodeId::new();
             let token = registry.token(role, 900, now()?)?;
             let cert = registry.enroll(

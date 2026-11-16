@@ -144,14 +144,15 @@ pub(crate) async fn follow(client: &Client, target: &str, options: Follow) -> Re
         }
 
         tokio::select! {
-            _ = tokio::time::sleep(wait::INTERVAL) => {}
-            _ = interrupt.recv() => {
-                if !options.stop_on_interrupt {
-                    return Ok(ExitCode::SUCCESS);
-                }
-                change(client, &instance.id.to_string(), Change::Stop, RequestId::new(), Some(attempt)).await?;
-            }
+            _ = tokio::time::sleep(wait::INTERVAL) => continue,
+            _ = interrupt.recv() => {}
         }
+        if !options.stop_on_interrupt {
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        let id = instance.id.to_string();
+        change(client, &id, Change::Stop, RequestId::new(), Some(attempt)).await?;
     }
 }
 

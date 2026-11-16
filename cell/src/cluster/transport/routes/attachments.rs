@@ -12,6 +12,7 @@ use tokio::io::DuplexStream;
 use super::{parse, require_peer};
 use crate::{
     cluster::{
+        PeerDigest,
         attachments::{
             Access, Claim, Claimed, PREPARE_TTL, PROTOCOL, Poll, Target, direct::Handshake,
         },
@@ -34,7 +35,7 @@ const RELAY_BUFFER_BYTES: usize = 8192;
 pub(crate) async fn serve(
     mut request: Request<Incoming>,
     route: Route,
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: Context,
 ) -> Result<Response<Full<Bytes>>> {
     let upgrade = hyper::upgrade::on(&mut request);
@@ -98,7 +99,7 @@ pub(crate) async fn serve(
 
 struct Attachment {
     context: Context,
-    peer: String,
+    peer: PeerDigest,
     session: Session,
 }
 
@@ -118,9 +119,11 @@ impl Attachment {
         };
         let mut wire = TokioIo::new(upgraded);
         // The worker claims transport before preparing, then reports the preparation result.
+        let prepared =
+            host::with_deadline(PREPARE_TTL, "attachment preparation", read_frame(&mut wire));
         let handshake = tokio::select! {
             () = cancel.cancelled() => return,
-            result = host::with_deadline(PREPARE_TTL, "attachment preparation", read_frame(&mut wire)) => result,
+            result = prepared => result,
         };
         let handshake: Handshake = match handshake
             .map_err(Error::from)

@@ -2,7 +2,7 @@ use rcgen::KeyPair;
 
 use super::*;
 use crate::{
-    cluster::{self, Enrollment, pki},
+    cluster::{self, Enrollment, PeerDigest, pki},
     domain::{AgentId, RequestId},
     error::{self, Category},
     host,
@@ -16,7 +16,7 @@ struct Fixture {
     root: tempfile::TempDir,
     identity: Identity,
     store: ControllerStore,
-    peer: String,
+    peer: PeerDigest,
     node: NodeId,
     epoch: NonZeroU64,
     workload: WorkloadId,

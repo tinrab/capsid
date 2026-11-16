@@ -7,10 +7,11 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::super::{
-    Role, now,
+    Availability, Role, now,
     registry::{Registry, authorize_proxy},
 };
 use crate::{
+    cluster::PeerDigest,
     domain::{AgentTag, NodeId},
     error::{Error, Result},
     host,
@@ -19,6 +20,8 @@ use crate::{
 };
 
 const LEASE_MS: u64 = 4000;
+
+const MAX_RELAYS: u32 = 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +49,7 @@ struct Record {
     node: NodeId,
     request: Poll,
     sha: String,
-    peer: String,
+    peer: PeerDigest,
     epoch: NonZeroU64,
     seen: u64,
 }
@@ -70,7 +73,7 @@ pub struct Inspection {
 pub(crate) struct Plan {
     pub proxy: NodeId,
     pub agent: AgentTag,
-    pub peer: String,
+    pub peer: PeerDigest,
     pub destination: Destination,
     pub worker: NodeId,
     pub epoch: NonZeroU64,
@@ -103,26 +106,11 @@ fn fresh(record: &Record, epoch: NonZeroU64, millis: u64) -> bool {
 
 pub(crate) fn execute(
     registry: &mut Registry<'_>,
-    peer: &str,
+    peer: &PeerDigest,
     epoch: NonZeroU64,
     request: Poll,
 ) -> Result<Vec<u8>> {
-    if request.version != versions::CLUSTER_PROTOCOL
-        || request.destination.validate().is_err()
-        || request.last_controller_epoch > epoch.get()
-        || request.agent.generation.get() > i64::MAX as u64
-        || request.workers.len() > 1024
-        || request.workers.values().any(|ingress| {
-            !ingress.available()
-                || ingress.version() != versions::CLUSTER_PROTOCOL
-                || ingress.validate().is_err()
-        })
-    {
-        return Err(Error::invalid(
-            "invalid relay version, endpoint, generation, or epoch",
-        ));
-    }
-
+    validate(&request, epoch)?;
     let tx = registry.connection.write()?;
     let member = authorize_proxy(&tx, peer, now()?)?;
     if let Destination::Libp2p {
@@ -168,45 +156,9 @@ pub(crate) fn execute(
         )
         .optional()?;
     let sha = super::super::digest(&serde_json::to_vec(&request)?);
-    if let Some(previous) = previous {
-        let previous: Record = serde_json::from_str(&previous)?;
-        if previous.request.destination != request.destination
-            && !(matches!(
-                (previous.request.destination, request.destination),
-                (Destination::Libp2p { .. }, Destination::Libp2p { .. })
-            ) && request.agent.generation > previous.request.agent.generation)
-        {
-            return Err(Error::conflict(
-                "relay address is immutable; enroll another relay identity",
-            ));
-        }
-
-        if request.agent.generation < previous.request.agent.generation
-            || request.agent.generation == previous.request.agent.generation
-                && request.agent != previous.request.agent
-        {
-            return Err(Error::conflict("relay process incarnation is superseded"));
-        }
-        if request.agent == previous.request.agent {
-            if request.sequence == previous.request.sequence {
-                if sha != previous.sha {
-                    return Err(Error::conflict("relay retry changed its contents"));
-                }
-            } else if request.sequence.get() != previous.request.sequence.get().saturating_add(1) {
-                return Err(Error::conflict("relay sequence is not consecutive"));
-            }
-        } else if request.sequence.get() != 1 {
-            return Err(Error::conflict(
-                "new relay actor must start at sequence one",
-            ));
-        }
-    } else {
-        let count: u32 = tx.query_row("SELECT count(*) FROM proxy_relays", [], |r| r.get(0))?;
-        if count >= 1024 || request.sequence.get() != 1 {
-            return Err(Error::conflict(
-                "relay capacity or initial sequence is invalid",
-            ));
-        }
+    match previous {
+        Some(previous) => check_successor(&serde_json::from_str(&previous)?, &request, &sha)?,
+        None => check_first(&tx, &request)?,
     }
 
     let record = Record {
@@ -223,12 +175,90 @@ pub(crate) fn execute(
         params![member.node.to_string(), serde_json::to_string(&record)?],
     )?;
     tx.commit()?;
-    let workers = registry
+    let workers = direct_workers(registry, epoch)?;
+    Ok(serde_json::to_vec(&Snapshot {
+        version: versions::CLUSTER_PROTOCOL,
+        node: member.node,
+        epoch,
+        workers,
+    })?)
+}
+
+fn available(ingress: &Ingress) -> bool {
+    ingress.available()
+        && ingress.version() == versions::CLUSTER_PROTOCOL
+        && ingress.validate().is_ok()
+}
+
+fn validate(request: &Poll, epoch: NonZeroU64) -> Result<()> {
+    if request.version != versions::CLUSTER_PROTOCOL
+        || request.destination.validate().is_err()
+        || request.last_controller_epoch > epoch.get()
+        || request.agent.generation.get() > i64::MAX as u64
+        || request.workers.len() > MAX_RELAYS as usize
+        || !request.workers.values().all(available)
+    {
+        return Err(Error::invalid(
+            "invalid relay version, endpoint, generation, or epoch",
+        ));
+    }
+    Ok(())
+}
+
+fn check_successor(previous: &Record, request: &Poll, sha: &str) -> Result<()> {
+    let before = &previous.request;
+    if before.destination != request.destination
+        && !(matches!(
+            (before.destination, request.destination),
+            (Destination::Libp2p { .. }, Destination::Libp2p { .. })
+        ) && request.agent.generation > before.agent.generation)
+    {
+        return Err(Error::conflict(
+            "relay address is immutable; enroll another relay identity",
+        ));
+    }
+
+    if request.agent.generation < before.agent.generation
+        || request.agent.generation == before.agent.generation && request.agent != before.agent
+    {
+        return Err(Error::conflict("relay process incarnation is superseded"));
+    }
+
+    if request.agent != before.agent {
+        if request.sequence.get() != 1 {
+            return Err(Error::conflict(
+                "new relay actor must start at sequence one",
+            ));
+        }
+        return Ok(());
+    }
+
+    if request.sequence == before.sequence {
+        if sha != previous.sha {
+            return Err(Error::conflict("relay retry changed its contents"));
+        }
+    } else if request.sequence.get() != before.sequence.get().saturating_add(1) {
+        return Err(Error::conflict("relay sequence is not consecutive"));
+    }
+    Ok(())
+}
+
+fn check_first(tx: &rusqlite::Transaction<'_>, request: &Poll) -> Result<()> {
+    let count: u32 = tx.query_row("SELECT count(*) FROM proxy_relays", [], |r| r.get(0))?;
+    if count >= MAX_RELAYS || request.sequence.get() != 1 {
+        return Err(Error::conflict(
+            "relay capacity or initial sequence is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn direct_workers(registry: &Registry<'_>, epoch: NonZeroU64) -> Result<BTreeMap<NodeId, Ingress>> {
+    Ok(registry
         .nodes(epoch, host::boot_time()?.millis)?
         .into_iter()
         .filter_map(|node| {
-            if node.role != Role::Worker || node.availability != super::super::Availability::Online
-            {
+            if node.role != Role::Worker || node.availability != Availability::Online {
                 return None;
             }
 
@@ -238,18 +268,9 @@ pub(crate) fn execute(
             }
 
             let ingress = report.ingress?;
-            (ingress.available()
-                && ingress.version() == versions::CLUSTER_PROTOCOL
-                && ingress.validate().is_ok())
-            .then_some((node.id, ingress))
+            available(&ingress).then_some((node.id, ingress))
         })
-        .collect();
-    Ok(serde_json::to_vec(&Snapshot {
-        version: versions::CLUSTER_PROTOCOL,
-        node: member.node,
-        epoch,
-        workers,
-    })?)
+        .collect())
 }
 
 pub(crate) fn inspect(registry: &Registry<'_>) -> Result<Vec<Inspection>> {
@@ -283,7 +304,7 @@ pub(crate) fn select(registry: &Registry<'_>, worker: NodeId) -> Result<Option<P
     let worker_endpoint = registry.nodes(epoch, millis)?.into_iter().find_map(|node| {
         if node.id != worker
             || node.role != Role::Worker
-            || node.availability != super::super::Availability::Online
+            || node.availability != Availability::Online
         {
             return None;
         }

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     cluster::{
-        Enrollment, Renewal, Role,
+        Enrollment, PeerDigest, Renewal, Role,
         controllers::{self, artifacts},
         dispatch::{self, Call, Caller},
         egress_authority, guest_calls, now, peers,
@@ -49,7 +49,7 @@ impl AsRef<[u8]> for SecretBytes {
 
 pub(crate) async fn handle(
     request: Request<Incoming>,
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: Context,
 ) -> Response<Full<Bytes>> {
     let Some(route) = Route::parse(request.uri().path()) else {
@@ -122,7 +122,7 @@ pub(crate) async fn handle(
 async fn call(
     request: Request<Incoming>,
     route: Route,
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: Context,
 ) -> Response<Full<Bytes>> {
     let permit = if matches!(route, Route::Egress | Route::EgressCredential) {
@@ -151,7 +151,7 @@ async fn call(
 async fn execute(
     route: Route,
     body: Bytes,
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: &Context,
 ) -> Result<Vec<u8>> {
     let call = match route {
@@ -212,7 +212,7 @@ async fn owner(context: &Context, request: dispatch::Request) -> Result<Vec<u8>>
 async fn registry(
     route: Route,
     body: &[u8],
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: &Context,
 ) -> Result<Vec<u8>> {
     let (root, identity) = (Arc::clone(&context.root), Arc::clone(&context.identity));
@@ -314,7 +314,7 @@ async fn registry(
 fn authenticate(
     registry: &Registry<'_>,
     route: Route,
-    certificate: &str,
+    certificate: &PeerDigest,
     current: i64,
 ) -> Result<crate::cluster::MemberInfo> {
     match route {
@@ -404,13 +404,13 @@ async fn controller(
     controllers::serve(&root, &body).await
 }
 
-fn require_peer(peer: Option<String>) -> Result<String> {
+fn require_peer(peer: Option<PeerDigest>) -> Result<PeerDigest> {
     peer.ok_or_else(|| Error::denied("worker client certificate is required"))
 }
 
 async fn guest(
     request: Request<Incoming>,
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: &Context,
 ) -> Result<Vec<u8>> {
     let peer = require_peer(peer)?;

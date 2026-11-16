@@ -13,7 +13,7 @@ use super::{Access, Broker, Entry, Operation, Target, Ticket};
 use crate::{
     client::Attachment,
     cluster::{
-        self, Info,
+        self, Info, PeerDigest,
         pki::{self, Credentials},
         proxy::relay::Plan,
         sessions::Session,
@@ -151,7 +151,7 @@ impl Delegation {
 
 pub(crate) struct EntryState {
     plan: Plan,
-    fingerprint: String,
+    fingerprint: PeerDigest,
     pub(crate) claim: ClaimState,
     limit: Instant,
     _scope: Box<dyn Send>,
@@ -177,7 +177,7 @@ pub(crate) enum Action {
 pub(crate) struct Request {
     pub session: Session,
     pub ticket: Uuid,
-    pub certificate_sha256: String,
+    pub certificate_sha256: PeerDigest,
     pub action: Action,
 }
 

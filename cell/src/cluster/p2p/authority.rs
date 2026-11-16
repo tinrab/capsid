@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use cell_p2p::PeerId;
 
 use crate::{
-    cluster::{self, peers},
+    cluster::{self, PeerDigest, peers},
     error::{Error, Result},
     host,
 };
@@ -74,7 +74,7 @@ impl Origin {
         Ok((grant, expires))
     }
 
-    pub fn worker(&self, fingerprint: &str) -> Result<()> {
+    pub fn worker(&self, fingerprint: &PeerDigest) -> Result<()> {
         self.member(cluster::Role::Worker, None, Some(fingerprint))
     }
 
@@ -95,12 +95,12 @@ impl Origin {
         &self,
         role: cluster::Role,
         node: Option<crate::domain::NodeId>,
-        fingerprint: Option<&str>,
+        fingerprint: Option<&PeerDigest>,
     ) -> Result<()> {
         if let Some(binding) = &self.0
             && (binding.role != role
                 || node.is_some_and(|node| node != binding.node)
-                || fingerprint.is_some_and(|value| value != binding.certificate_sha256))
+                || fingerprint.is_some_and(|value| *value != binding.certificate_sha256))
         {
             return Err(Error::denied(
                 "inner credential differs from the authenticated data peer",
@@ -126,7 +126,7 @@ mod tests {
             node: NodeId::new(),
             role,
             peer: PeerId::random(),
-            certificate_sha256: "a".repeat(64),
+            certificate_sha256: PeerDigest::of(b"a"),
             expires_at: i64::MAX,
             generation: 1,
             revoked: false,
@@ -136,9 +136,12 @@ mod tests {
     #[test]
     fn test_worker_transport_cannot_substitute_another_valid_inner_identity() -> testing::Result {
         let origin = member(cluster::Role::Worker);
-        origin.worker(&"a".repeat(64))?;
+        origin.worker(&PeerDigest::of(b"a"))?;
         assert_eq!(
-            origin.worker(&"b".repeat(64)).err().map(|e| e.category()),
+            origin
+                .worker(&PeerDigest::of(b"b"))
+                .err()
+                .map(|e| e.category()),
             Some(Category::PermissionDenied)
         );
         assert!(origin.proxy(None).is_err());
@@ -157,7 +160,7 @@ mod tests {
         origin.proxy(Some(node))?;
         origin.proxy(None)?;
         assert!(origin.proxy(Some(NodeId::new())).is_err());
-        assert!(origin.worker(&"a".repeat(64)).is_err());
+        assert!(origin.worker(&PeerDigest::of(b"a")).is_err());
         assert!(origin.controller().is_err());
         Ok(())
     }
@@ -166,7 +169,7 @@ mod tests {
     fn test_pinned_controller_preserves_scoped_credential_bridging() -> testing::Result {
         let origin = Origin(None);
         origin.controller()?;
-        origin.worker(&"a".repeat(64))?;
+        origin.worker(&PeerDigest::of(b"a"))?;
         origin.proxy(Some(NodeId::new()))?;
         Ok(())
     }

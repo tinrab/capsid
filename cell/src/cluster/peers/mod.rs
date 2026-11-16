@@ -18,7 +18,7 @@ use super::{
     registry::{self, Registry},
 };
 use crate::{
-    cluster::transport::Route,
+    cluster::{PeerDigest, transport::Route},
     domain::{ClusterId, NodeId, RequestId},
     error::{Error, Result},
     host::{self, IgnoreNotFound},
@@ -33,6 +33,10 @@ pub const BULK_PROTOCOL: &str = "cell-bulk-v1";
 pub const DATA_PROTOCOL: &str = "cell-data-v1";
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+const MAX_RECEIPTS_PER_NODE: u32 = 32;
+
+const MAX_BINDINGS: u32 = 4096;
 
 #[derive(Serialize)]
 pub struct Inspection {
@@ -328,7 +332,7 @@ pub struct BindRequest {
 
     pub request_id: RequestId,
 
-    pub certificate_sha256: String,
+    pub certificate_sha256: PeerDigest,
 
     pub public_key: Vec<u8>,
 
@@ -403,7 +407,7 @@ pub struct Binding {
 
     pub peer: PeerId,
 
-    pub certificate_sha256: String,
+    pub certificate_sha256: PeerDigest,
 
     pub expires_at: i64,
 
@@ -464,7 +468,7 @@ pub(crate) fn authorize(
     connection: &rusqlite::Connection,
     cluster: ClusterId,
     peer: PeerId,
-    certificate: &str,
+    certificate: &PeerDigest,
     current: i64,
 ) -> Result<Binding> {
     let record: Option<String> = connection
@@ -482,7 +486,7 @@ pub(crate) fn authorize(
     if binding.version != versions::STATE_RECORD
         || binding.cluster != cluster
         || binding.peer != peer
-        || binding.certificate_sha256 != certificate
+        || binding.certificate_sha256 != *certificate
         || binding.expires_at <= current
         || binding.revoked
     {
@@ -497,7 +501,7 @@ impl Registry<'_> {
     pub(crate) fn authorize_transport_peer(
         &self,
         peer: PeerId,
-        certificate: &str,
+        certificate: &PeerDigest,
         current: i64,
     ) -> Result<Binding> {
         authorize(
@@ -526,7 +530,7 @@ impl Registry<'_> {
 
     pub(crate) fn bind_peer(
         &mut self,
-        certificate: &str,
+        certificate: &PeerDigest,
         role: Role,
         request: &BindRequest,
         current: i64,
@@ -600,120 +604,26 @@ impl Registry<'_> {
             ));
         }
 
-        let retained: Option<(String, String)> = tx
-            .query_row(
-                "SELECT hash,record FROM peer_binding_receipts WHERE request=?1",
-                [request.request_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((retained_hash, record)) = retained {
-            if hash != retained_hash {
-                return Err(Error::denied(
-                    "peer binding request identity conflicts with retained receipt",
-                ));
-            }
-            return Ok(serde_json::from_str(&record)?);
+        if let Some(binding) = retained_receipt(&tx, request, &hash)? {
+            return Ok(binding);
         }
 
-        tx.execute(
-            "DELETE FROM peer_binding_receipts WHERE expires<=?1",
-            [current],
-        )?;
-        let receipts: u32 = tx.query_row(
-            "SELECT count(*) FROM peer_binding_receipts WHERE node=?1",
-            [member.node.to_string()],
-            |row| row.get(0),
-        )?;
-        if receipts >= 32 {
-            return Err(Error::internal(
-                "peer binding receipt capacity exhausted until certificate expiry",
-            ));
-        }
-
-        let previous: Option<String> = tx
-            .query_row(
-                "SELECT record FROM peer_bindings WHERE node=?1",
-                [member.node.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let previous: Option<Binding> = previous
-            .map(|record| serde_json::from_str(&record))
-            .transpose()?;
-        if previous.is_none() {
-            let count: u32 =
-                tx.query_row("SELECT count(*) FROM peer_bindings", [], |row| row.get(0))?;
-            if count >= 4096 {
-                return Err(Error::internal("peer binding capacity exhausted"));
-            }
-        }
-
-        if let Some(expected) = replace {
-            if !previous
+        reserve_receipt(&tx, member.node, current)?;
+        let previous = previous_binding(&tx, member.node)?;
+        match replace {
+            Some(expected) => retire(&tx, previous.as_ref(), expected, request, member.node)?,
+            None if previous
                 .as_ref()
-                .is_some_and(|binding| binding.peer == expected)
-                || expected == request.peer
+                .is_some_and(|binding| binding.peer != request.peer || binding.revoked) =>
             {
                 return Err(Error::denied(
-                    "peer replacement no longer matches the retained identity",
+                    "peer-key changes or revoked bindings require explicit administrator replacement",
                 ));
             }
-
-            let retired: u32 =
-                tx.query_row("SELECT count(*) FROM retired_peer_keys", [], |row| {
-                    row.get(0)
-                })?;
-            if retired >= 4096 {
-                return Err(Error::internal("retired peer key capacity exhausted"));
-            }
-
-            tx.execute(
-                "INSERT INTO retired_peer_keys(peer,node) VALUES(?1,?2)",
-                params![expected.to_string(), member.node.to_string()],
-            )?;
-        } else if previous
-            .as_ref()
-            .is_some_and(|binding| binding.peer != request.peer || binding.revoked)
-        {
-            return Err(Error::denied(
-                "peer-key changes or revoked bindings require explicit administrator replacement",
-            ));
+            None => {}
         }
 
-        let retired: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM retired_peer_keys WHERE peer=?1)",
-            [request.peer.to_string()],
-            |row| row.get(0),
-        )?;
-        if retired {
-            return Err(Error::denied("peer key has been retired"));
-        }
-
-        let owner: Option<String> = tx
-            .query_row(
-                "SELECT node FROM peer_bindings WHERE peer=?1",
-                [request.peer.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if owner.is_some_and(|owner| owner != member.node.to_string()) {
-            return Err(Error::denied("peer key is already bound to another node"));
-        }
-
-        let generation = match &previous {
-            Some(binding)
-                if binding.certificate_sha256 == member.certificate_sha256
-                    && binding.peer == request.peer =>
-            {
-                binding.generation
-            }
-            Some(binding) => binding
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| Error::internal("peer generation exhausted"))?,
-            None => 1,
-        };
+        check_peer_key(&tx, request.peer, member.node)?;
         let binding = Binding {
             version: versions::STATE_RECORD,
             cluster: member.cluster,
@@ -722,7 +632,7 @@ impl Registry<'_> {
             peer: request.peer,
             certificate_sha256: member.certificate_sha256.clone(),
             expires_at: member.expires_at,
-            generation,
+            generation: next_generation(previous.as_ref(), member, request.peer)?,
             revoked: false,
         };
         let record = serde_json::to_string(&binding)?;
@@ -762,10 +672,135 @@ impl Registry<'_> {
             bindings.push(binding);
         }
 
-        if bindings.len() > 4096 {
+        if bindings.len() > MAX_BINDINGS as usize {
             return Err(Error::internal("peer binding inspection capacity exceeded"));
         }
         Ok(bindings)
+    }
+}
+
+fn retained_receipt(
+    tx: &rusqlite::Transaction<'_>,
+    request: &BindRequest,
+    hash: &str,
+) -> Result<Option<Binding>> {
+    let retained: Option<(String, String)> = tx
+        .query_row(
+            "SELECT hash,record FROM peer_binding_receipts WHERE request=?1",
+            [request.request_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((retained_hash, record)) = retained else {
+        return Ok(None);
+    };
+    if hash != retained_hash {
+        return Err(Error::denied(
+            "peer binding request identity conflicts with retained receipt",
+        ));
+    }
+    Ok(Some(serde_json::from_str(&record)?))
+}
+
+fn reserve_receipt(tx: &rusqlite::Transaction<'_>, node: NodeId, current: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM peer_binding_receipts WHERE expires<=?1",
+        [current],
+    )?;
+    let receipts: u32 = tx.query_row(
+        "SELECT count(*) FROM peer_binding_receipts WHERE node=?1",
+        [node.to_string()],
+        |row| row.get(0),
+    )?;
+    if receipts >= MAX_RECEIPTS_PER_NODE {
+        return Err(Error::internal(
+            "peer binding receipt capacity exhausted until certificate expiry",
+        ));
+    }
+    Ok(())
+}
+
+fn previous_binding(tx: &rusqlite::Transaction<'_>, node: NodeId) -> Result<Option<Binding>> {
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT record FROM peer_bindings WHERE node=?1",
+            [node.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(record) = previous {
+        return Ok(Some(serde_json::from_str(&record)?));
+    }
+
+    let count: u32 = tx.query_row("SELECT count(*) FROM peer_bindings", [], |row| row.get(0))?;
+    if count >= MAX_BINDINGS {
+        return Err(Error::internal("peer binding capacity exhausted"));
+    }
+    Ok(None)
+}
+
+fn retire(
+    tx: &rusqlite::Transaction<'_>,
+    previous: Option<&Binding>,
+    expected: PeerId,
+    request: &BindRequest,
+    node: NodeId,
+) -> Result<()> {
+    if !previous.is_some_and(|binding| binding.peer == expected) || expected == request.peer {
+        return Err(Error::denied(
+            "peer replacement no longer matches the retained identity",
+        ));
+    }
+
+    let retired: u32 = tx.query_row("SELECT count(*) FROM retired_peer_keys", [], |row| {
+        row.get(0)
+    })?;
+    if retired >= MAX_BINDINGS {
+        return Err(Error::internal("retired peer key capacity exhausted"));
+    }
+
+    tx.execute(
+        "INSERT INTO retired_peer_keys(peer,node) VALUES(?1,?2)",
+        params![expected.to_string(), node.to_string()],
+    )?;
+    Ok(())
+}
+
+fn check_peer_key(tx: &rusqlite::Transaction<'_>, peer: PeerId, node: NodeId) -> Result<()> {
+    let retired: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM retired_peer_keys WHERE peer=?1)",
+        [peer.to_string()],
+        |row| row.get(0),
+    )?;
+    if retired {
+        return Err(Error::denied("peer key has been retired"));
+    }
+
+    let owner: Option<String> = tx
+        .query_row(
+            "SELECT node FROM peer_bindings WHERE peer=?1",
+            [peer.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if owner.is_some_and(|owner| owner != node.to_string()) {
+        return Err(Error::denied("peer key is already bound to another node"));
+    }
+    Ok(())
+}
+
+fn next_generation(previous: Option<&Binding>, member: &MemberInfo, peer: PeerId) -> Result<u64> {
+    match previous {
+        Some(binding)
+            if binding.certificate_sha256 == member.certificate_sha256 && binding.peer == peer =>
+        {
+            Ok(binding.generation)
+        }
+        Some(binding) => binding
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| Error::internal("peer generation exhausted")),
+        None => Ok(1),
     }
 }
 

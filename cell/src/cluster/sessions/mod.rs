@@ -8,6 +8,7 @@ use super::{
     registry::{Registry, authorize, controllers},
 };
 use crate::{
+    cluster::PeerDigest,
     domain::{AgentTag, NodeId},
     error::{Category, Error, Result},
     failure::Loss,
@@ -201,7 +202,7 @@ fn protocol(value: u32) -> Result<()> {
 impl Registry<'_> {
     pub(crate) fn with_execution<T>(
         &mut self,
-        peer: &str,
+        peer: &PeerDigest,
         session: Session,
         epoch: NonZeroU64,
         action: impl FnOnce(&Inspection) -> Result<T>,
@@ -211,7 +212,7 @@ impl Registry<'_> {
 
     pub(crate) fn with_attachment_execution<T>(
         &mut self,
-        peer: &str,
+        peer: &PeerDigest,
         session: Session,
         epoch: NonZeroU64,
         proxy: Option<&super::proxy::relay::Plan>,
@@ -275,7 +276,7 @@ impl Registry<'_> {
 
     pub(crate) fn connect(
         &mut self,
-        peer: &str,
+        peer: &PeerDigest,
         request: &Connect,
         epoch: NonZeroU64,
         current: i64,
@@ -348,7 +349,7 @@ impl Registry<'_> {
 
     pub(crate) fn heartbeat(
         &mut self,
-        peer: &str,
+        peer: &PeerDigest,
         request: &Heartbeat,
         epoch: NonZeroU64,
         current: i64,
@@ -463,7 +464,7 @@ impl Registry<'_> {
 
     pub(crate) fn disconnect(
         &mut self,
-        peer: &str,
+        peer: &PeerDigest,
         request: &Disconnect,
         epoch: NonZeroU64,
         current: i64,

@@ -25,6 +25,8 @@ use crate::{
     runtime::RuntimeMode,
 };
 
+const MAX_LISTENERS: usize = 128;
+
 #[derive(Clone)]
 pub(crate) struct Handle(watch::Sender<Vec<Instance>>);
 
@@ -69,92 +71,20 @@ impl Drop for Listener {
 
 impl Service {
     pub(crate) fn start(root: PathBuf, mode: RuntimeMode, endpoint: Endpoint) -> Self {
-        let (instances, mut updates) = watch::channel(Vec::<Instance>::new());
+        let (instances, updates) = watch::channel(Vec::<Instance>::new());
         let (session, current) = watch::channel(None);
         let stop = CancellationToken::new();
-        let stopping = stop.clone();
-        let task = tokio::spawn(async move {
-            let mut listeners = BTreeMap::<AttemptId, Listener>::new();
-            let permits = Arc::new(Semaphore::new(super::data::GLOBAL_LIMIT));
-            loop {
-                tokio::select! {
-                    _ = stopping.cancelled() => break,
-                    result = updates.changed() => { if result.is_err() { break; } },
-                }
-                let selected = updates.borrow_and_update().clone();
-                listeners
-                    .retain(|attempt, _| selected.iter().any(|value| value.attempt == *attempt));
-                for instance in selected {
-                    if listeners.contains_key(&instance.attempt) || listeners.len() >= 128 {
-                        continue;
-                    }
-
-                    let directory = root.clone();
-                    let value = instance.clone();
-                    let result = tokio::task::spawn_blocking(move || {
-                        super::storage::execution_endpoint(&directory, &value)
-                    })
-                    .await;
-                    let Ok(Ok((channel, process))) = result else {
-                        continue;
-                    };
-                    let path = channel.listener(cell_protocol::ports::WORKSPACE_CLIENT);
-                    let uid = if mode == RuntimeMode::Jailed {
-                        host::NOBODY
-                    } else {
-                        rustix::process::geteuid().as_raw()
-                    };
-                    let listener = match bind(&path, uid) {
-                        Ok(listener) => listener,
-                        Err(error) => {
-                            eprintln!("workspace gateway {}: {error}", instance.attempt);
-                            continue;
-                        }
-                    };
-                    let token = stopping.child_token();
-                    let owner = token.clone();
-                    let attempt = instance.attempt;
-                    let context = Context {
-                        root: root.clone(),
-                        endpoint: endpoint.clone(),
-                        session: current.clone(),
-                        instance,
-                        process,
-                        uid,
-                    };
-                    let permits = Arc::clone(&permits);
-                    let task = tokio::spawn(async move {
-                        let mut connections = JoinSet::new();
-                        let slots = Arc::new(Semaphore::new(workspace::MAX_MOUNTS));
-                        loop {
-                            tokio::select! {
-                                _ = token.cancelled() => break,
-                                result = listener.accept() => {
-                                    let Ok((stream, _)) = result else { break; };
-                                    let Ok(global) = Arc::clone(&permits).try_acquire_owned() else { continue; };
-                                    let Ok(local) = Arc::clone(&slots).try_acquire_owned() else { continue; };
-                                    let context = context.clone();
-                                    connections.spawn(async move {
-                                        let (_global, _local) = (global, local);
-                                        if let Err(error) = forward(context, stream).await { eprintln!("workspace source: {error}"); }
-                                    });
-                                }
-                                _ = connections.join_next(), if !connections.is_empty() => {},
-                            }
-                        }
-
-                        connections.abort_all();
-                        while connections.join_next().await.is_some() {}
-                        let _ = std::fs::remove_file(path);
-                    });
-                    listeners.insert(attempt, Listener { stop: owner, task });
-                }
+        let task = tokio::spawn(
+            Watch {
+                root,
+                mode,
+                endpoint,
+                session: current,
+                permits: Arc::new(Semaphore::new(super::data::GLOBAL_LIMIT)),
+                stop: stop.clone(),
             }
-            for (_, mut listener) in listeners {
-                listener.stop.cancel();
-                let _ = (&mut listener.task).await;
-            }
-        });
+            .run(updates),
+        );
         Self {
             handle: Handle(instances),
             session,
@@ -182,6 +112,128 @@ impl Drop for Service {
         self.stop.cancel();
         self.task.abort();
     }
+}
+
+struct Watch {
+    root: PathBuf,
+    mode: RuntimeMode,
+    endpoint: Endpoint,
+    session: watch::Receiver<Option<Session>>,
+    permits: Arc<Semaphore>,
+    stop: CancellationToken,
+}
+
+impl Watch {
+    async fn run(self, mut updates: watch::Receiver<Vec<Instance>>) {
+        let mut listeners = BTreeMap::<AttemptId, Listener>::new();
+        loop {
+            tokio::select! {
+                _ = self.stop.cancelled() => break,
+                result = updates.changed() => {
+                    if result.is_err() {
+                        break;
+                    }
+                }
+            }
+            let selected = updates.borrow_and_update().clone();
+            listeners.retain(|attempt, _| selected.iter().any(|value| value.attempt == *attempt));
+            for instance in selected {
+                if listeners.contains_key(&instance.attempt) || listeners.len() >= MAX_LISTENERS {
+                    continue;
+                }
+
+                let attempt = instance.attempt;
+                if let Some(listener) = self.listen(instance).await {
+                    listeners.insert(attempt, listener);
+                }
+            }
+        }
+        for (_, mut listener) in listeners {
+            listener.stop.cancel();
+            let _ = (&mut listener.task).await;
+        }
+    }
+
+    async fn listen(&self, instance: Instance) -> Option<Listener> {
+        let directory = self.root.clone();
+        let value = instance.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            super::storage::execution_endpoint(&directory, &value)
+        })
+        .await;
+        let Ok(Ok((channel, process))) = result else {
+            return None;
+        };
+        let path = channel.listener(cell_protocol::ports::WORKSPACE_CLIENT);
+        let uid = if self.mode == RuntimeMode::Jailed {
+            host::NOBODY
+        } else {
+            rustix::process::geteuid().as_raw()
+        };
+        let listener = match bind(&path, uid) {
+            Ok(listener) => listener,
+            Err(error) => {
+                eprintln!("workspace gateway {}: {error}", instance.attempt);
+                return None;
+            }
+        };
+        let stop = self.stop.child_token();
+        let context = Context {
+            root: self.root.clone(),
+            endpoint: self.endpoint.clone(),
+            session: self.session.clone(),
+            instance,
+            process,
+            uid,
+        };
+        let task = tokio::spawn(accept(
+            listener,
+            path,
+            context,
+            Arc::clone(&self.permits),
+            stop.clone(),
+        ));
+        Some(Listener { stop, task })
+    }
+}
+
+async fn accept(
+    listener: UnixListener,
+    path: PathBuf,
+    context: Context,
+    permits: Arc<Semaphore>,
+    stop: CancellationToken,
+) {
+    let mut connections = JoinSet::new();
+    let slots = Arc::new(Semaphore::new(workspace::MAX_MOUNTS));
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            result = listener.accept() => {
+                let Ok((stream, _)) = result else {
+                    break;
+                };
+                let Ok(global) = Arc::clone(&permits).try_acquire_owned() else {
+                    continue;
+                };
+                let Ok(local) = Arc::clone(&slots).try_acquire_owned() else {
+                    continue;
+                };
+                let context = context.clone();
+                connections.spawn(async move {
+                    let (_global, _local) = (global, local);
+                    if let Err(error) = forward(context, stream).await {
+                        eprintln!("workspace source: {error}");
+                    }
+                });
+            }
+            _ = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+
+    connections.abort_all();
+    while connections.join_next().await.is_some() {}
+    let _ = std::fs::remove_file(path);
 }
 
 fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {

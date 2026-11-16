@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::extensions::GeneralName;
 
-use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, Role, digest};
+use super::{CERT_SECONDS, Certificate, Endpoint, Identity, Info, MemberInfo, PeerDigest, Role};
 use crate::{
     domain::{ClusterId, NodeId},
     error::Category,
@@ -152,7 +152,7 @@ pub(crate) fn sign(
             node,
             role,
             expires_at: (current + time::Duration::seconds(CERT_SECONDS)).unix_timestamp(),
-            certificate_sha256: digest(certificate.der()),
+            certificate_sha256: PeerDigest::of(certificate.der()),
         },
         certificate: certificate.pem(),
     })
@@ -273,12 +273,12 @@ pub(crate) struct Issued {
 }
 
 impl Issued {
-    pub(crate) fn fingerprint(&self) -> Result<String> {
+    pub(crate) fn fingerprint(&self) -> Result<PeerDigest> {
         let certificates = certificates(&self.certificate)?;
         let leaf = certificates
             .first()
             .ok_or(Error::Invalid("certificate chain is empty"))?;
-        Ok(digest(leaf.as_ref()))
+        Ok(PeerDigest::of(leaf.as_ref()))
     }
 
     pub(crate) fn credentials(&self) -> Credentials<'_> {

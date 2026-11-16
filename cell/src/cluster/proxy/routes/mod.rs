@@ -6,18 +6,25 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::super::{
-    Certificate, Endpoint, Identity, Role, digest, now, present, private_read,
+    Certificate, Endpoint, Identity, Role, digest,
+    ingress::{self, Configuration},
+    now, present, private_read,
     registry::{Registry, controllers},
 };
 use crate::{
+    cluster::PeerDigest,
     domain::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId},
     error::{Error, Result},
     host::IgnoreNotFound,
     publication::wire::Route,
     store::ControllerStore,
     versions,
-    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Publication},
+    workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Publication, Workload},
 };
+
+const MAX_SERVICE_BYTES: usize = 128;
+
+const MAX_PROXY_ROUTES: u32 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -65,7 +72,7 @@ pub(crate) struct Snapshot {
     pub workload: WorkloadId,
     pub route: Route,
     pub stop: bool,
-    pub ingress: Vec<super::super::ingress::Configuration>,
+    pub ingress: Vec<Configuration>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controllers: Vec<Endpoint>,
@@ -182,7 +189,7 @@ pub(crate) fn execute(
     root: &Path,
     store: &ControllerStore,
     registry: &mut Registry<'_>,
-    peer: &str,
+    peer: &PeerDigest,
     epoch: NonZeroU64,
     request: Poll,
 ) -> Result<Vec<u8>> {
@@ -199,46 +206,8 @@ pub(crate) fn execute(
         ));
     }
 
-    PublishedPort::validate_all(&request.ports)?;
-    if request.version != versions::CLUSTER_PROTOCOL
-        || request.ports.is_empty()
-        || request.last_controller_epoch > epoch.get()
-        || request.agent.generation.get() > i64::MAX as u64
-        || request.service.is_empty()
-        || request.service.len() > 128
-    {
-        return Err(Error::invalid(
-            "invalid proxy version, bindings, or controller epoch",
-        ));
-    }
-
-    if let Observation::Serving {
-        route, connections, ..
-    } = &request.observation
-        && (!route.valid() || connections.len() > MAX_OWNED_REPLICAS)
-    {
-        return Err(Error::invalid("invalid proxy route observation"));
-    }
-
-    let workload = store.find_workload(&request.service)?;
-    let revision = store.find_workload_revision(workload.revision)?;
-    if revision.spec.kind != Kind::Service
-        || !workload.managed_publications()
-        || !matches!(revision.spec.placement, Placement::Cluster { .. })
-        || request.ports.iter().any(|p| {
-            !revision
-                .spec
-                .launch
-                .published_ports
-                .iter()
-                .any(|declared| declared.guest_port == p.guest_port)
-        })
-    {
-        return Err(Error::denied(
-            "proxy requires a published cluster service and declared guest ports",
-        ));
-    }
-
+    validate(&request, epoch)?;
+    let workload = published_service(store, &request)?;
     let current: i64 = tx.query_row(
         "SELECT generation FROM controller_epoch WHERE id=1",
         [],
@@ -250,96 +219,15 @@ pub(crate) fn execute(
         ));
     }
 
-    let previous = load(&tx, member.node)?;
     let sha = digest(&serde_json::to_vec(&request)?);
-    if let Some(previous) = &previous {
-        if previous.workload != workload.id || previous.ports != request.ports {
-            return Err(Error::conflict(
-                "proxy assignment is immutable; enroll another proxy identity for different bindings",
-            ));
-        }
-
-        if request.agent.generation < previous.agent.generation
-            || request.agent.generation == previous.agent.generation
-                && request.agent != previous.agent
-        {
-            return Err(Error::conflict("proxy agent is superseded"));
-        }
-        if request.agent == previous.agent {
-            if previous.closed {
-                return Err(Error::conflict(
-                    "proxy agent has already released its listeners",
-                ));
-            }
-            if request.sequence == previous.sequence {
-                if sha != previous.sha {
-                    return Err(Error::conflict("proxy poll retry changed its contents"));
-                }
-            } else if request.sequence.get() != previous.sequence.get().saturating_add(1) {
-                return Err(Error::conflict("proxy poll sequence is not consecutive"));
-            }
-        } else if request.sequence.get() != 1 {
-            return Err(Error::conflict(
-                "new proxy agent must begin at sequence one",
-            ));
-        }
-    } else {
-        if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
-            return Err(Error::conflict(
-                "cannot publish a deleting or removed service",
-            ));
-        }
-
-        let count: u32 = tx.query_row("SELECT count(*) FROM proxy_routes", [], |r| r.get(0))?;
-        if count >= 1024 {
-            return Err(Error::internal(
-                "proxy publication ownership is at capacity",
-            ));
-        }
-        if request.sequence.get() != 1 {
-            return Err(Error::conflict(
-                "new proxy agent must begin at sequence one",
-            ));
-        }
+    match load(&tx, member.node)? {
+        Some(previous) => check_successor(&previous, &workload, &request, &sha)?,
+        None => check_first(&tx, &workload, &request)?,
     }
 
     let stop = matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed);
-    let route = if stop {
-        Route {
-            version: versions::STATE_RECORD,
-            generation: 0,
-            targets: Vec::new(),
-        }
-    } else {
-        Route::read(
-            &root
-                .join("publishers")
-                .join(workload.id.to_string())
-                .join("route.json"),
-        )?
-    };
-    if !route.valid() {
-        return Err(Error::internal(
-            "service route-set publication is not ready",
-        ));
-    }
-
-    let mut ingress = Vec::new();
-    for target in &route.targets {
-        let instance = store.find_instance(target.instance)?;
-        let config = super::super::ingress::export(root, workload.id, target, &request.ports)?;
-        if instance.worker != Some(config.node)
-            || instance.attempt != target.attempt
-            || instance.publisher != Some(workload.id)
-        {
-            return Err(Error::internal(
-                "proxy target does not identify an owned remote service attempt",
-            ));
-        }
-
-        ingress.push(config);
-    }
-
+    let route = current_route(root, workload.id, stop)?;
+    let ingress = ingress(root, store, workload.id, &route, &request.ports)?;
     let observation = if request.last_controller_epoch == epoch.get() {
         request.observation
     } else {
@@ -380,7 +268,169 @@ pub(crate) fn execute(
     })?)
 }
 
-pub(crate) fn close(registry: &mut Registry<'_>, peer: &str, request: Close) -> Result<Vec<u8>> {
+fn validate(request: &Poll, epoch: NonZeroU64) -> Result<()> {
+    PublishedPort::validate_all(&request.ports)?;
+    if request.version != versions::CLUSTER_PROTOCOL
+        || request.ports.is_empty()
+        || request.last_controller_epoch > epoch.get()
+        || request.agent.generation.get() > i64::MAX as u64
+        || request.service.is_empty()
+        || request.service.len() > MAX_SERVICE_BYTES
+    {
+        return Err(Error::invalid(
+            "invalid proxy version, bindings, or controller epoch",
+        ));
+    }
+
+    if let Observation::Serving {
+        route, connections, ..
+    } = &request.observation
+        && (!route.valid() || connections.len() > MAX_OWNED_REPLICAS)
+    {
+        return Err(Error::invalid("invalid proxy route observation"));
+    }
+    Ok(())
+}
+
+fn published_service(store: &ControllerStore, request: &Poll) -> Result<Workload> {
+    let workload = store.find_workload(&request.service)?;
+    let revision = store.find_workload_revision(workload.revision)?;
+    if revision.spec.kind != Kind::Service
+        || !workload.managed_publications()
+        || !matches!(revision.spec.placement, Placement::Cluster { .. })
+        || request.ports.iter().any(|p| {
+            !revision
+                .spec
+                .launch
+                .published_ports
+                .iter()
+                .any(|declared| declared.guest_port == p.guest_port)
+        })
+    {
+        return Err(Error::denied(
+            "proxy requires a published cluster service and declared guest ports",
+        ));
+    }
+    Ok(workload)
+}
+
+fn check_successor(
+    previous: &Record,
+    workload: &Workload,
+    request: &Poll,
+    sha: &str,
+) -> Result<()> {
+    if previous.workload != workload.id || previous.ports != request.ports {
+        return Err(Error::conflict(
+            "proxy assignment is immutable; enroll another proxy identity for different bindings",
+        ));
+    }
+
+    if request.agent.generation < previous.agent.generation
+        || request.agent.generation == previous.agent.generation && request.agent != previous.agent
+    {
+        return Err(Error::conflict("proxy agent is superseded"));
+    }
+
+    if request.agent != previous.agent {
+        return first_sequence(request);
+    }
+
+    if previous.closed {
+        return Err(Error::conflict(
+            "proxy agent has already released its listeners",
+        ));
+    }
+
+    if request.sequence == previous.sequence {
+        if sha != previous.sha {
+            return Err(Error::conflict("proxy poll retry changed its contents"));
+        }
+    } else if request.sequence.get() != previous.sequence.get().saturating_add(1) {
+        return Err(Error::conflict("proxy poll sequence is not consecutive"));
+    }
+    Ok(())
+}
+
+fn check_first(tx: &rusqlite::Transaction<'_>, workload: &Workload, request: &Poll) -> Result<()> {
+    if matches!(workload.state, Lifecycle::Deleting | Lifecycle::Removed) {
+        return Err(Error::conflict(
+            "cannot publish a deleting or removed service",
+        ));
+    }
+
+    let count: u32 = tx.query_row("SELECT count(*) FROM proxy_routes", [], |r| r.get(0))?;
+    if count >= MAX_PROXY_ROUTES {
+        return Err(Error::internal(
+            "proxy publication ownership is at capacity",
+        ));
+    }
+    first_sequence(request)
+}
+
+fn first_sequence(request: &Poll) -> Result<()> {
+    if request.sequence.get() != 1 {
+        return Err(Error::conflict(
+            "new proxy agent must begin at sequence one",
+        ));
+    }
+    Ok(())
+}
+
+fn current_route(root: &Path, workload: WorkloadId, stop: bool) -> Result<Route> {
+    let route = if stop {
+        Route {
+            version: versions::STATE_RECORD,
+            generation: 0,
+            targets: Vec::new(),
+        }
+    } else {
+        Route::read(
+            &root
+                .join("publishers")
+                .join(workload.to_string())
+                .join("route.json"),
+        )?
+    };
+    if !route.valid() {
+        return Err(Error::internal(
+            "service route-set publication is not ready",
+        ));
+    }
+    Ok(route)
+}
+
+fn ingress(
+    root: &Path,
+    store: &ControllerStore,
+    workload: WorkloadId,
+    route: &Route,
+    ports: &[PublishedPort],
+) -> Result<Vec<Configuration>> {
+    route
+        .targets
+        .iter()
+        .map(|target| {
+            let instance = store.find_instance(target.instance)?;
+            let config = ingress::export(root, workload, target, ports)?;
+            if instance.worker != Some(config.node)
+                || instance.attempt != target.attempt
+                || instance.publisher != Some(workload)
+            {
+                return Err(Error::internal(
+                    "proxy target does not identify an owned remote service attempt",
+                ));
+            }
+            Ok(config)
+        })
+        .collect()
+}
+
+pub(crate) fn close(
+    registry: &mut Registry<'_>,
+    peer: &PeerDigest,
+    request: Close,
+) -> Result<Vec<u8>> {
     // Revocation can remove authority but must not prevent proof of listener release.
     let record: Option<String> = registry
         .connection

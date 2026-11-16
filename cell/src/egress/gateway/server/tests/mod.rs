@@ -175,11 +175,15 @@ async fn test_tunnel_half_close_cannot_hold_the_other_direction_open_indefinitel
         Ok::<_, io::Error>(())
     };
     tokio::pin!(application, client, forwarding);
-    tokio::select! {
-        result = &mut forwarding => assert_eq!(result.err().ok_or("unbounded half-close reported complete")?.kind(), io::ErrorKind::TimedOut),
-        _ = &mut application => return Err("application closed before the bounded drain".into()),
+    let result = tokio::select! {
+        result = &mut forwarding => result,
+        _ = &mut application => return Err("application closed before the drain".into()),
         _ = &mut client => return Err("client closed before the bounded drain".into()),
-        _ = tokio::time::sleep(Duration::from_secs(2)) => return Err("tunnel exceeded drain deadline".into()),
-    }
+        _ = tokio::time::sleep(Duration::from_secs(2)) => return Err("drain deadline passed".into()),
+    };
+    let error = result
+        .err()
+        .ok_or("unbounded half-close reported complete")?;
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     Ok(())
 }

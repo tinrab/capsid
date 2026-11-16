@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{registry::Registry, sessions::Session};
 use crate::{
+    cluster::PeerDigest,
     domain::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity},
     egress::grants::{self, Handle, Scope},
     error::{Error, Result},
@@ -91,7 +92,7 @@ pub(crate) enum Channel {
 pub(crate) fn execute(
     store: &mut ControllerStore,
     registry: &mut Registry<'_>,
-    peer: &str,
+    peer: &PeerDigest,
     epoch: NonZeroU64,
     request: Request,
     channel: Channel,

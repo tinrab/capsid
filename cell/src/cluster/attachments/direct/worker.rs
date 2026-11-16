@@ -11,7 +11,7 @@ use super::{Action, Grant, Reply, Request, Ticket};
 use crate::{
     client::Stream,
     cluster::{
-        self,
+        self, PeerDigest,
         membership::load_membership,
         transport::{self, Route},
     },
@@ -100,7 +100,7 @@ where
         Some(origin) => origin.attachment(certificate.as_ref())?,
         None => Grant::parse(certificate.as_ref())?,
     };
-    let fingerprint = cluster::digest(certificate.as_ref());
+    let fingerprint = PeerDigest::of(certificate.as_ref());
     if grant.cluster != member.cluster.id
         || grant.node != member.certificate.member.node
         || grant.node != selected.node
@@ -138,9 +138,14 @@ where
             tokio::time::sleep(CLAIM_INTERVAL).await;
         }
     };
+    let claim = async { host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claim).await? };
+    let caller_left = async {
+        disconnected(Arc::clone(&descriptor)).await?;
+        Err(Error::busy("attachment caller disconnected"))
+    };
     let accepted = tokio::select! {
-        result = host::with_deadline(CLAIM_TIMEOUT, "attachment claim", claim) => result.map_err(Error::from).flatten(),
-        result = disconnected(Arc::clone(&descriptor)) => result.and(Err(Error::busy("attachment caller disconnected"))),
+        result = claim => result,
+        result = caller_left => result,
         _ = context.current.changed() => Err(session_changed()),
     };
     if let Err(error) = accepted {
@@ -166,11 +171,11 @@ where
         }
     };
     let result = tokio::select! {
-        result=work=>result,
-        result=monitor=>result,
+        result = work => result,
+        result = monitor => result,
         // TCP FIN closes only the caller's write half. The TCP codec must
         // continue returning data until the guest also closes its write half.
-        result=disconnected(descriptor),if disconnect_on_fin=>result,
+        result = disconnected(descriptor), if disconnect_on_fin => result,
         _ = context.current.changed() => Err(session_changed()),
     };
     request.action = Action::Close;

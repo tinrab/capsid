@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use crate::{
+    cluster::PeerDigest,
     domain::{AgentId, RequestId, Runtime},
     error::{Category, Error},
     testing::Result,
@@ -49,7 +50,7 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
 struct Fixture {
     root: tempfile::TempDir,
     identity: super::super::Identity,
-    peer: String,
+    peer: PeerDigest,
     node: NodeId,
     tag: AgentTag,
     current: i64,

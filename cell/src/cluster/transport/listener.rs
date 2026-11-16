@@ -28,10 +28,10 @@ use crate::{
     api::ExecutionHandle,
     client::Stream,
     cluster::{
-        ControlTransport, Identity,
+        ControlTransport, Identity, PeerDigest,
         attachments::Broker,
         controllers::{self, artifacts},
-        digest, now,
+        now,
         p2p::{self, Network, PeerTraffic},
         peers, pki,
         registry::Registry,
@@ -307,7 +307,7 @@ pub(crate) async fn serve_connection<T: Stream + 'static>(
         .1
         .peer_certificates()
         .and_then(|values| values.first());
-    let peer = leaf.map(|value| digest(value));
+    let peer = leaf.map(|value| PeerDigest::of(value));
     let mut context = context;
     context.certificate = leaf.map(|value| Arc::new(value.to_vec()));
     // Only controllers reuse a connection, for their Raft and artifact

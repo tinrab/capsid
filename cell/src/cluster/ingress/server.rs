@@ -16,8 +16,8 @@ use super::{
 use crate::{
     client::Stream,
     cluster::{
-        Endpoint, attachments::direct, backend::Backend, digest, membership::load_membership, now,
-        p2p::Origin, pki, private_services, sessions::Session,
+        Endpoint, PeerDigest, attachments::direct, backend::Backend, membership::load_membership,
+        now, p2p::Origin, pki, private_services, sessions::Session,
     },
     error::{Error, Result},
     host::{self, ServiceTask},
@@ -98,7 +98,7 @@ where
                 .peer_certificates()
                 .and_then(|c| c.first())
                 .ok_or_else(|| Error::denied("private source certificate missing"))?;
-            origin.worker(&digest(certificate.as_ref()))?;
+            origin.worker(&PeerDigest::of(certificate.as_ref()))?;
         }
 
         let private = private.ok_or_else(|| Error::unsupported("private services unavailable"))?;

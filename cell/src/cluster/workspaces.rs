@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     client::Attachment,
+    cluster::PeerDigest,
     domain::NodeId,
     error::{Error, Result},
     node::Capability,
@@ -30,7 +31,7 @@ pub(crate) fn execute(
     root: &Path,
     store: &ControllerStore,
     registry: &mut Registry<'_>,
-    peer: &str,
+    peer: &PeerDigest,
     epoch: NonZeroU64,
     request: Request,
 ) -> Result<(Vec<u8>, Source, NodeId)> {

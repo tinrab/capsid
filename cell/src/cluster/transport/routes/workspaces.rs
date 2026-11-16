@@ -11,6 +11,7 @@ use hyper_util::rt::TokioIo;
 use super::{owner, parse, require_peer};
 use crate::{
     cluster::{
+        PeerDigest,
         dispatch::{self, Call, Caller},
         transport::{Context, HttpError},
         workspaces,
@@ -27,7 +28,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) async fn open(
     mut request: Request<Incoming>,
-    peer: Option<String>,
+    peer: Option<PeerDigest>,
     context: Context,
 ) -> Result<Response<Full<Bytes>>> {
     data::require_upgrade(request.headers())?;

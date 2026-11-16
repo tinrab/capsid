@@ -117,8 +117,8 @@ where
             // Drain the final response without waiting for input from a peer
             // whose operation has ended. A non-reading peer has a finite lease.
             finished.cancel();
-            let drained = host::with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer).await?;
-            result.and(drained.map_err(E::from))
+            let drained = host::with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer);
+            result.and(drained.await?.map_err(E::from))
         },
         result = &mut transfer => serving.await.and(result.map_err(E::from)),
     }

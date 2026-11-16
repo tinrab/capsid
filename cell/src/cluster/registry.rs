@@ -11,6 +11,7 @@ use super::{
     digest, pki, present,
 };
 use crate::{
+    cluster::PeerDigest,
     domain::NodeId,
     error::{Error, Result},
     store::{FIRST_MEMBER, Replicated, registry_path},
@@ -365,21 +366,26 @@ impl<'a> Registry<'a> {
         Ok(certificate)
     }
 
-    pub fn authenticate(&self, peer: &str, current: i64) -> Result<MemberInfo> {
+    pub fn authenticate(&self, peer: &PeerDigest, current: i64) -> Result<MemberInfo> {
         authorize(&self.connection, peer, current)
     }
 
-    pub fn authenticate_proxy(&self, peer: &str, current: i64) -> Result<MemberInfo> {
+    pub fn authenticate_proxy(&self, peer: &PeerDigest, current: i64) -> Result<MemberInfo> {
         authorize_proxy(&self.connection, peer, current)
     }
 
-    pub fn renew(&mut self, peer: &str, request: &Renewal, current: i64) -> Result<Certificate> {
+    pub fn renew(
+        &mut self,
+        peer: &PeerDigest,
+        request: &Renewal,
+        current: i64,
+    ) -> Result<Certificate> {
         self.renew_as(peer, request, current, Role::Worker)
     }
 
     pub fn renew_as(
         &mut self,
-        peer: &str,
+        peer: &PeerDigest,
         request: &Renewal,
         current: i64,
         role: Role,
@@ -476,13 +482,17 @@ impl<'a> Registry<'a> {
     }
 }
 
-pub(crate) fn authorize(connection: &Connection, peer: &str, current: i64) -> Result<MemberInfo> {
+pub(crate) fn authorize(
+    connection: &Connection,
+    peer: &PeerDigest,
+    current: i64,
+) -> Result<MemberInfo> {
     authorize_role(connection, peer, current, Role::Worker)
 }
 
 pub(crate) fn authorize_proxy(
     connection: &Connection,
-    peer: &str,
+    peer: &PeerDigest,
     current: i64,
 ) -> Result<MemberInfo> {
     authorize_role(connection, peer, current, Role::Proxy)
@@ -490,7 +500,7 @@ pub(crate) fn authorize_proxy(
 
 fn authorize_role(
     connection: &Connection,
-    peer: &str,
+    peer: &PeerDigest,
     current: i64,
     role: Role,
 ) -> Result<MemberInfo> {
