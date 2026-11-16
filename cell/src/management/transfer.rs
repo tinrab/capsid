@@ -1,7 +1,7 @@
 use std::{
     io::{self, Read},
     net::Shutdown,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
     thread::{self, Builder},
@@ -25,11 +25,16 @@ use crate::{
     runtime::{Channel, DeadlineStream},
 };
 
+const SENDER_STACK_BYTES: usize = 256 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(crate) trait Control {
     fn ready(&self) -> Result<Channel>;
 
     fn finish(&self, receipt: Option<&Receipt>) -> Result<()>;
 }
+
+type Wire<T> = SyncIoBridge<DeadlineIo<T>>;
 
 pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
     inner: T,
@@ -44,76 +49,13 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
         cancel: Box::pin(cancel.cancelled_owned()),
     });
     let mut may_have_written = false;
-    let transfer = (|| {
-        let upload = match &request.action {
-            CopyAction::Upload { identity, .. } => {
-                let snapshot = Snapshot::receive(&mut wire, &staging)?;
-                if snapshot.tree().identity()? != *identity {
-                    return Err(Error::internal(
-                        "upload differs from its requested manifest identity",
-                    ));
-                }
-                Some(snapshot)
-            }
-            CopyAction::Download { .. } => None,
-        };
-        let channel = control.ready()?;
-        let mut guest = channel.connect(cell_protocol::ports::COPY, copy::DEADLINE)?;
-        write_frame(&mut guest, &request)?;
-        let first: Response = read_frame(&mut guest)?;
-        match (&request.action, upload, first) {
-            (CopyAction::Upload { .. }, Some(snapshot), Response::Ready) => {
-                may_have_written = true;
-                let mut sender = guest.try_clone()?;
-                let (sent, received) = thread::scope(|scope| -> Result<_> {
-                    let sending = Builder::new()
-                        .name("managed-copy-send".into())
-                        .stack_size(256 * 1024)
-                        .spawn_scoped(scope, || {
-                            let result = snapshot.send(&mut sender);
-                            if result.is_err() {
-                                let _ = sender.shutdown(Shutdown::Both);
-                            }
-                            result
-                        })?;
-                    let received = read_frame::<Response>(&mut guest);
-                    if !matches!(&received, Ok(Response::Complete { .. })) {
-                        let _ = guest.shutdown(Shutdown::Write);
-                    }
-                    Ok((
-                        sending
-                            .join()
-                            .map_err(|_| Error::internal("managed copy sender stopped"))?,
-                        received,
-                    ))
-                })?;
-                let receipt = completed(received?, &mut may_have_written)?;
-                sent?;
-                verify(&receipt, &snapshot, &request)?;
-                acknowledge(&mut guest, &receipt)?;
-                Ok((receipt, None))
-            }
-            (CopyAction::Upload { .. }, Some(snapshot), reply) => {
-                let receipt = completed(reply, &mut may_have_written)?;
-                may_have_written = true;
-                verify(&receipt, &snapshot, &request)?;
-                acknowledge(&mut guest, &receipt)?;
-                Ok((receipt, None))
-            }
-            (CopyAction::Download { path }, None, Response::Ready) => {
-                let snapshot = Snapshot::receive(&mut guest, &staging)?;
-                snapshot.verify_source(path)?;
-                let receipt = completed(read_frame(&mut guest)?, &mut may_have_written)?;
-                verify(&receipt, &snapshot, &request)?;
-                acknowledge(&mut guest, &receipt)?;
-                Ok((receipt, Some(snapshot)))
-            }
-            (_, _, reply) => {
-                completed(reply, &mut may_have_written)?;
-                Err(Error::internal("invalid management copy response"))
-            }
-        }
-    })();
+    let transfer = transfer(
+        &mut wire,
+        &staging,
+        &request,
+        control,
+        &mut may_have_written,
+    );
     let closed = control.finish(transfer.as_ref().ok().map(|(receipt, _)| receipt));
     let transfer = match (transfer, closed) {
         (Ok(result), Ok(())) => Ok(result),
@@ -124,57 +66,152 @@ pub(crate) fn run<T: AsyncRead + AsyncWrite + Unpin>(
         (Err(error), _) | (_, Err(error)) => Err(error),
     };
     match transfer {
-        Ok((receipt, snapshot)) => {
-            if let Some(snapshot) = snapshot {
-                snapshot.send(&mut wire)?;
-            }
+        Ok((receipt, snapshot)) => deliver(&mut wire, &receipt, snapshot),
+        Err(error) => report_failure(wire, &request.action, &error, may_have_written),
+    }
+}
 
-            write_frame(
-                &mut wire,
-                &Response::Complete {
-                    receipt: receipt.clone(),
-                },
-            )?;
-            let ack: Ack = read_frame(&mut wire)?;
-            if ack.request_id != receipt.request_id {
+fn transfer<T: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut Wire<T>,
+    staging: &Path,
+    request: &copy::Request,
+    control: &impl Control,
+    may_have_written: &mut bool,
+) -> Result<(Receipt, Option<Snapshot>)> {
+    let upload = match &request.action {
+        CopyAction::Upload { identity, .. } => {
+            let snapshot = Snapshot::receive(wire, staging)?;
+            if snapshot.tree().identity()? != *identity {
                 return Err(Error::internal(
-                    "managed copy acknowledgement differs from its receipt",
+                    "upload differs from its requested manifest identity",
                 ));
             }
-            Ok(())
+            Some(snapshot)
         }
-        Err(error) => {
-            let message: String = reason::of(&error);
-            match request.action {
-                CopyAction::Upload { .. } => {
-                    let sent = write_frame(
-                        &mut wire,
-                        &if may_have_written {
-                            Response::Uncertain { message }
-                        } else {
-                            Response::Rejected { message }
-                        },
-                    );
-                    if sent.is_ok() {
-                        let mut inner = wire.into_inner();
-                        inner
-                            .deadline
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + Duration::from_secs(2));
-                        wire = SyncIoBridge::new(inner);
-                        let mut discard = [0; 4096];
-                        while let Ok(count) = wire.read(&mut discard) {
-                            if count == 0 {
-                                break;
-                            }
-                        }
-                    }
-                    Ok(sent?)
-                }
-                CopyAction::Download { .. } => Ok(Snapshot::send_failure(&mut wire, &message)?),
-            }
+        CopyAction::Download { .. } => None,
+    };
+    let channel = control.ready()?;
+    let mut guest = channel.connect(cell_protocol::ports::COPY, copy::DEADLINE)?;
+    write_frame(&mut guest, request)?;
+    let first: Response = read_frame(&mut guest)?;
+    match (&request.action, upload, first) {
+        (CopyAction::Upload { .. }, Some(snapshot), Response::Ready) => {
+            *may_have_written = true;
+            let receipt = send_upload(&mut guest, &snapshot, may_have_written)?;
+            verify(&receipt, &snapshot, request)?;
+            acknowledge(&mut guest, &receipt)?;
+            Ok((receipt, None))
+        }
+        (CopyAction::Upload { .. }, Some(snapshot), reply) => {
+            let receipt = completed(reply, may_have_written)?;
+            *may_have_written = true;
+            verify(&receipt, &snapshot, request)?;
+            acknowledge(&mut guest, &receipt)?;
+            Ok((receipt, None))
+        }
+        (CopyAction::Download { path }, None, Response::Ready) => {
+            let snapshot = Snapshot::receive(&mut guest, staging)?;
+            snapshot.verify_source(path)?;
+            let receipt = completed(read_frame(&mut guest)?, may_have_written)?;
+            verify(&receipt, &snapshot, request)?;
+            acknowledge(&mut guest, &receipt)?;
+            Ok((receipt, Some(snapshot)))
+        }
+        (_, _, reply) => {
+            completed(reply, may_have_written)?;
+            Err(Error::internal("invalid management copy response"))
         }
     }
+}
+
+// Sends the upload while reading the guest's reply, so a guest that rejects
+// early stops the sender instead of leaving it blocked.
+fn send_upload(
+    guest: &mut DeadlineStream,
+    snapshot: &Snapshot,
+    may_have_written: &mut bool,
+) -> Result<Receipt> {
+    let mut sender = guest.try_clone()?;
+    let (sent, received) = thread::scope(|scope| -> Result<_> {
+        let sending = Builder::new()
+            .name("managed-copy-send".into())
+            .stack_size(SENDER_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                let result = snapshot.send(&mut sender);
+                if result.is_err() {
+                    let _ = sender.shutdown(Shutdown::Both);
+                }
+                result
+            })?;
+        let received = read_frame::<Response>(guest);
+        if !matches!(&received, Ok(Response::Complete { .. })) {
+            let _ = guest.shutdown(Shutdown::Write);
+        }
+
+        let sent = sending
+            .join()
+            .map_err(|_| Error::internal("managed copy sender stopped"))?;
+        Ok((sent, received))
+    })?;
+    let receipt = completed(received?, may_have_written)?;
+    sent?;
+    Ok(receipt)
+}
+
+fn deliver<T: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut Wire<T>,
+    receipt: &Receipt,
+    snapshot: Option<Snapshot>,
+) -> Result<()> {
+    if let Some(snapshot) = snapshot {
+        snapshot.send(wire)?;
+    }
+
+    write_frame(
+        wire,
+        &Response::Complete {
+            receipt: receipt.clone(),
+        },
+    )?;
+    let ack: Ack = read_frame(wire)?;
+    if ack.request_id != receipt.request_id {
+        return Err(Error::internal(
+            "managed copy acknowledgement differs from its receipt",
+        ));
+    }
+    Ok(())
+}
+
+fn report_failure<T: AsyncRead + AsyncWrite + Unpin>(
+    mut wire: Wire<T>,
+    action: &CopyAction,
+    error: &Error,
+    may_have_written: bool,
+) -> Result<()> {
+    let message = reason::of(error);
+    if let CopyAction::Download { .. } = action {
+        return Ok(Snapshot::send_failure(&mut wire, &message)?);
+    }
+
+    let response = if may_have_written {
+        Response::Uncertain { message }
+    } else {
+        Response::Rejected { message }
+    };
+    write_frame(&mut wire, &response)?;
+    let mut inner = wire.into_inner();
+    inner
+        .deadline
+        .as_mut()
+        .reset(tokio::time::Instant::now() + DRAIN_TIMEOUT);
+    let mut wire = SyncIoBridge::new(inner);
+    let mut discard = [0; 4096];
+    while let Ok(count) = wire.read(&mut discard) {
+        if count == 0 {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn completed(reply: Response, may_have_written: &mut bool) -> Result<Receipt> {

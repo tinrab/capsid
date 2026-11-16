@@ -13,7 +13,7 @@ use crate::{
         attachments::{Access, Target},
         private_services,
     },
-    domain::{AttemptId, DesiredState, ObservedState, OperationKind, TransferId},
+    domain::{AttemptId, DesiredState, Instance, NodeId, ObservedState, OperationKind, TransferId},
     error::{Error, Result},
     host::{self, StateLayout},
     management::{
@@ -326,100 +326,127 @@ fn mutate(
     encode(store.request_operation(instance.id, request.request_id, action)?)
 }
 
-fn copy_endpoint(
+fn copy_endpoint(owners: Owners<'_>, target: String, request: CopyRequest) -> Result<Value> {
+    let instance = owners.store.find_instance(&target)?;
+    attachments::check_expected(&instance, request.expected_attempt)?;
+    let target = match instance.worker {
+        Some(node) => remote_copy_target(owners, node, &instance, &request)?,
+        None => local_copy_target(owners, &instance, &request)?,
+    };
+    encode(target)
+}
+
+fn remote_copy_target(
+    owners: Owners<'_>,
+    node: NodeId,
+    instance: &Instance,
+    request: &CopyRequest,
+) -> Result<CopyTarget> {
+    if request.expected_attempt.is_none() {
+        return Err(Error::conflict(
+            "remote copy requires expected_attempt, so a retry never targets a new VM",
+        ));
+    }
+
+    if instance.desired != DesiredState::Absent
+        && instance.observed != ObservedState::Removed
+        && let Some(receipt) = owners.store.cached_management_upload(
+            instance.id,
+            request.request_id,
+            &request.action,
+        )?
+    {
+        return Ok(CopyTarget::Complete { receipt });
+    }
+
+    if !matches!(instance.observed, ObservedState::Running { .. }) {
+        return stopped_remote_copy_target(owners, node, instance, request);
+    }
+
+    cluster::attachments::require_copy(owners.root, node)?;
+    let target = Target {
+        node,
+        instance: instance.id,
+        attempt: instance.attempt,
+    };
+    cluster::attachments::check(owners.store, &target, Access::Application)?;
+    if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
+        owners
+            .store
+            .bind_copy(request.request_id, instance.id, &request.action)?;
+    }
+    Ok(CopyTarget::Remote { target })
+}
+
+// A stopped remote instance is copied through a management boot on its worker.
+fn stopped_remote_copy_target(
+    Owners {
+        root,
+        store,
+        images,
+        ..
+    }: Owners<'_>,
+    node: NodeId,
+    instance: &Instance,
+    request: &CopyRequest,
+) -> Result<CopyTarget> {
+    if instance.desired != DesiredState::Stopped
+        || !matches!(
+            instance.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        )
+    {
+        return Err(Error::conflict(
+            "copy requires a running or confirmed stopped instance",
+        ));
+    }
+
+    let report = cluster::placement_candidates(root, &Default::default())?
+        .into_iter()
+        .find(|candidate| candidate.node == node && candidate.report.has(Capability::Management))
+        .ok_or_else(|| {
+            Error::conflict("stopped remote copy requires an online worker with management support")
+        })?
+        .report;
+    if !store.remote_restart_ready(instance)? {
+        return Ok(CopyTarget::Waiting {
+            instance: instance.id,
+        });
+    }
+
+    let prepared = preparation::prepare(root, &instance.spec.image, images.management_runtime())?;
+    let lease = store.begin_management(
+        &Request {
+            instance: instance.id,
+            expected_attempt: instance.attempt,
+            request: request.request_id,
+            action: request.action.clone(),
+            runtime_image: prepared.image.clone(),
+            temporary_bytes: prepared.temporary_bytes,
+            now_ms: host::unix_millis()?,
+        },
+        &report,
+    )?;
+    Ok(CopyTarget::ManagedRemote {
+        target: Target {
+            node,
+            instance: instance.id,
+            attempt: lease.intent.id,
+        },
+    })
+}
+
+fn local_copy_target(
     Owners {
         root,
         worker,
         store,
-        images,
         management,
         ..
     }: Owners<'_>,
-    target: String,
-    request: CopyRequest,
-) -> Result<Value> {
-    let instance = store.find_instance(&target)?;
-    attachments::check_expected(&instance, request.expected_attempt)?;
-    if let Some(node) = instance.worker {
-        if request.expected_attempt.is_none() {
-            return Err(Error::conflict(
-                "remote copy requires expected_attempt, so a retry never targets a new VM",
-            ));
-        }
-
-        if instance.desired != DesiredState::Absent
-            && instance.observed != ObservedState::Removed
-            && let Some(receipt) =
-                store.cached_management_upload(instance.id, request.request_id, &request.action)?
-        {
-            return encode(CopyTarget::Complete { receipt });
-        }
-
-        if !matches!(instance.observed, ObservedState::Running { .. }) {
-            if instance.desired != DesiredState::Stopped
-                || !matches!(
-                    instance.observed,
-                    ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                )
-            {
-                return Err(Error::conflict(
-                    "copy requires a running or confirmed stopped instance",
-                ));
-            }
-
-            let report = cluster::placement_candidates(root, &Default::default())?
-                .into_iter()
-                .find(|candidate| {
-                    candidate.node == node && candidate.report.has(Capability::Management)
-                })
-                .ok_or_else(|| {
-                    Error::conflict(
-                        "stopped remote copy requires an online worker with management support",
-                    )
-                })?
-                .report;
-            if !store.remote_restart_ready(&instance)? {
-                return encode(CopyTarget::Waiting {
-                    instance: instance.id,
-                });
-            }
-
-            let prepared =
-                preparation::prepare(root, &instance.spec.image, images.management_runtime())?;
-            let lease = store.begin_management(
-                &Request {
-                    instance: instance.id,
-                    expected_attempt: instance.attempt,
-                    request: request.request_id,
-                    action: request.action,
-                    runtime_image: prepared.image.clone(),
-                    temporary_bytes: prepared.temporary_bytes,
-                    now_ms: host::unix_millis()?,
-                },
-                &report,
-            )?;
-            return encode(CopyTarget::ManagedRemote {
-                target: Target {
-                    node,
-                    instance: instance.id,
-                    attempt: lease.intent.id,
-                },
-            });
-        }
-
-        cluster::attachments::require_copy(root, node)?;
-        let target = Target {
-            node,
-            instance: instance.id,
-            attempt: instance.attempt,
-        };
-        cluster::attachments::check(store, &target, Access::Application)?;
-        if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
-            store.bind_copy(request.request_id, instance.id, &request.action)?;
-        }
-        return encode(CopyTarget::Remote { target });
-    }
-
+    instance: &Instance,
+    request: &CopyRequest,
+) -> Result<CopyTarget> {
     let id = request.request_id;
     if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
         store.bind_copy(id, instance.id, &request.action)?;
@@ -437,26 +464,24 @@ fn copy_endpoint(
             ));
         }
 
-        if !worker.instance_terminated(&instance)? {
-            return encode(CopyTarget::Waiting {
+        if !worker.instance_terminated(instance)? {
+            return Ok(CopyTarget::Waiting {
                 instance: instance.id,
             });
         }
 
-        let attempt = management.start(&instance, id, worker, &store.list_instances()?)?;
-        return encode(CopyTarget::Managed {
+        let attempt = management.start(instance, id, worker, &store.list_instances()?)?;
+        return Ok(CopyTarget::Managed {
             attempt,
             staging: root.join("management").join(attempt.to_string()),
         });
     }
 
-    let directory = root.attempt(instance.attempt);
-    remote_attachment_guard(&instance)?;
-    let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    let channel = Channel::of(root, &config);
-    encode(CopyTarget::Running {
+    remote_attachment_guard(instance)?;
+    let config: SupervisorConfig = host::read_json(&root.attempt(instance.attempt).supervisor())?;
+    Ok(CopyTarget::Running {
         endpoint: GuestEndpoint {
-            channel,
+            channel: Channel::of(root, &config),
             attempt: instance.attempt,
         },
     })
