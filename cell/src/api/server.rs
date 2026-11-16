@@ -1,10 +1,10 @@
 use std::{
     collections::HashSet,
     env,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     future,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -58,29 +58,9 @@ pub async fn serve(
     paths: DriverPaths,
     options: DaemonOptions,
 ) -> Result<()> {
-    host::private_directory(&root)?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join("daemon.lock"))?;
-    lock.try_lock()
-        .map_err(|e| Error::internal(format!("another daemon owns this state directory: {e}")))?;
+    let lock = lock_state(&root)?;
     let root = fs::canonicalize(root)?;
-    let secret_key = options
-        .secret_key_file
-        .as_deref()
-        .map(|path| {
-            if fs::canonicalize(path)?.starts_with(&root) {
-                return Err(Error::internal(
-                    "managed secret key must be outside the node state directory",
-                ));
-            }
-            HostKey::load(path)
-        })
-        .transpose()?;
-    let secret_key = secret_key.map(Arc::new);
+    let secret_key = load_secret_key(options.secret_key_file.as_deref(), &root)?;
     let secret_key_configured = secret_key.is_some();
     recovery::check(&root)?;
     crate::cluster::check_standalone(&root)?;
@@ -142,31 +122,7 @@ pub async fn serve(
     worker.reserve_publications(store.publication_memory_mib()?);
     let mut pruner = Pruner::open(&root)?;
     pruner.recover(&store, &mut images)?;
-    if let Some(parent) = socket.parent() {
-        host::private_directory(parent)?;
-    }
-
-    if socket.exists() {
-        let metadata = fs::symlink_metadata(&socket)?;
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(Error::internal(
-                "API path already exists and is not an owned Unix socket",
-            ));
-        }
-
-        if tokio::net::UnixStream::connect(&socket).await.is_ok() {
-            return Err(Error::internal(
-                "the requested API socket is already served",
-            ));
-        }
-
-        fs::remove_file(&socket)?;
-    }
-
-    let listener = tokio::net::UnixListener::bind(&socket)?;
-    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    let listener = bind_socket(&socket).await?;
     cluster.resume(&root, worker.inspect_node()?.id).await?;
     let (sender, receiver) = mpsc::sync_channel::<Message>(CONTROL_QUEUE);
     let sender = Arc::new(sender);
@@ -237,6 +193,63 @@ pub async fn serve(
         .map_err(|_| Error::internal("control worker panicked"))?;
     drop(lock);
     Ok(result?)
+}
+
+fn lock_state(root: &Path) -> Result<File> {
+    host::private_directory(root)?;
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("daemon.lock"))?;
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => Error::busy("another daemon owns this state directory"),
+        TryLockError::Error(error) => error.into(),
+    })?;
+    Ok(lock)
+}
+
+fn load_secret_key(path: Option<&Path>, root: &Path) -> Result<Option<Arc<HostKey>>> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    if fs::canonicalize(path)?.starts_with(root) {
+        return Err(Error::invalid(
+            "managed secret key must be outside the node state directory",
+        ));
+    }
+    Ok(Some(Arc::new(HostKey::load(path)?)))
+}
+
+// Replaces a stale socket left by a stopped daemon, never a live or foreign one.
+async fn bind_socket(socket: &Path) -> Result<tokio::net::UnixListener> {
+    if let Some(parent) = socket.parent() {
+        host::private_directory(parent)?;
+    }
+
+    if socket.exists() {
+        let metadata = fs::symlink_metadata(socket)?;
+        if !metadata.file_type().is_socket()
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(Error::internal(
+                "API path already exists and is not an owned Unix socket",
+            ));
+        }
+
+        if tokio::net::UnixStream::connect(socket).await.is_ok() {
+            return Err(Error::internal(
+                "the requested API socket is already served",
+            ));
+        }
+
+        fs::remove_file(socket)?;
+    }
+
+    let listener = tokio::net::UnixListener::bind(socket)?;
+    fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }
 
 fn router(state: ApiState, leadership: Leadership) -> Router {

@@ -9,7 +9,7 @@ use std::{
 
 use cell_protocol::boot::{BootConfig, Network, Platform, Purpose};
 pub use channel::Channel;
-pub(crate) use channel::DeadlineStream;
+pub(crate) use channel::{DeadlineStream, label};
 pub use docker::Docker;
 pub use firecracker::Firecracker;
 use serde::{Deserialize, Serialize};

@@ -24,6 +24,7 @@ use crate::{
     host,
     logs::LogStream,
     publication::routing::MAX_ROUTED_ATTEMPTS,
+    runtime::label,
     worker::HISTORY_CAPACITY,
 };
 
@@ -615,7 +616,7 @@ pub(crate) async fn exec_status(
         } => {
             // A status lookup reports an unreachable guest as an unknown outcome.
             let result = tokio::task::spawn_blocking(move || {
-                channel.request(attempt, "exec-status", action)
+                channel.request(attempt, label::EXEC_STATUS, action)
             })
             .await?
             .unwrap_or(cell_protocol::GuestResult::Exec {
@@ -633,7 +634,7 @@ pub(crate) async fn exec_status(
             state
                 .guest_control(
                     selection,
-                    "exec-status".into(),
+                    label::EXEC_STATUS.into(),
                     action,
                     attachments::accepts_proxy(&headers),
                 )

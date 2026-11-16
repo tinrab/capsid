@@ -19,7 +19,7 @@ use crate::{
     error::{Error, Result},
     host,
     image::PreparedImage,
-    runtime::Channel,
+    runtime::{Channel, label},
     supervisor::{RuntimeMode, SupervisorConfig},
     versions,
 };
@@ -193,7 +193,7 @@ pub(crate) fn guest(
 ) -> Result<cell_protocol::checkpoint::Status> {
     match Channel::in_directory(vm).request_timeout(
         config.attempt,
-        "checkpoint-barrier",
+        label::CHECKPOINT_BARRIER,
         GuestAction::Checkpoint {
             version: cell_protocol::VERSION,
             action,

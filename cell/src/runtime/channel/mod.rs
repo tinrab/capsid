@@ -24,6 +24,33 @@ use crate::{
     supervisor::{SupervisorConfig, runtime_dir},
 };
 
+// Request IDs the host uses for its own guest requests.
+pub(crate) mod label {
+    pub(crate) const MANAGEMENT_STOP: &str = "management-stop";
+
+    pub(crate) const MANAGEMENT_HELLO: &str = "management-hello";
+
+    pub(crate) const MANAGEMENT_ENABLE: &str = "management-enable";
+
+    pub(crate) const STOP: &str = "stop";
+
+    pub(crate) const STATUS: &str = "status";
+
+    pub(crate) const WORKSPACE_CAPABILITIES: &str = "workspace-capabilities";
+
+    pub(crate) const MAIN_LAUNCH: &str = "main-launch";
+
+    pub(crate) const LOGS: &str = "logs";
+
+    pub(crate) const EXIT_ACK: &str = "exit-ack";
+
+    pub(crate) const VOLUME_MOUNTS: &str = "volume-mounts";
+
+    pub(crate) const CHECKPOINT_BARRIER: &str = "checkpoint-barrier";
+
+    pub(crate) const EXEC_STATUS: &str = "exec-status";
+}
+
 const MAX_SOCKET_PATH: usize = 108;
 
 const MAX_ACKNOWLEDGEMENT: usize = 64;

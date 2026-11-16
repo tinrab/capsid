@@ -19,7 +19,7 @@ use crate::{
     netns::NetworkLease,
     pool::{Deadline, runtime::DEADLINE_FILE},
     publication::TcpPorts,
-    runtime::{Channel, Process, RuntimeConfig},
+    runtime::{Channel, Process, RuntimeConfig, label},
     secrets::LaunchEnvironment,
     versions,
 };
@@ -72,7 +72,7 @@ pub(crate) fn supervise_files(
         {
             let _ = channel.request(
                 config.attempt,
-                "management-stop",
+                label::MANAGEMENT_STOP,
                 GuestAction::Stop { grace_ms: 0 },
             );
             stopping = Some(Instant::now() + STOP_GRACE);
@@ -88,12 +88,12 @@ pub(crate) fn supervise_files(
         if stopping.is_none() && !ready {
             if let Ok(GuestResult::State {
                 state: GuestState::Ready,
-            }) = channel.request(config.attempt, "management-hello", GuestAction::Hello)
+            }) = channel.request(config.attempt, label::MANAGEMENT_HELLO, GuestAction::Hello)
             {
                 configure_volumes(&channel, config)?;
                 match channel.request(
                     config.attempt,
-                    "management-enable",
+                    label::MANAGEMENT_ENABLE,
                     GuestAction::ManageFiles {
                         user: config.spec.process.user.clone(),
                     },
@@ -351,10 +351,10 @@ pub(crate) fn supervise(
             channel.request_timeout(config.attempt, id, action, timeout)
         };
         if stop_deadline.is_some() && !stop_sent {
-            stop_sent = request("stop", GuestAction::Stop { grace_ms: 1000 }).is_ok();
+            stop_sent = request(label::STOP, GuestAction::Stop { grace_ms: 1000 }).is_ok();
         }
 
-        let response = request("status", GuestAction::Status);
+        let response = request(label::STATUS, GuestAction::Status);
         if let Ok(GuestResult::State { state }) = response {
             match state {
                 GuestState::Ready if !application_attempted => {
@@ -434,7 +434,7 @@ pub(crate) fn supervise(
             {
                 if !workspace_capable {
                     workspace_capable = matches!(
-                        request("workspace-capabilities", GuestAction::Capabilities),
+                        request(label::WORKSPACE_CAPABILITIES, GuestAction::Capabilities),
                         Ok(GuestResult::Capabilities {
                             workspace_mounts: true
                         })
@@ -453,7 +453,7 @@ pub(crate) fn supervise(
                 }
 
                 let result = request(
-                    "main-launch",
+                    label::MAIN_LAUNCH,
                     GuestAction::Launch {
                         workspaces: config.startup_workspaces.clone(),
                         argv: config.spec.argv.clone(),
@@ -520,7 +520,7 @@ pub(crate) fn supervise(
                 let limit = lifecycle_limit.map_or(log_deadline, |limit| limit.min(log_deadline));
                 match channel.request_timeout(
                     config.attempt,
-                    "logs",
+                    label::LOGS,
                     GuestAction::Logs { offset: logs.end },
                     limit.saturating_duration_since(Instant::now()),
                 ) {
@@ -555,7 +555,7 @@ pub(crate) fn supervise(
             }
             // The exit result and final available output are durable before ACK.
             if terminal_deadline.is_some() && logs_caught_up {
-                let _ = request("exit-ack", GuestAction::AckExit);
+                let _ = request(label::EXIT_ACK, GuestAction::AckExit);
             }
         }
 
@@ -678,7 +678,7 @@ fn configure_volumes(channel: &Channel, config: &SupervisorConfig) -> Result<()>
         .collect::<Result<Vec<_>>>()?;
     match channel.request(
         config.attempt,
-        "volume-mounts",
+        label::VOLUME_MOUNTS,
         GuestAction::MountVolumes { mounts },
     )? {
         GuestResult::State {
