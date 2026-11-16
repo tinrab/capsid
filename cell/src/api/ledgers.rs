@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Action, ApiState};
+use super::{Action, ApiState, LedgerAction};
 use crate::{
     domain::IdempotentRequest,
     error::{Error, Result},
@@ -22,18 +22,22 @@ pub(crate) async fn create(
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
     request.spec.validate()?;
-    state.call(Action::LedgerCreate(request)).await
+    state
+        .call(Action::Ledger(LedgerAction::Create { request }))
+        .await
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Ledgers).await
+    state.call(Action::Ledger(LedgerAction::List)).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Ledger(target)).await
+    state
+        .call(Action::Ledger(LedgerAction::Get { target }))
+        .await
 }
 
 pub(crate) async fn remove(
@@ -42,7 +46,10 @@ pub(crate) async fn remove(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::LedgerRemove(target, request.request_id))
+        .call(Action::Ledger(LedgerAction::Remove {
+            target,
+            request_id: request.request_id,
+        }))
         .await
 }
 
@@ -52,7 +59,9 @@ pub(crate) async fn append(
     Json(request): Json<AppendRequest>,
 ) -> Result<Json<Value>, Error> {
     request.encoded()?;
-    state.call(Action::LedgerAppend(target, request)).await
+    state
+        .call(Action::Ledger(LedgerAction::Append { target, request }))
+        .await
 }
 
 #[derive(Default, Deserialize)]
@@ -79,7 +88,10 @@ pub(crate) async fn read(
     loop {
         let mut appended = state.commits.any();
         let reply = state
-            .call(Action::LedgerRead(target.clone(), query))
+            .call(Action::Ledger(LedgerAction::Read {
+                target: target.clone(),
+                query,
+            }))
             .await?;
         let page: Page = serde_json::from_value(reply.0.clone())
             .map_err(|error| Error::internal("invalid ledger page").with_source(error))?;
@@ -97,7 +109,9 @@ pub(crate) async fn snapshot(
     Json(request): Json<SnapshotRequest>,
 ) -> Result<Json<Value>, Error> {
     request.encoded()?;
-    state.call(Action::LedgerSnapshot(target, request)).await
+    state
+        .call(Action::Ledger(LedgerAction::Snapshot { target, request }))
+        .await
 }
 
 pub(crate) async fn guest(
@@ -105,7 +119,9 @@ pub(crate) async fn guest(
     Json(call): Json<GuestCall>,
 ) -> Result<Json<Value>, Error> {
     let reply = decide_waiting(&state.commits, &call, || async {
-        let Json(reply) = state.call(Action::Guest(call.clone())).await?;
+        let Json(reply) = state
+            .call(Action::Ledger(LedgerAction::Guest { call: call.clone() }))
+            .await?;
         Ok::<_, Error>(serde_json::from_value(reply)?)
     })
     .await?;

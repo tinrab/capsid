@@ -2,14 +2,14 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{PoolAction, encode},
     error::Result,
     host,
     pool::{End, State, runtime},
     template::files,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
+pub(crate) fn dispatch(action: PoolAction, owners: Owners<'_>) -> Result<Value> {
     let Owners {
         root,
         worker,
@@ -17,7 +17,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
         ..
     } = owners;
     match action {
-        Action::PoolCreate(request) => {
+        PoolAction::Create { request } => {
             if let Some(record) = store.replay_create_pool(&request)? {
                 return encode(store.inspect_pool(record.id)?);
             }
@@ -30,27 +30,27 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
             let record = store.create_pool(request, template.id, manifest, sandbox)?;
             encode(store.inspect_pool(record.id)?)
         }
-        Action::Pools => encode(
+        PoolAction::List => encode(
             store
                 .list_pools()?
                 .into_iter()
                 .filter(|record| record.state != State::Removed)
                 .collect::<Vec<_>>(),
         ),
-        Action::Pool(target) => encode(store.inspect_pool(&target)?),
-        Action::PoolMutate(target, request) => encode(store.put_pool(&target, request)?),
-        Action::PoolClaim(target, request) => {
+        PoolAction::Get { target } => encode(store.inspect_pool(&target)?),
+        PoolAction::Change { target, request } => encode(store.put_pool(&target, request)?),
+        PoolAction::Claim { target, request } => {
             let claim =
                 store.claim_pool(&target, request, &host::boot_time()?, host::unix_millis()?)?;
             encode(runtime::commit_claim(root, store, claim)?)
         }
-        Action::PoolClaimLookup(target) => encode(store.find_pool_claim(&target)?),
-        Action::PoolClaimCancel(target) => {
+        PoolAction::ClaimStatus { target } => encode(store.find_pool_claim(&target)?),
+        PoolAction::ClaimCancel { target } => {
             encode(store.end_pool_claim(&target, End::Cancelled, None)?)
         }
-        Action::PoolRelease(target, expected) => {
-            encode(store.end_pool_claim(&target, End::Released, Some(expected))?)
-        }
-        _ => unreachable!("action routed to the wrong resource handler"),
+        PoolAction::Release {
+            target,
+            attempt: expected,
+        } => encode(store.end_pool_claim(&target, End::Released, Some(expected))?),
     }
 }

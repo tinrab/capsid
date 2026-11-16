@@ -15,7 +15,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Action, ApiState, GuestEndpoint, TCP_PROTOCOL, attachments, switching_protocols};
+use super::{
+    Action, ApiState, GuestEndpoint, InstanceAction, TCP_PROTOCOL, attachments, switching_protocols,
+};
 use crate::{
     cluster::attachments::{Operation, Target},
     error::{Error, Result},
@@ -62,8 +64,12 @@ pub(crate) async fn attach(
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;
-    let selection: Selection =
-        serde_json::from_value(state.call(Action::TcpAttach(target, port)).await?.0)?;
+    let selection: Selection = serde_json::from_value(
+        state
+            .call(Action::Instance(InstanceAction::TcpAttach { target, port }))
+            .await?
+            .0,
+    )?;
     let endpoint = match selection {
         Selection::Local { endpoint } => endpoint,
         Selection::Remote { target } => {

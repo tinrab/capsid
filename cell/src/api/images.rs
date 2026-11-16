@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::oneshot};
 
-use super::{Action, ApiState};
+use super::{Action, ApiState, ImageAction, InstanceAction};
 use crate::{
     domain::{RequestId, TransferId},
     error::{Error, Result},
@@ -96,7 +96,12 @@ pub(crate) async fn receive_artifact(
         (writer, ArtifactDestination::Cached, permit)
     } else {
         let (reply, allocation) = oneshot::channel();
-        let _ = s.call(Action::ReserveUpload(length, reply)).await?;
+        let _ = s
+            .call(Action::Instance(InstanceAction::ReserveUpload {
+                bytes: length,
+                reply,
+            }))
+            .await?;
         let allocation = allocation
             .await
             .map_err(|_| Error::internal("upload admission ended before allocation"))?;
@@ -177,14 +182,18 @@ pub(crate) async fn pull_image(
     State(state): State<ApiState>,
     Json(request): Json<PullRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Pull(request)).await
+    state
+        .call(Action::Image(ImageAction::Pull { request }))
+        .await
 }
 
 pub(crate) async fn pull_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PullStatus(id)).await
+    state
+        .call(Action::Image(ImageAction::PullStatus { request_id: id }))
+        .await
 }
 
 pub(crate) async fn import_image(
@@ -193,7 +202,10 @@ pub(crate) async fn import_image(
     Json(request): Json<ImportRequest>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::ImportImage(request, transfer(&headers)?))
+        .call(Action::Image(ImageAction::Import {
+            request,
+            transfer: transfer(&headers)?,
+        }))
         .await
 }
 
@@ -201,12 +213,16 @@ pub(crate) async fn prune(
     State(state): State<ApiState>,
     Json(request): Json<PruneRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Prune(request)).await
+    state
+        .call(Action::Image(ImageAction::Prune { request }))
+        .await
 }
 
 pub(crate) async fn prune_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PruneStatus(id)).await
+    state
+        .call(Action::Image(ImageAction::PruneStatus { request_id: id }))
+        .await
 }

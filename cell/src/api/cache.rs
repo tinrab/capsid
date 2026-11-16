@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState, Error, ImageAction};
 use crate::{
     domain::{PreparationId, TransferId},
     error::Result,
@@ -27,21 +27,25 @@ pub(crate) async fn release_transfer(
 }
 
 pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Images).await
+    state.call(Action::Image(ImageAction::List)).await
 }
 
 pub(crate) async fn image_inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Image(name)).await
+    state
+        .call(Action::Image(ImageAction::Get { target: name }))
+        .await
 }
 
 pub(crate) async fn preparation(
     State(state): State<ApiState>,
     Path(id): Path<PreparationId>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Preparation(id)).await
+    state
+        .call(Action::Image(ImageAction::Preparation { id }))
+        .await
 }
 
 pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> {

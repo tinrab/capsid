@@ -2,37 +2,37 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, egress::local_owner, encode},
+    api::{EgressAction, egress::local_owner, encode},
     domain,
     error::{Error, Result},
     host,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: EgressAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners { worker, store, .. } = owners;
     match action {
-        Action::EgressPut(request) => encode(store.put_egress(
+        EgressAction::Put { request } => encode(store.put_egress(
             request.request_id,
             &request.name,
             request.expected,
             request.definition,
         )?),
-        Action::EgressRemove(request) => {
+        EgressAction::Remove { request } => {
             encode(store.remove_egress(request.request_id, request.reference)?)
         }
-        Action::EgressList(after) => encode(store.list_egress_entries(after.as_deref())?),
-        Action::EgressNamed(name) => encode(
+        EgressAction::List { after } => encode(store.list_egress_entries(after.as_deref())?),
+        EgressAction::Named { name } => encode(
             store
                 .get_named_egress(&name)?
                 .ok_or_else(|| Error::not_found("network configuration not found"))?,
         ),
-        Action::EgressRevision(reference) => encode(store.find_egress_revision(reference)?),
-        Action::EgressGrant(id) => encode(store.find_egress_grant(id)?),
-        Action::EgressInspection(id) => {
+        EgressAction::Revision { reference } => encode(store.find_egress_revision(reference)?),
+        EgressAction::Grant { id } => encode(store.find_egress_grant(id)?),
+        EgressAction::Inspection { id } => {
             let now = i64::try_from(host::unix_millis()?)?;
             encode(store.inspect_egress_grant(id, now)?)
         }
-        Action::EgressStatus(target) => {
+        EgressAction::Status { target } => {
             domain::SELECTOR.validate(&target)?;
             let instance = store.find_instance(&target)?;
             let grant = store
@@ -49,18 +49,17 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let now = i64::try_from(host::unix_millis()?)?;
             encode(store.inspect_egress_grant(grant.id, now)?)
         }
-        Action::EgressOperations(id, filter, after) => {
+        EgressAction::Operations { id, filter, after } => {
             encode(store.egress_operations(id, filter, after)?)
         }
-        Action::EgressLocal(request) => {
+        EgressAction::Local { request } => {
             local_owner(worker, store, &request.handle)?;
             let now = i64::try_from(host::unix_millis()?)?;
             encode(store.egress_request(&request.handle, request.action, now)?)
         }
-        Action::EgressRevoke(id, request) => {
+        EgressAction::Revoke { id, request } => {
             let now = i64::try_from(host::unix_millis()?)?;
             encode(store.revoke_egress_grant(request.request_id, id, now)?)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

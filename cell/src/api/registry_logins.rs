@@ -3,7 +3,7 @@ use cell_registry::RegistryReference;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Action, ApiState};
+use super::{Action, ApiState, RegistryLoginAction};
 use crate::{
     error::{Error, Result},
     store::RegistryLogin,
@@ -28,7 +28,9 @@ fn normalize(registry: &str) -> Result<String, Error> {
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::RegistryLogins).await
+    state
+        .call(Action::RegistryLogin(RegistryLoginAction::List))
+        .await
 }
 
 pub(crate) async fn put(
@@ -37,7 +39,9 @@ pub(crate) async fn put(
 ) -> Result<Json<Value>, Error> {
     login.registry = normalize(&login.registry)?;
     crate::domain::SECRET_NAME.validate(&login.secret)?;
-    state.call(Action::RegistryLoginPut(login)).await
+    state
+        .call(Action::RegistryLogin(RegistryLoginAction::Put { login }))
+        .await
 }
 
 pub(crate) async fn remove(
@@ -45,6 +49,8 @@ pub(crate) async fn remove(
     Json(request): Json<RemoveRequest>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::RegistryLoginRemove(normalize(&request.registry)?))
+        .call(Action::RegistryLogin(RegistryLoginAction::Remove {
+            registry: normalize(&request.registry)?,
+        }))
         .await
 }

@@ -2,12 +2,12 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{ImageAction, encode},
     error::Result,
     storage::ArtifactCache,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
+pub(crate) fn dispatch(action: ImageAction, owners: Owners<'_>) -> Result<Value> {
     let Owners {
         root,
         store,
@@ -17,11 +17,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
         ..
     } = owners;
     match action {
-        Action::Pull(request) => encode(pulls.start(request, images)?),
-        Action::PullStatus(id) => encode(pulls.get(id)?),
-        Action::Prune(request) => encode(pruner.start(request, store, images)?),
-        Action::PruneStatus(id) => encode(pruner.get(id)?),
-        Action::ImportImage(request, transfer) => {
+        ImageAction::Pull { request } => encode(pulls.start(request, images)?),
+        ImageAction::PullStatus { request_id: id } => encode(pulls.get(id)?),
+        ImageAction::Prune { request } => encode(pruner.start(request, store, images)?),
+        ImageAction::PruneStatus { request_id: id } => encode(pruner.get(id)?),
+        ImageAction::Import { request, transfer } => {
             let mut guard = ArtifactCache::open(root).try_lock()?;
             let job = images.import(request)?;
             if let Some(transfer) = transfer {
@@ -29,9 +29,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
             }
             encode(job)
         }
-        Action::Images => encode(images.list()?),
-        Action::Image(name) => encode(images.inspection(&name)?),
-        Action::Preparation(id) => encode(images.get(id)?),
-        _ => unreachable!("action routed to the wrong resource handler"),
+        ImageAction::List => encode(images.list()?),
+        ImageAction::Get { target: name } => encode(images.inspection(&name)?),
+        ImageAction::Preparation { id } => encode(images.get(id)?),
     }
 }

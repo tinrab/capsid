@@ -8,6 +8,7 @@ mod pools;
 mod server;
 mod templates;
 
+mod action;
 mod actor;
 mod attachments;
 mod egress;
@@ -21,6 +22,11 @@ mod secrets;
 mod tcp;
 mod workspaces;
 
+pub(crate) use action::{
+    Action, CheckpointAction, EgressAction, GroupAction, ImageAction, InstanceAction, LedgerAction,
+    NetworkAction, NodeAction, PoolAction, RegistryLoginAction, SecretAction, TemplateAction,
+    VolumeAction, WorkloadAction, WorkspaceAction,
+};
 pub(crate) use attachments::{Purpose, Selection, select};
 use cache::*;
 use cluster::*;
@@ -46,7 +52,6 @@ const TCP_PROTOCOL: &str = "cell-tcp-v1";
 
 use std::{
     collections::HashSet,
-    num::NonZeroU16,
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
     sync::{Arc, Mutex, Weak, mpsc},
@@ -62,34 +67,15 @@ use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::{
-    admission::UploadAllocation,
-    autoscale::queue::Report,
     cluster::{ControlRequest, Service, attachments::Target},
-    domain::{
-        AttemptId, EgressGrantId, IdempotentRequest, InstanceId, InstanceSpec, JobRunId, NodeId,
-        OperationId, OperationKind, PolicyReference, PreparationId, RequestId, RunSpec, TransferId,
-        WorkspaceAttachmentId,
-    },
-    drain::DrainRequest,
-    egress::{
-        access::PutRequest,
-        grants::{CredentialRequest, OperationFilter, Request},
-    },
+    domain::{AttemptId, InstanceId, InstanceSpec, NodeId, RequestId, RunSpec},
+    egress::grants::CredentialRequest,
     error::{Error, Result},
-    guest::GuestCall,
-    job::RetryRequest,
-    job_group::SubmitRequest,
-    ledger::{AppendRequest, Commits, SnapshotRequest},
+    ledger::Commits,
     netns::NetworkOptions,
-    pool::ClaimRequest,
-    preparation::{BuilderConcurrency, ImportRequest},
-    private_network::ConnectRequest,
-    pruning::PruneRequest,
-    pull::PullRequest,
+    preparation::BuilderConcurrency,
     storage::ArtifactCache,
     supervisor::RuntimeMode,
-    workload::{DeployRequest, RollbackRequest, ScaleRequest},
-    workspace::{AttachRequest, DetachRequest, data::Source},
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -233,120 +219,6 @@ struct ApiState {
     cache: ArtifactCache,
 
     commits: Arc<Commits>,
-}
-
-enum Action {
-    PoolCreate(crate::pool::CreateRequest),
-    Pools,
-    Pool(String),
-    PoolMutate(String, crate::pool::ChangeRequest),
-    PoolClaim(String, ClaimRequest),
-    PoolClaimLookup(String),
-    PoolClaimCancel(String),
-    PoolRelease(String, AttemptId),
-    TemplateCreate(crate::template::CreateRequest),
-    Templates,
-    Template(String),
-    TemplateRemove(String, IdempotentRequest),
-    CheckpointCreate(crate::checkpoint::CreateRequest),
-    Checkpoints,
-    Checkpoint(String),
-    CheckpointRestore(String, IdempotentRequest),
-    CheckpointRemove(String, IdempotentRequest),
-    WorkspaceData(Source),
-    WorkspaceDataCheck(Source),
-    WorkspaceCreate(crate::workspace::CreateRequest),
-    Workspaces,
-    Workspace(String),
-    WorkspaceAttach(String, AttachRequest),
-    WorkspaceAttachment(WorkspaceAttachmentId),
-    WorkspaceDetach(WorkspaceAttachmentId, DetachRequest),
-    WorkspaceRemove(String, RequestId),
-    GroupCreate(crate::job_group::CreateRequest),
-    Groups,
-    Group(String),
-    GroupSubmit(String, SubmitRequest),
-    GroupCancel(String, IdempotentRequest),
-    GroupRemove(String, IdempotentRequest),
-    PrivateConnect(ConnectRequest),
-    NetworkCreate(crate::private_network::CreateRequest),
-    Networks,
-    Network(String),
-    NetworkStatus(String),
-    NetworkRemove(String, RequestId),
-    LedgerCreate(crate::ledger::CreateRequest),
-    Ledgers,
-    Controllers,
-    ControllerRemove(u64),
-    Ledger(String),
-    LedgerRemove(String, RequestId),
-    LedgerAppend(String, AppendRequest),
-    LedgerRead(String, crate::ledger::Query),
-    Guest(GuestCall),
-    LedgerSnapshot(String, SnapshotRequest),
-    SecretPut(secrets::Put),
-    Secrets,
-    Secret(String),
-    RegistryLoginPut(crate::store::RegistryLogin),
-    RegistryLogins,
-    RegistryLoginRemove(String),
-    EgressPut(PutRequest),
-    EgressRemove(crate::egress::access::RemoveRequest),
-    EgressList(Option<String>),
-    EgressNamed(String),
-    EgressRevision(PolicyReference),
-    EgressGrant(EgressGrantId),
-    EgressInspection(EgressGrantId),
-    EgressStatus(String),
-    EgressOperations(EgressGrantId, OperationFilter, Option<RequestId>),
-    EgressLocal(Box<Request>),
-    EgressRevoke(EgressGrantId, IdempotentRequest),
-    Node,
-    NodePolicies,
-    NodeLosses,
-    NodeDrain(NodeId, Option<DrainRequest>),
-    NodeResume(NodeId, IdempotentRequest),
-    ReserveUpload(u64, oneshot::Sender<UploadAllocation>),
-    TcpAttach(String, NonZeroU16),
-    Deploy(DeployRequest),
-    Workloads,
-    Workload(String),
-    WorkloadRevisions(String),
-    JobRuns(String),
-    JobRun(String, JobRunId),
-    JobRetry(String, RetryRequest),
-    WorkloadRollback(String, RollbackRequest),
-    WorkloadScale(String, ScaleRequest),
-    Autoscale(String, crate::autoscale::Mutation),
-    AutoscaleQueue(String),
-    AutoscaleQueueMutation(String, crate::autoscale::queue::Mutation),
-    AutoscaleQueueReport(String, Report),
-    WorkloadRemove(String, IdempotentRequest),
-    VolumeCreate(crate::volume::CreateRequest),
-    Volumes,
-    Volume(String),
-    VolumeRemove(String, RequestId),
-    Pull(PullRequest),
-    PullStatus(RequestId),
-    Run(RunRequest),
-    RunStatus(RequestId),
-    CancelRun(RequestId),
-    Prune(PruneRequest),
-    PruneStatus(RequestId),
-    ImportImage(ImportRequest, Option<TransferId>),
-    Images,
-    Image(String),
-    Preparation(PreparationId),
-    Create(CreateRequest, Option<TransferId>),
-    List,
-    Get(String),
-    Operation(OperationId),
-    Start(String, InstanceRequest),
-    Attempts(String, Option<AttemptId>),
-    Mutation(String, InstanceRequest, OperationKind),
-    CopyEndpoint(String, CopyRequest),
-    RemoteManagementAccepted(AttemptId),
-    RemoteManagementClose(AttemptId),
 }
 
 enum Message {

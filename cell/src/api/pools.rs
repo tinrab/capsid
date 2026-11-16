@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState, Error, PoolAction};
 use crate::{
     domain::{AttemptId, RequestId},
     error::Result,
@@ -20,18 +20,20 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PoolCreate(request)).await
+    state
+        .call(Action::Pool(PoolAction::Create { request }))
+        .await
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Pools).await
+    state.call(Action::Pool(PoolAction::List)).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Pool(target)).await
+    state.call(Action::Pool(PoolAction::Get { target })).await
 }
 
 pub(crate) async fn mutate(
@@ -39,7 +41,9 @@ pub(crate) async fn mutate(
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PoolMutate(target, request)).await
+    state
+        .call(Action::Pool(PoolAction::Change { target, request }))
+        .await
 }
 
 pub(crate) async fn claim(
@@ -47,7 +51,9 @@ pub(crate) async fn claim(
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PoolClaim(target, request)).await
+    state
+        .call(Action::Pool(PoolAction::Claim { target, request }))
+        .await
 }
 
 type Reply = oneshot::Sender<Result<Value, Error>>;
@@ -118,14 +124,18 @@ pub(crate) async fn inspect_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PoolClaimLookup(target)).await
+    state
+        .call(Action::Pool(PoolAction::ClaimStatus { target }))
+        .await
 }
 
 pub(crate) async fn cancel_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PoolClaimCancel(target)).await
+    state
+        .call(Action::Pool(PoolAction::ClaimCancel { target }))
+        .await
 }
 
 #[derive(Deserialize)]
@@ -140,7 +150,10 @@ pub(crate) async fn release(
     Json(request): Json<Release>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::PoolRelease(target, request.expected_attempt))
+        .call(Action::Pool(PoolAction::Release {
+            target,
+            attempt: request.expected_attempt,
+        }))
         .await
 }
 

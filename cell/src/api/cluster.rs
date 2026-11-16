@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState};
+use super::{Action, ApiState, NodeAction};
 use crate::{
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
@@ -22,14 +22,16 @@ use crate::{
 pub(crate) async fn cluster_controllers(
     State(state): State<ApiState>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Controllers).await
+    state.call(Action::Node(NodeAction::Controllers)).await
 }
 
 pub(crate) async fn cluster_controller_remove(
     State(state): State<ApiState>,
     Path(member): Path<u64>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::ControllerRemove(member)).await
+    state
+        .call(Action::Node(NodeAction::RemoveController { member }))
+        .await
 }
 
 pub(crate) async fn cluster_networking(
@@ -87,7 +89,7 @@ pub(crate) async fn cluster_replace_peer(
 }
 
 pub(crate) async fn node_inspect(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Node).await
+    state.call(Action::Node(NodeAction::Get)).await
 }
 
 pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<Info>, Error> {
@@ -96,8 +98,10 @@ pub(crate) async fn cluster_info(State(state): State<ApiState>) -> Result<Json<I
 
 pub(crate) async fn cluster_nodes(State(state): State<ApiState>) -> Result<Json<Vec<Node>>, Error> {
     let mut nodes = state.cluster.nodes((*state.root).clone()).await?;
-    let losses: Vec<Loss> = serde_json::from_value(state.call(Action::NodeLosses).await?.0)?;
-    let policies: Vec<Policy> = serde_json::from_value(state.call(Action::NodePolicies).await?.0)?;
+    let losses: Vec<Loss> =
+        serde_json::from_value(state.call(Action::Node(NodeAction::Losses)).await?.0)?;
+    let policies: Vec<Policy> =
+        serde_json::from_value(state.call(Action::Node(NodeAction::Policies)).await?.0)?;
     for node in &mut nodes {
         node.loss = losses.iter().find(|l| l.node == node.id).cloned();
         node.draining = policies
@@ -127,7 +131,12 @@ pub(crate) async fn cluster_drain_status(
     Path(node): Path<NodeId>,
 ) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
-    state.call(Action::NodeDrain(node, None)).await
+    state
+        .call(Action::Node(NodeAction::Drain {
+            node,
+            request: None,
+        }))
+        .await
 }
 
 pub(crate) async fn cluster_drain(
@@ -136,7 +145,12 @@ pub(crate) async fn cluster_drain(
     Json(request): Json<DrainRequest>,
 ) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
-    state.call(Action::NodeDrain(node, Some(request))).await
+    state
+        .call(Action::Node(NodeAction::Drain {
+            node,
+            request: Some(request),
+        }))
+        .await
 }
 
 pub(crate) async fn cluster_resume_node(
@@ -145,14 +159,17 @@ pub(crate) async fn cluster_resume_node(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     require_drain_node(&state, node).await?;
-    state.call(Action::NodeResume(node, request)).await
+    state
+        .call(Action::Node(NodeAction::Resume { node, request }))
+        .await
 }
 
 pub(crate) async fn cluster_initialize(
     State(state): State<ApiState>,
     Json(request): Json<InitRequest>,
 ) -> Result<Json<Info>, Error> {
-    let node: crate::node::Inspection = serde_json::from_value(state.call(Action::Node).await?.0)?;
+    let node: crate::node::Inspection =
+        serde_json::from_value(state.call(Action::Node(NodeAction::Get)).await?.0)?;
     if let Some(config) = request.libp2p {
         state
             .cluster

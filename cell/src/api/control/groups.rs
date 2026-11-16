@@ -2,12 +2,12 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{GroupAction, encode},
     error::Result,
     workload::{Placement, runtime, sources},
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
+pub(crate) fn dispatch(action: GroupAction, owners: Owners<'_>) -> Result<Value> {
     let Owners {
         root,
         worker,
@@ -16,13 +16,13 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
         ..
     } = owners;
     match action {
-        Action::GroupCreate(request) => {
+        GroupAction::Create { request } => {
             let group = store.create_job_group(request.request_id, request.spec)?;
             encode(store.inspect_job_group(group.id)?)
         }
-        Action::Groups => encode(store.list_job_groups()?),
-        Action::Group(target) => encode(store.inspect_job_group(&target)?),
-        Action::GroupSubmit(target, request) => {
+        GroupAction::List => encode(store.list_job_groups()?),
+        GroupAction::Get { target } => encode(store.inspect_job_group(&target)?),
+        GroupAction::Submit { target, request } => {
             // Resolve accepted identities before consulting mutable live prerequisites.
             let workload = if let Some(workload) =
                 store.replay_job_group_submission(&target, request.request_id, &request.spec)?
@@ -62,14 +62,13 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
                 .transpose()?;
             encode(inspection)
         }
-        Action::GroupCancel(target, request) => {
+        GroupAction::Cancel { target, request } => {
             let group = store.cancel_job_group(&target, request.request_id)?;
             encode(store.inspect_job_group(group.id)?)
         }
-        Action::GroupRemove(target, request) => {
+        GroupAction::Remove { target, request } => {
             let group = store.remove_job_group(&target, request.request_id)?;
             encode(store.inspect_job_group(group.id)?)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

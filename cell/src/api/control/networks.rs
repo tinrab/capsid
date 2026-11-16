@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{NetworkAction, encode},
     error::{Error, Result},
     host::{self, StateLayout},
     private_network::Route,
@@ -11,7 +11,7 @@ use crate::{
     supervisor::SupervisorConfig,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: NetworkAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -19,7 +19,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         ..
     } = owners;
     match action {
-        Action::PrivateConnect(request) => {
+        NetworkAction::Connect { request } => {
             let Backend {
                 service,
                 instance: target,
@@ -41,19 +41,21 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 channel: Channel::of(root, &config),
             })
         }
-        Action::NetworkCreate(request) => {
+        NetworkAction::Create { request } => {
             let network = store.create_private_network(request.request_id, request.spec)?;
             worker.update_private_networks(store.list_private_networks()?);
             encode(network)
         }
-        Action::Networks => encode(store.list_private_networks()?),
-        Action::Network(target) => encode(store.find_private_network(&target)?),
-        Action::NetworkStatus(target) => encode(store.inspect_private_network(&target)?),
-        Action::NetworkRemove(target, request) => {
+        NetworkAction::List => encode(store.list_private_networks()?),
+        NetworkAction::Get { target } => encode(store.find_private_network(&target)?),
+        NetworkAction::Status { target } => encode(store.inspect_private_network(&target)?),
+        NetworkAction::Remove {
+            target,
+            request_id: request,
+        } => {
             let network = store.remove_private_network(&target, request)?;
             worker.update_private_networks(store.list_private_networks()?);
             encode(network)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

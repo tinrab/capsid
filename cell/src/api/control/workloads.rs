@@ -2,14 +2,14 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{WorkloadAction, encode},
     error::Result,
     host,
     store::{Resource, StoreError},
     workload::{Http, Placement, RevisionInspection, runtime, sources},
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
+pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Value> {
     let Owners {
         root,
         worker,
@@ -18,7 +18,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
         ..
     } = owners;
     match action {
-        Action::Deploy(request) => {
+        WorkloadAction::Deploy { request } => {
             request.spec.validate()?;
             worker.validate_egress(request.spec.template.launch.egress)?;
             if let Some(workload) =
@@ -83,9 +83,9 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
                 .transpose()?;
             encode(inspection)
         }
-        Action::JobRuns(target) => encode(store.list_job_runs(&target)?),
-        Action::JobRun(target, id) => encode(store.find_job_run(&target, id)?),
-        Action::JobRetry(target, request) => {
+        WorkloadAction::JobRuns { target } => encode(store.list_job_runs(&target)?),
+        WorkloadAction::JobRun { target, run: id } => encode(store.find_job_run(&target, id)?),
+        WorkloadAction::JobRetry { target, request } => {
             let workload = store.retry_job(&target, &request, &host::boot_time()?)?;
             let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.job_submission = store
@@ -94,7 +94,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
                 .transpose()?;
             encode(inspection)
         }
-        Action::WorkloadRevisions(target) => {
+        WorkloadAction::Revisions { target } => {
             let revisions = store
                 .list_workload_revisions(&target)?
                 .into_iter()
@@ -107,14 +107,14 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
                 .collect::<Result<Vec<_>, StoreError>>()?;
             encode(revisions)
         }
-        Action::WorkloadRollback(target, request) => {
+        WorkloadAction::Rollback { target, request } => {
             let workload =
                 store.rollback_workload(&target, request.request_id, request.revision)?;
             let mut inspection = runtime::inspect(root, store, workload)?;
             inspection.submission = store.get_workload_selection(request.request_id)?;
             encode(inspection)
         }
-        Action::WorkloadScale(target, request) => {
+        WorkloadAction::Scale { target, request } => {
             let workload = if let Some(workload) =
                 store.replay_scale_workload(&target, request.request_id, request.replicas)?
             {
@@ -126,30 +126,33 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value> {
             inspection.submission = store.get_workload_selection(request.request_id)?;
             encode(inspection)
         }
-        Action::Autoscale(target, request) => {
+        WorkloadAction::Autoscale {
+            target,
+            mutation: request,
+        } => {
             let workload = store.put_autoscale(&target, &request)?;
             encode(runtime::inspect(root, store, workload)?)
         }
-        Action::AutoscaleQueue(target) => {
+        WorkloadAction::Queue { target } => {
             let workload = store.find_workload(&target)?;
             encode(store.autoscale_queue(workload.id)?)
         }
-        Action::AutoscaleQueueMutation(target, request) => {
-            encode(store.put_autoscale_queue(&target, &request, &host::boot_time()?)?)
-        }
-        Action::AutoscaleQueueReport(target, report) => {
+        WorkloadAction::QueueMutate {
+            target,
+            mutation: request,
+        } => encode(store.put_autoscale_queue(&target, &request, &host::boot_time()?)?),
+        WorkloadAction::QueueReport { target, report } => {
             encode(store.report_autoscale_queue(&target, &report, &host::boot_time()?)?)
         }
-        Action::Workloads => encode(store.list_workloads()?),
-        Action::Workload(target) => encode(runtime::inspect(
+        WorkloadAction::List => encode(store.list_workloads()?),
+        WorkloadAction::Get { target } => encode(runtime::inspect(
             root,
             store,
             store.find_workload(&target)?,
         )?),
-        Action::WorkloadRemove(target, request) => {
+        WorkloadAction::Remove { target, request } => {
             let workload = store.remove_workload(&target, request.request_id)?;
             encode(runtime::inspect(root, store, workload)?)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

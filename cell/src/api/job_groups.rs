@@ -4,7 +4,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState, Error, GroupAction};
 use crate::{
     domain::IdempotentRequest,
     error::Result,
@@ -16,18 +16,20 @@ pub(crate) async fn create(
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
     request.spec.validate()?;
-    state.call(Action::GroupCreate(request)).await
+    state
+        .call(Action::Group(GroupAction::Create { request }))
+        .await
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Groups).await
+    state.call(Action::Group(GroupAction::List)).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Group(target)).await
+    state.call(Action::Group(GroupAction::Get { target })).await
 }
 
 pub(crate) async fn submit(
@@ -36,7 +38,9 @@ pub(crate) async fn submit(
     Json(request): Json<SubmitRequest>,
 ) -> Result<Json<Value>, Error> {
     request.spec.validate()?;
-    state.call(Action::GroupSubmit(target, request)).await
+    state
+        .call(Action::Group(GroupAction::Submit { target, request }))
+        .await
 }
 
 pub(crate) async fn cancel(
@@ -44,7 +48,9 @@ pub(crate) async fn cancel(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::GroupCancel(target, request)).await
+    state
+        .call(Action::Group(GroupAction::Cancel { target, request }))
+        .await
 }
 
 pub(crate) async fn remove(
@@ -52,5 +58,7 @@ pub(crate) async fn remove(
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::GroupRemove(target, request)).await
+    state
+        .call(Action::Group(GroupAction::Remove { target, request }))
+        .await
 }

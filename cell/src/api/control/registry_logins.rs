@@ -2,21 +2,20 @@ use serde_json::{Value, json};
 
 use super::Owners;
 use crate::{
-    api::{Action, Error, encode},
+    api::{Error, RegistryLoginAction, encode},
     error::Result,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: RegistryLoginAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners { store, .. } = owners;
     match action {
-        Action::RegistryLoginPut(login) => {
+        RegistryLoginAction::Put { login } => {
             store.put_registry_login(&login)?;
             encode(login)
         }
-        Action::RegistryLogins => encode(store.list_registry_logins()?),
-        Action::RegistryLoginRemove(registry) => {
+        RegistryLoginAction::List => encode(store.list_registry_logins()?),
+        RegistryLoginAction::Remove { registry } => {
             Ok(json!({ "removed": store.remove_registry_login(&registry)? }))
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

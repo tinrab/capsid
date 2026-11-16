@@ -16,9 +16,9 @@ use serde_json::Value;
 
 use super::{
     Action, ApiState, CopyRequest, CopyTarget, CreateRequest, EXEC_PROTOCOL, ExecRequest,
-    ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceRequest, PeerSocket, RunRequest,
-    StartReply, VERSION, attachments, client_disconnected, encode, files, switching_protocols,
-    transfer,
+    ExecSessionRequest, FILES_PROTOCOL, GuestEndpoint, InstanceAction, InstanceRequest, PeerSocket,
+    RunRequest, StartReply, VERSION, VolumeAction, WorkloadAction, attachments,
+    client_disconnected, encode, files, switching_protocols, transfer,
 };
 use crate::{
     api::attachments::{Purpose, Selection},
@@ -50,18 +50,19 @@ pub(crate) async fn volume_create(
     State(s): State<ApiState>,
     Json(request): Json<crate::volume::CreateRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::VolumeCreate(request)).await
+    s.call(Action::Volume(VolumeAction::Create { request }))
+        .await
 }
 
 pub(crate) async fn volume_list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
-    s.call(Action::Volumes).await
+    s.call(Action::Volume(VolumeAction::List)).await
 }
 
 pub(crate) async fn volume_inspect(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Volume(target)).await
+    s.call(Action::Volume(VolumeAction::Get { target })).await
 }
 
 pub(crate) async fn volume_remove(
@@ -69,8 +70,11 @@ pub(crate) async fn volume_remove(
     Path(target): Path<String>,
     Json(request): Json<crate::domain::IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::VolumeRemove(target, request.request_id))
-        .await
+    s.call(Action::Volume(VolumeAction::Remove {
+        target,
+        request_id: request.request_id,
+    }))
+    .await
 }
 
 pub(crate) async fn create(
@@ -78,50 +82,66 @@ pub(crate) async fn create(
     headers: HeaderMap,
     Json(v): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Create(v, transfer(&headers)?)).await
+    s.call(Action::Instance(InstanceAction::Create {
+        request: v,
+        transfer: transfer(&headers)?,
+    }))
+    .await
 }
 
 pub(crate) async fn run_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::RunStatus(id)).await
+    state
+        .call(Action::Instance(InstanceAction::RunStatus {
+            request_id: id,
+        }))
+        .await
 }
 
 pub(crate) async fn cancel_run(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::CancelRun(id)).await
+    state
+        .call(Action::Instance(InstanceAction::CancelRun {
+            request_id: id,
+        }))
+        .await
 }
 
 pub(crate) async fn run(
     State(state): State<ApiState>,
     Json(request): Json<RunRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Run(request)).await
+    state
+        .call(Action::Instance(InstanceAction::Run { request }))
+        .await
 }
 
 pub(crate) async fn list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
-    s.call(Action::List).await
+    s.call(Action::Instance(InstanceAction::List)).await
 }
 
 pub(crate) async fn deploy_workload(
     State(s): State<ApiState>,
     Json(request): Json<DeployRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Deploy(request)).await
+    s.call(Action::Workload(WorkloadAction::Deploy { request }))
+        .await
 }
 
 pub(crate) async fn workload_list(State(s): State<ApiState>) -> Result<Json<Value>, Error> {
-    s.call(Action::Workloads).await
+    s.call(Action::Workload(WorkloadAction::List)).await
 }
 
 pub(crate) async fn workload_inspect(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Workload(target)).await
+    s.call(Action::Workload(WorkloadAction::Get { target }))
+        .await
 }
 
 pub(crate) async fn workload_remove(
@@ -129,28 +149,32 @@ pub(crate) async fn workload_remove(
     Path(target): Path<String>,
     Json(request): Json<crate::domain::IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::WorkloadRemove(target, request)).await
+    s.call(Action::Workload(WorkloadAction::Remove { target, request }))
+        .await
 }
 
 pub(crate) async fn workload_revisions(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::WorkloadRevisions(target)).await
+    s.call(Action::Workload(WorkloadAction::Revisions { target }))
+        .await
 }
 
 pub(crate) async fn job_runs(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::JobRuns(target)).await
+    s.call(Action::Workload(WorkloadAction::JobRuns { target }))
+        .await
 }
 
 pub(crate) async fn job_run(
     State(s): State<ApiState>,
     Path((target, run)): Path<(String, JobRunId)>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::JobRun(target, run)).await
+    s.call(Action::Workload(WorkloadAction::JobRun { target, run }))
+        .await
 }
 
 pub(crate) async fn job_retry(
@@ -158,7 +182,11 @@ pub(crate) async fn job_retry(
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::JobRetry(target, request)).await
+    s.call(Action::Workload(WorkloadAction::JobRetry {
+        target,
+        request,
+    }))
+    .await
 }
 
 pub(crate) async fn workload_rollback(
@@ -166,7 +194,11 @@ pub(crate) async fn workload_rollback(
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::WorkloadRollback(target, request)).await
+    s.call(Action::Workload(WorkloadAction::Rollback {
+        target,
+        request,
+    }))
+    .await
 }
 
 pub(crate) async fn workload_scale(
@@ -174,7 +206,8 @@ pub(crate) async fn workload_scale(
     Path(target): Path<String>,
     Json(request): Json<ScaleRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::WorkloadScale(target, request)).await
+    s.call(Action::Workload(WorkloadAction::Scale { target, request }))
+        .await
 }
 
 pub(crate) async fn workload_autoscale(
@@ -182,14 +215,19 @@ pub(crate) async fn workload_autoscale(
     Path(target): Path<String>,
     Json(request): Json<crate::autoscale::Mutation>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Autoscale(target, request)).await
+    s.call(Action::Workload(WorkloadAction::Autoscale {
+        target,
+        mutation: request,
+    }))
+    .await
 }
 
 pub(crate) async fn autoscale_queue(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::AutoscaleQueue(target)).await
+    s.call(Action::Workload(WorkloadAction::Queue { target }))
+        .await
 }
 
 pub(crate) async fn autoscale_queue_mutation(
@@ -197,8 +235,11 @@ pub(crate) async fn autoscale_queue_mutation(
     Path(target): Path<String>,
     Json(request): Json<crate::autoscale::queue::Mutation>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::AutoscaleQueueMutation(target, request))
-        .await
+    s.call(Action::Workload(WorkloadAction::QueueMutate {
+        target,
+        mutation: request,
+    }))
+    .await
 }
 
 pub(crate) async fn autoscale_queue_report(
@@ -206,21 +247,27 @@ pub(crate) async fn autoscale_queue_report(
     Path(target): Path<String>,
     Json(report): Json<Report>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::AutoscaleQueueReport(target, report)).await
+    s.call(Action::Workload(WorkloadAction::QueueReport {
+        target,
+        report,
+    }))
+    .await
 }
 
 pub(crate) async fn inspect(
     State(s): State<ApiState>,
     Path(v): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Get(v)).await
+    s.call(Action::Instance(InstanceAction::Get { target: v }))
+        .await
 }
 
 pub(crate) async fn operation(
     State(s): State<ApiState>,
     Path(v): Path<OperationId>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Operation(v)).await
+    s.call(Action::Instance(InstanceAction::Operation { id: v }))
+        .await
 }
 
 pub(crate) async fn stop(
@@ -228,7 +275,12 @@ pub(crate) async fn stop(
     Path(v): Path<String>,
     Json(r): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Mutation(v, r, OperationKind::Stop)).await
+    s.call(Action::Instance(InstanceAction::Mutate {
+        target: v,
+        request: r,
+        kind: OperationKind::Stop,
+    }))
+    .await
 }
 
 pub(crate) async fn start(
@@ -238,9 +290,15 @@ pub(crate) async fn start(
 ) -> Result<Json<Value>, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let reply: StartReply =
-            serde_json::from_value(s.call(Action::Start(target, request.clone())).await?.0)
-                .map_err(|error| Error::internal("invalid start reply").with_source(error))?;
+        let reply: StartReply = serde_json::from_value(
+            s.call(Action::Instance(InstanceAction::Start {
+                target,
+                request: request.clone(),
+            }))
+            .await?
+            .0,
+        )
+        .map_err(|error| Error::internal("invalid start reply").with_source(error))?;
         match reply {
             StartReply::Accepted { operation } => return encode(operation).map(Json),
             StartReply::Waiting { instance } => target = instance.to_string(),
@@ -260,14 +318,22 @@ pub(crate) async fn attempts(
     State(s): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Attempts(target, None)).await
+    s.call(Action::Instance(InstanceAction::Attempts {
+        target,
+        attempt: None,
+    }))
+    .await
 }
 
 pub(crate) async fn attempt(
     State(s): State<ApiState>,
     Path((target, attempt)): Path<(String, AttemptId)>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Attempts(target, Some(attempt))).await
+    s.call(Action::Instance(InstanceAction::Attempts {
+        target,
+        attempt: Some(attempt),
+    }))
+    .await
 }
 
 pub(crate) async fn remove(
@@ -275,7 +341,12 @@ pub(crate) async fn remove(
     Path(v): Path<String>,
     Json(r): Json<InstanceRequest>,
 ) -> Result<Json<Value>, Error> {
-    s.call(Action::Mutation(v, r, OperationKind::Remove)).await
+    s.call(Action::Instance(InstanceAction::Mutate {
+        target: v,
+        request: r,
+        kind: OperationKind::Remove,
+    }))
+    .await
 }
 
 pub(crate) async fn exec(
@@ -531,7 +602,10 @@ pub(crate) async fn copy_files(
     let endpoint = loop {
         let target: CopyTarget = serde_json::from_value(
             state
-                .call(Action::CopyEndpoint(selected.clone(), request.clone()))
+                .call(Action::Instance(InstanceAction::CopyEndpoint {
+                    target: selected.clone(),
+                    request: request.clone(),
+                }))
                 .await?
                 .0,
         )?;

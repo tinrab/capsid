@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{VolumeAction, encode},
     cluster,
     disk::{Disk, DiskLease},
     error::{Error, Result},
@@ -11,7 +11,7 @@ use crate::{
     volume_jobs::{self, RESERVATION_MIB},
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: VolumeAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -19,7 +19,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         ..
     } = owners;
     match action {
-        Action::VolumeCreate(request) => {
+        VolumeAction::Create { request } => {
             request.spec.validate()?;
             if let Some(volume) =
                 store.replay_create_volume(request.request_id, &request.spec, request.worker)?
@@ -58,8 +58,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             worker.admit_volume(request.spec.size_mib, &store.list_instances()?)?;
             encode(store.create_volume(request.request_id, request.spec)?)
         }
-        Action::Volumes => encode(store.list_volumes()?),
-        Action::Volume(target) => {
+        VolumeAction::List => encode(store.list_volumes()?),
+        VolumeAction::Get { target } => {
             let volume = store.find_volume(&target)?;
             let references = store.volume_references(volume.id)?;
             encode(Inspection {
@@ -74,7 +74,10 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 runs: references.runs,
             })
         }
-        Action::VolumeRemove(target, request) => {
+        VolumeAction::Remove {
+            target,
+            request_id: request,
+        } => {
             if let Some(volume) = store.replay_remove_volume(&target, request)? {
                 return encode(volume);
             }
@@ -84,6 +87,5 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
             encode(store.remove_volume(&target, request)?)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

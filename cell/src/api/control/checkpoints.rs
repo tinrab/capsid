@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{CheckpointAction, encode},
     checkpoint::{State, quota},
     domain::{DesiredState, OperationKind},
     error::{Error, Result},
@@ -12,7 +12,7 @@ use crate::{
     worker::IntentStore,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: CheckpointAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -21,7 +21,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         ..
     } = owners;
     match action {
-        Action::CheckpointCreate(request) => {
+        CheckpointAction::Create { request } => {
             if let Some(record) = store.replay_create_checkpoint(&request)? {
                 return encode(record);
             }
@@ -35,15 +35,15 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
             encode(store.create_checkpoint(&request)?)
         }
-        Action::Checkpoints => encode(
+        CheckpointAction::List => encode(
             store
                 .list_checkpoints()?
                 .into_iter()
                 .filter(|record| !matches!(record.state, State::Deleted))
                 .collect::<Vec<_>>(),
         ),
-        Action::Checkpoint(target) => encode(store.find_checkpoint(&target)?),
-        Action::CheckpointRestore(target, request) => {
+        CheckpointAction::Get { target } => encode(store.find_checkpoint(&target)?),
+        CheckpointAction::Restore { target, request } => {
             let checkpoint = store.checkpoint_restore_target(&target, request.request_id)?;
             let instance = store.find_instance(checkpoint.instance)?;
             if let Some(operation) = store.get_operation_for_request(
@@ -88,7 +88,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 })?;
             encode(serde_json::json!({"checkpoint":checkpoint,"operation":operation}))
         }
-        Action::CheckpointRemove(target, request) => {
+        CheckpointAction::Remove { target, request } => {
             let record = store.checkpoint_remove_target(&target, request.request_id)?;
             if !matches!(record.state, State::Deleted) {
                 let instance = store.find_instance(record.instance)?;
@@ -100,6 +100,5 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
             encode(store.remove_checkpoint(&target, request.request_id)?)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

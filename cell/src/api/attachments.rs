@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use super::{
-    Action, ApiState, CopyRequest, FILES_PROTOCOL, Message, client_disconnected, proxy_session,
-    switching_protocols,
+    Action, ApiState, CopyRequest, FILES_PROTOCOL, InstanceAction, Message, client_disconnected,
+    proxy_session, switching_protocols,
 };
 use crate::{
     cluster::attachments::{self as transport, Operation, Target},
@@ -397,7 +397,9 @@ impl Drop for ManagementScope {
             .state
             .sender
             .try_send(Message::Api {
-                action: Box::new(Action::RemoteManagementClose(self.id)),
+                action: Box::new(Action::Instance(InstanceAction::ManagementClose {
+                    attempt: self.id,
+                })),
                 reply,
             })
             .is_err()
@@ -452,7 +454,9 @@ pub(crate) fn managed_copy(
                     || async {
                         let accepted: bool = serde_json::from_value(
                             state
-                                .call(Action::RemoteManagementAccepted(target.attempt))
+                                .call(Action::Instance(InstanceAction::ManagementAccepted {
+                                    attempt: target.attempt,
+                                }))
                                 .await?
                                 .0,
                         )?;

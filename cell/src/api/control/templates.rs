@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{TemplateAction, encode},
     domain::{DesiredState, ObservedState},
     error::{Error, Result},
     storage::ArtifactCache,
@@ -11,7 +11,7 @@ use crate::{
     worker::IntentStore,
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: TemplateAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         root,
         worker,
@@ -20,7 +20,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         ..
     } = owners;
     match action {
-        Action::TemplateCreate(request) => {
+        TemplateAction::Create { request } => {
             if let Some(record) = store.replay_create_template(&request)? {
                 return encode(store.inspect_template(record.id)?);
             }
@@ -58,7 +58,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let record = store.create_template(&request, reservation)?;
             encode(store.inspect_template(record.id)?)
         }
-        Action::Templates => {
+        TemplateAction::List => {
             let mut values = Vec::new();
             for record in store.list_templates()? {
                 if record.state != State::Deleted {
@@ -67,11 +67,10 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             }
             encode(values)
         }
-        Action::Template(target) => encode(store.inspect_template(&target)?),
-        Action::TemplateRemove(target, request) => {
+        TemplateAction::Get { target } => encode(store.inspect_template(&target)?),
+        TemplateAction::Remove { target, request } => {
             let record = store.remove_template(&target, request.request_id)?;
             encode(store.inspect_template(record.id)?)
         }
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

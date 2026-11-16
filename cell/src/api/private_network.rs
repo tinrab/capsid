@@ -4,7 +4,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState, Error};
+use super::{Action, ApiState, Error, NetworkAction};
 use crate::{
     domain::IdempotentRequest,
     error::Result,
@@ -16,25 +16,31 @@ pub(crate) async fn create(
     Json(request): Json<CreateRequest>,
 ) -> Result<Json<Value>, Error> {
     request.spec.validate()?;
-    state.call(Action::NetworkCreate(request)).await
+    state
+        .call(Action::Network(NetworkAction::Create { request }))
+        .await
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Networks).await
+    state.call(Action::Network(NetworkAction::List)).await
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::Network(target)).await
+    state
+        .call(Action::Network(NetworkAction::Get { target }))
+        .await
 }
 
 pub(crate) async fn status(
     State(state): State<ApiState>,
     Path(target): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::NetworkStatus(target)).await
+    state
+        .call(Action::Network(NetworkAction::Status { target }))
+        .await
 }
 
 pub(crate) async fn remove(
@@ -43,7 +49,10 @@ pub(crate) async fn remove(
     Json(request): Json<IdempotentRequest>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::NetworkRemove(target, request.request_id))
+        .call(Action::Network(NetworkAction::Remove {
+            target,
+            request_id: request.request_id,
+        }))
         .await
 }
 
@@ -51,5 +60,7 @@ pub(crate) async fn connect(
     State(state): State<ApiState>,
     Json(request): Json<ConnectRequest>,
 ) -> Result<Json<Value>, Error> {
-    state.call(Action::PrivateConnect(request)).await
+    state
+        .call(Action::Network(NetworkAction::Connect { request }))
+        .await
 }

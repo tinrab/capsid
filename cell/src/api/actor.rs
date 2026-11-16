@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::Value;
 
-use super::{Action, Message, egress, pools};
+use super::{Action, Message, PoolAction, egress, pools};
 use crate::{
     admission::Reservations,
     api::{
@@ -130,7 +130,7 @@ impl Actor {
 
     fn api(&mut self, action: Action, reply: tokio::sync::oneshot::Sender<Result<Value, Error>>) {
         let claim = match &action {
-            Action::PoolClaim(_, request) => Some(request.request_id),
+            Action::Pool(PoolAction::Claim { request, .. }) => Some(request.request_id),
             _ => None,
         };
         if claim.is_some() && reply.is_closed() {

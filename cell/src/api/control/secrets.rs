@@ -2,16 +2,16 @@ use serde_json::Value;
 
 use super::Owners;
 use crate::{
-    api::{Action, encode},
+    api::{SecretAction, encode},
     error::{Error, Result},
 };
 
-pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Error> {
+pub(crate) fn dispatch(action: SecretAction, owners: Owners<'_>) -> Result<Value, Error> {
     let Owners {
         store, secret_key, ..
     } = owners;
     match action {
-        Action::SecretPut(request) => {
+        SecretAction::Put { request } => {
             let key = secret_key
                 .ok_or_else(|| Error::busy("managed secrets require daemon --secret-key-file"))?;
             encode(store.put_secret(
@@ -22,12 +22,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 request.value.expose(),
             )?)
         }
-        Action::Secrets => encode(store.list_secrets()?),
-        Action::Secret(name) => encode(
+        SecretAction::List => encode(store.list_secrets()?),
+        SecretAction::Get { name } => encode(
             store
                 .get_secret(&name)?
                 .ok_or_else(|| Error::not_found("secret not found"))?,
         ),
-        _ => unreachable!("action routed to the wrong resource handler"),
     }
 }

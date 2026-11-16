@@ -6,7 +6,7 @@ use axum::{
 };
 use serde_json::Value;
 
-use super::{Action, ApiState};
+use super::{Action, ApiState, SecretAction};
 use crate::{
     domain::{RequestId, SecretReference},
     error::{Error, Result},
@@ -53,11 +53,13 @@ pub(crate) async fn put(
         .map_err(|_| Error::invalid("invalid expected secret reference"))?;
     let value = secrets::Value::read_from(body.as_ref())?;
     state
-        .call(Action::SecretPut(Put {
-            name,
-            request_id,
-            expected,
-            value,
+        .call(Action::Secret(SecretAction::Put {
+            request: Put {
+                name,
+                request_id,
+                expected,
+                value,
+            },
         }))
         .await
 }
@@ -77,7 +79,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
 }
 
 pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Secrets).await
+    state.call(Action::Secret(SecretAction::List)).await
 }
 
 pub(crate) async fn inspect(
@@ -85,5 +87,5 @@ pub(crate) async fn inspect(
     Path(name): Path<String>,
 ) -> Result<Json<Value>, Error> {
     crate::domain::SECRET_NAME.validate(&name)?;
-    state.call(Action::Secret(name)).await
+    state.call(Action::Secret(SecretAction::Get { name })).await
 }
