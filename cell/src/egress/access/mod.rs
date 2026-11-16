@@ -12,9 +12,6 @@ use uuid::Uuid;
 
 use crate::domain::{RequestId, SecretReference};
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -27,7 +24,7 @@ pub fn validate_name(name: &str) -> io::Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
     {
         return Err(invalid(
-            "network name must contain 1..64 ASCII letters, digits, hyphens or underscores",
+            "name must contain 1..64 ASCII letters, digits, hyphens or underscores",
         ));
     }
     Ok(())
@@ -453,3 +450,6 @@ impl BrokerRoute {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

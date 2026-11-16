@@ -1,3 +1,5 @@
+mod traffic;
+
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -16,8 +18,6 @@ use serde::Serialize;
 use tokio::time::{Instant, Sleep};
 
 use crate::{PeerId, RelayLimits};
-
-mod traffic;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RelayTraffic {

@@ -1,3 +1,5 @@
+pub mod framing;
+
 use std::{
     io,
     path::{Path, PathBuf},
@@ -11,8 +13,6 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
-
-pub mod framing;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

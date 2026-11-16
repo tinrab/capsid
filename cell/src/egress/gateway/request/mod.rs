@@ -7,9 +7,6 @@ use crate::egress::{
     grants::Target,
 };
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) struct Prepared {
     pub target: Target,
     pub destination: Destination,
@@ -244,3 +241,6 @@ pub(crate) fn prepare_broker(
         broker: Some(route.clone()),
     })
 }
+
+#[cfg(test)]
+mod tests;

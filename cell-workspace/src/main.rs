@@ -1,3 +1,6 @@
+mod journal;
+mod service;
+
 use std::{
     env, fs, io,
     os::{fd::AsFd as _, unix::process::CommandExt as _},
@@ -10,9 +13,6 @@ use nix::{
     sys::signal::SigSet,
     unistd::{self, Gid, Pid, Uid},
 };
-
-mod journal;
-mod service;
 
 fn guest_attempt() -> io::Result<String> {
     let attempt = BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?)

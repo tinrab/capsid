@@ -127,7 +127,6 @@ fn test_invalid_policy_does_not_reserve_name_or_request_identity() -> Result {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn test_broker_publication_requires_a_retained_secret_and_pins_its_revision() -> Result {
     use crate::{egress::access::BrokerRoute, secrets::HostKey};

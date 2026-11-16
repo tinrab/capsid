@@ -1,3 +1,5 @@
+mod inspection;
+
 use std::{collections::BTreeMap, io};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -14,10 +16,6 @@ use crate::{
         },
     },
 };
-
-mod inspection;
-#[cfg(test)]
-mod tests;
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -1025,3 +1023,6 @@ impl ControllerStore {
         Ok(reservation)
     }
 }
+
+#[cfg(test)]
+mod tests;

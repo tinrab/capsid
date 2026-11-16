@@ -19,9 +19,6 @@ use crate::{
     error::{BoundaryError, Category},
 };
 
-#[cfg(test)]
-mod tests;
-
 const CREDIT_CHUNK: u64 = 4096;
 
 type Pending = Pin<Box<dyn Future<Output = io::Result<Authorized>> + Send>>;
@@ -193,3 +190,6 @@ impl<S: AsyncWrite + Unpin, A: Authority> AsyncWrite for Metered<S, A> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests;

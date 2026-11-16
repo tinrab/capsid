@@ -260,7 +260,6 @@ pub(crate) fn access(
             && current.desired == DesiredState::Running
             && matches!(current.observed, ObservedState::Running { .. })
         {
-            #[cfg(target_os = "linux")]
             {
                 let now = crate::host::boot_time()?;
                 if now.boot_id != selection.deadline.boot_id || selection.deadline.reached_by(&now)
@@ -903,5 +902,5 @@ impl ControllerStore {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests;

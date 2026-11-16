@@ -602,7 +602,7 @@ fn wait_management_image(
 }
 
 #[cfg(test)]
-mod workspace_tests {
+mod tests {
     use super::*;
 
     #[test]

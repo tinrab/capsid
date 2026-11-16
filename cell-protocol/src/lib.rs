@@ -1,3 +1,15 @@
+pub mod boot;
+pub mod checkpoint;
+pub mod copy;
+pub mod digest;
+pub mod forwarding;
+pub mod guest;
+mod process;
+pub mod readiness;
+pub mod session;
+pub mod volume;
+pub mod workspace;
+
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
@@ -5,21 +17,7 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-mod process;
-
 pub use process::{ExecOverrides, ProcessSettings, ReadinessProbe, StopSignal};
-
-pub mod boot;
-pub mod checkpoint;
-pub mod copy;
-pub mod digest;
-#[cfg(unix)]
-pub mod forwarding;
-pub mod guest;
-pub mod readiness;
-pub mod session;
-pub mod volume;
-pub mod workspace;
 
 pub const VERSION: u32 = 4;
 

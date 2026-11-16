@@ -334,9 +334,10 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
 
 mod connection;
 mod group;
-#[cfg(test)]
-mod tests;
 
 use connection::history;
 pub(crate) use connection::{Connection, Transaction};
 use group::{Group, Mode};
+
+#[cfg(test)]
+mod tests;

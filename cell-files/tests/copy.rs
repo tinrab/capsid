@@ -336,7 +336,7 @@ fn test_a_large_directory_tree_fits_a_small_descriptor_budget() -> io::Result<()
         let output = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "a_large_directory_tree_fits_a_small_descriptor_budget",
+                "test_a_large_directory_tree_fits_a_small_descriptor_budget",
                 "--nocapture",
             ])
             .env(CHILD, "1")
@@ -376,7 +376,7 @@ fn test_maximum_depth_fits_a_connection_worker_stack() -> io::Result<()> {
         let output = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "maximum_depth_fits_a_connection_worker_stack",
+                "test_maximum_depth_fits_a_connection_worker_stack",
                 "--nocapture",
             ])
             .env(CHILD, "1")

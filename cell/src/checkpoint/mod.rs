@@ -1,3 +1,9 @@
+mod capture;
+pub(crate) mod firecracker;
+pub(crate) mod quota;
+pub(crate) mod restore;
+pub(crate) mod runtime;
+
 use std::{
     env::consts::ARCH,
     fs::{self, File},
@@ -6,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use capture::{cancel_capture, capture};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -16,14 +23,6 @@ use crate::{
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
     versions,
 };
-
-mod capture;
-pub(crate) mod firecracker;
-pub(crate) mod quota;
-pub(crate) mod restore;
-pub(crate) mod runtime;
-
-pub(crate) use capture::{cancel_capture, capture};
 
 pub const STORAGE_BUDGET: u64 = 4 * 1024 * 1024 * 1024;
 

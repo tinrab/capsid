@@ -7,8 +7,12 @@
     "imageLayoutVersion": {
       "description": "version of the OCI Image Layout (in the oci-layout file)",
       "type": "string",
-      "enum": ["1.0.0"]
+      "enum": [
+        "1.0.0"
+      ]
     }
   },
-  "required": ["imageLayoutVersion"]
+  "required": [
+    "imageLayoutVersion"
+  ]
 }

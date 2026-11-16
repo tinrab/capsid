@@ -1,3 +1,6 @@
+mod monitor;
+mod startup;
+
 use std::{
     env,
     ffi::OsString,
@@ -12,6 +15,8 @@ use std::{
 };
 
 use cell_protocol::boot;
+pub(crate) use monitor::capture;
+use monitor::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -32,12 +37,6 @@ use crate::{
     secrets::{self, LaunchEnvironment},
     versions,
 };
-
-mod monitor;
-mod startup;
-
-pub(crate) use monitor::capture;
-use monitor::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

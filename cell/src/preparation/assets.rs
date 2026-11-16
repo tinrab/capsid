@@ -17,37 +17,6 @@ pub(crate) struct Asset {
     pub size_bytes: u64,
 }
 
-#[cfg(test)]
-mod install_tests {
-    use std::os::unix::fs::MetadataExt;
-
-    use super::*;
-
-    #[test]
-    fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> io::Result<()>
-    {
-        let input = tempfile::tempdir()?;
-        let output = tempfile::tempdir_in("/dev/shm")?;
-        assert_ne!(
-            fs::metadata(input.path())?.dev(),
-            fs::metadata(output.path())?.dev()
-        );
-        let path = input.path().join("runtime");
-        let bytes = vec![0x5a; 256 * 1024];
-        fs::write(&path, &bytes)?;
-        let asset = Asset {
-            path: path.clone(),
-            sha256: ContentDigest::read(bytes.as_slice())?.hex().to_owned(),
-            size_bytes: bytes.len() as u64,
-        };
-        asset.install(&output.path().join("verified"))?;
-        assert_eq!(fs::read(output.path().join("verified"))?, bytes);
-        fs::write(&path, vec![0x6b; bytes.len()])?;
-        assert!(asset.install(&output.path().join("changed")).is_err());
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Assets {
     pub kernel: Asset,
@@ -158,6 +127,37 @@ impl Asset {
                 self.path.display()
             )));
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::*;
+
+    #[test]
+    fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> io::Result<()>
+    {
+        let input = tempfile::tempdir()?;
+        let output = tempfile::tempdir_in("/dev/shm")?;
+        assert_ne!(
+            fs::metadata(input.path())?.dev(),
+            fs::metadata(output.path())?.dev()
+        );
+        let path = input.path().join("runtime");
+        let bytes = vec![0x5a; 256 * 1024];
+        fs::write(&path, &bytes)?;
+        let asset = Asset {
+            path: path.clone(),
+            sha256: ContentDigest::read(bytes.as_slice())?.hex().to_owned(),
+            size_bytes: bytes.len() as u64,
+        };
+        asset.install(&output.path().join("verified"))?;
+        assert_eq!(fs::read(output.path().join("verified"))?, bytes);
+        fs::write(&path, vec![0x6b; bytes.len()])?;
+        assert!(asset.install(&output.path().join("changed")).is_err());
         Ok(())
     }
 }

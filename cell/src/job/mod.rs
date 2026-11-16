@@ -221,7 +221,6 @@ pub struct RetryRequest {
     pub allow_unknown: bool,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
 #[cfg(test)]

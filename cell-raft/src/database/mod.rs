@@ -22,9 +22,6 @@ use crate::{
     snapshot::{self, Files},
 };
 
-#[cfg(test)]
-mod tests;
-
 pub const APPLIED_TABLE: &str = "raft_applied";
 
 const PROGRESS: &str = "progress";
@@ -533,3 +530,6 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
             }))
     }
 }
+
+#[cfg(test)]
+mod tests;

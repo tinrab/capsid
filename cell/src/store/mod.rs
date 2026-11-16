@@ -1,5 +1,52 @@
+mod agent;
+mod authority;
+mod autoscale;
+mod autoscale_queue;
+mod checkpoints;
+mod children;
+mod controller_volumes;
+mod dispatch;
+pub(crate) mod drain;
+mod egress;
+mod execution;
+pub(crate) mod failure;
+pub(crate) mod job_groups;
+mod jobs;
+mod journal;
+mod ledgers;
+mod management;
+mod migrations;
+mod node;
+mod pools;
+mod private_network;
+mod publications;
+mod registry;
+mod registry_logins;
+mod remote_logs;
+mod restarts;
+mod retention;
+mod runs;
+mod secrets;
+mod templates;
+pub(crate) mod volumes;
+mod workload_sources;
+pub(crate) mod workloads;
+mod workspaces;
+
 use std::{fmt, fs, io::ErrorKind, path::Path, str::FromStr, sync::Arc, time::Duration};
 
+pub(crate) use authority::{
+    Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
+    prepare_join, registry_path, serve_raft,
+};
+pub(crate) use dispatch::{recovery_ownership, referenced_images};
+pub use journal::WorkerJournal;
+pub use management::Lease as ManagementLease;
+pub(crate) use management::reservations as management_reservations;
+use migrations::migrate_controller;
+pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
+pub use registry_logins::RegistryLogin;
+pub(crate) use runs::has_local_instances;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use thiserror::Error;
 
@@ -18,66 +65,6 @@ use crate::{
     volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState},
     workload::{Lifecycle, State, UpdateStrategy},
 };
-
-mod controller_volumes;
-mod migrations;
-mod pools;
-mod private_network;
-mod runs;
-mod workspaces;
-
-use migrations::migrate_controller;
-
-mod journal;
-mod ledgers;
-mod registry;
-
-pub use journal::WorkerJournal;
-#[cfg(target_os = "linux")]
-pub use registry_logins::RegistryLogin;
-
-mod agent;
-mod authority;
-mod dispatch;
-
-pub(crate) use authority::{
-    Connection as Replicated, FIRST_MEMBER, Leadership, NOT_LEADER, check_recovery_projection,
-    prepare_join, registry_path, serve_raft,
-};
-pub(crate) use dispatch::{recovery_ownership, referenced_images};
-pub(crate) use runs::has_local_instances;
-
-mod autoscale;
-mod autoscale_queue;
-mod checkpoints;
-mod egress;
-mod execution;
-pub(crate) mod job_groups;
-mod jobs;
-mod management;
-mod templates;
-
-pub use management::Lease as ManagementLease;
-pub(crate) use management::reservations as management_reservations;
-
-mod children;
-pub(crate) mod drain;
-pub(crate) mod failure;
-mod node;
-mod publications;
-pub(crate) mod volumes;
-
-pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_worker};
-
-#[cfg(target_os = "linux")]
-mod registry_logins;
-mod remote_logs;
-mod restarts;
-mod retention;
-#[cfg(target_os = "linux")]
-mod secrets;
-mod workload_sources;
-pub(crate) mod workloads;
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -134,6 +121,8 @@ pub enum Resource {
     Workload,
 
     Ledger,
+
+    Operation,
 }
 
 impl fmt::Display for Resource {
@@ -148,6 +137,7 @@ impl fmt::Display for Resource {
             Self::Run => "run request",
             Self::Workload => "workload",
             Self::Ledger => "ledger",
+            Self::Operation => "operation",
         })
     }
 }
@@ -533,7 +523,7 @@ impl ControllerStore {
         record
             .map(|r| serde_json::from_str(&r).map_err(StoreError::from))
             .transpose()?
-            .ok_or_else(|| StoreError::not_found(Resource::Instance, id.to_string()))
+            .ok_or_else(|| StoreError::not_found(Resource::Operation, id.to_string()))
     }
 
     pub(crate) fn operation_for_request(
@@ -1152,9 +1142,6 @@ fn request_in_transaction(
     Ok(operation)
 }
 
-#[cfg(test)]
-mod tests;
-
 fn bind_copy_in(
     connection: &Connection,
     request: RequestId,
@@ -1202,3 +1189,6 @@ fn bind_copy_in(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

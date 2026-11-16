@@ -1,3 +1,6 @@
+mod files;
+mod sessions;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -22,9 +25,6 @@ use serde::de::DeserializeOwned;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
 use crate::journal::{self, Journal};
-
-mod files;
-mod sessions;
 
 pub(crate) struct Service {
     root: PathBuf,

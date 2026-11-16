@@ -1,10 +1,6 @@
-use super::{ControllerStore, StoreError};
-
-#[cfg(test)]
-mod tests;
-
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use super::{ControllerStore, StoreError};
 use crate::{
     domain::{NodeId, RequestId},
     failure::{self, Loss, Phase},
@@ -135,3 +131,6 @@ impl ControllerStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

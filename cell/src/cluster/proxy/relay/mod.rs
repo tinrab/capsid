@@ -1,5 +1,8 @@
+mod runtime;
+
 use std::{collections::BTreeMap, io, num::NonZeroU64};
 
+pub use runtime::{Connectivity, Status, serve, status};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +16,6 @@ use crate::{
     node::{Capability, Destination, Ingress},
     versions,
 };
-
-mod runtime;
-
-pub use runtime::{Connectivity, Status, serve, status};
 
 const LEASE_MS: u64 = 4000;
 

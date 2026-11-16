@@ -216,7 +216,6 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> Result {
     use crate::{egress::access::BrokerRoute, secrets::HostKey};

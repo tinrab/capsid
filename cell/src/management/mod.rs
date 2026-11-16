@@ -1,3 +1,6 @@
+pub(crate) mod preparation;
+pub(crate) mod transfer;
+
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -13,9 +16,6 @@ use crate::{
     runtime::{Channel, docker},
     versions,
 };
-
-pub(crate) mod preparation;
-pub(crate) mod transfer;
 
 fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
     cell_files::MAX_BYTES

@@ -1,3 +1,6 @@
+mod client;
+mod targets;
+
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -17,9 +20,6 @@ use nix::{
 };
 
 use crate::identity::Identity;
-
-mod client;
-mod targets;
 
 const CLIENT: &str = "/sbin/workspace-sshfs";
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -81,7 +81,7 @@ pub(crate) fn run_cleanup(args: &[String]) -> io::Result<()> {
 }
 
 fn canonical_id(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
+    uuid::Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
 }
 
 fn validate(binding: &Mount) -> io::Result<()> {

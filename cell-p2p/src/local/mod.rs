@@ -1,3 +1,5 @@
+mod tunnel;
+
 use std::{
     collections::BTreeMap,
     fs, future, io,
@@ -19,12 +21,9 @@ use tokio::{
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
+pub use tunnel::Tunnel;
 
 use crate::{Error, Event, Handle, Incoming, PeerId, Result, Runtime};
-
-mod tunnel;
-
-pub use tunnel::Tunnel;
 
 pub(crate) const LOCAL_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const OBJECT_RESPONSE: &[u8] = b"cell-object-v1\0";
@@ -664,7 +663,7 @@ async fn accept_control(
 }
 
 #[cfg(test)]
-mod object_reply_tests {
+mod tests {
     use super::*;
 
     #[test]

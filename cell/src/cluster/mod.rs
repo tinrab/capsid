@@ -1,23 +1,3 @@
-use std::{
-    fs::{self, File},
-    io::{self, Read},
-    net::{IpAddr, SocketAddr},
-    os::unix::fs::{MetadataExt, PermissionsExt},
-    path::{Path, PathBuf},
-    str::FromStr,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
-
-use crate::{
-    domain::{ClusterId, NodeId, RequestId},
-    host,
-    node::Destination,
-    store, supervisor, versions,
-};
-
 pub mod agent;
 pub(crate) mod attachments;
 pub mod connectivity;
@@ -37,11 +17,19 @@ mod recovery;
 mod registry;
 pub(crate) mod secret_environment;
 pub(crate) mod sessions;
-#[cfg(test)]
-mod tests;
 mod transport;
 mod worker;
 pub(crate) mod workspaces;
+
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    net::{IpAddr, SocketAddr},
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 pub use controllers::join_controller;
 pub(crate) use dispatch::{
@@ -54,9 +42,18 @@ pub(crate) use p2p::{
 };
 pub(crate) use protection::protected_addresses;
 pub use recovery::{RecoveryCertificate, RecoveryRequest, recover, recovery_request};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use sessions::{Availability, Node};
+use sha2::{Digest, Sha256};
 pub use transport::Service;
 pub use worker::{join, probe, renew};
+
+use crate::{
+    domain::{ClusterId, NodeId, RequestId},
+    host,
+    node::Destination,
+    store, supervisor, versions,
+};
 
 const BODY_LIMIT: usize = 32 * 1024;
 const CERT_SECONDS: i64 = 24 * 60 * 60;
@@ -430,3 +427,6 @@ fn initialize(
     File::open(directory)?.sync_all()?;
     Ok(identity)
 }
+
+#[cfg(test)]
+mod tests;

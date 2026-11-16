@@ -1,18 +1,16 @@
+mod dispatch;
+mod manage;
+
+pub(crate) use dispatch::Observation;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use super::{ControllerStore, StoreError, workloads};
 use crate::{
     domain::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, RunSource, WorkloadId},
     job_group::{self, Group, State},
     workload::{Kind, Spec, Workload},
 };
-
-use super::{ControllerStore, StoreError, workloads};
-
-mod dispatch;
-mod manage;
-
-pub(crate) use dispatch::Observation;
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(

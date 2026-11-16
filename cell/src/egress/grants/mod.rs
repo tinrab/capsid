@@ -1,16 +1,15 @@
+mod inspection;
+
 use std::collections::BTreeMap;
 
+pub use inspection::{
+    Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::access::{Destination, Operation, Reference};
 use crate::domain::{AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, RequestId};
-
-mod inspection;
-
-pub use inspection::{
-    Allowance, Authorization, BrokerInspection, Inspection, OperationFilter, OperationPage,
-};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -120,7 +120,7 @@ impl Worker {
             if final_snapshot.attempt != observed.attempt
                 || final_snapshot.supervisor != observed.supervisor
                 || final_snapshot.host_boot_id != observed.host_boot_id
-                || !final_snapshot.schema_version == versions::STATE
+                || final_snapshot.schema_version != versions::STATE
             {
                 return Err(io::Error::other(
                     "supervisor snapshot changed owners during recovery",

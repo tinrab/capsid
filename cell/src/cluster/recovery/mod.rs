@@ -39,9 +39,6 @@ pub struct RecoveryCertificate {
     certificate: Certificate,
 }
 
-#[cfg(test)]
-mod tests;
-
 impl RecoveryCertificate {
     pub fn read(path: &Path) -> io::Result<Self> {
         private_read(path)
@@ -266,3 +263,6 @@ impl Registry<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

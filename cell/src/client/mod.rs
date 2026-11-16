@@ -1,3 +1,9 @@
+mod direct;
+mod egress;
+mod files;
+pub mod ssh;
+pub(crate) mod transport;
+
 use std::{
     fs::File,
     io,
@@ -29,16 +35,6 @@ use crate::{
     error::BoundaryError,
     image::{self, PreparedImage},
 };
-
-mod direct;
-#[cfg(target_os = "linux")]
-mod egress;
-mod files;
-pub mod ssh;
-pub(crate) mod transport;
-
-#[cfg(test)]
-mod tests;
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -511,3 +507,6 @@ impl Client {
         Ok((id, image))
     }
 }
+
+#[cfg(test)]
+mod tests;

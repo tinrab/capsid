@@ -38,9 +38,6 @@ use crate::{
     versions,
 };
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) const MEMORY_MIB: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -564,3 +561,6 @@ impl Drop for Task {
         self.task.abort();
     }
 }
+
+#[cfg(test)]
+mod tests;

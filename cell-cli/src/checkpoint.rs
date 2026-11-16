@@ -90,9 +90,9 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
             }
             Ok(())
         }
-        Commands::Inspect { target, json: _ } => {
+        Commands::Inspect { target, json } => {
             let record: Record = client.get(&path(&target)?).await?;
-            crate::print_json(&record)
+            show(&record, json)
         }
         Commands::Rm {
             target,

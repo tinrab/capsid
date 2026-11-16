@@ -9,27 +9,26 @@ Whether other entities using the same, or other, instance of the runtime can see
 
 The state of a container includes the following properties:
 
-- **`ociVersion`** (string, REQUIRED) is version of the Open Container Initiative Runtime Specification with which the state complies.
-- **`id`** (string, REQUIRED) is the container's ID.
-  This MUST be unique across all containers on this host.
-  There is no requirement that it be unique across hosts.
-- **`status`** (string, REQUIRED) is the runtime state of the container.
-  The value MAY be one of:
+* **`ociVersion`** (string, REQUIRED) is version of the Open Container Initiative Runtime Specification with which the state complies.
+* **`id`** (string, REQUIRED) is the container's ID.
+    This MUST be unique across all containers on this host.
+    There is no requirement that it be unique across hosts.
+* **`status`** (string, REQUIRED) is the runtime state of the container.
+    The value MAY be one of:
 
-    - `creating`: the container is being created (step 2 in the [lifecycle](#lifecycle))
-    - `created`: the runtime has finished the [create operation](#create) (after step 2 in the [lifecycle](#lifecycle)), and the container process has neither exited nor executed the user-specified program
-    - `running`: the container process has executed the user-specified program but has not exited (after step 8 in the [lifecycle](#lifecycle))
-    - `stopped`: the container process has exited (step 10 in the [lifecycle](#lifecycle))
+    * `creating`: the container is being created (step 2 in the [lifecycle](#lifecycle))
+    * `created`: the runtime has finished the [create operation](#create) (after step 2 in the [lifecycle](#lifecycle)), and the container process has neither exited nor executed the user-specified program
+    * `running`: the container process has executed the user-specified program but has not exited (after step 8 in the [lifecycle](#lifecycle))
+    * `stopped`: the container process has exited (step 10 in the [lifecycle](#lifecycle))
 
     Additional values MAY be defined by the runtime, however, they MUST be used to represent new runtime states not defined above.
-
-- **`pid`** (int, REQUIRED when `status` is `created` or `running` on Linux, OPTIONAL on other platforms) is the ID of the container process.
+* **`pid`** (int, REQUIRED when `status` is `created` or `running` on Linux, OPTIONAL on other platforms) is the ID of the container process.
   For hooks executed in the runtime namespace, it is the pid as seen by the runtime.
   For hooks executed in the container namespace, it is the pid as seen by the container.
-- **`bundle`** (string, REQUIRED) is the absolute path to the container's bundle directory.
-  This is provided so that consumers can find the container's configuration and root filesystem on the host.
-- **`annotations`** (map, OPTIONAL) contains the list of annotations associated with the container.
-  If no annotations were provided then this property MAY either be absent or an empty map.
+* **`bundle`** (string, REQUIRED) is the absolute path to the container's bundle directory.
+    This is provided so that consumers can find the container's configuration and root filesystem on the host.
+* **`annotations`** (map, OPTIONAL) contains the list of annotations associated with the container.
+    If no annotations were provided then this property MAY either be absent or an empty map.
 
 The state MAY include additional properties.
 
@@ -53,26 +52,25 @@ See [Query State](#query-state) for information on retrieving the state of a con
 ```
 
 ## <a name="runtimeLifecycle" />Lifecycle
-
 The lifecycle describes the timeline of events that happen from when a container is created to when it ceases to exist.
 
 1. OCI compliant runtime's [`create`](runtime.md#create) command is invoked with a reference to the location of the bundle and a unique identifier.
 2. The container's runtime environment MUST be created according to the configuration in [`config.json`](config.md).
-   If the runtime is unable to create the environment specified in the [`config.json`](config.md), it MUST [generate an error](#errors).
-   While the resources requested in the [`config.json`](config.md) MUST be created, the user-specified program (from [`process`](config.md#process)) MUST NOT be run at this time.
-   Any updates to [`config.json`](config.md) after this step MUST NOT affect the container.
+    If the runtime is unable to create the environment specified in the [`config.json`](config.md), it MUST [generate an error](#errors).
+    While the resources requested in the [`config.json`](config.md) MUST be created, the user-specified program (from [`process`](config.md#process)) MUST NOT be run at this time.
+    Any updates to [`config.json`](config.md) after this step MUST NOT affect the container.
 3. The [`prestart` hooks](config.md#prestart) MUST be invoked by the runtime.
-   If any `prestart` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
+    If any `prestart` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
 4. The [`createRuntime` hooks](config.md#createRuntime-hooks) MUST be invoked by the runtime.
-   If any `createRuntime` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
+    If any `createRuntime` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
 5. The [`createContainer` hooks](config.md#createContainer-hooks) MUST be invoked by the runtime.
-   If any `createContainer` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
+    If any `createContainer` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
 6. Runtime's [`start`](runtime.md#start) command is invoked with the unique identifier of the container.
 7. The [`startContainer` hooks](config.md#startContainer-hooks) MUST be invoked by the runtime.
-   If any `startContainer` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
+    If any `startContainer` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
 8. The runtime MUST run the user-specified program, as specified by [`process`](config.md#process).
 9. The [`poststart` hooks](config.md#poststart) MUST be invoked by the runtime.
-   If any `poststart` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
+    If any `poststart` hook fails, the runtime MUST [generate an error](#errors), stop the container, and continue the lifecycle at step 12.
 10. The container process exits.
     This MAY happen due to erroring out, exiting, crashing or the runtime's [`kill`](runtime.md#kill) operation being invoked.
 11. Runtime's [`delete`](runtime.md#delete) command is invoked with the unique identifier of the container.
@@ -123,7 +121,6 @@ The runtime MAY validate `config.json` against this spec, either generically or 
 Any changes made to the [`config.json`](config.md) file after this operation will not have an effect on the container.
 
 ### <a name="runtimeStart" />Start
-
 `start <container-id>`
 
 This operation MUST [generate an error](#errors) if it is not provided the container ID.
@@ -132,7 +129,6 @@ This operation MUST run the user-specified program as specified by [`process`](c
 This operation MUST generate an error if `process` was not set.
 
 ### <a name="runtimeKill" />Kill
-
 `kill <container-id> <signal>`
 
 This operation MUST [generate an error](#errors) if it is not provided the container ID.
@@ -140,7 +136,6 @@ Attempting to send a signal to a container that is neither [`created` nor `runni
 This operation MUST send the specified signal to the container process.
 
 ### <a name="runtimeDelete" />Delete
-
 `delete <container-id>`
 
 This operation MUST [generate an error](#errors) if it is not provided the container ID.
@@ -149,7 +144,7 @@ Deleting a container MUST delete the resources that were created during the `cre
 Note that resources associated with the container, but not created by this container, MUST NOT be deleted.
 Once a container is deleted its ID MAY be used by a subsequent container.
 
-## <a name="runtimeHooks" />Hooks
 
+## <a name="runtimeHooks" />Hooks
 Many of the operations specified in this specification have "hooks" that allow for additional actions to be taken before or after each operation.
 See [runtime configuration for hooks](./config.md#posix-platform-hooks) for more information.

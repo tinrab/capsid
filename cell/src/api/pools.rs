@@ -113,6 +113,36 @@ impl Pending {
     }
 }
 
+pub(crate) async fn inspect_claim(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    state.call(Action::PoolClaimLookup(target)).await
+}
+
+pub(crate) async fn cancel_claim(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    state.call(Action::PoolClaimCancel(target)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Release {
+    expected_attempt: AttemptId,
+}
+
+pub(crate) async fn release(
+    State(state): State<ApiState>,
+    Path(target): Path<String>,
+    Json(request): Json<Release>,
+) -> Result<Json<Value>, ApiError> {
+    state
+        .call(Action::PoolRelease(target, request.expected_attempt))
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,34 +172,4 @@ mod tests {
         drop(second_response);
         assert_eq!(pending.disconnected(), vec![request]);
     }
-}
-
-pub(crate) async fn inspect_claim(
-    State(state): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    state.call(Action::PoolClaimLookup(target)).await
-}
-
-pub(crate) async fn cancel_claim(
-    State(state): State<ApiState>,
-    Path(target): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    state.call(Action::PoolClaimCancel(target)).await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Release {
-    expected_attempt: AttemptId,
-}
-
-pub(crate) async fn release(
-    State(state): State<ApiState>,
-    Path(target): Path<String>,
-    Json(request): Json<Release>,
-) -> Result<Json<Value>, ApiError> {
-    state
-        .call(Action::PoolRelease(target, request.expected_attempt))
-        .await
 }

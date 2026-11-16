@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError};
@@ -39,7 +39,9 @@ impl ControllerStore {
             )));
         }
 
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO registry_logins(registry,username,secret) VALUES(?1,?2,?3)
             ON CONFLICT(registry) DO UPDATE SET username=excluded.username,
@@ -51,7 +53,9 @@ impl ControllerStore {
     }
 
     pub fn remove_registry_login(&mut self, registry: &str) -> Result<bool, StoreError> {
-        let tx = self.connection.transaction()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = tx.execute("DELETE FROM registry_logins WHERE registry=?1", [registry])?;
         tx.commit()?;
         Ok(removed > 0)

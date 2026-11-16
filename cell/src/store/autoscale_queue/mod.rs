@@ -522,9 +522,6 @@ impl ControllerStore {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn commit_retirement(
     tx: &Transaction<'_>,
     workload: &mut Workload,
@@ -552,3 +549,6 @@ pub(crate) fn commit_retirement(
     };
     save(tx, workload.id, &state)
 }
+
+#[cfg(test)]
+mod tests;

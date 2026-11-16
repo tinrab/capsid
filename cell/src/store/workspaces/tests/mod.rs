@@ -1,3 +1,5 @@
+mod declarations;
+
 use std::{error::Error, fs};
 
 use super::*;
@@ -5,8 +7,6 @@ use crate::{
     domain::{InstanceSpec, NodeId, ResourceLimits, Runtime},
     volume::{Mount, VolumeSpec},
 };
-
-mod declarations;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 

@@ -221,5 +221,4 @@ fn parse_pax(mut bytes: &[u8]) -> Result<Vec<Pax<'_>>, ImageError> {
 }
 
 #[cfg(test)]
-#[path = "archive_tests.rs"]
 mod tests;

@@ -12,8 +12,24 @@ An imperative such as "use," "keep," or "do not" is a requirement. "Prefer" desc
 
 Use the libraries and runtime model established by the component you are changing. Do not add a framework solely to follow a generic Rust convention. Generated code follows its generator. Treat reference checkouts in `wip/` as reference material unless the task concerns them. Examples illustrate local coding choices; excerpts assume the surrounding declarations described nearby.
 
+## Project conventions
+
+These choices apply across the workspace. Where older code differs, change it to match when you touch it.
+
+- **Platform.** Cell builds for Linux only. Do not gate individual items on `target_os`.
+- **Errors.** Each library crate has one `thiserror` `Error` enum and `pub type Result<T, E = Error>`. In `cell`, a failure that reaches the API carries an `error::Category`; subsystems with real structure define their own enum that converts into it. `io::Error` is for I/O. Do not build `io::Error::other` for validation, conflicts, or missing records, do not carry a category in an `ErrorKind`, and do not `map_err(io::Error::other)` a typed error that already converts.
+- **Reader names.** `find` returns `Result<T>` and fails when the record is missing, `get` returns `Option<T>`, and `list` returns a collection. Upserts are `put_*`. Fallible constructors are `create`.
+- **Time.** Use `Duration` and `Instant` inside a process. Records and wire messages store milliseconds in fields ending in `_ms`. Pass the current time into code that needs it instead of reading the clock inside store methods.
+- **Constants.** Name durations as `Duration` constants and limits as `MAX_*` constants next to the code that owns them. Do not repeat a literal limit or timeout in function bodies.
+- **Serde.** Enums use `snake_case`. Strict control messages use `deny_unknown_fields`. Byte fields in JSON are base64 strings.
+- **Tests.** Small modules keep `#[cfg(test)] mod tests` at the end of the file; large ones declare `#[cfg(test)] mod tests;` last and put the tests in `name/tests.rs`. Do not use `#[path]` for tests. Shared fixtures live in the crate's `testing` module.
+- **Visibility.** `lib.rs` makes a module `pub` only when another crate uses it. Everything else is private or `pub(crate)`.
+- **Paths.** Put imports at the top of the file. Do not write `super::super::` or long inline paths in function bodies.
+- **Concurrency.** Network servers are Tokio tasks with `select!` accept loops and `CancellationToken` shutdown. The control actor and SQLite work stay synchronous. A process builds its Tokio runtime once, in its entry point.
+
 ## Contents
 
+- [Project conventions](#project-conventions)
 - [Development commands](#development-commands)
 - [Lint policy](#lint-policy)
 - [Crate boundaries](#crate-boundaries)
@@ -696,7 +712,7 @@ For editable OCI wire models, use `cell_oci_spec::json::from_slice` for decoding
 
 ### Choose the error type for the caller
 
-Use the module's established error contract. Return a concrete error when callers need to distinguish failures, and `io::Result` where it already describes the interface. Cell uses typed errors, including `thiserror` enums, and I/O errors. Do not introduce `anyhow` solely for context or because the code lives in a binary.
+Follow the error conventions in [Project conventions](#project-conventions). Return a concrete error when callers need to distinguish failures, and `io::Result` only where the operation is I/O. Do not introduce `anyhow` solely for context or because the code lives in a binary.
 
 | Contract                                          | Return type                                                        |
 | ------------------------------------------------- | ------------------------------------------------------------------ |

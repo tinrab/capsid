@@ -44,11 +44,6 @@ futures-util.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 bollard.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
 cell-p2p.workspace = true
 aws-lc-rs.workspace = true
 zeroize.workspace = true
@@ -66,6 +61,9 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rustls-native-certs.workspace = true
 time.workspace = true
 x509-parser.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

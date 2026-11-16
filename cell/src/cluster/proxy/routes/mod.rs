@@ -1,3 +1,5 @@
+pub(crate) mod fencing;
+
 use std::{collections::BTreeMap, io, num::NonZeroU64, path::Path};
 
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
@@ -15,8 +17,6 @@ use crate::{
     versions,
     workload::{Kind, Lifecycle, MAX_OWNED_REPLICAS, Placement, Publication},
 };
-
-pub(crate) mod fencing;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

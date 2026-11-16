@@ -10,8 +10,6 @@ license-file.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(unix)'.dependencies]
 socket2.workspace = true
 
 [lints]

@@ -3,9 +3,6 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use super::{ControllerStore, StoreError};
 use crate::{domain::WorkloadId, publication::wire::Route, versions, workload::PublicationTarget};
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS publication_routes(workload TEXT PRIMARY KEY,
@@ -64,3 +61,6 @@ impl ControllerStore {
         Ok(route)
     }
 }
+
+#[cfg(test)]
+mod tests;

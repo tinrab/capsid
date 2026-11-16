@@ -1,3 +1,5 @@
+mod http;
+
 use std::{
     collections::BTreeMap,
     fmt::{Display, Formatter},
@@ -5,6 +7,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
+pub use http::{Http, HttpInspection};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -26,10 +29,6 @@ use crate::{
     volume::MountRequest,
     workspace::{Access, Mount},
 };
-
-mod http;
-
-pub use http::{Http, HttpInspection};
 
 pub const MAX_WORKLOADS: usize = 128;
 
@@ -918,15 +917,12 @@ pub struct ReplicaInspection {
     pub acquisition: Option<Acquisition>,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) mod runtime;
-#[cfg(target_os = "linux")]
 pub(crate) mod sources;
-#[cfg(target_os = "linux")]
 pub(crate) mod updates;
 
 #[cfg(test)]
-mod source_tests {
+mod tests {
     use super::*;
 
     #[test]

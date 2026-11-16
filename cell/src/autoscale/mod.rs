@@ -1,5 +1,10 @@
+mod inspection;
+pub mod queue;
+pub(crate) mod runtime;
+
 use std::io;
 
+pub use inspection::ExecutionLifecycle;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -7,14 +12,6 @@ use crate::{
     restart::BootTime,
     workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
 };
-
-#[cfg(target_os = "linux")]
-pub(crate) mod runtime;
-
-mod inspection;
-pub mod queue;
-
-pub use inspection::ExecutionLifecycle;
 
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 

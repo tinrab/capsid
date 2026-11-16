@@ -1,20 +1,14 @@
+pub mod access;
+pub mod gateway;
+pub mod grants;
+mod limits;
+pub mod resolver;
+
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-mod limits;
-
 pub(crate) use limits::Budget;
-
-pub mod access;
-
-pub mod grants;
-
-#[cfg(target_os = "linux")]
-pub mod resolver;
-
-#[cfg(target_os = "linux")]
-pub mod gateway;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,12 +82,9 @@ impl FromStr for EgressPolicy {
     }
 }
 
-#[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
 pub(crate) mod protection;
 
-#[cfg(target_os = "linux")]
 pub use linux::{
     NetworkLease, NetworkOptions, NetworkPlan, cleanup, preflight, preflight_private, run_dns,
     run_gateway, run_proxy,

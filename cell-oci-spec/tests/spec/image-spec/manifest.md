@@ -15,103 +15,103 @@ Unlike the [image index](image-index.md), which contains information about a set
 
 ## _Image Manifest_ Property Descriptions
 
-- **`schemaVersion`** _int_
+- **`schemaVersion`** *int*
 
-    This REQUIRED property specifies the image manifest schema version.
-    For this version of the specification, this MUST be `2` to ensure backward compatibility with older versions of Docker. The value of this field will not change. This field MAY be removed in a future version of the specification.
+  This REQUIRED property specifies the image manifest schema version.
+  For this version of the specification, this MUST be `2` to ensure backward compatibility with older versions of Docker. The value of this field will not change. This field MAY be removed in a future version of the specification.
 
-- **`mediaType`** _string_
+- **`mediaType`** *string*
 
-    This property SHOULD be used and [remain compatible](media-types.md#compatibility-matrix) with earlier versions of this specification and with other similar external formats.
-    When used, this field MUST contain the media type `application/vnd.oci.image.manifest.v1+json`.
-    This field usage differs from the [descriptor](descriptor.md#properties) use of `mediaType`.
+  This property SHOULD be used and [remain compatible](media-types.md#compatibility-matrix) with earlier versions of this specification and with other similar external formats.
+  When used, this field MUST contain the media type `application/vnd.oci.image.manifest.v1+json`.
+  This field usage differs from the [descriptor](descriptor.md#properties) use of `mediaType`.
 
-- **`artifactType`** _string_
+- **`artifactType`** *string*
 
-    This OPTIONAL property contains the type of an artifact when the manifest is used for an artifact.
-    This MUST be set when `config.mediaType` is set to the [empty value](#guidance-for-an-empty-descriptor).
-    If defined, the value MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
-    Implementations storing or copying image manifests MUST NOT error on encountering an `artifactType` that is unknown to the implementation.
+  This OPTIONAL property contains the type of an artifact when the manifest is used for an artifact.
+  This MUST be set when `config.mediaType` is set to the [empty value](#guidance-for-an-empty-descriptor).
+  If defined, the value MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
+  Implementations storing or copying image manifests MUST NOT error on encountering an `artifactType` that is unknown to the implementation.
 
-- **`config`** _[descriptor](descriptor.md)_
+- **`config`** *[descriptor](descriptor.md)*
 
-    This REQUIRED property references a configuration object for a container, by digest.
-    Beyond the [descriptor requirements](descriptor.md#properties), the value has the following additional restrictions:
+  This REQUIRED property references a configuration object for a container, by digest.
+  Beyond the [descriptor requirements](descriptor.md#properties), the value has the following additional restrictions:
 
-    - **`mediaType`** _string_
+  - **`mediaType`** *string*
 
-        This [descriptor property](descriptor.md#properties) has additional restrictions for `config`.
+    This [descriptor property](descriptor.md#properties) has additional restrictions for `config`.
 
-        Implementations MUST NOT attempt to parse the referenced content if this media type is unknown and instead consider the referenced content as arbitrary binary data (e.g.: as `application/octet-stream`).
+    Implementations MUST NOT attempt to parse the referenced content if this media type is unknown and instead consider the referenced content as arbitrary binary data (e.g.: as `application/octet-stream`).
 
-        Implementations storing or copying image manifests MUST NOT error on encountering a value that is unknown to the implementation.
+    Implementations storing or copying image manifests MUST NOT error on encountering a value that is unknown to the implementation.
 
-        Implementations MUST support at least the following media types:
+    Implementations MUST support at least the following media types:
 
-        - [`application/vnd.oci.image.config.v1+json`](config.md)
+    - [`application/vnd.oci.image.config.v1+json`](config.md)
 
-        Manifests for container images concerned with portability SHOULD use one of the above media types.
-        Manifests for artifacts concerned with portability SHOULD use `config.mediaType` as described in [Guidelines for Artifact Usage](#guidelines-for-artifact-usage).
+    Manifests for container images concerned with portability SHOULD use one of the above media types.
+    Manifests for artifacts concerned with portability SHOULD use `config.mediaType` as described in [Guidelines for Artifact Usage](#guidelines-for-artifact-usage).
 
-        If the manifest uses a different media type than the above, it MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
+    If the manifest uses a different media type than the above, it MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
 
-    To set an effectively null or empty config and maintain portability see the [guidance for an empty descriptor](#guidance-for-an-empty-descriptor) below, and `DescriptorEmptyJSON` of the reference code.
+  To set an effectively null or empty config and maintain portability see the [guidance for an empty descriptor](#guidance-for-an-empty-descriptor) below, and `DescriptorEmptyJSON` of the reference code.
 
-    If this image manifest will be "runnable" by a runtime of some kind, it is strongly recommended to ensure it includes enough data to be unique (such as the `rootfs` and `diff_ids` included in `application/vnd.oci.image.config.v1+json`) so that it has a unique [`ImageID`](config.md#imageid).
+  If this image manifest will be "runnable" by a runtime of some kind, it is strongly recommended to ensure it includes enough data to be unique (such as the `rootfs` and `diff_ids` included in `application/vnd.oci.image.config.v1+json`) so that it has a unique [`ImageID`](config.md#imageid).
 
-- **`layers`** _array of objects_
+- **`layers`** *array of objects*
 
-    Each item in the array MUST be a [descriptor](descriptor.md).
-    For portability, `layers` SHOULD have at least one entry.
-    See the [guidance for an empty descriptor](#guidance-for-an-empty-descriptor) below, and `DescriptorEmptyJSON` of the reference code.
+  Each item in the array MUST be a [descriptor](descriptor.md).
+  For portability, `layers` SHOULD have at least one entry.
+  See the [guidance for an empty descriptor](#guidance-for-an-empty-descriptor) below, and `DescriptorEmptyJSON` of the reference code.
 
-    When the `config.mediaType` is set to `application/vnd.oci.image.config.v1+json`, the following additional restrictions apply:
+  When the `config.mediaType` is set to `application/vnd.oci.image.config.v1+json`, the following additional restrictions apply:
 
-    - The array MUST have the base layer at index 0.
-    - Subsequent layers MUST then follow in stack order (i.e. from `layers[0]` to `layers[len(layers)-1]`).
-    - The final filesystem layout MUST match the result of [applying](layer.md#applying-changesets) the layers to an empty directory.
-    - The [ownership, mode, and other attributes](layer.md#file-attributes) of the initial empty directory are unspecified.
+  - The array MUST have the base layer at index 0.
+  - Subsequent layers MUST then follow in stack order (i.e. from `layers[0]` to `layers[len(layers)-1]`).
+  - The final filesystem layout MUST match the result of [applying](layer.md#applying-changesets) the layers to an empty directory.
+  - The [ownership, mode, and other attributes](layer.md#file-attributes) of the initial empty directory are unspecified.
 
-    Beyond the [descriptor requirements](descriptor.md#properties), the value has the following additional restrictions:
+  Beyond the [descriptor requirements](descriptor.md#properties), the value has the following additional restrictions:
 
-    - **`mediaType`** _string_
+  - **`mediaType`** *string*
 
-        This [descriptor property](descriptor.md#properties) has additional restrictions for `layers[]`.
-        Implementations MUST support at least the following media types:
+    This [descriptor property](descriptor.md#properties) has additional restrictions for `layers[]`.
+    Implementations MUST support at least the following media types:
 
-        - [`application/vnd.oci.image.layer.v1.tar`](layer.md)
-        - [`application/vnd.oci.image.layer.v1.tar+gzip`](layer.md#gzip-media-types)
-        - [`application/vnd.oci.image.layer.nondistributable.v1.tar`](layer.md#non-distributable-layers) ([deprecation notice](./layer.md#non-distributable-layers))
-        - [`application/vnd.oci.image.layer.nondistributable.v1.tar+gzip`](layer.md#gzip-media-types) ([deprecation notice](./layer.md#non-distributable-layers))
+    - [`application/vnd.oci.image.layer.v1.tar`](layer.md)
+    - [`application/vnd.oci.image.layer.v1.tar+gzip`](layer.md#gzip-media-types)
+    - [`application/vnd.oci.image.layer.nondistributable.v1.tar`](layer.md#non-distributable-layers) ([deprecation notice](./layer.md#non-distributable-layers))
+    - [`application/vnd.oci.image.layer.nondistributable.v1.tar+gzip`](layer.md#gzip-media-types) ([deprecation notice](./layer.md#non-distributable-layers))
 
-        Manifests concerned with portability SHOULD use one of the above media types.
-        Entries in this field will frequently use the `+gzip` types.
+    Manifests concerned with portability SHOULD use one of the above media types.
+    Entries in this field will frequently use the `+gzip` types.
 
-        Implementations SHOULD also support the following media types:
+    Implementations SHOULD also support the following media types:
 
-        - [`application/vnd.oci.image.layer.v1.tar+zstd`](layer.md#zstd-media-types)
+    - [`application/vnd.oci.image.layer.v1.tar+zstd`](layer.md#zstd-media-types)
 
-        Implementations storing or copying image manifests MUST NOT error on encountering a `mediaType` that is unknown to the implementation.
+    Implementations storing or copying image manifests MUST NOT error on encountering a `mediaType` that is unknown to the implementation.
 
-        If the manifest uses a different media type than the above, it MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
+    If the manifest uses a different media type than the above, it MUST comply with [RFC 6838][rfc6838], including the [naming requirements in its section 4.2][rfc6838-s4.2], and MAY be registered with [IANA][iana].
 
-    See [Guidelines for Artifact Usage](#guidelines-for-artifact-usage) for other uses of the `layers`.
+  See [Guidelines for Artifact Usage](#guidelines-for-artifact-usage) for other uses of the `layers`.
 
-- **`subject`** _[descriptor](descriptor.md)_
+- **`subject`** *[descriptor](descriptor.md)*
 
-    This OPTIONAL property specifies a [descriptor](descriptor.md) of another manifest.
-    This value defines a weak association to a separate [Merkle Directed Acyclic Graph (DAG)][dag] structure, and is used by the [`referrers` API][referrers-api] to include this manifest in the list of responses for the subject digest.
+  This OPTIONAL property specifies a [descriptor](descriptor.md) of another manifest.
+  This value defines a weak association to a separate [Merkle Directed Acyclic Graph (DAG)][dag] structure, and is used by the [`referrers` API][referrers-api] to include this manifest in the list of responses for the subject digest.
 
-- **`annotations`** _string-string map_
+- **`annotations`** *string-string map*
 
-    This OPTIONAL property contains arbitrary metadata for the image manifest.
-    This OPTIONAL property MUST use the [annotation rules](annotations.md#rules).
+  This OPTIONAL property contains arbitrary metadata for the image manifest.
+  This OPTIONAL property MUST use the [annotation rules](annotations.md#rules).
 
-    See [Pre-Defined Annotation Keys](annotations.md#pre-defined-annotation-keys).
+  See [Pre-Defined Annotation Keys](annotations.md#pre-defined-annotation-keys).
 
 ## Example Image Manifest
 
-_Example showing an image manifest:_
+*Example showing an image manifest:*
 
 ```json,title=Manifest&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
 {
@@ -153,7 +153,7 @@ _Example showing an image manifest:_
 
 ## Guidance for an Empty Descriptor
 
-_Implementers note_: The following is considered GUIDANCE for portability.
+*Implementers note*: The following is considered GUIDANCE for portability.
 
 Parts of the spec necessitate including a descriptor to a blob where some implementations of artifacts do not have associated content.
 While an empty blob (`size` of 0) may be preferable, practice has shown that not to be ubiquitously supported.
@@ -189,82 +189,82 @@ The decision tree below and the associated examples MAY be used to design new ar
    If no, specify the `artifactType`, and set the `config` and a single `layers` element to the empty descriptor value.
    Here is an example of this with annotations included:
 
-    ```json,title=Minimal%20artifact&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
-    {
-      "schemaVersion": 2,
-      "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "artifactType": "application/vnd.example+type",
-      "config": {
-        "mediaType": "application/vnd.oci.empty.v1+json",
-        "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-        "size": 2
-      },
-      "layers": [
-        {
-          "mediaType": "application/vnd.oci.empty.v1+json",
-          "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-          "size": 2
-        }
-      ],
-      "annotations": {
-        "oci.opencontainers.image.created": "2023-01-02T03:04:05Z",
-        "com.example.data": "payload"
-      }
-    }
-    ```
+   ```json,title=Minimal%20artifact&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
+   {
+     "schemaVersion": 2,
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "artifactType": "application/vnd.example+type",
+     "config": {
+       "mediaType": "application/vnd.oci.empty.v1+json",
+       "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+       "size": 2
+     },
+     "layers": [
+       {
+         "mediaType": "application/vnd.oci.empty.v1+json",
+         "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+         "size": 2
+       }
+     ],
+     "annotations": {
+       "oci.opencontainers.image.created": "2023-01-02T03:04:05Z",
+       "com.example.data": "payload"
+     }
+   }
+   ```
 
 2. Does the artifact have additional JSON formatted metadata as configuration?
    If yes, continue to 3.
    If no, specify the `artifactType`, include the artifact in the `layers`, and set `config` to the empty descriptor value.
    Here is an example of this with a single layer:
 
-    ```json,title=Artifact%20without%20config&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
-    {
-      "schemaVersion": 2,
-      "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "artifactType": "application/vnd.example+type",
-      "config": {
-        "mediaType": "application/vnd.oci.empty.v1+json",
-        "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
-        "size": 2
-      },
-      "layers": [
-        {
-          "mediaType": "application/vnd.example+type",
-          "digest": "sha256:e258d248fda94c63753607f7c4494ee0fcbe92f1a76bfdac795c9d84101eb317",
-          "size": 1234
-        }
-      ]
-    }
-    ```
+   ```json,title=Artifact%20without%20config&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
+   {
+     "schemaVersion": 2,
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "artifactType": "application/vnd.example+type",
+     "config": {
+       "mediaType": "application/vnd.oci.empty.v1+json",
+       "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+       "size": 2
+     },
+     "layers": [
+       {
+         "mediaType": "application/vnd.example+type",
+         "digest": "sha256:e258d248fda94c63753607f7c4494ee0fcbe92f1a76bfdac795c9d84101eb317",
+         "size": 1234
+       }
+     ]
+   }
+   ```
 
 3. For artifacts with a config blob, specify the `artifactType` to a common value for your artifact tooling, specify the `config` with the metadata for this artifact, and include the artifact in the `layers`.
    Here is an example of this:
 
-    ```json,title=Artifact%20with%20config&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
-    {
-      "schemaVersion": 2,
-      "mediaType": "application/vnd.oci.image.manifest.v1+json",
-      "artifactType": "application/vnd.example+type",
-      "config": {
-        "mediaType": "application/vnd.example.config.v1+json",
-        "digest": "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
-        "size": 123
-      },
-      "layers": [
-        {
-          "mediaType": "application/vnd.example.data.v1.tar+gzip",
-          "digest": "sha256:e258d248fda94c63753607f7c4494ee0fcbe92f1a76bfdac795c9d84101eb317",
-          "size": 1234
-        }
-      ]
-    }
-    ```
+   ```json,title=Artifact%20with%20config&mediatype=application/vnd.oci.image.manifest.v1%2Bjson
+   {
+     "schemaVersion": 2,
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "artifactType": "application/vnd.example+type",
+     "config": {
+       "mediaType": "application/vnd.example.config.v1+json",
+       "digest": "sha256:5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+       "size": 123
+     },
+     "layers": [
+       {
+         "mediaType": "application/vnd.example.data.v1.tar+gzip",
+         "digest": "sha256:e258d248fda94c63753607f7c4494ee0fcbe92f1a76bfdac795c9d84101eb317",
+         "size": 1234
+       }
+     ]
+   }
+   ```
 
 _Implementers note:_ artifacts have historically been created without an `artifactType` field, and tooling to work with artifacts should fallback to the `config.mediaType` value.
 
-[dag]: https://en.wikipedia.org/wiki/Merkle_tree
-[iana]: https://www.iana.org/assignments/media-types/media-types.xhtml
+[dag]:           https://en.wikipedia.org/wiki/Merkle_tree
+[iana]:          https://www.iana.org/assignments/media-types/media-types.xhtml
 [referrers-api]: https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#listing-referrers
-[rfc6838]: https://tools.ietf.org/html/rfc6838
-[rfc6838-s4.2]: https://tools.ietf.org/html/rfc6838#section-4.2
+[rfc6838]:       https://tools.ietf.org/html/rfc6838
+[rfc6838-s4.2]:  https://tools.ietf.org/html/rfc6838#section-4.2

@@ -25,12 +25,12 @@ Certain image configuration fields have an identical counterpart in the runtime 
 Some of these are purely annotation-based fields, and have been extracted into a [separate subsection](#annotation-fields).
 A compliant configuration converter MUST extract the following fields verbatim to the corresponding field in the generated runtime configuration:
 
-| Image Field         | Runtime Field  | Notes |
-| ------------------- | -------------- | ----- |
-| `Config.WorkingDir` | `process.cwd`  |       |
-| `Config.Env`        | `process.env`  | 1     |
-| `Config.Entrypoint` | `process.args` | 2     |
-| `Config.Cmd`        | `process.args` | 2     |
+| Image Field         | Runtime Field   | Notes |
+| ------------------- | --------------- | ----- |
+| `Config.WorkingDir` | `process.cwd`   |       |
+| `Config.Env`        | `process.env`   | 1     |
+| `Config.Entrypoint` | `process.args`  | 2     |
+| `Config.Cmd`        | `process.args`  | 2     |
 
 1. The converter MAY add additional entries to `process.env` but it SHOULD NOT add entries that have variable names present in `Config.Env`.
 2. If both `Config.Entrypoint` and `Config.Cmd` are specified, the converter MUST append the value of `Config.Cmd` to the value of `Config.Entrypoint` and set `process.args` to that combined value.
@@ -39,17 +39,17 @@ A compliant configuration converter MUST extract the following fields verbatim t
 
 These fields all affect the `annotations` of the runtime configuration, and are thus subject to [precedence](#annotations).
 
-| Image Field         | Runtime Field | Notes |
-| ------------------- | ------------- | ----- |
-| `os`                | `annotations` | 1,2   |
-| `architecture`      | `annotations` | 1,3   |
-| `variant`           | `annotations` | 1,4   |
-| `os.version`        | `annotations` | 1,5   |
-| `os.features`       | `annotations` | 1,6   |
-| `author`            | `annotations` | 1,7   |
-| `created`           | `annotations` | 1,8   |
-| `Config.Labels`     | `annotations` |       |
-| `Config.StopSignal` | `annotations` | 1,9   |
+| Image Field         | Runtime Field   | Notes |
+| ------------------- | --------------- | ----- |
+| `os`                | `annotations`   | 1,2   |
+| `architecture`      | `annotations`   | 1,3   |
+| `variant`           | `annotations`   | 1,4   |
+| `os.version`        | `annotations`   | 1,5   |
+| `os.features`       | `annotations`   | 1,6   |
+| `author`            | `annotations`   | 1,7   |
+| `created`           | `annotations`   | 1,8   |
+| `Config.Labels`     | `annotations`   |       |
+| `Config.StopSignal` | `annotations`   | 1,9   |
 
 1. If a user has explicitly specified this annotation with `Config.Labels`, then the value specified in this field takes lower [precedence](#annotations) and the converter MUST instead use the value from `Config.Labels`.
 2. The value of this field MUST be set as the value of `org.opencontainers.image.os` in `annotations`.
@@ -66,9 +66,9 @@ These fields all affect the `annotations` of the runtime configuration, and are 
 Certain image configuration fields have a counterpart that must first be translated.
 A compliant configuration converter SHOULD parse all of these fields and set the corresponding fields in the generated runtime configuration:
 
-| Image Field   | Runtime Field    |
-| ------------- | ---------------- |
-| `Config.User` | `process.user.*` |
+| Image Field         | Runtime Field    |
+| ------------------- | ---------------  |
+| `Config.User`       | `process.user.*` |
 
 The method of parsing the above image fields are described in the following sections.
 
@@ -90,10 +90,10 @@ If `Config.User` does not correspond to a user in the container's context, the c
 Certain image configuration fields are not applicable to all conversion use cases, and thus are optional for configuration converters to implement.
 A compliant configuration converter SHOULD provide a way for users to extract these fields into the generated runtime configuration:
 
-| Image Field           | Runtime Field | Notes |
-| --------------------- | ------------- | ----- |
-| `Config.ExposedPorts` | `annotations` | 1     |
-| `Config.Volumes`      | `mounts`      | 2     |
+| Image Field           | Runtime Field      | Notes |
+| --------------------- | ------------------ | ----- |
+| `Config.ExposedPorts` | `annotations`      | 1     |
+| `Config.Volumes`      | `mounts`           | 2     |
 
 1. The runtime configuration does not have a corresponding field for this image field.
    However, converters SHOULD set the [`org.opencontainers.image.exposedPorts` annotation](#configexposedports).

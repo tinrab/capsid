@@ -1,20 +1,27 @@
 {
-  "definitions": {
-    "NamespaceType": {
-      "type": "string",
-      "enum": ["mount", "pid", "uts", "ipc"]
-    },
-    "NamespaceReference": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "$ref": "#/definitions/NamespaceType"
+    "definitions": {
+        "NamespaceType": {
+            "type": "string",
+            "enum": [
+                "mount",
+                "pid",
+                "uts",
+                "ipc"
+            ]
         },
-        "path": {
-          "$ref": "defs.json#/definitions/FilePath"
+        "NamespaceReference": {
+            "type": "object",
+            "properties": {
+                "type": {
+                    "$ref": "#/definitions/NamespaceType"
+                },
+                "path": {
+                    "$ref": "defs.json#/definitions/FilePath"
+                }
+            },
+            "required": [
+                "type"
+            ]
         }
-      },
-      "required": ["type"]
     }
-  }
 }

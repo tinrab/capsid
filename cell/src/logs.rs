@@ -1,11 +1,8 @@
-use std::io;
-#[cfg(target_os = "linux")]
-use std::path::Path;
+use std::{io, path::Path};
 
 use cell_protocol::GuestResult;
 use serde::{Deserialize, Serialize};
 
-#[cfg(target_os = "linux")]
 use crate::{domain::AttemptId, host};
 
 pub const LOG_CAPACITY: usize = cell_protocol::LOG_RETENTION_BYTES;
@@ -74,7 +71,6 @@ impl RetainedLog {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn local(
     root: &Path,
     attempt: AttemptId,

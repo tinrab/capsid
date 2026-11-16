@@ -1,3 +1,5 @@
+pub(crate) mod protection;
+
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -31,8 +33,6 @@ use crate::{
     private_network::Context,
     versions,
 };
-
-pub(crate) mod protection;
 
 const BLOCKED: &str = include_str!("../../../../network/blocked4.nft");
 const INSTANCE_POLICY: &str = include_str!("../../../../network/egress.nft");

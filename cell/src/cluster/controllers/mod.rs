@@ -1,3 +1,6 @@
+pub(crate) mod artifacts;
+mod connections;
+
 use std::{
     collections::BTreeMap,
     io,
@@ -24,11 +27,6 @@ use crate::{
     },
     supervisor,
 };
-
-pub(crate) mod artifacts;
-mod connections;
-#[cfg(test)]
-mod tests;
 
 pub(crate) const RAFT_PATH: &str = "/controller/v1/raft";
 
@@ -257,3 +255,6 @@ async fn join_cluster(
     host::atomic_json(&directory.join("identity.json"), &reply.identity)?;
     Ok(reply.member)
 }
+
+#[cfg(test)]
+mod tests;

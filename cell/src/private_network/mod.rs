@@ -356,7 +356,6 @@ pub enum GatewayKind {
     WorkerRelay,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn verify_source(
     root: &Path,
     instance: &Instance,
@@ -426,7 +425,6 @@ pub struct Route {
     pub port: NonZeroU16,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) mod gateway;
 
 #[cfg(test)]

@@ -143,7 +143,6 @@ pub struct Inspection {
     pub members: Vec<Member>,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
 #[cfg(test)]

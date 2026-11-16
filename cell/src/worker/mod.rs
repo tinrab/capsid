@@ -1,3 +1,10 @@
+mod admission;
+mod intent;
+mod launch;
+mod reconcile;
+mod retention;
+mod runtime;
+
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env::consts::{ARCH, OS},
@@ -8,6 +15,9 @@ use std::{
     thread,
     time::Instant,
 };
+
+pub use intent::IntentStore;
+pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
 
 use crate::{
     admission::{Reservations, UploadBudget},
@@ -26,16 +36,6 @@ use crate::{
     store::{ControllerStore, WorkerJournal},
     supervisor::{self, RuntimeMode},
 };
-
-mod admission;
-mod intent;
-mod launch;
-mod reconcile;
-mod retention;
-mod runtime;
-
-pub use intent::IntentStore;
-pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DriverPaths {

@@ -1,10 +1,3 @@
-use std::path::Path;
-
-use crate::{
-    admission::Reservations, domain::Instance, management::Jobs, secrets::HostKey, template::files,
-    volume_jobs,
-};
-
 mod checkpoints;
 mod egress;
 mod groups;
@@ -21,18 +14,23 @@ mod volumes;
 mod workloads;
 mod workspaces;
 
-use std::io;
+use std::{io, path::Path};
 
 use axum::http::StatusCode;
 use serde_json::Value;
 
 use super::{Action, ApiError};
 use crate::{
-    domain::{InstanceSpec, RequestId, RunSpec},
+    admission::Reservations,
+    domain::{Instance, InstanceSpec, RequestId, RunSpec},
+    management::Jobs,
     preparation::ImageJobs,
     pruning::Pruner,
     pull::PullJobs,
+    secrets::HostKey,
     store::ControllerStore,
+    template::files,
+    volume_jobs,
     worker::Worker,
 };
 

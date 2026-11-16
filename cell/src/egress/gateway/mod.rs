@@ -1,5 +1,12 @@
+mod broker;
+mod credit;
+mod request;
+mod server;
+
 use std::{future::Future, io, path::PathBuf, time::Duration};
 
+pub use credit::Metered;
+pub use server::{Listeners, serve, serve_public};
 use tokio::time::Instant;
 
 use super::grants::{Action, Handle, Reply, Response};
@@ -11,19 +18,6 @@ use crate::{
     secrets::Value,
     versions,
 };
-
-mod broker;
-mod credit;
-
-pub use credit::Metered;
-
-mod request;
-mod server;
-
-pub use server::{Listeners, serve, serve_public};
-
-#[cfg(test)]
-mod tests;
 
 pub const AUTHORITY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -202,3 +196,6 @@ impl Authority for LocalAuthority {
         Ok(Authorized { sent_at, response })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -257,13 +257,6 @@ mod tests {
         }
         Ok(())
     }
-}
-
-#[cfg(test)]
-mod role_tests {
-    use super::*;
-
-    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn test_enrolled_proxy_role_cannot_change_or_start_a_worker_agent() -> Result {

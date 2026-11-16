@@ -28,8 +28,6 @@ use crate::{
 type Clock = Arc<Mutex<tokio::time::Instant>>;
 
 mod forward;
-#[cfg(test)]
-mod tests;
 mod transport;
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,3 +335,6 @@ async fn serve(
     while tasks.join_next().await.is_some() {}
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

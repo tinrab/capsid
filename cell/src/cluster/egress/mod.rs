@@ -22,8 +22,6 @@ pub(crate) const CREDENTIAL_PATH: &str = "/worker/v1/egress-credential";
 pub(crate) const BODY_LIMIT: usize = 8192;
 pub(crate) const RESPONSE_LIMIT: usize = 2 * 1024 * 1024;
 
-#[cfg(test)]
-mod tests;
 mod worker;
 
 pub(crate) use worker::{MEMORY_MIB, Source, Task};
@@ -236,3 +234,6 @@ pub(crate) fn execute(
         }
     })
 }
+
+#[cfg(test)]
+mod tests;

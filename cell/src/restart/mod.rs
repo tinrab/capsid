@@ -230,7 +230,6 @@ pub(crate) fn unallocated_admission(instance: &Instance) -> bool {
         )
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) mod runtime;
 
 #[cfg(test)]

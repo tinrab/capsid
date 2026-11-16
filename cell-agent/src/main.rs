@@ -1,3 +1,16 @@
+mod checkpoint;
+mod copy;
+mod forwarding;
+mod guest;
+mod identity;
+mod platform;
+mod probe;
+mod readiness;
+mod sessions;
+mod transport;
+mod volumes;
+mod workspaces;
+
 use std::{
     collections::{BTreeMap, VecDeque},
     ffi::CString,
@@ -25,19 +38,6 @@ use nix::{
     },
     unistd::{Pid, chdir, chroot, setgid, setgroups, setuid, sync},
 };
-
-mod checkpoint;
-mod copy;
-mod forwarding;
-mod guest;
-mod identity;
-mod platform;
-mod probe;
-mod readiness;
-mod sessions;
-mod transport;
-mod volumes;
-mod workspaces;
 
 use identity::{ApplicationRoot, Identity};
 use transport::Transport;

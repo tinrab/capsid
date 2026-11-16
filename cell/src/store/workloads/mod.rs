@@ -1,4 +1,9 @@
+mod scaling;
+
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use scaling::{
+    desired, increment, reconcile_slots, start_rollout, validate_count, validate_template_change,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -7,13 +12,6 @@ use super::{
     ledgers::{ensure_events, events_name, record_event},
     resolve_mounts, save_intent,
 };
-
-mod scaling;
-
-use scaling::{
-    desired, increment, reconcile_slots, start_rollout, validate_count, validate_template_change,
-};
-
 use crate::{
     autoscale::Action,
     domain::{

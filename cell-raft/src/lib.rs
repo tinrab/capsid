@@ -3,19 +3,17 @@
     reason = "openraft's storage and network traits fix these error types"
 )]
 
-use std::{collections::BTreeMap, io, path::Path, sync::Arc};
-
-pub use openraft::{BasicNode, ChangeMembers, ServerState};
-use openraft::{Config, error::ClientWriteError, storage::RaftStateMachine};
-
 mod base64;
 mod database;
 mod log;
 mod machine;
 mod network;
 mod snapshot;
-#[cfg(test)]
-mod tests;
+
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
+
+pub use openraft::{BasicNode, ChangeMembers, ServerState};
+use openraft::{Config, error::ClientWriteError, storage::RaftStateMachine};
 
 pub use database::{
     APPLIED_TABLE, DatabaseStore, REJECTED, applied_index, caught_up, changeset_command,
@@ -135,3 +133,6 @@ pub async fn propose(raft: &Raft, command: String) -> io::Result<String> {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

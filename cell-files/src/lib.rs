@@ -1,11 +1,11 @@
+mod filesystem;
+mod snapshot;
+mod transfer;
+
 use std::{collections::BTreeMap, io};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-
-mod filesystem;
-mod snapshot;
-mod transfer;
 
 pub use filesystem::{Owner, Root};
 pub use snapshot::{Publication, Snapshot};
@@ -202,7 +202,7 @@ pub fn validate_copy_action(action: &cell_protocol::copy::Action) -> io::Result<
 }
 
 #[cfg(test)]
-mod copy_action_tests {
+mod tests {
     use cell_protocol::copy::Action;
 
     use super::*;

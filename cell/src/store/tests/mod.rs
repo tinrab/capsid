@@ -1,3 +1,6 @@
+mod remote_history;
+mod run_intent;
+
 use std::error::Error;
 
 use super::*;
@@ -7,9 +10,6 @@ use crate::{
     },
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
 };
-
-mod remote_history;
-mod run_intent;
 
 #[test]
 fn test_volume_location_binds_replays_and_partitions_provisioning_capacity()

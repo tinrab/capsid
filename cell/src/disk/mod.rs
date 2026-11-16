@@ -1,3 +1,5 @@
+mod formatter;
+
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io,
@@ -8,16 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) use formatter::{authorize_formatter, preparation_terminated, recover_formatter};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
     fault, host, recovery, supervisor, versions,
 };
-
-mod formatter;
-
-pub(crate) use formatter::{authorize_formatter, preparation_terminated, recover_formatter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]

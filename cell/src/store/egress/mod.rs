@@ -1,3 +1,5 @@
+mod grants;
+
 use std::{mem, num::NonZeroU64};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -12,10 +14,6 @@ use crate::{
         access::{self, Definition, Entry, Policy, Reference},
     },
 };
-
-mod grants;
-#[cfg(test)]
-mod tests;
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
@@ -203,7 +201,6 @@ impl ControllerStore {
         }
 
         if let Definition::Broker(route) = &definition {
-            #[cfg(target_os = "linux")]
             {
                 let exists: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM managed_secret_revisions WHERE secret=?1 AND
@@ -218,11 +215,6 @@ impl ControllerStore {
                 if !exists {
                     return Err(conflict("broker secret revision unavailable"));
                 }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = route;
-                return Err(conflict("managed broker credentials require Linux"));
             }
         }
 
@@ -309,3 +301,6 @@ impl ControllerStore {
         Ok(entry)
     }
 }
+
+#[cfg(test)]
+mod tests;

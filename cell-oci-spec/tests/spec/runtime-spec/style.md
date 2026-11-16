@@ -60,6 +60,7 @@ To use Further Subheader, ...
 ### Example
 
 To use Some Topic, ...
+
 ```
 
 ### <a name="styleContent" />Content
@@ -73,7 +74,6 @@ If the intention of the example is to be a fully utilized example, rather than a
 ```markdown
 ### Example
 ```
-
 ```json
 {
     "foo": null,
@@ -88,10 +88,13 @@ If the intention of the example is to be a fully utilized example, rather than a
 
 Following is a fully populated example (not necessarily for copy/paste use)
 ```
-
 ```json
 {
-    "foo": [1, 2, 3],
+    "foo": [
+        1,
+        2,
+        3
+    ],
     "bar": "waffles",
     "bif": {
         "baz": "potatoes"
@@ -111,9 +114,11 @@ Readers may click through to the [Open Containers namespace][open-containers] on
 
 The URL for the Open Containers link above is: https://github.com/opencontainers
 
+
 [github]: https://github.com
 [open-containers]: https://github.com/opencontainers
 ```
+
 
 [integer-over-hex]: https://github.com/opencontainers/runtime-spec/pull/267#r48360013
 [keep-prefix]: https://github.com/opencontainers/runtime-spec/pull/159#issuecomment-138728337

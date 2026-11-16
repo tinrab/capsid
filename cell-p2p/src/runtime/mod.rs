@@ -1,3 +1,5 @@
+mod driver;
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
@@ -30,8 +32,6 @@ use crate::{
     relay::Budget,
     traffic::Traffic,
 };
-
-mod driver;
 
 pub type Validator =
     Arc<dyn Fn(GossipMessage) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;

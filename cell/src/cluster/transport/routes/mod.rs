@@ -778,7 +778,7 @@ async fn guest(
 }
 
 #[cfg(test)]
-mod traffic_class_tests {
+mod tests {
     use super::*;
 
     #[test]

@@ -1,3 +1,5 @@
+pub(crate) mod worker;
+
 use std::{
     io,
     sync::Arc,
@@ -16,10 +18,6 @@ use crate::{
     node::Destination,
     versions,
 };
-
-#[cfg(test)]
-mod tests;
-pub(crate) mod worker;
 
 pub(crate) const ALPN: &[u8] = b"cell-attachment-v3";
 pub(crate) const HEADER: &str = "x-cell-attachment-route";
@@ -480,3 +478,6 @@ pub(crate) async fn connect(
     }
     Ok(stream)
 }
+
+#[cfg(test)]
+mod tests;

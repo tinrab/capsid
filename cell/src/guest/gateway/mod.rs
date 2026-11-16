@@ -1,3 +1,5 @@
+mod routes;
+
 use std::{
     collections::BTreeMap,
     convert::Infallible,
@@ -9,9 +11,11 @@ use std::{
 };
 
 use axum::http::{HeaderValue, Response, StatusCode};
+use cell_protocol::guest::PORT;
 use http_body_util::Full;
 use hyper::{body::Bytes, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use routes::route;
 use serde_json::Value;
 use tokio::{
     net::{UnixListener, UnixStream},
@@ -19,8 +23,6 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
-
-use cell_protocol::guest::PORT;
 
 use super::{ChildOperation, GuestCall, GuestOperation, GuestReply, MAX_DECISION_WAIT};
 use crate::{
@@ -33,10 +35,6 @@ use crate::{
     supervisor::RuntimeMode,
     workspace::storage,
 };
-
-mod routes;
-
-use routes::route;
 
 const MAX_DEFINITION_BYTES: usize = 64 * 1024;
 

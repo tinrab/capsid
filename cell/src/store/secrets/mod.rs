@@ -11,9 +11,6 @@ use crate::{
     },
 };
 
-#[cfg(test)]
-mod tests;
-
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -311,3 +308,6 @@ impl ControllerStore {
         resolve(&self.connection, key, authority, reference)
     }
 }
+
+#[cfg(test)]
+mod tests;

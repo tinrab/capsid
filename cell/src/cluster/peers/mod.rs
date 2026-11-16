@@ -1,5 +1,9 @@
+mod activation;
+
 use std::{io, path::Path, time::Duration};
 
+pub(crate) use activation::check_start as check_activation;
+pub use activation::{Activation, activate, configure_profile};
 use cell_p2p::{Identity as PeerIdentity, PeerId};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -12,13 +16,6 @@ use crate::{
     domain::{ClusterId, NodeId, RequestId},
     host, versions,
 };
-
-mod activation;
-#[cfg(test)]
-mod tests;
-
-pub(crate) use activation::check_start as check_activation;
-pub use activation::{Activation, activate, configure_profile};
 
 pub const CONTROL_PROTOCOL: &str = "cell-control-v1";
 
@@ -731,3 +728,6 @@ impl Registry<'_> {
         Ok(bindings)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -10,7 +10,7 @@ fn test_termination_inspection_failure_does_not_certify_a_live_process_dead() ->
         let output = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "host::tests::termination_inspection_failure_does_not_certify_a_live_process_dead",
+                "host::tests::test_termination_inspection_failure_does_not_certify_a_live_process_dead",
                 "--nocapture",
             ])
             .env(CHILD, "1")

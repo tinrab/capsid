@@ -17,9 +17,6 @@ use crate::{
     },
 };
 
-#[cfg(test)]
-mod tests;
-
 const EVENTS_KEPT: u64 = 1000;
 
 pub(crate) fn events_name(workload: &str) -> String {
@@ -770,3 +767,6 @@ fn bound(connection: &Connection, ledger: &Ledger) -> Result<bool, StoreError> {
     )?;
     Ok(count != 0)
 }
+
+#[cfg(test)]
+mod tests;

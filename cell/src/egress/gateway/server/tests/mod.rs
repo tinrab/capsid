@@ -1,11 +1,11 @@
+mod lifecycle;
+
 use std::error::Error;
 
 use tokio::io::AsyncReadExt as _;
 
 use super::*;
 use crate::{domain::EgressGrantId, store::StoreError};
-
-mod lifecycle;
 
 #[test]
 fn test_quota_and_unavailable_authority_retain_distinct_outcomes_across_transport_hops()

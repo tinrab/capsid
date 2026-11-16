@@ -10,11 +10,12 @@ Some of the file descriptors MAY be redirected to `/dev/null` even though they a
 
 While creating the container (step 2 in the [lifecycle](runtime.md#lifecycle)), runtimes MUST create the following symlinks if the source file exists after processing [`mounts`](config.md#mounts):
 
-| Source          | Destination |
+|    Source       | Destination |
 | --------------- | ----------- |
 | /proc/self/fd   | /dev/fd     |
 | /proc/self/fd/0 | /dev/stdin  |
 | /proc/self/fd/1 | /dev/stdout |
 | /proc/self/fd/2 | /dev/stderr |
+
 
 [socket-activated-containers]: https://0pointer.de/blog/projects/socket-activated-containers.html

@@ -1,32 +1,20 @@
+pub(crate) mod children;
+pub(crate) mod gateway;
+
 use std::{future::Future, io, path::Path, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
-#[cfg(target_os = "linux")]
-use crate::{
-    domain::DesiredState,
-    domain::Instance,
-    domain::NodeId,
-    egress::gateway::proxy_address,
-    runs::RunError,
-    store::{ControllerStore, StoreError},
-};
-use crate::{
-    domain::{AttemptId, InstanceId, LedgerId, RequestId},
-    ledger::{Commits, LedgerOperation, LedgerReply},
-    workload::{Spec, mib},
-};
-#[cfg(target_os = "linux")]
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
-#[cfg(target_os = "linux")]
-pub(crate) mod children;
-#[cfg(target_os = "linux")]
-pub(crate) mod gateway;
-#[cfg(test)]
-mod tests;
+use crate::{
+    domain::{AttemptId, DesiredState, Instance, InstanceId, LedgerId, NodeId, RequestId},
+    egress::gateway::proxy_address,
+    ledger::{Commits, LedgerOperation, LedgerReply},
+    runs::RunError,
+    store::{ControllerStore, StoreError},
+    workload::{Spec, mib},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +61,6 @@ pub(crate) enum GuestReply {
 
     Value(Value),
 
-    #[cfg(target_os = "linux")]
     Attach(Box<children::Attachment>),
 }
 
@@ -162,7 +149,6 @@ pub enum ChildOperation {
     },
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn execute(
     root: &Path,
     store: &mut ControllerStore,
@@ -219,7 +205,6 @@ where
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) async fn attach(
     reply: GuestReply,
     broker: &Arc<crate::cluster::attachments::Broker>,
@@ -232,7 +217,6 @@ pub(crate) async fn attach(
     }
 }
 
-#[cfg(target_os = "linux")]
 fn brokers(
     store: &ControllerStore,
     instance: &Instance,
@@ -266,3 +250,6 @@ fn brokers(
         })
         .collect())
 }
+
+#[cfg(test)]
+mod tests;

@@ -357,7 +357,6 @@ fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
     assert!(!brokered.permits_child(&other));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn test_commands_reach_only_a_parents_own_running_children_in_their_current_attempt() -> Result {
     use crate::{

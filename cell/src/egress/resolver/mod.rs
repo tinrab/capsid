@@ -16,9 +16,6 @@ use tokio::{net::TcpStream, sync::Semaphore};
 
 use super::{NetworkOptions, access::Destination};
 
-#[cfg(test)]
-mod tests;
-
 const MAX_LOOKUPS: usize = 8;
 const MAX_ADDRESSES: usize = 16;
 const DNS_DEADLINE: Duration = Duration::from_secs(3);
@@ -239,3 +236,6 @@ impl Resolver {
         self.validate(destination, answers.iter())
     }
 }
+
+#[cfg(test)]
+mod tests;

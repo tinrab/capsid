@@ -1,3 +1,5 @@
+pub(crate) mod runtime;
+
 use std::{collections::BTreeMap, io};
 
 use serde::{Deserialize, Serialize};
@@ -11,9 +13,6 @@ use crate::{
     egress::EgressPolicy,
     restart::BootTime,
 };
-
-#[cfg(target_os = "linux")]
-pub(crate) mod runtime;
 
 pub const MAX_POOLS: u32 = 32;
 

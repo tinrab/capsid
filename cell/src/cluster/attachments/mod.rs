@@ -1,3 +1,7 @@
+pub(crate) mod direct;
+mod tcp;
+pub(crate) mod worker;
+
 use super::sessions::Session;
 #[cfg(test)]
 use crate::domain::Runtime;
@@ -34,10 +38,6 @@ use tokio_util::{
     task::TaskTracker,
 };
 use uuid::Uuid;
-
-pub(crate) mod direct;
-mod tcp;
-pub(crate) mod worker;
 
 const GLOBAL_LIMIT: usize = 32;
 const NODE_LIMIT: usize = 8;
@@ -730,7 +730,6 @@ pub(crate) async fn result(channel: &mut Channel) -> io::Result<cell_protocol::G
 }
 
 #[cfg(test)]
-
 pub(crate) fn reporting(capabilities: &[Capability]) -> Inspection {
     Inspection {
         peer_network: None,

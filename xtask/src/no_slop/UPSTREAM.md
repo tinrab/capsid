@@ -37,3 +37,4 @@ Policy in the root `Cargo.toml`:
 Local deviations to keep:
 
 - `capitalized` in `rules/error_messages.rs` accepts a message that opens with an acronym or a constant name, such as `HTTP`, `SSH`, or `CELL_NATIVE_CELL`, since lowercasing them makes the message wrong.
+- The rules `require-tests-module-last` and `require-mods-before-imports`, copied from Singe's installed copy of the scanner on 2026-11-16.

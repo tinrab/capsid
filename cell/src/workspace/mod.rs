@@ -1,18 +1,17 @@
-pub use cell_protocol::workspace::{Access, Quota};
-use serde::{Deserialize, Serialize};
-
-use crate::domain::{
-    AttemptId, Instance, InstanceId, ObservedState, RequestId, StartupStage, VolumeId, WorkloadId,
-    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
-};
-
 pub(crate) mod data;
 mod declarations;
 pub(crate) mod gateway;
 pub(crate) mod runtime;
 pub(crate) mod storage;
 
+pub use cell_protocol::workspace::{Access, Quota};
 pub use declarations::{Mount, MountRequest};
+use serde::{Deserialize, Serialize};
+
+use crate::domain::{
+    AttemptId, Instance, InstanceId, ObservedState, RequestId, StartupStage, VolumeId, WorkloadId,
+    WorkspaceAttachmentId, WorkspaceGrantId, WorkspaceId,
+};
 
 pub(crate) fn client_ready(instance: &Instance) -> bool {
     matches!(

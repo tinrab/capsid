@@ -70,9 +70,7 @@ pub(crate) fn migrate_controller(connection: &Connection) -> Result<(), StoreErr
     failure::initialize(connection)?;
     job_groups::initialize(connection)?;
     workspaces::initialize(connection)?;
-    #[cfg(target_os = "linux")]
     secrets::initialize(connection)?;
-    #[cfg(target_os = "linux")]
     registry_logins::initialize(connection)?;
     egress::initialize(connection)?;
     ledgers::initialize(connection)?;

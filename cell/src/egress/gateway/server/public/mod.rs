@@ -24,9 +24,6 @@ use tokio_util::sync::CancellationToken;
 use super::{Body, Listeners, MAX_CONNECTIONS, body, lock, rejection, relay, request, response};
 use crate::egress::resolver::Resolver;
 
-#[cfg(test)]
-mod tests;
-
 type Tunnel = Mutex<Option<(OnUpgrade, TcpStream)>>;
 
 pub async fn serve_public(
@@ -167,3 +164,6 @@ async fn forward(
     request::strip_hop(&mut parts.headers)?;
     Ok(Response::from_parts(parts, body(incoming, None)))
 }
+
+#[cfg(test)]
+mod tests;

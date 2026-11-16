@@ -11,9 +11,6 @@ use crate::{
     volume::{Volume, VolumeState},
 };
 
-#[cfg(test)]
-mod tests;
-
 fn error(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -425,3 +422,6 @@ impl WorkerJournal {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests;

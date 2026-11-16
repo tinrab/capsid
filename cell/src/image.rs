@@ -138,7 +138,6 @@ pub struct PreparedImage {
 }
 
 impl PreparedImage {
-    #[cfg(target_os = "linux")]
     pub(crate) fn with_management_runtime(
         &self,
         runtime: &crate::supervisor::ManagementRuntime,
@@ -333,7 +332,6 @@ fn cache_object(artifact: Artifact) -> Result<crate::storage::ObjectSpec, ImageE
     })
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn management_runtime(
     root: &Path,
     bytes: &[u8],
@@ -530,7 +528,6 @@ pub fn content_id(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn transfer_objects(
     id: &str,
     bytes: &[u8],
@@ -551,7 +548,6 @@ pub(crate) fn transfer_objects(
     Ok(objects.into_values().collect())
 }
 
-#[cfg(target_os = "linux")]
 pub fn import_manifest(
     root: &Path,
     id: &str,
@@ -666,7 +662,6 @@ fn transport_manifest(id: &str, bytes: &[u8]) -> Result<Prepared, ImageError> {
     Ok(manifest)
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn manifest_requirements(
     id: &str,
     bytes: &[u8],
@@ -863,7 +858,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn test_management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -888,7 +882,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn test_management_metadata_refuses_artifact_symlinks_outside_its_cached_directory()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -909,7 +902,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn test_management_metadata_rejects_paths_outside_the_named_content_identity()
     -> Result<(), Box<dyn std::error::Error>> {

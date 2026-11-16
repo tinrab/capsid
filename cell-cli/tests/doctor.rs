@@ -1,5 +1,3 @@
-#![cfg(target_os = "linux")]
-
 use std::{error::Error, path::Path, process::Command};
 
 use serde_json::Value;

@@ -14,20 +14,20 @@ Given an image layout and a ref, a tool can create an [OCI Runtime Specification
 The image layout is as follows:
 
 - `blobs` directory
-    - Contains content-addressable blobs
-    - A blob has no schema and SHOULD be considered opaque
-    - Directory MUST exist and MAY be empty
-    - See [blobs](#blobs) section
+  - Contains content-addressable blobs
+  - A blob has no schema and SHOULD be considered opaque
+  - Directory MUST exist and MAY be empty
+  - See [blobs](#blobs) section
 - `oci-layout` file
-    - It MUST exist
-    - It MUST be a JSON object
-    - It MUST contain an `imageLayoutVersion` field
-    - See [oci-layout file](#oci-layout-file) section
-    - It MAY include additional fields
+  - It MUST exist
+  - It MUST be a JSON object
+  - It MUST contain an `imageLayoutVersion` field
+  - See [oci-layout file](#oci-layout-file) section
+  - It MAY include additional fields
 - `index.json` file
-    - It MUST exist
-    - It MUST be an [image index](image-index.md) JSON object.
-    - See [index.json](#indexjson-file) section
+  - It MUST exist
+  - It MUST be an [image index](image-index.md) JSON object.
+  - See [index.json](#indexjson-file) section
 
 **Implementor's Note:**
 For extensibility and future expansion, additional files may be included in the directory.

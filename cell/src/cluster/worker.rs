@@ -540,7 +540,7 @@ pub(crate) async fn renew_as_locked(root: &Path, role: Role) -> io::Result<Membe
 }
 
 #[cfg(test)]
-mod lock_tests {
+mod tests {
     use super::*;
 
     #[test]

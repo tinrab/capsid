@@ -1,13 +1,13 @@
-use std::{io, path::Path};
-
-use super::{MemberInfo, Role, worker};
-
 pub mod relay;
 pub(crate) mod routes;
 mod runtime;
 
+use std::{io, path::Path};
+
 pub use routes::fencing::{FenceReceipt, FenceRequest, Ownership};
 pub use runtime::{Status, release, serve, status};
+
+use super::{MemberInfo, Role, worker};
 
 pub fn recovery_request(root: &Path, replace_pending: bool) -> io::Result<super::RecoveryRequest> {
     super::recovery::recovery_request_as(root, replace_pending, Role::Proxy)

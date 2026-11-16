@@ -11,9 +11,6 @@ use crate::{
     volume::VolumeState,
 };
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Debug, Serialize)]
 pub struct RemoteInstance {
     pub node: NodeId,
@@ -107,3 +104,6 @@ pub(crate) fn inspect(root: &Path, blockers: &mut Vec<Blocker>) -> io::Result<Ve
     }
     Ok(dependencies)
 }
+
+#[cfg(test)]
+mod tests;

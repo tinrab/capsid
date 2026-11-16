@@ -32,13 +32,7 @@ impl Transport for Peers {
         node: &BasicNode,
         request: Request,
     ) -> std::io::Result<Response> {
-        #[cfg(target_os = "linux")]
-        return crate::cluster::controllers::raft(&self.root, &node.addr, request).await;
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (node, request);
-            Err(Error::other("controller peers require Linux"))
-        }
+        crate::cluster::controllers::raft(&self.root, &node.addr, request).await
     }
 }
 

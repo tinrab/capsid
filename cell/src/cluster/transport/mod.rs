@@ -1,3 +1,7 @@
+mod client;
+mod control;
+mod routes;
+
 use std::{
     convert::Infallible,
     future, io,
@@ -12,8 +16,10 @@ use std::{
 };
 
 use axum::http::StatusCode;
+pub(crate) use client::{attachment_connect, request, request_bytes};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
+use routes::handle;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Mutex, Semaphore, oneshot},
@@ -37,13 +43,6 @@ use crate::{
     node::Destination,
     store::{NOT_LEADER, Replicated},
 };
-
-mod client;
-mod control;
-mod routes;
-
-pub(crate) use client::{attachment_connect, request, request_bytes};
-use routes::handle;
 
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -705,7 +704,7 @@ async fn accept_tcp(listener: &Option<TcpListener>) -> io::Result<(TcpStream, So
 }
 
 #[cfg(test)]
-mod shutdown_tests {
+mod tests {
     use super::*;
     use crate::testing::free_address;
 

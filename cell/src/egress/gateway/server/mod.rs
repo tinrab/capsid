@@ -67,9 +67,6 @@ mod public;
 
 pub use public::serve_public;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone)]
 struct Pending {
     id: RequestId,
@@ -705,3 +702,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Observed<S> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests;

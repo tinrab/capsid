@@ -585,9 +585,6 @@ impl ControllerStore {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result<bool, StoreError> {
     Ok(assignment(connection, instance.id)?
         .and_then(|a| a.observation)
@@ -600,3 +597,6 @@ pub(crate) fn terminated(connection: &Connection, instance: &Instance) -> Result
                 })
         }))
 }
+
+#[cfg(test)]
+mod tests;

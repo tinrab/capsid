@@ -335,7 +335,7 @@ fn test_sigkill_at_acceptance_boundaries_keeps_only_accepted_changes() -> Result
         let mut child = Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                "store::authority::tests::crash_child",
+                "store::authority::tests::test_crash_child",
                 "--nocapture",
             ])
             .env("CELL_AUTHORITY_TEST_PATH", &path)
@@ -392,7 +392,7 @@ fn test_one_process_shares_the_group_and_another_process_is_refused() -> Result 
     let status = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
-            "store::authority::tests::second_owner_child",
+            "store::authority::tests::test_second_owner_child",
             "--nocapture",
         ])
         .env("CELL_OWNER_TEST_PATH", &path)

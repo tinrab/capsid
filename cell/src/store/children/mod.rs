@@ -12,9 +12,6 @@ use crate::{
     workload::{Lifecycle, Placement, Source, Spec, Template, Workload},
 };
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS guest_children(
@@ -280,3 +277,6 @@ impl ControllerStore {
         Ok(orphaned.into_iter().collect())
     }
 }
+
+#[cfg(test)]
+mod tests;

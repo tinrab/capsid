@@ -1,3 +1,6 @@
+pub(crate) mod declarations;
+mod observations;
+
 use std::io::Error;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -12,9 +15,6 @@ use crate::{
     volume::{Filesystem, VolumeState},
     workspace::{self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
-
-pub(crate) mod declarations;
-mod observations;
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
     connection.execute_batch(

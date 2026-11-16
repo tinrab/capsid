@@ -488,5 +488,4 @@ fn verify_layer(
 }
 
 #[cfg(test)]
-#[path = "metadata_tests.rs"]
-mod metadata_tests;
+mod tests;

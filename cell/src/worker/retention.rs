@@ -100,7 +100,7 @@ impl Worker {
         let directory = self.root.join("attempts").join(attempt.id.to_string());
         match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(snapshot) => {
-                if snapshot.attempt != attempt.id || !snapshot.schema_version == versions::STATE {
+                if snapshot.attempt != attempt.id || snapshot.schema_version != versions::STATE {
                     return Err(io::Error::other(
                         "historical snapshot identity or version mismatch",
                     ));

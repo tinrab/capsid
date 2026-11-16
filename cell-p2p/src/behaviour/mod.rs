@@ -1,3 +1,6 @@
+mod gossip;
+pub(crate) mod streams;
+
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use libp2p::{
@@ -15,9 +18,6 @@ use crate::{
     muxer::Config,
     relay::Budget,
 };
-
-mod gossip;
-pub(crate) mod streams;
 
 type SubscriptionFilter =
     gossipsub::MaxCountSubscriptionFilter<gossipsub::WhitelistSubscriptionFilter>;

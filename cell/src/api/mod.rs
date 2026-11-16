@@ -8,19 +8,8 @@ mod pools;
 mod server;
 mod templates;
 
-use cache::*;
-use cluster::*;
-use images::*;
-use instances::*;
-pub use server::serve;
-
-use crate::runtime::Channel;
-
 mod actor;
 mod attachments;
-
-pub(crate) use attachments::{Purpose, Selection, select};
-
 mod egress;
 mod files;
 mod job_groups;
@@ -31,6 +20,15 @@ mod registry_logins;
 mod secrets;
 mod tcp;
 mod workspaces;
+
+pub(crate) use attachments::{Purpose, Selection, select};
+use cache::*;
+use cluster::*;
+use images::*;
+use instances::*;
+pub use server::serve;
+
+use crate::runtime::Channel;
 
 const UPLOAD_CONCURRENCY: u32 = 2;
 

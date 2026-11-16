@@ -1,3 +1,31 @@
+mod args;
+mod autoscale;
+mod checkpoint;
+mod cluster;
+mod context;
+mod copy;
+mod egress;
+mod forward;
+mod images;
+mod installation;
+mod instances;
+mod internal;
+mod job_group;
+mod ledger;
+mod local_service;
+mod output;
+mod peer;
+mod pool;
+mod private_network;
+mod proxy;
+mod registry;
+mod secret;
+mod template;
+mod terminal;
+mod volumes;
+mod workload;
+mod workspace;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -19,39 +47,9 @@ use cell::{
 use cell_protocol::ExitOutcome;
 use clap::Parser;
 
-mod args;
-
 use args::*;
 
-mod images;
-mod installation;
-mod instances;
-mod internal;
-mod local_service;
-mod private_network;
-mod volumes;
-mod workspace;
-
 use instances::*;
-
-mod autoscale;
-mod checkpoint;
-mod cluster;
-mod context;
-mod copy;
-mod egress;
-mod forward;
-mod job_group;
-mod ledger;
-mod output;
-mod peer;
-mod pool;
-mod proxy;
-mod registry;
-mod secret;
-mod template;
-mod terminal;
-mod workload;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();

@@ -1,25 +1,23 @@
+mod channel;
+pub mod docker;
+pub mod firecracker;
+
 use std::{
     fmt, io,
     process::{Child, ExitStatus},
 };
 
-use serde::{Deserialize, Serialize};
-
 use cell_protocol::boot::{BootConfig, Network, Platform, Purpose};
+pub use channel::Channel;
+pub(crate) use channel::DeadlineStream;
+pub use docker::Docker;
+pub use firecracker::Firecracker;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     egress::EgressPolicy,
     supervisor::{self, SupervisorConfig},
 };
-
-mod channel;
-pub mod docker;
-pub mod firecracker;
-
-pub use channel::Channel;
-pub(crate) use channel::DeadlineStream;
-pub use docker::Docker;
-pub use firecracker::Firecracker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

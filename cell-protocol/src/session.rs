@@ -159,7 +159,7 @@ impl Decoder {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::{io::Write, os::unix::net::UnixStream};
 

@@ -10,6 +10,7 @@ mod fallible_constructors;
 mod grouped_imports;
 mod lint_suppressions;
 mod log_and_return;
+mod mods_before_imports;
 mod module_layout;
 mod readable_spacing;
 mod statement_spacing;
@@ -17,6 +18,7 @@ mod string_errors;
 mod stringified_errors;
 mod test_names;
 mod test_prefix;
+mod tests_module_last;
 mod vague_errors;
 mod vague_names;
 mod visibility;
@@ -34,6 +36,18 @@ pub struct Rule {
 }
 
 pub const RULES: &[Rule] = &[
+    Rule {
+        id: "require-mods-before-imports",
+        fixable: false,
+        description: "Declare a module's children with `mod` before its imports.",
+        check: mods_before_imports::check,
+    },
+    Rule {
+        id: "require-tests-module-last",
+        fixable: false,
+        description: "Keep `mod tests` after the module's other items.",
+        check: tests_module_last::check,
+    },
     Rule {
         id: "no-vague-error-messages",
         fixable: false,

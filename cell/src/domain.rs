@@ -863,7 +863,6 @@ impl RunSpec {
             attachment.validate()?;
         }
 
-        #[cfg(target_os = "linux")]
         crate::secrets::validate_bindings(&self.secret_environment, &self.environment)?;
         ledger::validate_bindings(&self.ledgers)?;
         if let Some(budget) = &self.children {

@@ -1,3 +1,6 @@
+pub(crate) mod files;
+pub(crate) mod runtime;
+
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -8,11 +11,6 @@ use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, RequestId, RevisionId, RunSpec, WorkloadId},
     image::PreparedImage,
 };
-
-#[cfg(target_os = "linux")]
-pub(crate) mod files;
-#[cfg(target_os = "linux")]
-pub(crate) mod runtime;
 
 pub const STORAGE_BUDGET: u64 = 8 * 1024 * 1024 * 1024;
 

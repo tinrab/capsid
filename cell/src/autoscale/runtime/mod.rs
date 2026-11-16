@@ -1,3 +1,6 @@
+mod http;
+mod queue;
+
 use std::{
     io,
     path::Path,
@@ -13,8 +16,6 @@ use crate::{
     workload::{PublicationTarget, State, Workload},
 };
 
-mod http;
-mod queue;
 #[cfg(test)]
 mod zero;
 

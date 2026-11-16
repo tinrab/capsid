@@ -1,3 +1,6 @@
+mod authority;
+mod worker;
+
 use std::{
     collections::BTreeSet,
     future, io, mem,
@@ -5,12 +8,14 @@ use std::{
     time::Duration,
 };
 
+pub(crate) use authority::{Origin, with_authority};
 use cell_p2p::{
     Config, Identity, Incoming, Management, Runtime,
     local::{Objects, Server},
 };
 use tokio::{net::TcpStream, sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
+pub(crate) use worker::Task as WorkerTask;
 
 use super::{
     Info,
@@ -25,14 +30,6 @@ use crate::{
     node::{Destination, Ingress},
     versions,
 };
-
-mod authority;
-#[cfg(test)]
-mod tests;
-mod worker;
-
-pub(crate) use authority::{Origin, with_authority};
-pub(crate) use worker::Task as WorkerTask;
 
 pub(crate) fn configured(root: &Path) -> io::Result<bool> {
     present(&root.join("peer/config.json"))
@@ -536,3 +533,6 @@ pub(crate) fn validate_profile(
 pub(crate) fn local_directory(root: &Path) -> PathBuf {
     root.join("peer")
 }
+
+#[cfg(test)]
+mod tests;

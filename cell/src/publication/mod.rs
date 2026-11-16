@@ -1,3 +1,6 @@
+mod http;
+pub(crate) mod wire;
+
 use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions, TryLockError},
@@ -11,6 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use wire::{Route, Snapshot};
 
 use crate::{
     autoscale::{Mode, SAMPLE_MAX_AGE_MS},
@@ -29,11 +33,6 @@ use crate::{
         Workload,
     },
 };
-
-mod http;
-pub(crate) mod wire;
-
-use wire::{Route, Snapshot};
 
 pub(crate) struct ConnectionSample {
     pub http: Option<HttpInspection>,
