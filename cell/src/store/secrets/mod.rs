@@ -19,22 +19,6 @@ const PUT_SECRET: &str = "
     INSERT INTO managed_secrets (id, name, revision) VALUES (?1, ?2, ?3)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS managed_secret_key (
-            id INTEGER PRIMARY KEY CHECK(id=1), envelope BLOB NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS managed_secrets (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, revision INTEGER NOT NULL CHECK(revision>0)
-         );
-         CREATE TABLE IF NOT EXISTS managed_secret_revisions (
-            secret TEXT NOT NULL REFERENCES managed_secrets(id), revision INTEGER NOT NULL CHECK(revision>0),
-            envelope BLOB NOT NULL, PRIMARY KEY(secret,revision)
-         );",
-    )?;
-    Ok(())
-}
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {

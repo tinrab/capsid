@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params};
+use rusqlite::params;
 
 use super::{ControllerStore, StoreError, records};
 use crate::{
@@ -23,16 +23,6 @@ const APPLICATION_LOG: &str =
 
 const SERIAL_LOG: &str =
     "SELECT serial FROM remote_attempt_logs WHERE instance = ?1 AND attempt = ?2";
-
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS remote_attempt_logs (
-        attempt TEXT PRIMARY KEY, instance TEXT NOT NULL REFERENCES instances(id),
-        application TEXT NOT NULL, serial TEXT NOT NULL
-    );",
-    )?;
-    Ok(())
-}
 
 impl ControllerStore {
     pub(crate) fn retain_remote_completion(

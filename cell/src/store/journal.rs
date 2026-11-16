@@ -3,7 +3,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    AuthorityEpoch, SCHEMA_VERSION, StoreError, Transactions, agent, execution, management, node,
+    AuthorityEpoch, Database, StoreError, Transactions, agent, execution, management, node,
     records, schema, volumes, worker_authority,
 };
 use crate::{domain::AttemptId, worker::WorkerRecord};
@@ -31,20 +31,9 @@ impl WorkerJournal {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let mut connection = schema::connect(path)?;
         let tx = connection.write()?;
-        let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version == 0 {
-            tx.execute_batch(
-                "
-                CREATE TABLE attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
-                CREATE TABLE controller_authority(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT);
-                INSERT INTO controller_authority(id,epoch) VALUES(1,NULL);",
-            )?;
-            node::initialize(&tx)?;
-            agent::initialize(&tx)?;
-            execution::initialize(&tx)?;
-            management::initialize_worker(&tx)?;
-            volumes::initialize(&tx)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        if schema::version(&tx)? == 0 {
+            schema::create(&tx, Database::Worker)?;
+            node::create_identity(&tx)?;
         }
 
         tx.commit()?;

@@ -29,13 +29,6 @@ const LAUNCH_OWNER: &str = "
     JOIN instances i ON i.creation_request = l.request
     WHERE i.id = ?1";
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS node_policies(node TEXT PRIMARY KEY,record TEXT NOT NULL);",
-    )?;
-    Ok(())
-}
-
 pub(crate) fn policy(connection: &Connection, node: NodeId) -> Result<Option<Policy>, StoreError> {
     records::get(
         connection,

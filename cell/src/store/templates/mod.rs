@@ -93,12 +93,6 @@ enum Receipt {
     },
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY,name TEXT UNIQUE,instance TEXT NOT NULL REFERENCES instances(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS templates_source ON templates(instance);")?;
-    Ok(())
-}
-
 fn find_template(connection: &Connection, id: TemplateId) -> Result<Record, StoreError> {
     records::find(connection, Record::BY_ID, [id], Resource::Template, id)
 }

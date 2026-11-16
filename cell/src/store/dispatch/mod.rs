@@ -62,15 +62,6 @@ struct Collection {
     attempts: Vec<AttemptId>,
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS execution_channels(node TEXT PRIMARY KEY,record TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS execution_assignments(instance TEXT PRIMARY KEY,record TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS instances_worker ON instances(json_extract(record,'$.worker'));"
-    )?;
-    Ok(())
-}
-
 fn fingerprint(
     instance: &Instance,
     attempts: &[Attempt],

@@ -1,17 +1,8 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError};
 use crate::secrets::{HostKey, Value};
-
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS registry_logins (
-            registry TEXT PRIMARY KEY, username TEXT NOT NULL, secret TEXT NOT NULL
-         );",
-    )?;
-    Ok(())
-}
 
 const PUT_LOGIN: &str = "
     INSERT INTO registry_logins (registry, username, secret) VALUES (?1, ?2, ?3)

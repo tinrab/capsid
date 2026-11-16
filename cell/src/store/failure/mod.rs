@@ -10,13 +10,6 @@ const PUT_LOSS: &str = "
     INSERT INTO worker_losses (node, record) VALUES (?1, ?2)
     ON CONFLICT(node) DO UPDATE SET record = excluded.record";
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS worker_losses(node TEXT PRIMARY KEY,record TEXT NOT NULL);",
-    )?;
-    Ok(())
-}
-
 pub(crate) fn loss(connection: &Connection, node: NodeId) -> Result<Option<Loss>, StoreError> {
     records::get(
         connection,

@@ -24,19 +24,10 @@ pub(crate) fn read_identity(connection: &Connection) -> Result<NodeId, StoreErro
         .map_err(|_| StoreError::Corrupt("worker node identity"))
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE node_identity(id INTEGER PRIMARY KEY CHECK(id=1), node TEXT NOT NULL);
-         CREATE TABLE node_cluster(
-             id INTEGER PRIMARY KEY CHECK(id=1),cluster TEXT,ca TEXT,
-             CHECK((cluster IS NULL AND ca IS NULL) OR (cluster IS NOT NULL AND ca IS NOT NULL)));
-         INSERT INTO node_cluster VALUES(1,NULL,NULL);
-         CREATE TABLE node_role(id INTEGER PRIMARY KEY CHECK(id=1),role TEXT NOT NULL CHECK(role IN ('worker','proxy')));
-         INSERT INTO node_role VALUES(1,'worker');",
-    )?;
+pub(crate) fn create_identity(connection: &Connection) -> Result<(), StoreError> {
     connection.execute(
         "INSERT INTO node_identity (id, node) VALUES (1, ?1)",
-        [NodeId::new().to_string()],
+        [NodeId::new()],
     )?;
     Ok(())
 }

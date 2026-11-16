@@ -16,7 +16,7 @@ use crate::{
         DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, Resources, Runtime,
     },
     host::StateLayout,
-    store::{ControllerStore, WorkerJournal, check_controller_binding},
+    store::{ControllerStore, WorkerJournal, check_controller_binding, schema},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -228,9 +228,9 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
 }
 
 fn probe(path: &Path) -> std::result::Result<Connection, StoreError> {
-    let raw = crate::store::schema::connect(path)?;
+    let raw = schema::connect(path)?;
     raw.execute_batch(
-        "CREATE TABLE IF NOT EXISTS probe(id INTEGER PRIMARY KEY,value TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
     )?;
     raw.pragma_update(None, "user_version", crate::store::SCHEMA_VERSION)?;
     drop(raw);

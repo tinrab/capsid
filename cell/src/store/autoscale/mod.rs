@@ -11,18 +11,6 @@ use crate::{
     workload::{DesiredSelection, Lifecycle, Workload},
 };
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS autoscale_policies(workload TEXT PRIMARY KEY
-        REFERENCES workloads(id),record TEXT NOT NULL);",
-    )?;
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS autoscale_queues(workload TEXT PRIMARY KEY
-        REFERENCES workloads(id),record TEXT NOT NULL);",
-    )?;
-    Ok(())
-}
-
 const PUT: &str = "
     INSERT INTO autoscale_policies (workload, record) VALUES (?1, ?2)
     ON CONFLICT(workload) DO UPDATE SET record = excluded.record";

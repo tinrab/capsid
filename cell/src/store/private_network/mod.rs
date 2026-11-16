@@ -61,12 +61,6 @@ struct PrivateRole {
     may_serve: bool,
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS private_networks(id TEXT PRIMARY KEY,name TEXT UNIQUE,record TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS private_service_addresses(number INTEGER PRIMARY KEY AUTOINCREMENT,service TEXT NOT NULL UNIQUE);")?;
-    Ok(())
-}
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {

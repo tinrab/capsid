@@ -6,6 +6,7 @@ use crate::{
     execution::{ACTIVE_CAPACITY, Completion},
     host::StateLayout,
     logs::RetainedLog,
+    store::{Database, schema},
     worker::WorkerRecord,
 };
 
@@ -107,9 +108,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
         CleanupState::TerminationConfirmed,
     )?;
     let connection = Connection::open_in_memory()?;
-    connection
-        .execute_batch("CREATE TABLE instances(id TEXT PRIMARY KEY,record TEXT NOT NULL);")?;
-    initialize(&connection)?;
+    schema::create(&connection, Database::Controller)?;
     let old = AttemptId::new();
     let save = |observation| -> Result {
         connection.execute(

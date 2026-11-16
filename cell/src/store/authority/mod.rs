@@ -11,7 +11,10 @@ use cell_raft::{LogStore, NodeId, Request, Response, applied_index, caught_up};
 use rusqlite::Connection as Sqlite;
 use tokio::sync::watch;
 
-use super::{AuthorityEpoch, StoreError};
+use super::{
+    AuthorityEpoch, StoreError, Transactions,
+    schema::{self, Database},
+};
 use crate::{host::StateLayout, ledger::Commits};
 
 pub(crate) const FIRST_MEMBER: NodeId = 1;
@@ -237,12 +240,8 @@ fn shared(path: &Path) -> Result<Arc<Shared>, StoreError> {
     Ok(group)
 }
 
-fn prepare(
-    path: &Path,
-    fresh: bool,
-    migrate: impl FnOnce(&Sqlite) -> Result<(), StoreError>,
-) -> Result<Sqlite, StoreError> {
-    let projection = super::schema::connect(path)?;
+fn prepare(path: &Path, fresh: bool, database: Database) -> Result<Sqlite, StoreError> {
+    let mut projection = schema::connect(path)?;
     if fresh && applied_index(&projection)?.is_some() {
         return Err(StoreError::Authority(
             "controller log is missing; refusing to replace accepted history".into(),
@@ -250,13 +249,9 @@ fn prepare(
     }
 
     // Schema is identical on every member, so it is not replicated.
-    migrate(&projection)?;
-    let schema: u32 = projection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if schema != super::SCHEMA_VERSION {
-        return Err(StoreError::Authority(
-            "migration did not produce the target controller schema".into(),
-        ));
-    }
+    let tx = projection.write()?;
+    schema::create(&tx, database)?;
+    tx.commit()?;
     Ok(projection)
 }
 
@@ -281,12 +276,8 @@ fn start(path: &Path, ephemeral: Option<tempfile::TempDir>) -> Result<Shared, St
         (false, false) => Mode::Existing,
     };
     let registry = registry_path(path);
-    let projection = prepare(path, fresh, super::migrate_controller)?;
-    projection.execute_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS {HISTORY_TABLE}(id INTEGER PRIMARY KEY CHECK(id=1),
-            epoch TEXT NOT NULL);"
-    ))?;
-    drop(prepare(&registry, fresh, super::registry::migrate)?);
+    let projection = prepare(path, fresh, Database::Controller)?;
+    drop(prepare(&registry, fresh, Database::Registry)?);
     let epoch = if fresh {
         let epoch = uuid::Uuid::new_v4().to_string();
         LogStore::open(&log)?.set_label(EPOCH_LABEL, &epoch)?;

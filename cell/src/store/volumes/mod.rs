@@ -80,15 +80,6 @@ pub(crate) fn validate_mounts(
     Ok(())
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS volume_head(id INTEGER PRIMARY KEY CHECK(id=1),record TEXT);
-        INSERT OR IGNORE INTO volume_head VALUES(1,NULL);
-        CREATE TABLE IF NOT EXISTS worker_volumes(id TEXT PRIMARY KEY,record TEXT NOT NULL);",
-    )?;
-    Ok(())
-}
-
 fn worker_volumes(connection: &Connection) -> Result<Vec<Volume>, StoreError> {
     records::list(
         connection,

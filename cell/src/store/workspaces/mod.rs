@@ -18,26 +18,6 @@ use crate::{
     workspace::{self, Access, Attachment, Execution, Grant, Intent, MountState, State, Workspace},
 };
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS workspaces (
-            id TEXT PRIMARY KEY, name TEXT UNIQUE, storage TEXT NOT NULL REFERENCES instances(id),
-            record TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS workspace_storage ON workspaces(storage);
-         CREATE TABLE IF NOT EXISTS workspace_attachments (
-            id TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(id),
-            instance TEXT NOT NULL REFERENCES instances(id), record TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS workspace_attachment_workspace ON workspace_attachments(workspace);
-         CREATE INDEX IF NOT EXISTS workspace_attachment_instance ON workspace_attachments(instance);
-         CREATE TABLE IF NOT EXISTS workspace_storage_uids (
-            volume TEXT PRIMARY KEY REFERENCES volumes(id), storage TEXT NOT NULL REFERENCES instances(id), next_uid INTEGER NOT NULL
-         );",
-    )?;
-    Ok(())
-}
-
 const REFERENCES_ATTEMPT: &str = "
     SELECT EXISTS(
         SELECT 1 FROM workspace_attachments

@@ -37,19 +37,6 @@ const PUT_CATALOG: &str = "
     INSERT INTO egress_catalog VALUES (?1, ?2, ?3)
     ON CONFLICT(id) DO UPDATE SET revision = excluded.revision";
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS egress_catalog (
-            id TEXT PRIMARY KEY, name TEXT UNIQUE, revision INTEGER NOT NULL CHECK(revision>0)
-         );
-         CREATE TABLE IF NOT EXISTS egress_revisions (
-            id TEXT NOT NULL REFERENCES egress_catalog(id), revision INTEGER NOT NULL CHECK(revision>0),
-            record TEXT NOT NULL, PRIMARY KEY(id,revision)
-         );",
-    )?;
-    grants::initialize(connection)
-}
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "operation", deny_unknown_fields)]
 enum Mutation {

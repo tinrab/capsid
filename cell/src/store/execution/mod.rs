@@ -90,21 +90,6 @@ pub(crate) fn read(connection: &Connection) -> Result<Option<Receipt>, StoreErro
     }
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS execution_head(id INTEGER PRIMARY KEY CHECK(id=1),
-             sequence INTEGER NOT NULL CHECK(sequence>=0),digest TEXT,
-             CHECK((sequence=0 AND digest IS NULL) OR (sequence>0 AND digest IS NOT NULL)));
-         INSERT OR IGNORE INTO execution_head VALUES(1,0,NULL);
-         CREATE TABLE IF NOT EXISTS execution_intents(instance TEXT PRIMARY KEY,record TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS execution_attempts(attempt TEXT PRIMARY KEY,instance TEXT NOT NULL,record TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS execution_attempts_instance ON execution_attempts(instance);
-         CREATE TABLE IF NOT EXISTS execution_outbox(instance TEXT PRIMARY KEY,record TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS execution_retired_attempts(attempt TEXT PRIMARY KEY,instance TEXT NOT NULL);"
-    )?;
-    Ok(())
-}
-
 fn positive(sequence: i64) -> Result<NonZeroU64, StoreError> {
     u64::try_from(sequence)
         .ok()

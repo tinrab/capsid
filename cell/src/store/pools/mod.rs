@@ -49,15 +49,6 @@ impl Named for Record {
     const BY_NAME: &'static str = "SELECT record FROM sandbox_pools WHERE name = ?1";
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS sandbox_pools(id TEXT PRIMARY KEY,name TEXT UNIQUE,record TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS pool_members(request TEXT PRIMARY KEY,pool TEXT NOT NULL REFERENCES sandbox_pools(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS pool_members_owner ON pool_members(pool);
-        CREATE TABLE IF NOT EXISTS pool_claims(request TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,pool TEXT NOT NULL REFERENCES sandbox_pools(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS pool_claims_owner ON pool_claims(pool);")?;
-    Ok(())
-}
-
 fn find_pool(connection: &Connection, id: PoolId) -> Result<Record, StoreError> {
     records::find(connection, Record::BY_ID, [id], Resource::Pool, id)
 }

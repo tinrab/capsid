@@ -14,16 +14,6 @@ use crate::{
     workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS guest_children(
-            workload TEXT PRIMARY KEY, parent TEXT NOT NULL, name TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);",
-    )?;
-    Ok(())
-}
-
 const CHILDREN: &str = "
     SELECT c.name, w.record FROM guest_children c
     JOIN workloads w ON w.id = c.workload

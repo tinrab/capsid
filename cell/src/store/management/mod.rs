@@ -80,20 +80,6 @@ pub struct Lease {
     pub command: Option<NonZeroU64>,
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS remote_management(id TEXT PRIMARY KEY,
-            instance TEXT NOT NULL REFERENCES instances(id),record TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS remote_management_live ON remote_management(instance)
-            WHERE json_extract(record,'$.state.kind') <> 'released';
-         CREATE INDEX IF NOT EXISTS remote_management_request ON remote_management(
-            instance,json_extract(record,'$.intent.request'));
-         CREATE INDEX IF NOT EXISTS remote_management_node ON remote_management(
-            json_extract(record,'$.node')) WHERE json_extract(record,'$.state.kind') <> 'released';",
-    )?;
-    Ok(())
-}
-
 fn leases(connection: &Connection, instance: Option<InstanceId>) -> Result<Vec<Lease>, StoreError> {
     records::list(connection, LEASES, [instance])
 }
@@ -501,12 +487,6 @@ pub(crate) fn check_worker_tables(connection: &Connection) -> Result<(), StoreEr
             "worker management launch ownership is missing or invalid".into(),
         ));
     }
-    Ok(())
-}
-
-pub(crate) fn initialize_worker(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS execution_management(id TEXT PRIMARY KEY,instance TEXT NOT NULL,record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS execution_management_instance ON execution_management(instance);")?;
     Ok(())
 }
 

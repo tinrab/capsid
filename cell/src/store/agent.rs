@@ -34,14 +34,6 @@ pub(crate) fn read(connection: &Connection) -> Result<(Option<AgentTag>, u64), S
     }
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE agent_state(id INTEGER PRIMARY KEY CHECK(id=1),
-        generation INTEGER NOT NULL CHECK(generation>=0),agent TEXT,controller_epoch INTEGER NOT NULL CHECK(controller_epoch>=0),
-        CHECK((generation=0 AND agent IS NULL) OR (generation>0 AND agent IS NOT NULL)));
-        INSERT INTO agent_state VALUES(1,0,NULL,0);")?;
-    Ok(())
-}
-
 impl WorkerJournal {
     pub(crate) fn begin_agent(&mut self) -> Result<(AgentTag, u64), StoreError> {
         self.begin_node_agent(crate::cluster::Role::Worker)

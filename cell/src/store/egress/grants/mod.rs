@@ -22,27 +22,6 @@ use crate::{
     store::Resource,
 };
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS egress_grants (
-            id TEXT PRIMARY KEY, instance TEXT NOT NULL REFERENCES instances(id),
-            attempt TEXT NOT NULL UNIQUE, record TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS egress_operations (
-            id TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES egress_grants(id), record TEXT NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS egress_operations_grant_id ON egress_operations(grant_id, id);
-         CREATE INDEX IF NOT EXISTS egress_operations_state
-             ON egress_operations(grant_id, json_extract(record, '$.state.kind'), id);
-         CREATE INDEX IF NOT EXISTS egress_operations_outcome
-             ON egress_operations(grant_id, json_extract(record, '$.state.outcome'), id);
-         CREATE TABLE IF NOT EXISTS egress_terminated (
-            attempt TEXT PRIMARY KEY, instance TEXT NOT NULL REFERENCES instances(id), record TEXT NOT NULL
-         );",
-    )?;
-    Ok(())
-}
-
 const PUT_GRANT: &str = "
     INSERT INTO egress_grants VALUES (?1, ?2, ?3, ?4)
     ON CONFLICT(id) DO UPDATE SET record = excluded.record";

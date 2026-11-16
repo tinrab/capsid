@@ -42,12 +42,6 @@ enum Receipt {
     },
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch("CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY,name TEXT UNIQUE,instance TEXT NOT NULL REFERENCES instances(id),record TEXT NOT NULL);
-        CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance);")?;
-    Ok(())
-}
-
 const CATALOG_BUSY: &str = "
     SELECT EXISTS(
         SELECT 1 FROM checkpoints

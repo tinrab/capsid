@@ -8,6 +8,398 @@ pub(crate) const VERSION: u32 = 4;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+const CONTROLLER: &str = "
+    CREATE TABLE IF NOT EXISTS controller_history (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        epoch TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS instances (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        creation_request TEXT UNIQUE NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS instances_current_attempt ON instances(json_extract(record, '$.attempt'));
+    CREATE INDEX IF NOT EXISTS instances_worker ON instances(json_extract(record, '$.worker'));
+    CREATE TABLE IF NOT EXISTS operations (
+        id TEXT PRIMARY KEY,
+        request TEXT UNIQUE NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS requests (
+        kind TEXT NOT NULL,
+        request TEXT NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY(kind, request)
+    );
+    CREATE TABLE IF NOT EXISTS run_intents (
+        request TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS copy_requests (
+        request TEXT PRIMARY KEY,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        action TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS copy_requests_instance ON copy_requests(instance);
+    CREATE TABLE IF NOT EXISTS attempt_history (
+        id TEXT PRIMARY KEY,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS attempt_history_instance ON attempt_history(instance);
+    CREATE TABLE IF NOT EXISTS volumes (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS completion_logs (
+        instance TEXT PRIMARY KEY REFERENCES instances(id),
+        application BLOB NOT NULL,
+        serial BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workloads (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workload_revisions (
+        id TEXT PRIMARY KEY,
+        workload TEXT NOT NULL REFERENCES workloads(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workload_sources (
+        revision TEXT PRIMARY KEY REFERENCES workload_revisions(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS job_runs (
+        id TEXT PRIMARY KEY,
+        workload TEXT NOT NULL REFERENCES workloads(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workload_launches (
+        request TEXT PRIMARY KEY,
+        workload TEXT NOT NULL REFERENCES workloads(id),
+        revision TEXT NOT NULL REFERENCES workload_revisions(id)
+    );
+    CREATE TABLE IF NOT EXISTS private_networks (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS private_service_addresses (
+        number INTEGER PRIMARY KEY AUTOINCREMENT,
+        service TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE IF NOT EXISTS execution_channels (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS execution_assignments (
+        instance TEXT PRIMARY KEY,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS remote_attempt_logs (
+        attempt TEXT PRIMARY KEY,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        application TEXT NOT NULL,
+        serial TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS remote_management (
+        id TEXT PRIMARY KEY,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS remote_management_live ON remote_management(instance)
+        WHERE json_extract(record, '$.state.kind') <> 'released';
+    CREATE INDEX IF NOT EXISTS remote_management_request
+        ON remote_management(instance, json_extract(record, '$.intent.request'));
+    CREATE INDEX IF NOT EXISTS remote_management_node ON remote_management(json_extract(record, '$.node'))
+        WHERE json_extract(record, '$.state.kind') <> 'released';
+    CREATE TABLE IF NOT EXISTS checkpoints (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS checkpoints_instance ON checkpoints(instance);
+    CREATE TABLE IF NOT EXISTS templates (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS templates_source ON templates(instance);
+    CREATE TABLE IF NOT EXISTS sandbox_pools (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS pool_members (
+        request TEXT PRIMARY KEY,
+        pool TEXT NOT NULL REFERENCES sandbox_pools(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS pool_members_owner ON pool_members(pool);
+    CREATE TABLE IF NOT EXISTS pool_claims (
+        request TEXT PRIMARY KEY,
+        id TEXT UNIQUE NOT NULL,
+        pool TEXT NOT NULL REFERENCES sandbox_pools(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS pool_claims_owner ON pool_claims(pool);
+    CREATE TABLE IF NOT EXISTS autoscale_policies (
+        workload TEXT PRIMARY KEY REFERENCES workloads(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS autoscale_queues (
+        workload TEXT PRIMARY KEY REFERENCES workloads(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS node_policies (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS worker_losses (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS job_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS job_group_members (
+        workload TEXT PRIMARY KEY REFERENCES workloads(id),
+        group_id TEXT NOT NULL REFERENCES job_groups(id),
+        submission TEXT UNIQUE NOT NULL,
+        queue_order INTEGER UNIQUE NOT NULL CHECK(queue_order > 0),
+        slot_run TEXT REFERENCES job_runs(id),
+        slot_order INTEGER,
+        cancel_request TEXT NOT NULL,
+        remove_request TEXT NOT NULL,
+        CHECK((slot_run IS NULL) = (slot_order IS NULL)),
+        CHECK(slot_order IS NULL OR slot_order > 0)
+    );
+    CREATE INDEX IF NOT EXISTS job_group_queue ON job_group_members(group_id, queue_order);
+    CREATE TABLE IF NOT EXISTS workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        storage TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS workspace_storage ON workspaces(storage);
+    CREATE TABLE IF NOT EXISTS workspace_attachments (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL REFERENCES workspaces(id),
+        instance TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS workspace_attachment_workspace ON workspace_attachments(workspace);
+    CREATE INDEX IF NOT EXISTS workspace_attachment_instance ON workspace_attachments(instance);
+    CREATE TABLE IF NOT EXISTS workspace_storage_uids (
+        volume TEXT PRIMARY KEY REFERENCES volumes(id),
+        storage TEXT NOT NULL REFERENCES instances(id),
+        next_uid INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS managed_secret_key (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        envelope BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS managed_secrets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        revision INTEGER NOT NULL CHECK(revision > 0)
+    );
+    CREATE TABLE IF NOT EXISTS managed_secret_revisions (
+        secret TEXT NOT NULL REFERENCES managed_secrets(id),
+        revision INTEGER NOT NULL CHECK(revision > 0),
+        envelope BLOB NOT NULL,
+        PRIMARY KEY(secret, revision)
+    );
+    CREATE TABLE IF NOT EXISTS registry_logins (
+        registry TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        secret TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS egress_catalog (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        revision INTEGER NOT NULL CHECK(revision > 0)
+    );
+    CREATE TABLE IF NOT EXISTS egress_revisions (
+        id TEXT NOT NULL REFERENCES egress_catalog(id),
+        revision INTEGER NOT NULL CHECK(revision > 0),
+        record TEXT NOT NULL,
+        PRIMARY KEY(id, revision)
+    );
+    CREATE TABLE IF NOT EXISTS egress_grants (
+        id TEXT PRIMARY KEY,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        attempt TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS egress_operations (
+        id TEXT PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES egress_grants(id),
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS egress_operations_grant_id ON egress_operations(grant_id, id);
+    CREATE INDEX IF NOT EXISTS egress_operations_state
+        ON egress_operations(grant_id, json_extract(record, '$.state.kind'), id);
+    CREATE INDEX IF NOT EXISTS egress_operations_outcome
+        ON egress_operations(grant_id, json_extract(record, '$.state.outcome'), id);
+    CREATE TABLE IF NOT EXISTS egress_terminated (
+        attempt TEXT PRIMARY KEY,
+        instance TEXT NOT NULL REFERENCES instances(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ledgers (
+        id TEXT PRIMARY KEY,
+        name TEXT UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ledger_entries (
+        ledger TEXT NOT NULL REFERENCES ledgers(id),
+        position INTEGER NOT NULL,
+        bytes INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY(ledger, position)
+    );
+    CREATE TABLE IF NOT EXISTS ledger_snapshots (
+        ledger TEXT PRIMARY KEY REFERENCES ledgers(id),
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS publication_routes (workload TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS guest_children (
+        workload TEXT PRIMARY KEY,
+        parent TEXT NOT NULL,
+        name TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS guest_children_parent ON guest_children(parent);";
+
+const REGISTRY: &str = "
+    CREATE TABLE IF NOT EXISTS identity (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        cluster TEXT NOT NULL,
+        ca TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tokens (
+        hash TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        expires INTEGER NOT NULL,
+        node TEXT,
+        csr_hash TEXT,
+        certificate TEXT
+    );
+    CREATE TABLE IF NOT EXISTS nodes (
+        id TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS certificates (
+        hash TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        receipt TEXT UNIQUE NOT NULL,
+        csr_hash TEXT NOT NULL,
+        expires INTEGER NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS controller_epoch (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        generation INTEGER NOT NULL CHECK(generation >= 0)
+    );
+    CREATE TABLE IF NOT EXISTS worker_sessions (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS credential_recoveries (
+        request TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        csr_hash TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS proxy_routes (
+        node TEXT PRIMARY KEY,
+        workload TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS proxy_route_workload ON proxy_routes(workload);
+    CREATE TABLE IF NOT EXISTS proxy_fences (
+        node TEXT PRIMARY KEY,
+        request TEXT NOT NULL,
+        receipt TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS proxy_relays (node TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS peer_bindings (
+        node TEXT PRIMARY KEY,
+        peer TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS peer_binding_receipts (
+        request TEXT PRIMARY KEY,
+        node TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        expires INTEGER NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS retired_peer_keys (peer TEXT PRIMARY KEY, node TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS controllers (
+        member INTEGER PRIMARY KEY CHECK(member > 0),
+        node TEXT UNIQUE NOT NULL,
+        address TEXT NOT NULL,
+        join_token TEXT UNIQUE
+    );";
+
+const WORKER: &str = "
+    CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS controller_authority (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        epoch TEXT
+    );
+    INSERT OR IGNORE INTO controller_authority (id, epoch) VALUES (1, NULL);
+    CREATE TABLE IF NOT EXISTS node_identity (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        node TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS node_cluster (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        cluster TEXT,
+        ca TEXT,
+        CHECK((cluster IS NULL AND ca IS NULL) OR (cluster IS NOT NULL AND ca IS NOT NULL))
+    );
+    INSERT OR IGNORE INTO node_cluster (id, cluster, ca) VALUES (1, NULL, NULL);
+    CREATE TABLE IF NOT EXISTS node_role (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        role TEXT NOT NULL CHECK(role IN ('worker', 'proxy'))
+    );
+    INSERT OR IGNORE INTO node_role (id, role) VALUES (1, 'worker');
+    CREATE TABLE IF NOT EXISTS agent_state (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        generation INTEGER NOT NULL CHECK(generation >= 0),
+        agent TEXT,
+        controller_epoch INTEGER NOT NULL CHECK(controller_epoch >= 0),
+        CHECK((generation = 0 AND agent IS NULL) OR (generation > 0 AND agent IS NOT NULL))
+    );
+    INSERT OR IGNORE INTO agent_state (id, generation, agent, controller_epoch) VALUES (1, 0, NULL, 0);
+    CREATE TABLE IF NOT EXISTS execution_head (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        sequence INTEGER NOT NULL CHECK(sequence >= 0),
+        digest TEXT,
+        CHECK((sequence = 0 AND digest IS NULL) OR (sequence > 0 AND digest IS NOT NULL))
+    );
+    INSERT OR IGNORE INTO execution_head (id, sequence, digest) VALUES (1, 0, NULL);
+    CREATE TABLE IF NOT EXISTS execution_intents (instance TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS execution_attempts (
+        attempt TEXT PRIMARY KEY,
+        instance TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS execution_attempts_instance ON execution_attempts(instance);
+    CREATE TABLE IF NOT EXISTS execution_outbox (instance TEXT PRIMARY KEY, record TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS execution_retired_attempts (
+        attempt TEXT PRIMARY KEY,
+        instance TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS execution_management (
+        id TEXT PRIMARY KEY,
+        instance TEXT NOT NULL,
+        record TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS execution_management_instance ON execution_management(instance);
+    CREATE TABLE IF NOT EXISTS volume_head (id INTEGER PRIMARY KEY CHECK(id = 1), record TEXT);
+    INSERT OR IGNORE INTO volume_head (id, record) VALUES (1, NULL);
+    CREATE TABLE IF NOT EXISTS worker_volumes (id TEXT PRIMARY KEY, record TEXT NOT NULL);";
+
 const PULLS: &str = "
     CREATE TABLE IF NOT EXISTS pulls (request TEXT PRIMARY KEY, record TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS registry_names (
@@ -39,6 +431,9 @@ const IMAGES: &str = "
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Database {
+    Controller,
+    Registry,
+    Worker,
     Pulls,
     Prunes,
     Images,
@@ -47,6 +442,9 @@ pub(crate) enum Database {
 impl Database {
     fn schema(self) -> &'static str {
         match self {
+            Self::Controller => CONTROLLER,
+            Self::Registry => REGISTRY,
+            Self::Worker => WORKER,
             Self::Pulls => PULLS,
             Self::Prunes => PRUNES,
             Self::Images => IMAGES,
@@ -73,8 +471,8 @@ pub(crate) fn version(connection: &Connection) -> Result<u32, StoreError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-pub(crate) fn create(connection: &Connection, schema: &str) -> Result<(), StoreError> {
-    connection.execute_batch(schema)?;
+pub(crate) fn create(connection: &Connection, database: Database) -> Result<(), StoreError> {
+    connection.execute_batch(database.schema())?;
     connection.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }
@@ -82,7 +480,7 @@ pub(crate) fn create(connection: &Connection, schema: &str) -> Result<(), StoreE
 pub(crate) fn open(path: &Path, database: Database) -> Result<Connection, StoreError> {
     let mut connection = connect(path)?;
     let tx = connection.write()?;
-    create(&tx, database.schema())?;
+    create(&tx, database)?;
     tx.commit()?;
     Ok(connection)
 }

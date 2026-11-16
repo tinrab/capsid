@@ -1,15 +1,7 @@
-use rusqlite::{Connection, params};
+use rusqlite::params;
 
 use super::{ControllerStore, StoreError, records};
 use crate::{domain::WorkloadId, publication::wire::Route, versions, workload::PublicationTarget};
-
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS publication_routes(workload TEXT PRIMARY KEY,
-            record TEXT NOT NULL);",
-    )?;
-    Ok(())
-}
 
 const PUT_ROUTE: &str = "
     INSERT INTO publication_routes (workload, record) VALUES (?1, ?2)

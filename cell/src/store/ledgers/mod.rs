@@ -181,22 +181,6 @@ pub(crate) fn record_event(
     save(connection, &ledger)
 }
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS ledgers (
-            id TEXT PRIMARY KEY, name TEXT UNIQUE, record TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS ledger_entries (
-            ledger TEXT NOT NULL REFERENCES ledgers(id), position INTEGER NOT NULL,
-            bytes INTEGER NOT NULL, record TEXT NOT NULL, PRIMARY KEY(ledger, position)
-         );
-         CREATE TABLE IF NOT EXISTS ledger_snapshots (
-            ledger TEXT PRIMARY KEY REFERENCES ledgers(id), record TEXT NOT NULL
-         );",
-    )?;
-    Ok(())
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Receipt {

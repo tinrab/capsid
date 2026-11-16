@@ -20,28 +20,6 @@ use crate::{
     workload::{Kind, Spec, Workload},
 };
 
-pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS job_groups (
-            id TEXT PRIMARY KEY, name TEXT UNIQUE, record TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS job_group_members (
-            workload TEXT PRIMARY KEY REFERENCES workloads(id),
-            group_id TEXT NOT NULL REFERENCES job_groups(id),
-            submission TEXT UNIQUE NOT NULL,
-            queue_order INTEGER UNIQUE NOT NULL CHECK (queue_order > 0),
-            slot_run TEXT REFERENCES job_runs(id),
-            slot_order INTEGER,
-            cancel_request TEXT NOT NULL,
-            remove_request TEXT NOT NULL,
-            CHECK ((slot_run IS NULL) = (slot_order IS NULL)),
-            CHECK (slot_order IS NULL OR slot_order > 0)
-         );
-         CREATE INDEX IF NOT EXISTS job_group_queue ON job_group_members(group_id,queue_order);",
-    )?;
-    Ok(())
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Membership {
     pub group: JobGroupId,
