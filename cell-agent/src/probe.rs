@@ -1,24 +1,21 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::Write,
     net::{Ipv4Addr, TcpListener},
     path::Path,
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use cell_guest::{Error, Result, transport::Transport};
 use cell_protocol::{boot::Platform, ports::PROBE};
-
-use crate::transport::Transport;
 
 const MARKER: &str = "/.cell-probe";
 const GPU_CONTROL: &str = "/dev/nvidiactl";
 const DEADLINE: Duration = Duration::from_secs(20);
 
-pub(crate) fn run(gpu: bool) -> io::Result<()> {
+pub(crate) fn run(gpu: bool) -> Result<()> {
     if gpu && !Path::new(GPU_CONTROL).exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
+        return Err(Error::Rejected(
             "the container has no NVIDIA control device",
         ));
     }
@@ -33,20 +30,9 @@ pub(crate) fn run(gpu: bool) -> io::Result<()> {
 
     let mut host = transport.connect(PROBE)?;
     host.write_all(if kept { b"kept\n" } else { b"fresh\n" })?;
-    listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + DEADLINE;
-    loop {
-        match listener.accept() {
-            Ok(mut stream) => {
-                stream.set_nonblocking(false)?;
-                return stream.write_all(b"ok\n");
-            }
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    let mut stream = listener
+        .accept_within(DEADLINE)?
+        .ok_or(Error::TimedOut("container probe"))?;
+    stream.write_all(b"ok\n")?;
+    Ok(())
 }

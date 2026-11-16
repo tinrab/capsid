@@ -14,29 +14,31 @@ use std::{
 };
 
 use cell_protocol::boot::{CONTAINER_CHANNEL, Platform, guest_socket, host_socket};
+use cell_relay::Handshake;
+use rustix::event::{PollFd, PollFlags, Timespec};
+use socket2::Socket;
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
 #[derive(Debug, Clone)]
-pub(crate) enum Transport {
+pub enum Transport {
     Vsock,
 
     Unix(PathBuf),
 }
 
 impl Transport {
-    pub(crate) fn for_platform(platform: Platform) -> Self {
+    pub fn for_platform(platform: Platform) -> Self {
         match platform {
             Platform::Vm => Self::Vsock,
             Platform::Container => Self::Unix(PathBuf::from(CONTAINER_CHANNEL)),
         }
     }
 
-    pub(crate) fn listen(&self, port: u32) -> io::Result<Listener> {
-        match self {
-            Self::Vsock => Ok(Listener::Vsock(VsockListener::bind_with_cid_port(
-                VMADDR_CID_ANY,
-                port,
-            )?)),
+    pub fn listen(&self, port: u32) -> io::Result<Listener> {
+        let listener = match self {
+            Self::Vsock => {
+                Listener::Vsock(VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?)
+            }
             Self::Unix(directory) => {
                 let path = guest_socket(directory, port);
                 remove_stale(&path)?;
@@ -44,12 +46,16 @@ impl Transport {
                 // The host connects as its own user; its private channel
                 // directory, not the socket mode, keeps other host users out.
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o666))?;
-                Ok(Listener::Unix(listener))
+                Listener::Unix(listener)
             }
-        }
+        };
+        // Accepting polls first; a nonblocking listener keeps a lost race
+        // with another acceptor from blocking the caller.
+        listener.set_nonblocking()?;
+        Ok(listener)
     }
 
-    pub(crate) fn connect(&self, port: u32) -> io::Result<Stream> {
+    pub fn connect(&self, port: u32) -> io::Result<Stream> {
         match self {
             Self::Vsock => Ok(Stream::Vsock(VsockStream::connect_with_cid_port(
                 VMADDR_CID_HOST,
@@ -69,62 +75,105 @@ fn remove_stale(path: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) enum Listener {
+pub enum Listener {
     Vsock(VsockListener),
     Unix(UnixListener),
 }
 
 impl Listener {
-    pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+    fn set_nonblocking(&self) -> io::Result<()> {
         match self {
-            Self::Vsock(listener) => listener.set_nonblocking(nonblocking),
-            Self::Unix(listener) => listener.set_nonblocking(nonblocking),
+            Self::Vsock(listener) => listener.set_nonblocking(true),
+            Self::Unix(listener) => listener.set_nonblocking(true),
         }
     }
 
-    pub(crate) fn accept(&self) -> io::Result<Stream> {
-        match self {
+    pub fn accept_within(&self, timeout: Duration) -> io::Result<Option<Stream>> {
+        let mut descriptor = [PollFd::new(self, PollFlags::IN)];
+        let timeout = Timespec::try_from(timeout)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        match rustix::event::poll(&mut descriptor, Some(&timeout)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => return Ok(None),
+            Ok(_) => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        let accepted = match self {
             Self::Vsock(listener) => listener.accept().map(|(stream, _)| Stream::Vsock(stream)),
             Self::Unix(listener) => listener.accept().map(|(stream, _)| Stream::Unix(stream)),
+        };
+        match accepted {
+            Ok(stream) => Ok(Some(stream)),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
         }
     }
 }
 
-pub(crate) enum Stream {
+impl AsFd for Listener {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Self::Vsock(listener) => listener.as_fd(),
+            Self::Unix(listener) => listener.as_fd(),
+        }
+    }
+}
+
+pub enum Stream {
     Vsock(VsockStream),
     Unix(UnixStream),
 }
 
 impl Stream {
-    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+    pub fn is_host(&self) -> io::Result<bool> {
+        match self {
+            Self::Vsock(stream) => Ok(stream.peer_addr()?.cid() == VMADDR_CID_HOST),
+            Self::Unix(_) => Ok(true),
+        }
+    }
+
+    pub fn handshake(&self) -> io::Result<Handshake> {
+        Ok(Handshake::new(Socket::from(
+            self.as_fd().try_clone_to_owned()?,
+        )))
+    }
+
+    pub fn try_clone(&self) -> io::Result<Self> {
         match self {
             Self::Vsock(stream) => stream.try_clone().map(Self::Vsock),
             Self::Unix(stream) => stream.try_clone().map(Self::Unix),
         }
     }
 
-    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
         match self {
             Self::Vsock(stream) => stream.shutdown(how),
             Self::Unix(stream) => stream.shutdown(how),
         }
     }
 
-    pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Self::Vsock(stream) => stream.set_read_timeout(timeout),
             Self::Unix(stream) => stream.set_read_timeout(timeout),
         }
     }
 
-    pub(crate) fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+    pub fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         match self {
             Self::Vsock(stream) => stream.set_write_timeout(timeout),
             Self::Unix(stream) => stream.set_write_timeout(timeout),
         }
     }
 
-    pub(crate) fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+    pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
         match self {
             Self::Vsock(stream) => stream.set_nonblocking(nonblocking),
             Self::Unix(stream) => stream.set_nonblocking(nonblocking),

@@ -1,10 +1,11 @@
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
 };
 
+use cell_guest::{Error, Result, files::write_atomic};
 use cell_protocol::boot::Platform;
 use nix::unistd::{Gid, Uid};
 use rustix::{
@@ -14,6 +15,10 @@ use rustix::{
 };
 
 use crate::platform;
+
+const OWNER_FILE: &str = "owner.json";
+
+const RESOLVER: &[u8] = b"nameserver 172.30.0.1\noptions timeout:2 attempts:2\n";
 
 #[derive(Clone)]
 pub(crate) struct Identity {
@@ -30,7 +35,7 @@ struct SavedOwner {
     gid: u32,
 }
 
-fn owner_directory() -> io::Result<OwnedFd> {
+fn owner_directory() -> Result<OwnedFd> {
     let data = rustix::fs::open(
         platform::data_root(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -49,49 +54,27 @@ fn owner_directory() -> io::Result<OwnedFd> {
     )?;
     let stat = rustix::fs::fstat(&root)?;
     if stat.st_uid != 0 || stat.st_mode & 0o077 != 0 {
-        return Err(io::Error::other(
+        return Err(Error::Rejected(
             "launch identity must be private and owned by guest root",
         ));
     }
     Ok(root)
 }
 
-pub(crate) fn remember_owner(user: &str, identity: &Identity) -> io::Result<()> {
-    let directory = owner_directory()?;
-    let temporary = format!(".owner-{}", uuid::Uuid::new_v4());
-    let mut file = File::from(rustix::fs::openat(
-        &directory,
-        temporary.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::from_raw_mode(0o600),
-    )?);
-    let result = (|| {
-        serde_json::to_writer(
-            &mut file,
-            &SavedOwner {
-                user: user.to_owned(),
-                uid: identity.uid.as_raw(),
-                gid: identity.gid.as_raw(),
-            },
-        )
-        .map_err(io::Error::other)?;
-        file.flush()?;
-        file.sync_all()?;
-        rustix::fs::renameat(&directory, temporary.as_str(), &directory, "owner.json")?;
-        rustix::fs::fsync(&directory)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = rustix::fs::unlinkat(&directory, temporary.as_str(), rustix::fs::AtFlags::empty());
-    }
-    result
+pub(crate) fn remember_owner(user: &str, identity: &Identity) -> Result<()> {
+    let bytes = serde_json::to_vec(&SavedOwner {
+        user: user.to_owned(),
+        uid: identity.uid.as_raw(),
+        gid: identity.gid.as_raw(),
+    })?;
+    write_atomic(owner_directory()?, OWNER_FILE, &bytes, 0o600)
 }
 
-pub(crate) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
+pub(crate) fn management_owner(user: &str) -> Result<cell_files::Owner> {
     let directory = owner_directory()?;
     let file = match rustix::fs::openat(
         &directory,
-        "owner.json",
+        OWNER_FILE,
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
         Mode::empty(),
     ) {
@@ -112,13 +95,12 @@ pub(crate) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
         || stat.st_uid != 0
         || stat.st_size > 4096
     {
-        return Err(io::Error::other("invalid retained application identity"));
+        return Err(Error::Rejected("invalid retained application identity"));
     }
 
-    let saved: SavedOwner =
-        serde_json::from_reader(File::from(file).take(4097)).map_err(io::Error::other)?;
+    let saved: SavedOwner = serde_json::from_reader(File::from(file).take(4097))?;
     if saved.user != user {
-        return Err(io::Error::other(
+        return Err(Error::Rejected(
             "retained identity differs from the original application user",
         ));
     }
@@ -128,53 +110,26 @@ pub(crate) fn management_owner(user: &str) -> io::Result<cell_files::Owner> {
 pub(crate) struct ApplicationRoot(OwnedFd);
 
 impl ApplicationRoot {
-    pub fn initialize_clone(&self, attempt: &str) -> io::Result<()> {
-        use std::io::Write as _;
-        match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        let directory =
-            self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
-        let temporary = format!(".cell-machine-id-{attempt}");
-        let mut file = File::from(rustix::fs::openat(
-            &directory,
-            temporary.as_str(),
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o444),
-        )?);
-        writeln!(file, "{}", attempt.replace('-', ""))?;
-        file.sync_all()?;
-        rustix::fs::renameat(&directory, temporary.as_str(), &directory, "machine-id")?;
-        File::from(directory).sync_all()
+    pub fn initialize_clone(&self, attempt: &str) -> Result<()> {
+        let machine = format!("{}\n", attempt.replace('-', ""));
+        write_atomic(self.etc()?, "machine-id", machine.as_bytes(), 0o444)
     }
 
-    pub fn configure_dns(&self, attempt: &str) -> io::Result<()> {
-        use std::io::Write;
-        match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(error) => return Err(error.into()),
-        }
-
-        let directory =
-            self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)?;
-        let temporary = format!(".cell-resolv-{attempt}");
-        let mut file = File::from(rustix::fs::openat(
-            &directory,
-            temporary.as_str(),
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o644),
-        )?);
-        file.write_all(b"nameserver 172.30.0.1\noptions timeout:2 attempts:2\n")?;
-        file.sync_all()?;
+    pub fn configure_dns(&self) -> Result<()> {
         // Replace the leaf itself. Never modify an image hardlink or follow a
         // resolver symlink into the guest's management runtime.
-        rustix::fs::renameat(&directory, temporary.as_str(), &directory, "resolv.conf")?;
-        File::from(directory).sync_all()
+        write_atomic(self.etc()?, "resolv.conf", RESOLVER, 0o644)
     }
 
-    fn open_in_root(&self, path: &str, flags: OFlags) -> io::Result<OwnedFd> {
+    fn etc(&self) -> Result<OwnedFd> {
+        match rustix::fs::mkdirat(&self.0, "etc", Mode::from_raw_mode(0o755)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.open_in_root("/etc", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC)
+    }
+
+    fn open_in_root(&self, path: &str, flags: OFlags) -> Result<OwnedFd> {
         match rustix::fs::openat2(
             &self.0,
             path,
@@ -195,7 +150,7 @@ impl ApplicationRoot {
         }
     }
 
-    pub fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         Ok(Self(rustix::fs::open(
             path,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
@@ -203,13 +158,13 @@ impl ApplicationRoot {
         )?))
     }
 
-    fn file(&self, path: &str) -> io::Result<File> {
+    fn file(&self, path: &str) -> Result<File> {
         let file = File::from(self.open_in_root(
             path,
             OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
         )?);
         if !file.metadata()?.is_file() {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "application lookup requires a regular file",
             ));
         }
@@ -220,23 +175,25 @@ impl ApplicationRoot {
         self.file(path).is_ok()
     }
 
-    fn account_file(&self, path: &str) -> io::Result<String> {
+    fn account_file(&self, path: &str) -> Result<String> {
         let mut file = match self.file(path) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(String::new());
+            }
             Err(error) => return Err(error),
         };
         let mut text = String::new();
         (&mut file).take(512 * 1024 + 1).read_to_string(&mut text)?;
         if text.len() > 512 * 1024 || text.contains('\0') {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "image account file is invalid or exceeds 512 KiB",
             ));
         }
         Ok(text)
     }
 
-    pub fn resolve(&self, user: &str) -> io::Result<Identity> {
+    pub fn resolve(&self, user: &str) -> Result<Identity> {
         let (user, group) = user
             .split_once(':')
             .map_or((user, None), |(u, g)| (u, Some(g)));
@@ -250,7 +207,7 @@ impl ApplicationRoot {
         for line in records(&passwd) {
             let fields = line.split(':').collect::<Vec<_>>();
             if fields.len() != 7 {
-                return Err(io::Error::other("invalid image passwd record"));
+                return Err(Error::Rejected("invalid image passwd record"));
             }
 
             let uid = account_id(fields[2])?;
@@ -262,9 +219,9 @@ impl ApplicationRoot {
 
         let uid = numeric
             .or_else(|| entry.as_ref().map(|(_, uid, _)| *uid))
-            .ok_or_else(|| {
-                io::Error::other("image user was not found in application /etc/passwd")
-            })?;
+            .ok_or(Error::Rejected(
+                "image user was not found in application /etc/passwd",
+            ))?;
         let need_groups = group.is_some_and(|g| !g.bytes().all(|b| b.is_ascii_digit()))
             || (group.is_none() && entry.is_some());
         let group_file = if need_groups {
@@ -277,7 +234,7 @@ impl ApplicationRoot {
         for line in records(&group_file) {
             let fields = line.split(':').collect::<Vec<_>>();
             if fields.len() != 4 {
-                return Err(io::Error::other("invalid image group record"));
+                return Err(Error::Rejected("invalid image group record"));
             }
 
             let gid = account_id(fields[2])?;
@@ -294,16 +251,16 @@ impl ApplicationRoot {
         }
 
         let gid = match group {
-            Some(group) => numeric_id(group)?.or(named_gid).ok_or_else(|| {
-                io::Error::other("image group was not found in application /etc/group")
-            })?,
+            Some(group) => numeric_id(group)?.or(named_gid).ok_or(Error::Rejected(
+                "image group was not found in application /etc/group",
+            ))?,
             // An explicit numeric UID without a passwd entry uses GID 0, matching
             // Docker. A failed named-user lookup above can never choose UID 0.
             None => entry.as_ref().map_or(0, |(_, _, gid)| *gid),
         };
         supplementary.remove(&gid);
         if supplementary.len() > 128 {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "image user exceeds 128 supplementary groups",
             ));
         }
@@ -320,7 +277,7 @@ fn records(text: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-fn numeric_id(value: &str) -> io::Result<Option<u32>> {
+fn numeric_id(value: &str) -> Result<Option<u32>> {
     if value.bytes().all(|byte| byte.is_ascii_digit()) {
         account_id(value).map(Some)
     } else {
@@ -328,12 +285,12 @@ fn numeric_id(value: &str) -> io::Result<Option<u32>> {
     }
 }
 
-fn account_id(value: &str) -> io::Result<u32> {
+fn account_id(value: &str) -> Result<u32> {
     value
         .parse::<u32>()
         .ok()
         .filter(|id| *id < u32::MAX)
-        .ok_or_else(|| io::Error::other("invalid numeric image user or group ID"))
+        .ok_or(Error::Rejected("invalid numeric image user or group ID"))
 }
 
 #[cfg(test)]
@@ -343,12 +300,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_managed_dns_replaces_a_symlink_without_modifying_its_target() -> io::Result<()> {
+    fn test_managed_dns_replaces_a_symlink_without_modifying_its_target() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(temporary.path().join("sentinel"), "unchanged")?;
         symlink("/sentinel", temporary.path().join("etc/resolv.conf"))?;
-        ApplicationRoot::open(temporary.path())?.configure_dns("test-attempt")?;
+        ApplicationRoot::open(temporary.path())?.configure_dns()?;
         assert_eq!(
             fs::read_to_string(temporary.path().join("sentinel"))?,
             "unchanged"
@@ -362,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn test_managed_dns_preserves_other_files_linked_to_the_original_resolver() -> io::Result<()> {
+    fn test_managed_dns_preserves_other_files_linked_to_the_original_resolver() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(temporary.path().join("sentinel"), "unchanged")?;
@@ -370,7 +327,7 @@ mod tests {
             temporary.path().join("sentinel"),
             temporary.path().join("etc/resolv.conf"),
         )?;
-        ApplicationRoot::open(temporary.path())?.configure_dns("test-attempt")?;
+        ApplicationRoot::open(temporary.path())?.configure_dns()?;
         assert_eq!(
             fs::read_to_string(temporary.path().join("sentinel"))?,
             "unchanged"
@@ -380,7 +337,7 @@ mod tests {
 
     #[test]
     fn test_resolves_image_accounts_and_explicit_group_removes_supplementary_membership()
-    -> io::Result<()> {
+    -> Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(
@@ -405,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn test_absolute_account_symlinks_remain_inside_the_application() -> io::Result<()> {
+    fn test_absolute_account_symlinks_remain_inside_the_application() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(
@@ -423,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn test_clone_machine_identity_replaces_the_leaf_without_modifying_links() -> io::Result<()> {
+    fn test_clone_machine_identity_replaces_the_leaf_without_modifying_links() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         fs::create_dir(temporary.path().join("etc"))?;
         fs::write(temporary.path().join("original"), b"prepared identity")?;

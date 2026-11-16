@@ -5,6 +5,7 @@ use std::{
     path::Path,
 };
 
+use cell_guest::{Error, Result, files::write_atomic};
 use nix::{
     sys::{
         quota::{self, Dqblk, QuotaType, QuotaValidFlags},
@@ -15,35 +16,29 @@ use nix::{
 
 use super::Service;
 
-pub(crate) fn directory(path: &Path, mode: u32) -> io::Result<()> {
+pub(crate) fn directory(path: &Path, mode: u32) -> Result<()> {
     match fs::create_dir(path) {
         Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(mode))?,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     }
 
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.uid() != 0 || metadata.mode() & 0o777 != mode {
-        return Err(io::Error::other(
+        return Err(Error::Rejected(
             "storage metadata directory has unsafe ownership or permissions",
         ));
     }
     Ok(())
 }
 
-fn write_file(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    fs::write(path, bytes)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    File::open(path)?.sync_all()
-}
-
 impl Service {
-    pub(crate) fn materialize(&self, id: &str) -> io::Result<()> {
+    pub(crate) fn materialize(&self, id: &str) -> Result<()> {
         let item = self
             .journal
             .workspaces
             .get(id)
-            .ok_or_else(|| io::Error::other("unknown workspace"))?;
+            .ok_or(Error::Rejected("unknown workspace"))?;
         let root = self.root.join("workspaces").join(id);
         directory(&root, 0o755)?;
         for name in ["bin", "etc", "dev"] {
@@ -54,20 +49,15 @@ impl Service {
         fs::copy(&self.sftp, &server)?;
         fs::set_permissions(&server, fs::Permissions::from_mode(0o555))?;
         File::open(&server)?.sync_all()?;
-        write_file(
-            &root.join("etc/passwd"),
-            format!("workspace:x:{0}:{0}:workspace:/data:/bin/false\n", item.uid).as_bytes(),
-            0o444,
-        )?;
-        write_file(
-            &root.join("etc/group"),
-            format!("workspace:x:{}:\n", item.uid).as_bytes(),
-            0o444,
-        )?;
+        let etc = File::open(root.join("etc"))?;
+        let passwd = format!("workspace:x:{0}:{0}:workspace:/data:/bin/false\n", item.uid);
+        write_atomic(&etc, "passwd", passwd.as_bytes(), 0o444)?;
+        let group = format!("workspace:x:{}:\n", item.uid);
+        write_atomic(&etc, "group", group.as_bytes(), 0o444)?;
         let null = root.join("dev/null");
         match fs::symlink_metadata(&null) {
             Ok(metadata) if metadata.rdev() == makedev(1, 3) => {}
-            Ok(_) => return Err(io::Error::other("invalid workspace null device")),
+            Ok(_) => return Err(Error::Rejected("invalid workspace null device")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 mknod(
                     &null,
@@ -77,7 +67,7 @@ impl Service {
                 )?;
                 fs::set_permissions(&null, fs::Permissions::from_mode(0o666))?;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         let mut limit = Dqblk::default();
@@ -86,7 +76,7 @@ impl Service {
         quota::quotactl_set(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(io::Error::other)?,
+            i32::try_from(item.uid).map_err(|_| Error::Rejected("invalid storage UID"))?,
             &limit,
             QuotaValidFlags::QIF_LIMITS,
         )?;
@@ -94,11 +84,11 @@ impl Service {
         match fs::create_dir(&data) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         if !fs::symlink_metadata(&data)?.is_dir() {
-            return Err(io::Error::other("workspace data target is not a directory"));
+            return Err(Error::Rejected("workspace data target is not a directory"));
         }
 
         fs::set_permissions(&data, fs::Permissions::from_mode(0o700))?;
@@ -120,12 +110,12 @@ impl Service {
         Ok(())
     }
 
-    pub(crate) fn remove_files(&self, id: &str) -> io::Result<()> {
+    pub(crate) fn remove_files(&self, id: &str) -> Result<()> {
         match fs::remove_dir_all(self.root.join("workspaces").join(id)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
-        File::open(self.root.join("workspaces"))?.sync_all()
+        Ok(File::open(self.root.join("workspaces"))?.sync_all()?)
     }
 }

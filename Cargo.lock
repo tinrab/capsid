@@ -688,8 +688,10 @@ name = "cell-agent"
 version = "0.1.0"
 dependencies = [
  "cell-files",
+ "cell-guest",
  "cell-protocol",
  "cell-relay",
+ "clap",
  "httparse",
  "nix 0.31.3",
  "rustix",
@@ -698,19 +700,18 @@ dependencies = [
  "socket2",
  "tempfile",
  "uuid",
- "vsock",
 ]
 
 [[package]]
 name = "cell-builder"
 version = "0.1.0"
 dependencies = [
+ "cell-guest",
  "cell-image",
  "cell-protocol",
  "clap",
  "serde_json",
  "thiserror 2.0.21",
- "vsock",
 ]
 
 [[package]]
@@ -743,6 +744,23 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "cell-guest"
+version = "0.1.0"
+dependencies = [
+ "cell-files",
+ "cell-protocol",
+ "cell-relay",
+ "nix 0.31.3",
+ "rustix",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "vsock",
 ]
 
 [[package]]
@@ -853,7 +871,10 @@ dependencies = [
 name = "cell-workspace"
 version = "0.1.0"
 dependencies = [
+ "cell-guest",
  "cell-protocol",
+ "cell-relay",
+ "clap",
  "nix 0.31.3",
  "rustix",
  "serde",

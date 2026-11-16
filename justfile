@@ -216,7 +216,7 @@ probe-workspace-kernel *args:
 [positional-arguments]
 build-workspace-fixture output *args:
     cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-agent --jobs 4
-    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-agent --example workspace-sftp-probe --jobs 4
+    cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-workspace --example workspace-sftp-probe --jobs 4
     cargo build --locked --release --target x86_64-unknown-linux-musl --package cell-workspace --jobs 4
     {{ python }} scripts/build_workspace_fixture.py --output "$@"
 

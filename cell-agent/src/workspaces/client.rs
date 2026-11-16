@@ -1,78 +1,141 @@
 use std::{
     fs, io,
-    os::fd::{AsFd, OwnedFd},
+    os::fd::OwnedFd,
     path::Path,
     process::{Child, Command, Stdio},
     time::Duration,
 };
 
+use cell_guest::{
+    Error, Result,
+    files::nonblocking,
+    is_canonical_id,
+    transport::{Stream, Transport},
+};
 use cell_protocol::{
-    boot::BootConfig,
-    workspace::{ClientRequest, DataResponse},
+    VERSION,
+    ports::WORKSPACE_CLIENT,
+    read_frame,
+    workspace::{self, ClientRequest, DataResponse},
+    write_frame,
 };
-use rustix::{
-    event::{PollFd, PollFlags, Timespec},
-    fs::OFlags,
-};
+use clap::ValueEnum;
+use rustix::event::{PollFd, PollFlags, Timespec};
 
-use crate::transport::{Stream, Transport};
+use super::{CLIENT, SESSIONS};
 
 const BUFFER_BYTES: usize = 16 * 1024;
 
-pub(crate) fn run(args: &[String]) -> io::Result<()> {
-    if args.len() != 6 || !super::canonical_id(&args[0]) || !super::canonical_id(&args[1]) {
-        return Err(io::Error::other(
+const ADMISSION_TIMEOUT: Duration = Duration::from_secs(8);
+
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub(crate) enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+impl Access {
+    pub fn argument(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::ReadWrite => "read-write",
+        }
+    }
+
+    fn mount_option(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "ro",
+            Self::ReadWrite => "rw",
+        }
+    }
+}
+
+impl From<workspace::Access> for Access {
+    fn from(access: workspace::Access) -> Self {
+        match access {
+            workspace::Access::ReadOnly => Self::ReadOnly,
+            workspace::Access::ReadWrite => Self::ReadWrite,
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct ClientArguments {
+    grant: String,
+
+    attachment: String,
+
+    attempt: String,
+
+    uid: u32,
+
+    gid: u32,
+
+    #[arg(value_enum)]
+    access: Access,
+}
+
+pub(crate) fn run(arguments: &ClientArguments) -> Result<()> {
+    if !is_canonical_id(&arguments.grant)
+        || !is_canonical_id(&arguments.attachment)
+        || !is_canonical_id(&arguments.attempt)
+    {
+        return Err(Error::Rejected(
             "invalid internal workspace client arguments",
         ));
     }
 
-    if nix::unistd::getppid().as_raw() != 1
-        || !super::canonical_id(&args[2])
-        || BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?)?.attempt
-            != args[2]
-    {
-        return Err(io::Error::other(
+    let boot = cell_guest::boot::load()?;
+    if nix::unistd::getppid().as_raw() != 1 || boot.attempt != arguments.attempt {
+        return Err(Error::Rejected(
             "workspace client requires its owning guest init",
         ));
     }
 
-    let uid = args[3].parse::<u32>().map_err(io::Error::other)?;
-    let gid = args[4].parse::<u32>().map_err(io::Error::other)?;
-    if !matches!(args[5].as_str(), "ro" | "rw") {
-        return Err(io::Error::other("invalid workspace client access hint"));
-    }
-
-    let target = Path::new("/run/cell-workspaces/sessions").join(&args[0]);
-    let mut stream = Transport::Vsock.connect(cell_protocol::ports::WORKSPACE_CLIENT)?;
-    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    cell_protocol::write_frame(
+    let target = Path::new(SESSIONS).join(&arguments.grant);
+    let mut stream = Transport::for_platform(boot.platform).connect(WORKSPACE_CLIENT)?;
+    stream.set_read_timeout(Some(ADMISSION_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    write_frame(
         &mut stream,
         &ClientRequest {
-            version: cell_protocol::VERSION,
-            attachment: args[1].clone(),
-            grant: args[0].clone(),
+            version: VERSION,
+            attachment: arguments.attachment.clone(),
+            grant: arguments.grant.clone(),
         },
     )?;
-    match cell_protocol::read_frame::<DataResponse>(&mut stream)? {
-        DataResponse::Connected { grant } if grant == args[0] => {}
-        _ => return Err(io::Error::other("workspace data admission failed")),
+    match read_frame::<DataResponse>(&mut stream)? {
+        DataResponse::Connected { grant } if grant == arguments.grant => {}
+        _ => return Err(Error::Rejected("workspace data admission failed")),
     }
 
     stream.set_nonblocking(true)?;
-    let mut child = Command::new(super::CLIENT)
-        .arg("unused:/data").arg(&target).arg("-f").arg("-o")
-        .arg(format!("passive,direct_io,dir_cache=no,attr_timeout=0,entry_timeout=0,negative_timeout=0,sshfs_sync,allow_other,nodev,nosuid,uid={uid},gid={gid},{}", args[5]))
-        .env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let options = format!(
+        "passive,direct_io,dir_cache=no,attr_timeout=0,entry_timeout=0,negative_timeout=0,\
+         sshfs_sync,allow_other,nodev,nosuid,uid={},gid={},{}",
+        arguments.uid,
+        arguments.gid,
+        arguments.access.mount_option()
+    );
+    let mut child = Command::new(CLIENT)
+        .arg("unused:/data")
+        .arg(&target)
+        .args(["-f", "-o", &options])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
     let input = child.stdin.take().map(OwnedFd::from).map(fs::File::from);
     let output = child.stdout.take().map(OwnedFd::from).map(fs::File::from);
     let result = (|| {
-        let input = input
-            .as_ref()
-            .ok_or_else(|| io::Error::other("workspace client input missing"))?;
-        let output = output
-            .as_ref()
-            .ok_or_else(|| io::Error::other("workspace client output missing"))?;
+        let (Some(input), Some(output)) = (&input, &output) else {
+            return Err(Error::Rejected("workspace client pipes missing"));
+        };
         nonblocking(input)?;
         nonblocking(output)?;
         // Keep stdin owned until the serving child is dead. Normal EOF lets
@@ -88,12 +151,6 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
     child.wait()?;
     drop(input);
     result
-}
-
-fn nonblocking(fd: &impl AsFd) -> io::Result<()> {
-    let flags = rustix::fs::fcntl_getfl(fd)?;
-    rustix::fs::fcntl_setfl(fd, flags | OFlags::NONBLOCK)?;
-    Ok(())
 }
 
 #[derive(Default)]
@@ -160,12 +217,12 @@ impl Pending {
     }
 }
 
-fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child) -> io::Result<()> {
+fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child) -> Result<()> {
     let mut to_client = Pending::default();
     let mut to_storage = Pending::default();
     loop {
         if child.try_wait()?.is_some() {
-            return Err(io::Error::other("workspace SSHFS client ended"));
+            return Err(Error::Rejected("workspace SSHFS client ended"));
         }
 
         let events = |read: bool, write: bool| {
@@ -187,18 +244,14 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
             PollFd::new(input, events(false, !to_client.bytes.is_empty())),
             PollFd::new(output, events(to_storage.bytes.is_empty(), false)),
         ];
-        rustix::event::poll(
-            &mut poll,
-            Some(&Timespec {
-                tv_sec: 0,
-                tv_nsec: 100_000_000,
-            }),
-        )?;
+        let timeout = Timespec::try_from(POLL_INTERVAL)
+            .map_err(|_| Error::Rejected("invalid workspace poll interval"))?;
+        rustix::event::poll(&mut poll, Some(&timeout))?;
         if poll.iter().any(|fd| {
             fd.revents()
                 .intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL | PollFlags::RDHUP)
         }) {
-            return Err(io::Error::other("workspace transport disconnected"));
+            return Err(Error::Rejected("workspace transport disconnected"));
         }
 
         if poll[0].revents().contains(PollFlags::IN) {
@@ -221,6 +274,13 @@ fn pump(stream: &Stream, input: &fs::File, output: &fs::File, child: &mut Child)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_access_arguments_parse_back_to_the_same_mode() {
+        for access in [Access::ReadOnly, Access::ReadWrite] {
+            assert_eq!(Access::from_str(access.argument(), false), Ok(access));
+        }
+    }
 
     #[test]
     fn test_pump_preserves_bytes_across_short_writes() -> io::Result<()> {

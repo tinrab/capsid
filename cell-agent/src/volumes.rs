@@ -1,11 +1,12 @@
 use std::{
-    fs, io,
+    fs,
     os::{fd::AsRawFd, unix::fs::FileTypeExt},
     path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
 
+use cell_guest::{Error, Result};
 use cell_protocol::volume::{Mount, validate_mounts};
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use rustix::fs::{Mode, OFlags};
@@ -17,7 +18,7 @@ pub(crate) struct Mounted {
     roots: Vec<fs::File>,
 }
 
-pub(crate) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
+pub(crate) fn configure(bindings: Vec<Mount>) -> Result<Mounted> {
     validate_mounts(&bindings)?;
     let root = rustix::fs::open(
         platform::application_root(),
@@ -50,7 +51,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
         for (binding, target) in bindings.iter().zip(&targets) {
             let device = format!("/dev/vd{}", char::from(b'd' + binding.device));
             if !fs::symlink_metadata(&device)?.file_type().is_block_device() {
-                return Err(io::Error::other("attached volume is not a block device"));
+                return Err(Error::Rejected("attached volume is not a block device"));
             }
 
             let mut flags = MsFlags::MS_NODEV | MsFlags::MS_NOSUID;
@@ -87,7 +88,7 @@ pub(crate) fn configure(bindings: Vec<Mount>) -> io::Result<Mounted> {
 }
 
 impl Mounted {
-    pub fn unmount(&mut self) -> io::Result<()> {
+    pub fn unmount(&mut self) -> Result<()> {
         while let Some(root) = self.roots.pop() {
             let target = fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))?;
             drop(root);
@@ -99,7 +100,7 @@ impl Mounted {
                         thread::sleep(Duration::from_millis(20))
                     }
                     Err(error) => {
-                        return Err(io::Error::other(format!(
+                        return Err(Error::Failed(format!(
                             "volume unmount {}: {error}",
                             target.display()
                         )));

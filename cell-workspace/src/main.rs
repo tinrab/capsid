@@ -2,45 +2,113 @@ mod journal;
 mod service;
 
 use std::{
-    env, fs, io,
+    io::{self, Read as _},
     os::{fd::AsFd as _, unix::process::CommandExt as _},
-    path::Path,
-    process::Command,
+    path::PathBuf,
+    process::{Command, ExitCode},
 };
 
-use cell_protocol::boot::BootConfig;
+use cell_guest::{Error, Result};
+use cell_protocol::workspace::is_storage_uid;
+use clap::{Parser, Subcommand, ValueEnum};
 use nix::{
-    sys::signal::SigSet,
+    mount::{MsFlags, mount},
+    sched::{CloneFlags, unshare},
+    sys::{
+        resource::{Resource, setrlimit},
+        signal::SigSet,
+    },
     unistd::{self, Gid, Pid, Uid},
 };
+use rustix::process::{Signal, set_parent_process_death_signal};
 
-fn guest_attempt() -> io::Result<String> {
-    let attempt = BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?)
-        .map_err(|_| io::Error::other("workspace runtime requires a Cell guest boot"))?
+const SFTP_SERVER: &str = "/bin/sftp-server";
+
+const SESSION_GATE: u8 = b'G';
+
+const MAX_SESSION_FILES: u64 = 64;
+
+#[derive(Parser)]
+#[command(name = "cell-workspace", about = "Shared workspace storage service")]
+struct Arguments {
+    #[command(subcommand)]
+    command: Mode,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    Serve {
+        #[arg(default_value = "/storage")]
+        root: PathBuf,
+
+        #[arg(default_value = "/dev/vdd")]
+        device: PathBuf,
+
+        #[arg(default_value = SFTP_SERVER)]
+        sftp_server: PathBuf,
+    },
+
+    #[command(hide = true)]
+    Session(SessionArguments),
+}
+
+#[derive(clap::Args)]
+struct SessionArguments {
+    root: PathBuf,
+
+    uid: u32,
+
+    #[arg(value_enum)]
+    role: Role,
+
+    parent: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
+pub(crate) enum Role {
+    Reader,
+    Writer,
+}
+
+impl Role {
+    pub(crate) fn argument(self) -> &'static str {
+        match self {
+            Self::Reader => "reader",
+            Self::Writer => "writer",
+        }
+    }
+}
+
+fn guest_attempt() -> Result<String> {
+    let attempt = cell_guest::boot::load()
+        .map_err(|_| Error::Rejected("workspace runtime requires a Cell guest boot"))?
         .attempt;
-    journal::identity(&attempt)?;
+    cell_guest::canonical_id(&attempt)?;
     Ok(attempt)
 }
 
-fn session(args: &[String]) -> io::Result<()> {
-    use std::io::Read as _;
-    let parent = args[5].parse::<u32>().map_err(io::Error::other)?;
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+fn check_parent(parent: u32, message: &'static str) -> Result<()> {
+    set_parent_process_death_signal(Some(Signal::KILL))?;
     if unistd::getppid().as_raw() as u32 != parent {
-        return Err(io::Error::other(
-            "storage session parent changed before authorization",
-        ));
+        return Err(Error::Rejected(message));
     }
+    Ok(())
+}
 
+fn session(arguments: &SessionArguments) -> Result<()> {
+    check_parent(
+        arguments.parent,
+        "storage session parent changed before authorization",
+    )?;
     let mut token = [0];
     io::stdin().read_exact(&mut token)?;
-    if token != *b"G" {
-        return Err(io::Error::other("invalid storage session authorization"));
+    if token != [SESSION_GATE] {
+        return Err(Error::Rejected("invalid storage session authorization"));
     }
 
-    let uid = args[3].parse::<u32>().map_err(io::Error::other)?;
-    if uid < 1_000_000 || uid == u32::MAX || !matches!(args[4].as_str(), "reader" | "writer") {
-        return Err(io::Error::other("invalid storage session authority"));
+    let uid = arguments.uid;
+    if !is_storage_uid(uid) {
+        return Err(Error::Rejected("invalid storage session authority"));
     }
 
     SigSet::empty().thread_set_mask()?;
@@ -48,74 +116,79 @@ fn session(args: &[String]) -> io::Result<()> {
     unistd::dup2_stdin(&socket)?;
     // The backing volume retains nodev. This one device is visible only in
     // the session's private namespace, which disappears with the process.
-    nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNS)?;
-    nix::mount::mount(
+    unshare(CloneFlags::CLONE_NEWNS)?;
+    mount(
         None::<&str>,
         "/",
         None::<&str>,
-        nix::mount::MsFlags::MS_REC | nix::mount::MsFlags::MS_PRIVATE,
+        MsFlags::MS_REC | MsFlags::MS_PRIVATE,
         None::<&str>,
     )?;
-    nix::mount::mount(
+    mount(
         Some("/dev/null"),
-        &Path::new(&args[2]).join("dev/null"),
+        &arguments.root.join("dev/null"),
         None::<&str>,
-        nix::mount::MsFlags::MS_BIND,
+        MsFlags::MS_BIND,
         None::<&str>,
     )?;
-    unistd::chroot(Path::new(&args[2]))?;
+    unistd::chroot(&arguments.root)?;
     unistd::chdir("/data")?;
     unistd::setgroups(&[])?;
     unistd::setgid(Gid::from_raw(uid))?;
     unistd::setuid(Uid::from_raw(uid))?;
     // Linux clears the parent-death signal when credentials change.
-    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
-    if unistd::getppid().as_raw() as u32 != parent {
-        return Err(io::Error::other(
-            "storage session owner ended during privilege drop",
-        ));
-    }
-
-    nix::sys::resource::setrlimit(nix::sys::resource::Resource::RLIMIT_NOFILE, 64, 64)?;
-    let mut command = Command::new("/bin/sftp-server");
+    check_parent(
+        arguments.parent,
+        "storage session owner ended during privilege drop",
+    )?;
+    setrlimit(
+        Resource::RLIMIT_NOFILE,
+        MAX_SESSION_FILES,
+        MAX_SESSION_FILES,
+    )?;
+    let mut command = Command::new(SFTP_SERVER);
     command.args(["-e", "-d", "/data", "-u", "0077"]);
-    if args[4] == "reader" {
+    if arguments.role == Role::Reader {
         command.arg("-R");
     }
-    Err(command.env_clear().exec())
+    Err(command.env_clear().exec().into())
 }
 
-fn main() -> io::Result<()> {
-    let args: Vec<String> = env::args().collect();
-    if args.get(1).is_some_and(|value| value == "--help") {
-        println!("cell-workspace serve [ROOT DEVICE SFTP-SERVER]");
-        return Ok(());
-    }
-
+fn run(arguments: Arguments) -> Result<()> {
     let attempt = guest_attempt()?;
     if unistd::getpid() == Pid::from_raw(1) || !unistd::geteuid().is_root() {
-        return Err(io::Error::other(
+        return Err(Error::Rejected(
             "workspace service must run as a root application inside its guest",
         ));
     }
-    match args.get(1).map(String::as_str) {
-        Some("session") if args.len() == 6 => session(&args),
-        Some("serve") if args.len() == 2 => service::Service::open(
-            Path::new("/storage"),
-            Path::new("/dev/vdd"),
-            Path::new("/bin/sftp-server"),
-            attempt,
-        )?
-        .run(),
-        Some("serve") if args.len() == 5 => service::Service::open(
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-            Path::new(&args[4]),
-            attempt,
-        )?
-        .run(),
-        _ => Err(io::Error::other(
-            "usage: cell-workspace serve [ROOT DEVICE SFTP-SERVER]",
-        )),
+    match arguments.command {
+        Mode::Session(arguments) => session(&arguments),
+        Mode::Serve {
+            root,
+            device,
+            sftp_server,
+        } => service::Service::open(&root, &device, &sftp_server, attempt)?.run(),
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Arguments::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("cell-workspace: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_role_arguments_parse_back_to_the_same_role() {
+        for role in [Role::Reader, Role::Writer] {
+            assert_eq!(Role::from_str(role.argument(), false), Ok(role));
+        }
     }
 }

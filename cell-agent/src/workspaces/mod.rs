@@ -3,26 +3,50 @@ mod targets;
 
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fmt::Display,
+    fs,
+    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
 
+use cell_guest::{Error, Result, is_canonical_id};
 use cell_protocol::{
     ExitOutcome,
-    boot::BootConfig,
     workspace::{self, Mount, MountState, MountStatus},
 };
+use clap::ValueEnum;
 use nix::{
+    errno::Errno,
+    mount::MntFlags,
     sys::signal::{self, Signal},
     unistd::Pid,
 };
 
+pub(crate) use client::{ClientArguments, run as run_client};
+
 use crate::identity::Identity;
 
+const AGENT: &str = "/sbin/cell-agent";
+
 const CLIENT: &str = "/sbin/workspace-sshfs";
+
+const RUNTIME: &str = "/run/cell-workspaces";
+
+const TREE: &str = "/run/cell-workspaces/tree";
+
+const SESSIONS: &str = "/run/cell-workspaces/sessions";
+
+const ROOT_DESCRIPTORS: &str = "/proc/1/fd/";
+
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+const MAX_USER_BYTES: usize = 1024;
+
+const CLEANUP_BUSY: u8 = 16;
 
 struct Entry {
     status: MountStatus,
@@ -47,60 +71,88 @@ pub(crate) struct Mounts {
     entries: BTreeMap<String, Entry>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum CleanupMode {
+    Graceful,
+    Force,
+}
+
+impl CleanupMode {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Graceful => "graceful",
+            Self::Force => "force",
+        }
+    }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct CleanupArguments {
+    path: String,
+
+    #[arg(value_enum)]
+    mode: CleanupMode,
+}
+
 pub(crate) fn available() -> bool {
     Path::new(CLIENT).is_file()
 }
 
-pub(crate) fn run_client(args: &[String]) -> io::Result<()> {
-    client::run(args)
+pub(crate) fn run_cleanup(arguments: &CleanupArguments) -> ExitCode {
+    match cleanup(arguments) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("workspace cleanup failed: {error}");
+            match error {
+                Error::Io(error) if error.raw_os_error() == Some(Errno::EBUSY as i32) => {
+                    ExitCode::from(CLEANUP_BUSY)
+                }
+                _ => ExitCode::FAILURE,
+            }
+        }
+    }
 }
 
-pub(crate) fn run_cleanup(args: &[String]) -> io::Result<()> {
-    if args.len() != 2
-        || nix::unistd::getppid().as_raw() != 1
-        || BootConfig::from_kernel_command_line(&fs::read_to_string("/proc/cmdline")?).is_err()
-        || !(args[0].starts_with("/proc/1/fd/")
-            || args[0].starts_with("/run/cell-workspaces/sessions/"))
-        || !matches!(args[1].as_str(), "force" | "graceful")
+fn cleanup(arguments: &CleanupArguments) -> Result<()> {
+    let session = arguments
+        .path
+        .strip_prefix(SESSIONS)
+        .is_some_and(|tail| tail.starts_with('/'));
+    if nix::unistd::getppid().as_raw() != 1
+        || cell_guest::boot::load().is_err()
+        || !(arguments.path.starts_with(ROOT_DESCRIPTORS) || session)
     {
-        return Err(io::Error::other("invalid internal workspace cleanup"));
+        return Err(Error::Rejected("invalid internal workspace cleanup"));
     }
 
-    let path = Path::new(&args[0]);
+    let path = Path::new(&arguments.path);
     if targets::is_fuse(path)? {
-        nix::mount::umount2(
-            path,
-            if args[1] == "force" {
-                nix::mount::MntFlags::MNT_DETACH
-            } else {
-                nix::mount::MntFlags::empty()
-            },
-        )?;
+        let flags = match arguments.mode {
+            CleanupMode::Force => MntFlags::MNT_DETACH,
+            CleanupMode::Graceful => MntFlags::empty(),
+        };
+        nix::mount::umount2(path, flags)?;
     }
     Ok(())
 }
 
-fn canonical_id(value: &str) -> bool {
-    uuid::Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
-}
-
-fn validate(binding: &Mount) -> io::Result<()> {
+fn validate(binding: &Mount) -> Result<()> {
     workspace::validate_target(&binding.target)?;
-    if !canonical_id(&binding.grant)
-        || !canonical_id(&binding.attachment)
+    if !is_canonical_id(&binding.grant)
+        || !is_canonical_id(&binding.attachment)
         || binding.generation == 0
-        || binding.user.len() > 1024
+        || binding.user.len() > MAX_USER_BYTES
     {
-        return Err(io::Error::other("invalid workspace mount identity or user"));
+        return Err(Error::Rejected("invalid workspace mount identity or user"));
     }
     Ok(())
 }
 
-fn signal_client(pid: Pid) -> io::Result<()> {
+fn signal_client(pid: Pid) -> Result<()> {
     // Each helper starts a new process group; its SSHFS child inherits it.
     // PID 1 records helper termination before releasing this ownership.
     match signal::killpg(pid, Signal::SIGKILL) {
-        Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        Ok(()) | Err(Errno::ESRCH) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -110,20 +162,20 @@ impl Mounts {
         &self,
         required: &[workspace::RequiredMount],
         user: &str,
-    ) -> io::Result<Option<String>> {
+    ) -> Result<Option<String>> {
         if required.len() > workspace::MAX_MOUNTS {
-            return Err(io::Error::other("too many required workspace mounts"));
+            return Err(Error::Rejected("too many required workspace mounts"));
         }
 
         for (index, value) in required.iter().enumerate() {
             workspace::validate_target(&value.target)?;
-            if !canonical_id(&value.attachment)
+            if !is_canonical_id(&value.attachment)
                 || required[..index].iter().any(|other| {
                     other.attachment == value.attachment
                         || workspace::targets_overlap(&other.target, &value.target)
                 })
             {
-                return Err(io::Error::other("invalid required workspace mount set"));
+                return Err(Error::Rejected("invalid required workspace mount set"));
             }
         }
 
@@ -146,7 +198,7 @@ impl Mounts {
         Ok(None)
     }
 
-    pub(crate) fn prepare() -> io::Result<Self> {
+    pub(crate) fn prepare() -> Result<Self> {
         Ok(Self {
             tree: targets::Tree::prepare()?,
             entries: BTreeMap::new(),
@@ -158,22 +210,20 @@ impl Mounts {
         binding: Mount,
         attempt: &str,
         identity: &Identity,
-    ) -> io::Result<MountStatus> {
-        use std::os::unix::process::CommandExt as _;
-
+    ) -> Result<MountStatus> {
         validate(&binding)?;
         if let Some(old) = self.entries.get(&binding.grant) {
             return if old.status.binding == binding {
                 Ok(old.status.clone())
             } else {
-                Err(io::Error::other(
+                Err(Error::Rejected(
                     "workspace grant replay changed its mount intent",
                 ))
             };
         }
 
         if self.entries.len() >= workspace::MAX_NEW_GRANTS {
-            return Err(io::Error::other("guest workspace receipt capacity reached"));
+            return Err(Error::Rejected("guest workspace receipt capacity reached"));
         }
 
         let active = self
@@ -184,32 +234,32 @@ impl Mounts {
         for entry in active {
             count += 1;
             if entry.status.binding.attachment == binding.attachment {
-                return Err(io::Error::other(
+                return Err(Error::Rejected(
                     "logical attachment still has an owned mount",
                 ));
             }
             if workspace::targets_overlap(&entry.status.binding.target, &binding.target) {
-                return Err(io::Error::other(
+                return Err(Error::Rejected(
                     "workspace target overlaps a retained mount",
                 ));
             }
         }
 
         if count >= workspace::MAX_MOUNTS {
-            return Err(io::Error::other("guest workspace mount capacity reached"));
+            return Err(Error::Rejected("guest workspace mount capacity reached"));
         }
 
         if self.entries.values().any(|entry| {
             entry.status.binding.attachment == binding.attachment
                 && entry.status.binding.generation >= binding.generation
         }) {
-            return Err(io::Error::other("workspace mount generation is stale"));
+            return Err(Error::Rejected("workspace mount generation is stale"));
         }
 
         let target = self.tree.target(&binding.target)?;
-        let staging = Path::new("/run/cell-workspaces/sessions").join(&binding.grant);
+        let staging = Path::new(SESSIONS).join(&binding.grant);
         fs::create_dir(&staging)?;
-        let mut command = Command::new("/sbin/cell-agent");
+        let mut command = Command::new(AGENT);
         command.args([
             "workspace-client",
             &binding.grant,
@@ -217,11 +267,7 @@ impl Mounts {
             attempt,
             &identity.uid.as_raw().to_string(),
             &identity.gid.as_raw().to_string(),
-            if binding.access == workspace::Access::ReadOnly {
-                "ro"
-            } else {
-                "rw"
-            },
+            client::Access::from(binding.access).argument(),
         ]);
         command
             .env_clear()
@@ -261,18 +307,18 @@ impl Mounts {
         Ok(status)
     }
 
-    pub(crate) fn status(&self, grant: &str) -> io::Result<MountStatus> {
+    pub(crate) fn status(&self, grant: &str) -> Result<MountStatus> {
         self.entries
             .get(grant)
             .map(|entry| entry.status.clone())
-            .ok_or_else(|| io::Error::other("unknown workspace mount grant"))
+            .ok_or(Error::Rejected("unknown workspace mount grant"))
     }
 
-    pub(crate) fn unmount(&mut self, grant: &str, force: bool) -> io::Result<MountStatus> {
+    pub(crate) fn unmount(&mut self, grant: &str, force: bool) -> Result<MountStatus> {
         let entry = self
             .entries
             .get_mut(grant)
-            .ok_or_else(|| io::Error::other("unknown workspace mount grant"))?;
+            .ok_or(Error::Rejected("unknown workspace mount grant"))?;
         if entry.status.state == MountState::Detached {
             return Ok(entry.status.clone());
         }
@@ -295,13 +341,13 @@ impl Mounts {
         Ok(entry.status.clone())
     }
 
-    pub(crate) fn tick(&mut self) -> io::Result<()> {
+    pub(crate) fn tick(&mut self) -> Result<()> {
         for entry in self.entries.values_mut() {
             if entry.pid.is_none()
                 && let Some(group) = entry.group
             {
                 match signal::killpg(group, None) {
-                    Err(nix::errno::Errno::ESRCH) => entry.group = None,
+                    Err(Errno::ESRCH) => entry.group = None,
                     Ok(()) => signal_client(group)?,
                     Err(error) => return Err(error.into()),
                 }
@@ -312,7 +358,7 @@ impl Mounts {
                     match entry
                         .target
                         .as_ref()
-                        .ok_or_else(|| io::Error::other("workspace target ownership missing"))?
+                        .ok_or(Error::Rejected("workspace target ownership missing"))?
                         .install(&entry.staging)
                     {
                         Ok(()) => {
@@ -332,10 +378,7 @@ impl Mounts {
                         signal_client(pid)?;
                     }
 
-                    entry.fail(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "workspace client startup timed out",
-                    ));
+                    entry.fail(Error::TimedOut("workspace client startup"));
                 }
             }
             if entry.status.state == MountState::Detaching {
@@ -363,11 +406,11 @@ impl Mounts {
                             entry.fail(error);
                         }
                     }
-                    ExitOutcome::Code(16) if !entry.force => {
+                    ExitOutcome::Code(code) if code == i32::from(CLEANUP_BUSY) && !entry.force => {
                         entry.status.state = MountState::Busy;
                         entry.status.message = Some("workspace has open handles".to_owned());
                     }
-                    _ => entry.fail(io::Error::other(
+                    _ => entry.fail(Error::Rejected(
                         "workspace cleanup failed or exceeded its deadline",
                     )),
                 }
@@ -385,7 +428,7 @@ impl Mounts {
                     entry.status.state,
                     MountState::Detaching | MountState::Detached
                 ) {
-                    entry.fail(io::Error::other(
+                    entry.fail(Error::Rejected(
                         "workspace client ended; explicit cleanup required",
                     ));
                 }
@@ -397,12 +440,12 @@ impl Mounts {
 }
 
 impl Entry {
-    fn fail(&mut self, error: io::Error) {
+    fn fail(&mut self, error: impl Display) {
         self.status.state = MountState::Failed;
-        self.status.message = Some(error.to_string().chars().take(256).collect());
+        self.status.message = Some(cell_guest::diagnostic(error));
     }
 
-    fn detach_tick(&mut self) -> io::Result<()> {
+    fn detach_tick(&mut self) -> Result<()> {
         if let Some(cleanup) = &self.cleanup {
             if Instant::now() >= cleanup.deadline {
                 signal_client(cleanup.pid)?;
@@ -416,20 +459,23 @@ impl Entry {
             self.status.message = None;
             self.target = None;
         } else if !self.cleaned && (self.installed && !self.force || self.pid.is_none()) {
-            use std::os::unix::process::CommandExt as _;
-
             let path = if self.installed {
                 self.target
                     .as_ref()
-                    .ok_or_else(|| io::Error::other("workspace target ownership missing"))?
+                    .ok_or(Error::Rejected("workspace target ownership missing"))?
                     .cleanup_path()
             } else {
                 self.staging.clone()
             };
-            let child = Command::new("/sbin/cell-agent")
+            let mode = if self.force {
+                CleanupMode::Force
+            } else {
+                CleanupMode::Graceful
+            };
+            let child = Command::new(AGENT)
                 .arg("workspace-cleanup")
                 .arg(path)
-                .arg(if self.force { "force" } else { "graceful" })
+                .arg(mode.argument())
                 .env_clear()
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -438,7 +484,7 @@ impl Entry {
                 .spawn()?;
             self.cleanup = Some(Cleanup {
                 pid: Pid::from_raw(child.id() as i32),
-                deadline: Instant::now() + Duration::from_secs(2),
+                deadline: Instant::now() + CLEANUP_TIMEOUT,
             });
             drop(child);
         }

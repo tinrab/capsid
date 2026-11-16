@@ -1,31 +1,40 @@
 use std::{
-    env, fs,
-    io::{self, Write as _},
+    env, fs, io,
+    io::Write as _,
     os::fd::OwnedFd,
     process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+use cell_guest::{Error, Result};
 use cell_protocol::{
     VERSION,
     workspace::{Access, DataRequest, DataResponse, MAX_SESSIONS, StorageGrantState},
+    write_frame,
 };
+use cell_relay::Handshake;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
-use vsock::VsockStream;
 
 use super::Service;
-use crate::journal::{Journal, Session};
+use crate::{
+    Role, SESSION_GATE,
+    journal::{Journal, Session},
+};
 
-fn start_ticks(pid: u32) -> io::Result<Option<u64>> {
+const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
+
+const TERMINATION_POLL: Duration = Duration::from_millis(10);
+
+fn start_ticks(pid: u32) -> Result<Option<u64>> {
     let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     };
     let (_, fields) = stat
         .rsplit_once(") ")
-        .ok_or_else(|| io::Error::other("invalid process identity"))?;
+        .ok_or(Error::Rejected("invalid process identity"))?;
     let mut fields = fields.split_whitespace();
     if matches!(fields.next(), Some("Z" | "X")) {
         return Ok(None);
@@ -33,13 +42,13 @@ fn start_ticks(pid: u32) -> io::Result<Option<u64>> {
 
     let ticks = fields
         .nth(18)
-        .ok_or_else(|| io::Error::other("missing process start identity"))?
+        .ok_or(Error::Rejected("missing process start identity"))?
         .parse()
-        .map_err(io::Error::other)?;
+        .map_err(|_| Error::Rejected("invalid process start identity"))?;
     Ok(Some(ticks))
 }
 
-pub(crate) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
+pub(crate) fn recover(journal: &Journal, boot: &str) -> Result<()> {
     if journal.boot != boot {
         return Ok(());
     }
@@ -49,8 +58,8 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
             continue;
         }
 
-        let pid = Pid::from_raw(session.pid as i32)
-            .ok_or_else(|| io::Error::other("invalid session PID"))?;
+        let pid =
+            Pid::from_raw(session.pid as i32).ok_or(Error::Rejected("invalid session PID"))?;
         let handle = match pidfd_open(pid, PidfdFlags::empty()) {
             Ok(handle) => handle,
             Err(rustix::io::Errno::SRCH) => continue,
@@ -65,7 +74,7 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + TERMINATION_TIMEOUT;
     loop {
         let mut live = false;
         for session in journal.sessions.values() {
@@ -77,37 +86,37 @@ pub(crate) fn recover(journal: &Journal, boot: &str) -> io::Result<()> {
         }
 
         if Instant::now() >= deadline {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "old storage sessions have not confirmed termination",
             ));
         }
 
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(TERMINATION_POLL);
     }
 }
 
 impl Service {
     pub(crate) fn start_session(
         &mut self,
-        stream: &mut VsockStream,
+        stream: &mut Handshake,
         request: DataRequest,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         if request.version != VERSION || request.storage_attempt != self.attempt {
-            return Err(io::Error::other("stale or unsupported data admission"));
+            return Err(Error::Rejected("stale or unsupported data admission"));
         }
 
         let grant = self
             .journal
             .grants
             .get(&request.grant)
-            .ok_or_else(|| io::Error::other("unknown data grant"))?;
+            .ok_or(Error::Rejected("unknown data grant"))?;
         if grant.state != StorageGrantState::Active
             || grant.spec.attempt != request.attempt
             || grant.spec.storage_attempt != self.attempt
             || self.children.contains_key(&request.grant)
             || self.children.len() >= MAX_SESSIONS
         {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "data grant is stale, closed, busy, or at capacity",
             ));
         }
@@ -116,18 +125,18 @@ impl Service {
             .journal
             .workspaces
             .get(&grant.spec.workspace)
-            .ok_or_else(|| io::Error::other("data grant lacks workspace"))?;
+            .ok_or(Error::Rejected("data grant lacks workspace"))?;
         let root = self.root.join("workspaces").join(&grant.spec.workspace);
-        let output = OwnedFd::from(stream.try_clone()?);
+        let output = OwnedFd::from(stream.socket().try_clone()?);
+        let role = match grant.spec.access {
+            Access::ReadOnly => Role::Reader,
+            Access::ReadWrite => Role::Writer,
+        };
         let child = Command::new(env::current_exe()?)
             .arg("session")
             .arg(root)
             .arg(workspace.uid.to_string())
-            .arg(if grant.spec.access == Access::ReadOnly {
-                "reader"
-            } else {
-                "writer"
-            })
+            .arg(role.argument())
             .arg(process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::from(output))
@@ -136,8 +145,8 @@ impl Service {
         let pid = child.id();
         self.children.insert(request.grant.clone(), child);
         let result = (|| {
-            let ticks = start_ticks(pid)?
-                .ok_or_else(|| io::Error::other("session exited before authorization"))?;
+            let ticks =
+                start_ticks(pid)?.ok_or(Error::Rejected("session exited before authorization"))?;
             self.journal.sessions.insert(
                 request.grant.clone(),
                 Session {
@@ -148,23 +157,25 @@ impl Service {
             self.persist()?;
             // Persist ownership before releasing the gate. The child cannot consume
             // application bytes or access the workspace while the outcome is uncertain.
-            cell_protocol::write_frame(
+            write_frame(
                 stream,
                 &DataResponse::Connected {
                     grant: request.grant.clone(),
                 },
             )?;
-            stream.set_read_timeout(None)?;
-            stream.set_write_timeout(None)?;
+            // The child shares this socket; its SFTP stream must not inherit
+            // the handshake deadline.
+            stream.socket().set_read_timeout(None)?;
+            stream.socket().set_write_timeout(None)?;
             let child = self
                 .children
                 .get_mut(&request.grant)
-                .ok_or_else(|| io::Error::other("session disappeared"))?;
+                .ok_or(Error::Rejected("session disappeared"))?;
             let mut gate = child
                 .stdin
                 .take()
-                .ok_or_else(|| io::Error::other("session gate missing"))?;
-            gate.write_all(b"G")
+                .ok_or(Error::Rejected("session gate missing"))?;
+            Ok(gate.write_all(&[SESSION_GATE])?)
         })();
         if result.is_err() {
             self.stop_sessions(Some(&request.grant))?;
@@ -173,7 +184,7 @@ impl Service {
         result
     }
 
-    pub(crate) fn reap(&mut self) -> io::Result<()> {
+    pub(crate) fn reap(&mut self) -> Result<()> {
         let mut ended = Vec::new();
         for (id, child) in &mut self.children {
             if child.try_wait()?.is_some() {
@@ -192,7 +203,7 @@ impl Service {
         self.persist()
     }
 
-    pub(crate) fn stop_sessions(&mut self, grant: Option<&str>) -> io::Result<()> {
+    pub(crate) fn stop_sessions(&mut self, grant: Option<&str>) -> Result<()> {
         let ids: Vec<_> = self
             .children
             .keys()
@@ -204,13 +215,13 @@ impl Service {
             let child = self
                 .children
                 .get_mut(id)
-                .ok_or_else(|| io::Error::other("session disappeared"))?;
+                .ok_or(Error::Rejected("session disappeared"))?;
             if child.try_wait()?.is_none() {
                 child.kill()?;
             }
         }
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + TERMINATION_TIMEOUT;
         loop {
             let mut pending = false;
             for id in &ids {
@@ -229,13 +240,10 @@ impl Service {
             }
 
             if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "storage session termination unconfirmed",
-                ));
+                return Err(Error::TimedOut("storage session termination"));
             }
 
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(TERMINATION_POLL);
         }
     }
 }

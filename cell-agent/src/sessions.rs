@@ -3,22 +3,23 @@ use std::{
     ffi::CString,
     fs::File,
     io::{self, Read, Write},
-    os::{fd::AsFd, unix::process::CommandExt},
+    os::unix::process::CommandExt,
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
+use cell_guest::{Result, Server, transport::Transport};
 use cell_protocol::{
     ExitOutcome, FrameDecoder, ports, read_frame,
     session::{Attach, BUFFER_BYTES, CHUNK, Event, Input, Options, Rejection, Size},
     write_frame,
 };
-use cell_relay::{Connections, Handshake};
+use cell_relay::Handshake;
 use nix::{
     sys::signal::{Signal, killpg},
     unistd::{Pid, chdir, chroot, setgid, setgroups, setsid, setuid},
@@ -30,7 +31,7 @@ use rustix::{
     termios::{self, Winsize},
 };
 
-use crate::{LaunchContext, platform, transport::Transport};
+use crate::{platform, process::LaunchContext};
 
 pub(crate) type Registry = Arc<Mutex<BTreeMap<String, Arc<Mutex<State>>>>>;
 
@@ -147,18 +148,12 @@ impl Session {
     }
 
     pub fn active(&self) -> io::Result<bool> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("session state lock poisoned"))?;
+        let state = cell_guest::lock(&self.state, "session state")?;
         Ok(state.outcome.is_none() || !state.drained)
     }
 
     pub fn exited(&mut self, outcome: ExitOutcome) -> io::Result<bool> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("session state lock poisoned"))?;
+        let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_some() {
             return Ok(false);
         }
@@ -168,10 +163,7 @@ impl Session {
     }
 
     pub fn tick(&mut self) -> io::Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::other("session state lock poisoned"))?;
+        let mut state = cell_guest::lock(&self.state, "session state")?;
         if state.outcome.is_none() {
             if let Some(size) = state.resize.take()
                 && let Some(master) = &self.input
@@ -446,9 +438,7 @@ fn attach(
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let state = if request.version == cell_protocol::VERSION && request.attempt_id == attempt {
-        registry
-            .lock()
-            .map_err(|_| io::Error::other("session state lock poisoned"))?
+        cell_guest::lock(registry, "session registry")?
             .get(&request.exec_id)
             .cloned()
     } else {
@@ -463,9 +453,7 @@ fn attach(
         );
     };
     let rejection = {
-        let mut state = state
-            .lock()
-            .map_err(|_| io::Error::other("session state lock poisoned"))?;
+        let mut state = cell_guest::lock(&state, "session state")?;
         if state.attached {
             Some(Rejection::Busy)
         } else if request.offset > state.next {
@@ -513,16 +501,12 @@ fn attach(
 
         // Leave bytes in the transport when the command cannot accept more input.
         let can_read = {
-            let state = state
-                .lock()
-                .map_err(|_| io::Error::other("session state lock poisoned"))?;
+            let state = cell_guest::lock(&state, "session state")?;
             state.input.len() <= BUFFER_BYTES - CHUNK && state.signals.len() < 16
         };
         if can_read && let Some(input) = decoder.read::<Input>(&mut socket)? {
             progress = true;
-            let mut state = state
-                .lock()
-                .map_err(|_| io::Error::other("session state lock poisoned"))?;
+            let mut state = cell_guest::lock(&state, "session state")?;
             match input {
                 Input::Data { bytes }
                     if bytes.len() <= CHUNK && state.options.stdin && !state.eof =>
@@ -553,10 +537,7 @@ fn attach(
         }
 
         let event = if pending.is_none() && !terminal_sent {
-            state
-                .lock()
-                .map_err(|_| io::Error::other("session state lock poisoned"))?
-                .event(offset)
+            cell_guest::lock(&state, "session state")?.event(offset)
         } else {
             None
         };
@@ -586,10 +567,7 @@ fn attach(
                     if frame.written == frame.bytes.len() {
                         offset = frame.next;
                         terminal_sent = frame.terminal;
-                        state
-                            .lock()
-                            .map_err(|_| io::Error::other("session state lock poisoned"))?
-                            .sent = offset;
+                        cell_guest::lock(&state, "session state")?.sent = offset;
                         pending = None;
                     }
                 }
@@ -608,79 +586,23 @@ fn attach(
     Ok(())
 }
 
-pub(crate) struct Service {
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<io::Result<()>>>,
-}
+pub(crate) struct Service(Server);
 
 impl Service {
-    pub fn start(transport: &Transport, registry: Registry, attempt: String) -> io::Result<Self> {
+    pub fn start(transport: &Transport, registry: Registry, attempt: String) -> Result<Self> {
         let listener = transport.listen(ports::SESSION)?;
-        listener.set_nonblocking(true)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = Arc::clone(&stop);
-        let worker = thread::Builder::new()
-            .name("exec-attachments".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let mut connections = Connections::default();
-                while !stopping.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok(stream) => {
-                            let registry = Arc::clone(&registry);
-                            let attempt = attempt.clone();
-                            connections.spawn(move |stop| {
-                                let mut wire =
-                                    Handshake::new(stream.as_fd().try_clone_to_owned()?.into());
-                                let request: Attach = read_frame(&mut wire)?;
-                                attach(wire, request, &registry, &attempt, &stop)
-                            })?;
-                        }
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                            ) =>
-                        {
-                            thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                Ok(())
-            })?;
-        Ok(Self {
-            stop,
-            worker: Some(worker),
-        })
+        Ok(Self(Server::start(
+            listener,
+            "exec-attachments",
+            move |mut wire, stop| {
+                let request: Attach = read_frame(&mut wire)?;
+                attach(wire, request, &registry, &attempt, &stop)
+            },
+        )?))
     }
 
-    pub fn check(&mut self) -> io::Result<()> {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.is_finished())
-        {
-            return match self
-                .worker
-                .take()
-                .ok_or_else(|| io::Error::other("missing session service"))?
-                .join()
-            {
-                Ok(Err(error)) => Err(error),
-                _ => Err(io::Error::other("session service stopped unexpectedly")),
-            };
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+    pub fn check(&mut self) -> Result<()> {
+        self.0.check()
     }
 }
 

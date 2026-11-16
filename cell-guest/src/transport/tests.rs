@@ -2,6 +2,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     thread,
+    time::Duration,
 };
 
 use cell_protocol::boot::{guest_socket, host_socket};
@@ -16,7 +17,9 @@ fn test_unix_transport_listens_and_connects_by_port() -> io::Result<()> {
     let path = guest_socket(directory.path(), 1024);
     let client =
         thread::spawn(move || -> io::Result<()> { UnixStream::connect(path)?.write_all(b"ping") });
-    let mut accepted = listener.accept()?;
+    let mut accepted = listener
+        .accept_within(Duration::from_secs(5))?
+        .ok_or_else(|| io::Error::other("no connection"))?;
     let mut bytes = [0; 4];
     accepted.read_exact(&mut bytes)?;
     assert_eq!(&bytes, b"ping");

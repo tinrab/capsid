@@ -108,7 +108,9 @@ def main():
         REPO / "target/x86_64-unknown-linux-musl/release/examples/workspace-sftp-probe"
     )
     if not probe.is_file():
-        parser.error("build the cell-agent workspace-sftp-probe example for musl first")
+        parser.error(
+            "build the cell-workspace workspace-sftp-probe example for musl first"
+        )
     service = REPO / "target/x86_64-unknown-linux-musl/release/cell-workspace"
     if not service.is_file():
         parser.error("build cell-workspace for musl first")

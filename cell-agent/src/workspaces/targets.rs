@@ -1,22 +1,28 @@
 use std::{
     fs,
-    io::{self, Read as _},
     os::fd::{AsRawFd, OwnedFd},
     path::{Path, PathBuf},
 };
 
+use cell_guest::{Error, Result};
+use cell_protocol::workspace;
 use nix::mount::MsFlags;
 use rustix::{
     fs::{Mode, OFlags, ResolveFlags},
     mount::{MoveMountFlags, OpenTreeFlags},
 };
 
+use super::{RUNTIME, SESSIONS, TREE};
 use crate::platform;
 
 const OPEN_DIRECTORY: OFlags = OFlags::PATH
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC)
     .union(OFlags::NOFOLLOW);
+
+const MAX_FDINFO_BYTES: u64 = 4096;
+
+const MAX_MOUNTINFO_BYTES: u64 = 1024 * 1024;
 
 pub(crate) struct Tree {
     writable: OwnedFd,
@@ -29,7 +35,7 @@ pub(crate) struct Target {
     name: String,
 }
 
-fn directory_at(root: &OwnedFd, path: &str) -> io::Result<OwnedFd> {
+fn directory_at(root: &OwnedFd, path: &str) -> Result<OwnedFd> {
     Ok(rustix::fs::openat2(
         root,
         path,
@@ -39,7 +45,7 @@ fn directory_at(root: &OwnedFd, path: &str) -> io::Result<OwnedFd> {
     )?)
 }
 
-fn ensure_directory(root: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+fn ensure_directory(root: &OwnedFd, name: &str) -> Result<OwnedFd> {
     match rustix::fs::mkdirat(root, name, Mode::from_raw_mode(0o755)) {
         Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
@@ -52,31 +58,31 @@ fn pinned(fd: &OwnedFd) -> PathBuf {
 }
 
 impl Tree {
-    pub(crate) fn prepare() -> io::Result<Self> {
+    pub(crate) fn prepare() -> Result<Self> {
         // /run belongs to init, not the application overlay or its quotas.
-        fs::create_dir("/run/cell-workspaces")?;
+        fs::create_dir(RUNTIME)?;
         nix::mount::mount(
             Some("tmpfs"),
-            "/run/cell-workspaces",
+            RUNTIME,
             Some("tmpfs"),
             MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
             Some("size=8m,nr_inodes=8192,mode=0700"),
         )?;
-        fs::create_dir("/run/cell-workspaces/tree")?;
-        fs::create_dir("/run/cell-workspaces/sessions")?;
-        let writable =
-            rustix::fs::open("/run/cell-workspaces/tree", OPEN_DIRECTORY, Mode::empty())?;
+        fs::create_dir(TREE)?;
+        fs::create_dir(SESSIONS)?;
+        let writable = rustix::fs::open(TREE, OPEN_DIRECTORY, Mode::empty())?;
         let app = rustix::fs::open(platform::application_root(), OPEN_DIRECTORY, Mode::empty())?;
-        let destination = ensure_directory(&app, "workspaces")?;
+        let name = workspace::GUEST_ROOT.trim_start_matches('/');
+        let destination = ensure_directory(&app, name)?;
         let destination_path = pinned(&destination);
         if fs::read_dir(&destination_path)?.next().is_some() {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "reserved workspace root contains application files",
             ));
         }
 
         nix::mount::mount(
-            Some("/run/cell-workspaces/tree"),
+            Some(TREE),
             &destination_path,
             None::<&str>,
             MsFlags::MS_BIND,
@@ -86,7 +92,7 @@ impl Tree {
         // rather than the descriptor for the covered overlay directory.
         let visible = rustix::fs::openat2(
             &app,
-            "workspaces",
+            name,
             OPEN_DIRECTORY,
             Mode::empty(),
             ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
@@ -106,9 +112,11 @@ impl Tree {
         Ok(Self { writable, visible })
     }
 
-    pub(crate) fn target(&self, target: &str) -> io::Result<Target> {
-        cell_protocol::workspace::validate_target(target)?;
-        let tail = &target["/workspaces/".len()..];
+    pub(crate) fn target(&self, target: &str) -> Result<Target> {
+        workspace::validate_target(target)?;
+        let tail = workspace::target_path(target).ok_or(Error::Rejected(
+            "workspace target is outside the workspace tree",
+        ))?;
         let mut directory = self.writable.try_clone()?;
         for component in tail.split('/') {
             directory = ensure_directory(&directory, component)?;
@@ -126,7 +134,7 @@ impl Tree {
 }
 
 impl Target {
-    pub(crate) fn install(&self, staging: &Path) -> io::Result<()> {
+    pub(crate) fn install(&self, staging: &Path) -> Result<()> {
         let mounted =
             rustix::mount::open_tree(rustix::fs::CWD, staging, OpenTreeFlags::OPEN_TREE_CLOEXEC)?;
         rustix::mount::move_mount(
@@ -146,39 +154,37 @@ impl Target {
     }
 }
 
-pub(crate) fn is_fuse(path: &Path) -> io::Result<bool> {
+pub(crate) fn is_fuse(path: &Path) -> Result<bool> {
     let fd = rustix::fs::open(path, OPEN_DIRECTORY, Mode::empty())?;
     // statfs on FUSE calls the serving process and can block indefinitely.
     // Kernel mount metadata identifies even a disconnected mount without I/O.
-    let info = read_bounded(
+    let info = read_text(
         &PathBuf::from(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())),
-        4096,
+        MAX_FDINFO_BYTES,
     )?;
     let id = info
         .lines()
         .find_map(|line| line.strip_prefix("mnt_id:").map(str::trim))
-        .ok_or_else(|| io::Error::other("workspace target has no kernel mount identity"))?;
-    let mounts = read_bounded(Path::new("/proc/self/mountinfo"), 1024 * 1024)?;
+        .ok_or(Error::Rejected(
+            "workspace target has no kernel mount identity",
+        ))?;
+    let mounts = read_text(Path::new("/proc/self/mountinfo"), MAX_MOUNTINFO_BYTES)?;
     let line = mounts
         .lines()
         .find(|line| line.split_whitespace().next() == Some(id))
-        .ok_or_else(|| io::Error::other("workspace target mount identity disappeared"))?;
+        .ok_or(Error::Rejected(
+            "workspace target mount identity disappeared",
+        ))?;
     let filesystem = line
         .split_once(" - ")
         .and_then(|(_, rest)| rest.split_whitespace().next())
-        .ok_or_else(|| io::Error::other("invalid kernel mount metadata"))?;
+        .ok_or(Error::Rejected("invalid kernel mount metadata"))?;
     Ok(filesystem == "fuse" || filesystem.starts_with("fuse."))
 }
 
-fn read_bounded(path: &Path, limit: usize) -> io::Result<String> {
-    let mut result = String::new();
-    fs::File::open(path)?
-        .take(limit as u64 + 1)
-        .read_to_string(&mut result)?;
-    if result.len() > limit {
-        return Err(io::Error::other("kernel mount metadata exceeds bound"));
-    }
-    Ok(result)
+fn read_text(path: &Path, limit: u64) -> Result<String> {
+    String::from_utf8(cell_guest::read_bounded(fs::File::open(path)?, limit)?)
+        .map_err(|_| Error::Rejected("kernel mount metadata is not UTF-8"))
 }
 
 #[cfg(test)]
@@ -186,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_resolution_rejects_symlinks_and_pins_moved_directories() -> io::Result<()> {
+    fn test_resolution_rejects_symlinks_and_pins_moved_directories() -> Result<()> {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("safe"))?;
         std::os::unix::fs::symlink("safe", root.path().join("link"))?;

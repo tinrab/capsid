@@ -20,7 +20,9 @@ use cell_protocol::{
 };
 use nix::mount::{MsFlags, mount};
 
-use crate::{platform, transport::Transport};
+use cell_guest::transport::Transport;
+
+use crate::platform;
 
 pub(crate) fn start(transport: &Transport) -> io::Result<()> {
     let socket = platform::application_root().join(SOCKET.trim_start_matches('/'));

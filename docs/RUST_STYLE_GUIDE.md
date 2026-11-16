@@ -103,6 +103,7 @@ Keep responsibilities in the existing workspace packages:
 | `cell-protocol`  | Bounded, versioned messages shared by the host and guests.                                                          |
 | `cell-relay`     | Thread-based relays for forwarded TCP streams, shared by the host and the guest agent.                              |
 | `cell-agent`     | Guest PID 1, application lifecycle, readiness, and guest operations.                                                |
+| `cell-guest`     | Support shared by the guest programs: boot configuration, host channels, accept loops, atomic files, and errors.    |
 | `cell-builder`   | Guest-side OCI materialization.                                                                                     |
 | `cell-image`     | OCI image selection and validation shared by the host and builder.                                                  |
 | `cell-registry`  | Bounded registry acquisition, without layer extraction.                                                             |

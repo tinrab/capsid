@@ -1,8 +1,9 @@
-use std::error::Error;
+use std::fs;
+
+use cell_protocol::workspace::MIN_STORAGE_UID;
+use uuid::Uuid;
 
 use super::*;
-
-type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 fn id() -> String {
     Uuid::new_v4().to_string()
@@ -19,11 +20,11 @@ fn ready() -> Result<(Journal, String, String)> {
     let mut journal = Journal::empty(id());
     let workspace = id();
     let storage = id();
-    journal.create(&workspace, 1_000_000, quota(), 1024 * 1024 * 1024)?;
+    journal.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     journal
         .workspaces
         .get_mut(&workspace)
-        .ok_or("missing fixture record")?
+        .ok_or(Error::Rejected("missing fixture record"))?
         .state = StorageState::Ready;
     Ok((journal, workspace, storage))
 }
@@ -42,18 +43,22 @@ fn grant(workspace: &str, storage: &str) -> GrantSpec {
 }
 
 #[test]
-fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result {
+fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
     let first = grant(&workspace, &storage);
     journal.grant(first.clone(), &storage)?;
     journal.revoke(first.clone())?;
     let replacement = grant(&workspace, &storage);
     assert!(journal.grant(replacement.clone(), &storage).is_err());
-    assert!(journal.delete(&workspace, 1_000_000, quota()).is_err());
+    assert!(
+        journal
+            .delete(&workspace, MIN_STORAGE_UID, quota())
+            .is_err()
+    );
     journal
         .grants
         .get_mut(&first.id)
-        .ok_or("missing fixture record")?
+        .ok_or(Error::Rejected("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     journal.grant(replacement, &storage)?;
     journal.grant(first.clone(), &storage)?;
@@ -62,7 +67,7 @@ fn test_revoke_keeps_writer_reserved_until_process_barrier() -> Result {
 }
 
 #[test]
-fn test_unknown_revocation_fences_delayed_delivery_across_reopen() -> Result {
+fn test_unknown_revocation_fences_delayed_delivery_across_reopen() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
     let pending = grant(&workspace, &storage);
     journal.revoke(pending.clone())?;
@@ -81,7 +86,7 @@ fn test_unknown_revocation_fences_delayed_delivery_across_reopen() -> Result {
 }
 
 #[test]
-fn test_generation_renewal_requires_release_and_preserves_binding() -> Result {
+fn test_generation_renewal_requires_release_and_preserves_binding() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
     let first = grant(&workspace, &storage);
     journal.grant(first.clone(), &storage)?;
@@ -93,7 +98,7 @@ fn test_generation_renewal_requires_release_and_preserves_binding() -> Result {
     journal
         .grants
         .get_mut(&first.id)
-        .ok_or("missing fixture record")?
+        .ok_or(Error::Rejected("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     let mut invalid = next.clone();
     invalid.instance = id();
@@ -102,7 +107,7 @@ fn test_generation_renewal_requires_release_and_preserves_binding() -> Result {
     journal
         .grants
         .get_mut(&next.id)
-        .ok_or("missing fixture record")?
+        .ok_or(Error::Rejected("missing fixture record"))?
         .state = StorageGrantState::Revoked;
     let mut stale = first;
     stale.id = id();
@@ -111,19 +116,19 @@ fn test_generation_renewal_requires_release_and_preserves_binding() -> Result {
 }
 
 #[test]
-fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result {
+fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result<()> {
     let (mut journal, workspace, _) = ready()?;
-    journal.delete(&workspace, 1_000_000, quota())?;
+    journal.delete(&workspace, MIN_STORAGE_UID, quota())?;
     journal
         .workspaces
         .get_mut(&workspace)
-        .ok_or("missing fixture record")?
+        .ok_or(Error::Rejected("missing fixture record"))?
         .state = StorageState::Removed;
-    journal.create(&workspace, 1_000_000, quota(), 1024 * 1024 * 1024)?;
+    journal.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Removed);
     assert!(
         journal
-            .create(&id(), 1_000_000, quota(), 1024 * 1024 * 1024)
+            .create(&id(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
             .is_err()
     );
     assert!(
@@ -135,14 +140,14 @@ fn test_removed_workspace_replay_never_recreates_or_reuses_uid() -> Result {
 }
 
 #[test]
-fn test_capacity_counts_metadata_and_failed_creates() -> Result {
+fn test_capacity_counts_metadata_and_failed_creates() -> Result<()> {
     let mut journal = Journal::empty(id());
     let first = id();
     let allocation = Quota {
         inodes: 16,
         ..quota()
     };
-    journal.create(&first, 1_000_000, allocation, 16 * 1024 * 1024)?;
+    journal.create(&first, MIN_STORAGE_UID, allocation, 16 * 1024 * 1024)?;
     assert!(
         journal
             .create(&id(), 1_000_001, allocation, 16 * 1024 * 1024)
@@ -154,7 +159,7 @@ fn test_capacity_counts_metadata_and_failed_creates() -> Result {
 }
 
 #[test]
-fn test_full_history_still_accepts_revocation_and_delete() -> Result {
+fn test_full_history_still_accepts_revocation_and_delete() -> Result<()> {
     let (mut journal, workspace, storage) = ready()?;
     let active = grant(&workspace, &storage);
     journal.grant(active.clone(), &storage)?;
@@ -179,9 +184,9 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result {
     journal
         .grants
         .get_mut(&active.id)
-        .ok_or("missing fixture record")?
+        .ok_or(Error::Rejected("missing fixture record"))?
         .state = StorageGrantState::Revoked;
-    journal.delete(&workspace, 1_000_000, quota())?;
+    journal.delete(&workspace, MIN_STORAGE_UID, quota())?;
     assert_eq!(
         journal.grants[&delayed.id].state,
         StorageGrantState::Revoked
@@ -196,10 +201,10 @@ fn test_full_history_still_accepts_revocation_and_delete() -> Result {
 }
 
 #[test]
-fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result {
-    assert!(identity("../data").is_err());
-    assert!(identity(&Uuid::nil().to_string()).is_err());
-    assert!(identity("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA").is_err());
+fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result<()> {
+    assert!(canonical_id("../data").is_err());
+    assert!(canonical_id(&Uuid::nil().to_string()).is_err());
+    assert!(canonical_id("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA").is_err());
     let (mut journal, workspace, storage) = ready()?;
     let first = grant(&workspace, &storage);
     journal.grant(first, &storage)?;
@@ -221,22 +226,22 @@ fn test_canonical_identities_and_corrupt_ledger_fail_closed() -> Result {
 }
 
 #[test]
-fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Result {
+fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Result<()> {
     let mut journal = Journal::empty(id());
     let workspace = id();
-    journal.delete(&workspace, 1_000_000, quota())?;
+    journal.delete(&workspace, MIN_STORAGE_UID, quota())?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Deleting);
-    journal.create(&workspace, 1_000_000, quota(), 1024 * 1024 * 1024)?;
+    journal.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(journal.workspaces[&workspace].state, StorageState::Deleting);
     journal
         .workspaces
         .get_mut(&workspace)
-        .ok_or("missing tombstone")?
+        .ok_or(Error::Rejected("missing tombstone"))?
         .state = StorageState::Removed;
     let directory = tempfile::tempdir()?;
     journal.save(directory.path())?;
     let mut recovered = Journal::load(directory.path(), &journal.boot)?;
-    recovered.create(&workspace, 1_000_000, quota(), 1024 * 1024 * 1024)?;
+    recovered.create(&workspace, MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)?;
     assert_eq!(
         recovered.workspaces[&workspace].state,
         StorageState::Removed
@@ -244,7 +249,7 @@ fn test_delete_before_create_retains_allocation_and_cleans_partial_files() -> Re
     assert!(recovered.delete(&workspace, 1_000_001, quota()).is_err());
     assert!(
         recovered
-            .create(&id(), 1_000_000, quota(), 1024 * 1024 * 1024)
+            .create(&id(), MIN_STORAGE_UID, quota(), 1024 * 1024 * 1024)
             .is_err()
     );
     Ok(())

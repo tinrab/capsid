@@ -12,6 +12,16 @@ pub const MAX_NEW_GRANTS: usize = 4096;
 
 pub const MAX_GRANTS: usize = 2 * MAX_NEW_GRANTS;
 
+pub const GUEST_ROOT: &str = "/workspaces";
+
+pub const MIN_STORAGE_UID: u32 = 1_000_000;
+
+pub const MAX_STORAGE_UID: u32 = i32::MAX as u32;
+
+pub fn is_storage_uid(uid: u32) -> bool {
+    (MIN_STORAGE_UID..=MAX_STORAGE_UID).contains(&uid)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequiredMount {
@@ -265,7 +275,7 @@ impl Quota {
 }
 
 pub fn validate_target(target: &str) -> Result<()> {
-    let valid = target.strip_prefix("/workspaces/").is_some_and(|tail| {
+    let valid = target_path(target).is_some_and(|tail| {
         !tail.is_empty()
             && tail.split('/').count() <= 8
             && tail.split('/').all(|part| {
@@ -285,6 +295,12 @@ pub fn validate_target(target: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub fn target_path(target: &str) -> Option<&str> {
+    target
+        .strip_prefix(GUEST_ROOT)
+        .and_then(|tail| tail.strip_prefix('/'))
 }
 
 pub fn targets_overlap(left: &str, right: &str) -> bool {

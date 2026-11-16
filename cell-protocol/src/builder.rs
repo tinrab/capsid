@@ -7,6 +7,8 @@ use crate::{
 
 pub const VERSION: u32 = 2;
 
+pub const KERNEL_ARGUMENT: &str = "cell.builder";
+
 pub const BUNDLE_SCHEMA_VERSION: u32 = 10;
 
 pub const PREPARER: &str = "cell-builder-0.1.0/umoci-0.6.0/ext4-9";

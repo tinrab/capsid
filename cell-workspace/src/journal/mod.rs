@@ -1,21 +1,23 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File, OpenOptions},
-    io::{self, Read as _, Write as _},
+    fs::{File, OpenOptions},
+    io,
     os::unix::fs::OpenOptionsExt as _,
     path::Path,
 };
 
+use cell_guest::{Error, Result, canonical_id, files::write_atomic, read_bounded};
 use cell_protocol::workspace::{
     Access, GrantSpec, GrantStatus, MAX_GRANTS, MAX_NEW_GRANTS, MAX_SESSIONS, MAX_WORKSPACES,
-    Quota, StorageGrantState, StorageState,
+    Quota, StorageGrantState, StorageState, is_storage_uid,
 };
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const METADATA_BYTES: u64 = 4 * 1024 * 1024;
+
+const JOURNAL_FILE: &str = "journal.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,17 +44,7 @@ pub(crate) struct Journal {
     pub(crate) sessions: BTreeMap<String, Session>,
 }
 
-pub(crate) fn identity(value: &str) -> io::Result<()> {
-    let parsed = Uuid::parse_str(value).map_err(io::Error::other)?;
-    if parsed.is_nil() || parsed.hyphenated().to_string() != value {
-        return Err(io::Error::other(
-            "identity must be a canonical nonzero UUID",
-        ));
-    }
-    Ok(())
-}
-
-fn authority(spec: &GrantSpec) -> io::Result<()> {
+fn authority(spec: &GrantSpec) -> Result<()> {
     for value in [
         &spec.id,
         &spec.workspace,
@@ -61,11 +53,11 @@ fn authority(spec: &GrantSpec) -> io::Result<()> {
         &spec.attempt,
         &spec.storage_attempt,
     ] {
-        identity(value)?;
+        canonical_id(value)?;
     }
 
     if spec.generation == 0 {
-        return Err(io::Error::other("grant generation must be positive"));
+        return Err(Error::Rejected("grant generation must be positive"));
     }
     Ok(())
 }
@@ -81,54 +73,43 @@ impl Journal {
         }
     }
 
-    pub(crate) fn load(directory: &Path, boot: &str) -> io::Result<Self> {
+    pub(crate) fn load(directory: &Path, boot: &str) -> Result<Self> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NOFOLLOW)
-            .open(directory.join("journal.json"))
+            .open(directory.join(JOURNAL_FILE))
         {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self::empty(boot.to_owned()));
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_BYTES {
-            return Err(io::Error::other("storage journal exceeds retention limit"));
+            return Err(Error::Rejected("storage journal exceeds retention limit"));
         }
 
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(io::Error::other("storage journal exceeds retention limit"));
-        }
-
-        let journal: Self = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let journal: Self = serde_json::from_slice(&read_bounded(file, MAX_BYTES)?)?;
         journal.validate()?;
         Ok(journal)
     }
 
-    fn validate(&self) -> io::Result<()> {
-        identity(&self.boot)?;
+    fn validate(&self) -> Result<()> {
+        canonical_id(&self.boot)?;
         if self.version != VERSION
             || self.workspaces.len() > MAX_WORKSPACES
             || self.grants.len() > MAX_GRANTS
             || self.sessions.len() > MAX_SESSIONS
         {
-            return Err(io::Error::other(
-                "invalid storage journal version or bounds",
-            ));
+            return Err(Error::Rejected("invalid storage journal version or bounds"));
         }
 
         let mut uids = BTreeSet::new();
         for (id, workspace) in &self.workspaces {
-            identity(id)?;
+            canonical_id(id)?;
             workspace.quota.validate()?;
-            if workspace.uid < 1_000_000
-                || workspace.uid > i32::MAX as u32
-                || !uids.insert(workspace.uid)
-            {
-                return Err(io::Error::other("invalid or reused storage UID"));
+            if !is_storage_uid(workspace.uid) || !uids.insert(workspace.uid) {
+                return Err(Error::Rejected("invalid or reused storage UID"));
             }
         }
 
@@ -136,7 +117,7 @@ impl Journal {
         for (id, grant) in &self.grants {
             authority(&grant.spec)?;
             if id != &grant.spec.id {
-                return Err(io::Error::other("grant journal key mismatch"));
+                return Err(Error::Rejected("grant journal key mismatch"));
             }
             if grant.state != StorageGrantState::Revoked {
                 if !self
@@ -144,11 +125,11 @@ impl Journal {
                     .get(&grant.spec.workspace)
                     .is_some_and(|workspace| workspace.state == StorageState::Ready)
                 {
-                    return Err(io::Error::other("live grant lacks ready workspace"));
+                    return Err(Error::Rejected("live grant lacks ready workspace"));
                 }
                 if grant.spec.access == Access::ReadWrite && !writers.insert(&grant.spec.workspace)
                 {
-                    return Err(io::Error::other("conflicting persisted writers"));
+                    return Err(Error::Rejected("conflicting persisted writers"));
                 }
             }
         }
@@ -162,72 +143,48 @@ impl Journal {
                 || session.pid > i32::MAX as u32
                 || session.start_ticks == 0
             {
-                return Err(io::Error::other("invalid persisted session ownership"));
+                return Err(Error::Rejected("invalid persisted session ownership"));
             }
         }
         Ok(())
     }
 
-    pub(crate) fn save(&self, directory: &Path) -> io::Result<()> {
+    pub(crate) fn save(&self, directory: &Path) -> Result<()> {
         self.validate()?;
-        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > MAX_BYTES {
-            return Err(io::Error::other("storage journal exceeds retention limit"));
+            return Err(Error::Rejected("storage journal exceeds retention limit"));
         }
 
-        let temporary = directory.join("journal.tmp");
-        match fs::remove_file(&temporary) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&temporary, directory.join("journal.json"))?;
-        File::open(directory)?.sync_all()
+        write_atomic(File::open(directory)?, JOURNAL_FILE, &bytes, 0o600)
     }
 
-    fn allocation_exists(&self, id: &str, uid: u32, quota: Quota) -> io::Result<bool> {
-        identity(id)?;
+    fn allocation_exists(&self, id: &str, uid: u32, quota: Quota) -> Result<bool> {
+        canonical_id(id)?;
         quota.validate()?;
         if let Some(existing) = self.workspaces.get(id) {
             return if existing.uid == uid && existing.quota == quota {
                 Ok(true)
             } else {
-                Err(io::Error::other(
+                Err(Error::Rejected(
                     "workspace identity reused with different allocation",
                 ))
             };
         }
 
-        if uid < 1_000_000
-            || uid > i32::MAX as u32
-            || self.workspaces.values().any(|item| item.uid == uid)
-        {
-            return Err(io::Error::other(
+        if !is_storage_uid(uid) || self.workspaces.values().any(|item| item.uid == uid) {
+            return Err(Error::Rejected(
                 "storage UID is invalid or already retained",
             ));
         }
 
         if self.workspaces.len() >= MAX_WORKSPACES {
-            return Err(io::Error::other("workspace identity history is full"));
+            return Err(Error::Rejected("workspace identity history is full"));
         }
         Ok(false)
     }
 
-    pub(crate) fn create(
-        &mut self,
-        id: &str,
-        uid: u32,
-        quota: Quota,
-        capacity: u64,
-    ) -> io::Result<()> {
+    pub(crate) fn create(&mut self, id: &str, uid: u32, quota: Quota, capacity: u64) -> Result<()> {
         if self.allocation_exists(id, uid, quota)? {
             return Ok(());
         }
@@ -241,14 +198,14 @@ impl Journal {
         {
             bytes = bytes
                 .checked_add(item.quota.bytes + METADATA_BYTES)
-                .ok_or_else(|| io::Error::other("workspace byte reservation overflow"))?;
+                .ok_or(Error::Rejected("workspace byte reservation overflow"))?;
             inodes = inodes
                 .checked_add(item.quota.inodes + 16)
-                .ok_or_else(|| io::Error::other("workspace inode reservation overflow"))?;
+                .ok_or(Error::Rejected("workspace inode reservation overflow"))?;
         }
 
         if bytes > capacity / 10 * 7 || inodes > capacity / 16384 / 10 * 7 {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "workspace reservations exceed storage capacity",
             ));
         }
@@ -264,20 +221,20 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn grant(&mut self, spec: GrantSpec, storage_attempt: &str) -> io::Result<()> {
+    pub(crate) fn grant(&mut self, spec: GrantSpec, storage_attempt: &str) -> Result<()> {
         authority(&spec)?;
         if let Some(existing) = self.grants.get(&spec.id) {
             return if existing.spec == spec {
                 Ok(())
             } else {
-                Err(io::Error::other(
+                Err(Error::Rejected(
                     "grant identity reused with different authority",
                 ))
             };
         }
 
         if spec.storage_attempt != storage_attempt {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "grant belongs to another storage execution",
             ));
         }
@@ -287,11 +244,11 @@ impl Journal {
             .get(&spec.workspace)
             .is_some_and(|item| item.state == StorageState::Ready)
         {
-            return Err(io::Error::other("workspace is not ready"));
+            return Err(Error::Rejected("workspace is not ready"));
         }
 
         if self.grants.len() >= MAX_NEW_GRANTS {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "new grant history is full; revocation remains available",
             ));
         }
@@ -305,7 +262,7 @@ impl Journal {
                     && spec.access == Access::ReadWrite)
                     || existing.spec.attachment == spec.attachment
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::Rejected(
                         "writer or attachment still reserved by an old grant",
                     ));
                 }
@@ -316,14 +273,14 @@ impl Journal {
                     || existing.spec.access != spec.access
                     || existing.spec.generation >= spec.generation)
             {
-                return Err(io::Error::other(
+                return Err(Error::Rejected(
                     "attachment authority changed or generation is stale",
                 ));
             }
         }
 
         if active >= MAX_SESSIONS {
-            return Err(io::Error::other("active grant capacity exhausted"));
+            return Err(Error::Rejected("active grant capacity exhausted"));
         }
 
         self.grants.insert(
@@ -336,11 +293,11 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn revoke(&mut self, spec: GrantSpec) -> io::Result<()> {
+    pub(crate) fn revoke(&mut self, spec: GrantSpec) -> Result<()> {
         authority(&spec)?;
         if let Some(existing) = self.grants.get_mut(&spec.id) {
             if existing.spec != spec {
-                return Err(io::Error::other(
+                return Err(Error::Rejected(
                     "revocation identity conflicts with original grant",
                 ));
             }
@@ -349,7 +306,7 @@ impl Journal {
             }
         } else {
             if self.grants.len() >= MAX_GRANTS {
-                return Err(io::Error::other("unknown revocation history is full"));
+                return Err(Error::Rejected("unknown revocation history is full"));
             }
 
             // A delayed grant delivery must not resurrect authority after its revoke.
@@ -364,14 +321,14 @@ impl Journal {
         Ok(())
     }
 
-    pub(crate) fn delete(&mut self, id: &str, uid: u32, quota: Quota) -> io::Result<()> {
+    pub(crate) fn delete(&mut self, id: &str, uid: u32, quota: Quota) -> Result<()> {
         let existing = self.allocation_exists(id, uid, quota)?;
         if self
             .grants
             .values()
             .any(|item| item.spec.workspace == id && item.state != StorageGrantState::Revoked)
         {
-            return Err(io::Error::other("workspace still has protected grants"));
+            return Err(Error::Rejected("workspace still has protected grants"));
         }
 
         if !existing {
@@ -390,7 +347,7 @@ impl Journal {
         let item = self
             .workspaces
             .get_mut(id)
-            .ok_or_else(|| io::Error::other("unknown workspace"))?;
+            .ok_or(Error::Rejected("unknown workspace"))?;
         if item.state != StorageState::Removed {
             item.state = StorageState::Deleting;
         }

@@ -34,6 +34,10 @@ impl Handshake {
         }
     }
 
+    pub fn socket(&self) -> &Socket {
+        &self.socket
+    }
+
     pub fn into_socket(self) -> Socket {
         self.socket
     }

@@ -3,8 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cell_guest::{Error, Result};
 use cell_protocol::{
-    GuestResult, VERSION,
+    VERSION,
     checkpoint::{Action, Phase, Status},
 };
 use nix::{
@@ -12,7 +13,7 @@ use nix::{
     unistd::Pid,
 };
 
-use super::{Agent, MainProcess, error_result};
+use crate::agent::{Agent, MainProcess};
 
 pub(crate) struct Barrier {
     status: Status,
@@ -33,14 +34,13 @@ impl Barrier {
         }
     }
 
-    fn bind(&mut self, checkpoint: &str, attempt: &str) -> io::Result<()> {
+    fn bind(&mut self, checkpoint: &str, attempt: &str) -> Result<()> {
         if self.status.checkpoint != checkpoint
             || !matches!(self.status.phase, Phase::Quiesced | Phase::Bound)
             || attempt == self.status.source_attempt
             || (self.status.phase == Phase::Bound && attempt != self.status.attempt)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::Rejected(
                 "restored checkpoint or attempt does not match its barrier",
             ));
         }
@@ -50,9 +50,9 @@ impl Barrier {
         Ok(())
     }
 
-    fn quiesce(&mut self, main: i32) -> io::Result<()> {
+    fn quiesce(&mut self, main: i32) -> Result<()> {
         if std::process::id() != 1 {
-            return Err(io::Error::other("checkpoint barrier requires guest PID 1"));
+            return Err(Error::Rejected("checkpoint barrier requires guest PID 1"));
         }
 
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -77,7 +77,7 @@ impl Barrier {
 
                 moving = true;
                 if self.stopped.len() >= 4096 {
-                    return Err(io::Error::other("too many guest processes to checkpoint"));
+                    return Err(Error::Rejected("too many guest processes to checkpoint"));
                 }
                 match kill(Pid::from_raw(pid), Signal::SIGSTOP) {
                     Ok(()) => {
@@ -92,7 +92,7 @@ impl Barrier {
 
             if !moving {
                 if !inspect(main)?.is_some_and(|task| !matches!(task.state, 'Z' | 'X')) {
-                    return Err(io::Error::other(
+                    return Err(Error::Rejected(
                         "application exited before checkpoint quiescence",
                     ));
                 }
@@ -102,17 +102,14 @@ impl Barrier {
             }
 
             if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "guest processes did not quiesce",
-                ));
+                return Err(Error::TimedOut("guest process quiescence"));
             }
 
             thread::sleep(Duration::from_millis(5));
         }
     }
 
-    fn release(&self) -> io::Result<()> {
+    fn release(&self) -> Result<()> {
         for &(pid, ticks) in &self.stopped {
             if inspect(pid)?
                 .is_some_and(|task| task.ticks == ticks && !matches!(task.state, 'Z' | 'X'))
@@ -132,128 +129,113 @@ pub(crate) fn handle(
     envelope: &str,
     version: u32,
     action: Action,
-) -> GuestResult {
-    let apply = || -> io::Result<Status> {
-        if version != VERSION {
-            return Err(io::Error::other("unsupported checkpoint capability"));
+) -> Result<Status> {
+    if version != VERSION {
+        return Err(Error::Rejected("unsupported checkpoint capability"));
+    }
+
+    let checkpoint = match &action {
+        Action::Prepare { checkpoint }
+        | Action::Bind { checkpoint, .. }
+        | Action::Resume { checkpoint }
+        | Action::Cancel { checkpoint } => checkpoint,
+    };
+    uuid::Uuid::parse_str(checkpoint)
+        .map_err(|_| Error::Rejected("invalid checkpoint identity"))?;
+    if let Action::Bind { attempt, .. } = &action {
+        uuid::Uuid::parse_str(attempt)
+            .map_err(|_| Error::Rejected("invalid restored attempt identity"))?;
+        if envelope != attempt {
+            return Err(Error::Rejected(
+                "restore envelope does not match new attempt",
+            ));
         }
 
-        let checkpoint = match &action {
-            Action::Prepare { checkpoint }
-            | Action::Bind { checkpoint, .. }
-            | Action::Resume { checkpoint }
-            | Action::Cancel { checkpoint } => checkpoint,
-        };
-        uuid::Uuid::parse_str(checkpoint)
-            .map_err(|_| io::Error::other("invalid checkpoint identity"))?;
-        if let Action::Bind { attempt, .. } = &action {
-            uuid::Uuid::parse_str(attempt)
-                .map_err(|_| io::Error::other("invalid restored attempt identity"))?;
-            if envelope != attempt {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "restore envelope does not match new attempt",
-                ));
+        let barrier = agent
+            .checkpoint
+            .as_mut()
+            .ok_or(Error::Rejected("guest has no checkpoint barrier"))?;
+        barrier.bind(checkpoint, attempt)?;
+        agent.attempt.clone_from(attempt);
+        return Ok(barrier.status.clone());
+    }
+
+    if envelope != agent.attempt {
+        return Err(Error::Rejected(
+            "checkpoint request belongs to another attempt",
+        ));
+    }
+
+    let cancelling = matches!(&action, Action::Cancel { .. });
+    match action {
+        Action::Prepare { checkpoint } => {
+            if agent.checkpoint.is_none() {
+                if agent
+                    .checkpoint_receipt
+                    .as_ref()
+                    .is_some_and(|status| status.checkpoint == checkpoint)
+                {
+                    return Err(Error::Rejected("checkpoint identity was already released"));
+                }
+
+                if agent.boot.is_management()
+                    || agent.stop_deadline.is_some()
+                    || agent.main.running().is_none()
+                {
+                    return Err(Error::Rejected("checkpoint requires a running application"));
+                }
+
+                agent.checkpoint = Some(Barrier::new(checkpoint.clone(), agent.attempt.clone()));
             }
 
             let barrier = agent
                 .checkpoint
                 .as_mut()
-                .ok_or_else(|| io::Error::other("guest has no checkpoint barrier"))?;
-            barrier.bind(checkpoint, attempt)?;
-            agent.attempt.clone_from(attempt);
-            return Ok(barrier.status.clone());
-        }
-
-        if envelope != agent.attempt {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "checkpoint request belongs to another attempt",
-            ));
-        }
-
-        let cancelling = matches!(&action, Action::Cancel { .. });
-        match action {
-            Action::Prepare { checkpoint } => {
-                if agent.checkpoint.is_none() {
-                    if agent
-                        .checkpoint_receipt
-                        .as_ref()
-                        .is_some_and(|status| status.checkpoint == checkpoint)
-                    {
-                        return Err(io::Error::other("checkpoint identity was already released"));
-                    }
-
-                    if agent.boot.is_management()
-                        || agent.stop_deadline.is_some()
-                        || !matches!(&agent.main, MainProcess::Started { process, .. } if process.outcome.is_none())
-                    {
-                        return Err(io::Error::other(
-                            "checkpoint requires a running application",
-                        ));
-                    }
-
-                    agent.checkpoint =
-                        Some(Barrier::new(checkpoint.clone(), agent.attempt.clone()));
-                }
-
-                let barrier = agent
-                    .checkpoint
-                    .as_mut()
-                    .ok_or_else(|| io::Error::other("missing checkpoint barrier"))?;
-                if barrier.status.checkpoint != checkpoint || barrier.status.phase == Phase::Bound {
-                    return Err(io::Error::other(
-                        "another checkpoint owns this guest barrier",
-                    ));
-                }
-
-                if barrier.status.phase == Phase::Preparing {
-                    let MainProcess::Started { process, .. } = &agent.main else {
-                        return Err(io::Error::other("checkpoint has no application process"));
-                    };
-                    barrier.quiesce(process.pid.as_raw())?;
-                }
-                Ok(barrier.status.clone())
+                .ok_or(Error::Rejected("missing checkpoint barrier"))?;
+            if barrier.status.checkpoint != checkpoint || barrier.status.phase == Phase::Bound {
+                return Err(Error::Rejected(
+                    "another checkpoint owns this guest barrier",
+                ));
             }
-            Action::Resume { checkpoint } | Action::Cancel { checkpoint } => {
-                let Some(barrier) = &agent.checkpoint else {
-                    return agent
-                        .checkpoint_receipt
-                        .as_ref()
-                        .filter(|status| {
-                            status.checkpoint == checkpoint && status.attempt == envelope
-                        })
-                        .cloned()
-                        .ok_or_else(|| {
-                            io::Error::other("guest has no matching checkpoint barrier")
-                        });
+
+            if barrier.status.phase == Phase::Preparing {
+                let MainProcess::Started { process, .. } = &agent.main else {
+                    return Err(Error::Rejected("checkpoint has no application process"));
                 };
-                if barrier.status.checkpoint != checkpoint {
-                    return Err(io::Error::other("another checkpoint owns this barrier"));
-                }
-
-                let cancel = cancelling;
-                if (cancel && barrier.status.phase == Phase::Bound)
-                    || (!cancel && barrier.status.phase != Phase::Bound)
-                {
-                    return Err(io::Error::other(
-                        "checkpoint must be rebound before restore resume; cancel belongs to the source attempt",
-                    ));
-                }
-
-                barrier.release()?;
-                let mut status = barrier.status.clone();
-                status.phase = Phase::Running;
-                agent.checkpoint = None;
-                agent.checkpoint_receipt = Some(status.clone());
-                Ok(status)
+                barrier.quiesce(process.pid.as_raw())?;
             }
-            Action::Bind { .. } => Err(io::Error::other("checkpoint binding dispatch failed")),
+            Ok(barrier.status.clone())
         }
-    };
-    match apply() {
-        Ok(status) => GuestResult::Checkpoint { status },
-        Err(failure) => error_result(failure),
+        Action::Resume { checkpoint } | Action::Cancel { checkpoint } => {
+            let Some(barrier) = &agent.checkpoint else {
+                return agent
+                    .checkpoint_receipt
+                    .as_ref()
+                    .filter(|status| status.checkpoint == checkpoint && status.attempt == envelope)
+                    .cloned()
+                    .ok_or(Error::Rejected("guest has no matching checkpoint barrier"));
+            };
+            if barrier.status.checkpoint != checkpoint {
+                return Err(Error::Rejected("another checkpoint owns this barrier"));
+            }
+
+            let cancel = cancelling;
+            if (cancel && barrier.status.phase == Phase::Bound)
+                || (!cancel && barrier.status.phase != Phase::Bound)
+            {
+                return Err(Error::Rejected(
+                    "checkpoint must be rebound before restore resume; cancel belongs to the source attempt",
+                ));
+            }
+
+            barrier.release()?;
+            let mut status = barrier.status.clone();
+            status.phase = Phase::Running;
+            agent.checkpoint = None;
+            agent.checkpoint_receipt = Some(status.clone());
+            Ok(status)
+        }
+        Action::Bind { .. } => Err(Error::Rejected("checkpoint binding dispatch failed")),
     }
 }
 
@@ -263,32 +245,32 @@ struct Task {
     kernel: bool,
 }
 
-fn inspect(pid: i32) -> io::Result<Option<Task>> {
+fn inspect(pid: i32) -> Result<Option<Task>> {
     let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(text) => text,
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(failure) => return Err(failure),
+        Err(failure) => return Err(failure.into()),
     };
     let fields: Vec<_> = text
         .rsplit_once(')')
-        .ok_or_else(|| io::Error::other("invalid guest process stat"))?
+        .ok_or(Error::Rejected("invalid guest process stat"))?
         .1
         .split_whitespace()
         .collect();
     let state = fields
         .first()
         .and_then(|field| field.chars().next())
-        .ok_or_else(|| io::Error::other("missing guest process state"))?;
+        .ok_or(Error::Rejected("missing guest process state"))?;
     let flags: u64 = fields
         .get(6)
-        .ok_or_else(|| io::Error::other("missing guest process flags"))?
+        .ok_or(Error::Rejected("missing guest process flags"))?
         .parse()
-        .map_err(io::Error::other)?;
+        .map_err(|_| Error::Rejected("invalid guest process stat"))?;
     let ticks = fields
         .get(19)
-        .ok_or_else(|| io::Error::other("missing guest process identity"))?
+        .ok_or(Error::Rejected("missing guest process identity"))?
         .parse()
-        .map_err(io::Error::other)?;
+        .map_err(|_| Error::Rejected("invalid guest process stat"))?;
     Ok(Some(Task {
         state,
         ticks,
@@ -301,7 +283,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_restore_binding_fences_source_and_cannot_change_again() -> io::Result<()> {
+    fn test_restore_binding_fences_source_and_cannot_change_again() -> Result<()> {
         let mut barrier = Barrier::new("checkpoint".into(), "source".into());
         assert!(barrier.bind("checkpoint", "new").is_err());
         barrier.status.phase = Phase::Quiesced;

@@ -8,7 +8,10 @@ repository.workspace = true
 license-file.workspace = true
 
 [dependencies]
+cell-guest.workspace = true
 cell-protocol.workspace = true
+cell-relay.workspace = true
+clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid = { workspace = true, features = ["v4"] }
@@ -23,10 +26,10 @@ nix = { workspace = true, features = [
     "sched",
 ] }
 rustix = { workspace = true, features = ["fs", "process"] }
-vsock.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vsock.workspace = true
 
 [lints]
 workspace = true

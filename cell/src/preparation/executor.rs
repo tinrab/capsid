@@ -12,8 +12,8 @@ use cell_image::{ImageLimits, VerifiedImage};
 use cell_protocol::{
     ContentDigest,
     builder::{
-        Action, BLOCK_SIZE, Decision, FailureReport, MAX_OUTPUT_MIB, MIN_OUTPUT_MIB, Outcome,
-        PREPARER, Report, Resolution, VERSION,
+        Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MAX_OUTPUT_MIB,
+        MIN_OUTPUT_MIB, Outcome, PREPARER, Report, Resolution, VERSION,
     },
     console,
     image::{FailureCategory, ImageFailure},
@@ -338,7 +338,7 @@ fn vmm_config(config: &Config, vm: &Path) -> serde_json::Value {
         }
     };
     serde_json::json!({
-        "boot-source":{"kernel_image_path":path("vmlinux"),"boot_args":format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init cell.builder={}",config.attempt)},
+        "boot-source":{"kernel_image_path":path("vmlinux"),"boot_args":format!("console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda ro init=/init {}={}",KERNEL_ARGUMENT,config.attempt)},
         "machine-config":{"vcpu_count":BUILDER_VCPUS,"mem_size_mib":BUILDER_GUEST_MIB},
         "vsock":{"guest_cid":3,"uds_path":path("vsock.sock")},
         "drives":[

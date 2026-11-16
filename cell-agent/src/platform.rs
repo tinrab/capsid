@@ -1,24 +1,22 @@
-use std::{ffi::CStr, fs, io, path::Path, sync::OnceLock};
+use std::{ffi::CStr, fs, path::Path, sync::OnceLock};
 
+use cell_guest::{Error, Result};
 use cell_protocol::boot::{BOOT_FILE, BootConfig, CONTAINER_CHANNEL, CONTAINER_DATA, Platform};
 use nix::sys::reboot::{RebootMode, reboot};
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
-pub(crate) fn boot() -> io::Result<BootConfig> {
-    let cmdline = fs::read_to_string("/proc/cmdline")?;
-    let config = match BootConfig::from_kernel_command_line(&cmdline) {
+pub(crate) fn boot() -> Result<BootConfig> {
+    let config = match cell_guest::boot::load() {
         Ok(config) if config.platform == Platform::Vm => config,
         Ok(_) => {
-            return Err(io::Error::other(
-                "kernel boot configuration is not for a VM",
-            ));
+            return Err(Error::Rejected("kernel boot configuration is not for a VM"));
         }
         Err(_) => {
-            let config =
-                BootConfig::decode(&fs::read(Path::new(CONTAINER_CHANNEL).join(BOOT_FILE))?)?;
+            let path = Path::new(CONTAINER_CHANNEL).join(BOOT_FILE);
+            let config = BootConfig::decode(&fs::read(path)?)?;
             if config.platform != Platform::Container {
-                return Err(io::Error::other(
+                return Err(Error::Rejected(
                     "container boot configuration is not for a container",
                 ));
             }
@@ -27,7 +25,7 @@ pub(crate) fn boot() -> io::Result<BootConfig> {
     };
     PLATFORM
         .set(config.platform)
-        .map_err(|_| io::Error::other("boot configuration was already loaded"))?;
+        .map_err(|_| Error::Rejected("boot configuration was already loaded"))?;
     Ok(config)
 }
 
@@ -53,11 +51,10 @@ pub(crate) fn application_root_c() -> &'static CStr {
     }
 }
 
-pub(crate) fn shutdown() -> io::Result<()> {
+pub(crate) fn shutdown() -> Result<()> {
     match current() {
-        Platform::Vm => reboot(RebootMode::RB_AUTOBOOT)
-            .map(|_| ())
-            .map_err(io::Error::from),
-        Platform::Container => Ok(()),
+        Platform::Vm => reboot(RebootMode::RB_AUTOBOOT).map(|_| ())?,
+        Platform::Container => {}
     }
+    Ok(())
 }

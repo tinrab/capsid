@@ -6,14 +6,15 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use cell_guest::transport::Transport;
 use cell_image::{ImageLimits, VerifiedImage, unpack_transport};
 use cell_protocol::{
     builder::{
-        Action, BLOCK_SIZE, Decision, FailureReport, MIN_OUTPUT_MIB, Outcome, PREPARER, Report,
-        Resolution, VERSION,
+        Action, BLOCK_SIZE, Decision, FailureReport, KERNEL_ARGUMENT, MIN_OUTPUT_MIB, Outcome,
+        PREPARER, Report, Resolution, VERSION,
     },
     console,
     image::{FailureCategory, ImageFailure},
@@ -21,7 +22,10 @@ use cell_protocol::{
 };
 use clap::Parser;
 use thiserror::Error;
-use vsock::{VMADDR_CID_ANY, VsockListener};
+
+const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
+
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
 enum BuilderError {
@@ -35,6 +39,10 @@ enum BuilderError {
     Capacity(#[source] ParseIntError),
     #[error("{0}")]
     Rejected(&'static str),
+    #[error(transparent)]
+    Guest(#[from] cell_guest::Error),
+    #[error("{0}")]
+    Tool(String),
 }
 
 #[derive(Parser)]
@@ -46,11 +54,7 @@ struct Arguments {
 }
 
 fn run(arguments: Arguments) -> Result<(), BuilderError> {
-    let command_line = fs::read_to_string("/proc/cmdline")?;
-    let attempt = command_line
-        .split_whitespace()
-        .find_map(|word| word.strip_prefix("cell.builder="));
-    let Some(attempt) = attempt else {
+    let Some(attempt) = cell_guest::boot::kernel_argument(KERNEL_ARGUMENT)? else {
         return Err(BuilderError::Rejected(
             "cell-builder can run only inside its managed builder guest",
         ));
@@ -73,7 +77,7 @@ fn run(arguments: Arguments) -> Result<(), BuilderError> {
     let image = VerifiedImage::load(layout, arguments.reference.as_deref(), &limits)?;
     let resolution = Resolution {
         version: VERSION,
-        attempt: attempt.to_owned(),
+        attempt,
         manifest: image.manifest.clone(),
         defaults: image.defaults.clone(),
     };
@@ -143,22 +147,14 @@ fn report(resolution: Resolution, outcome: Outcome) -> Result<(), BuilderError> 
 }
 
 fn decide(resolution: &Resolution) -> Result<Action, BuilderError> {
-    let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, ports::BUILDER)?;
-    listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let mut stream = loop {
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
-    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let listener = Transport::Vsock.listen(ports::BUILDER)?;
+    let mut stream = listener
+        .accept_within(DECISION_TIMEOUT)?
+        .ok_or(BuilderError::Rejected(
+            "host did not connect for a builder decision",
+        ))?;
+    stream.set_read_timeout(Some(DECISION_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     write_frame(&mut stream, resolution)?;
     let decision: Decision = read_frame(&mut stream)?;
     if decision.version != VERSION || decision.attempt != resolution.attempt {
@@ -169,7 +165,7 @@ fn decide(resolution: &Resolution) -> Result<Action, BuilderError> {
     Ok(decision.action)
 }
 
-fn measure_tree(path: &Path, limit: u64) -> io::Result<(u64, u64)> {
+fn measure_tree(path: &Path, limit: u64) -> Result<(u64, u64), BuilderError> {
     let mut stack = vec![path.to_owned()];
     let mut count = 0;
     let mut bytes = 0u64;
@@ -177,14 +173,16 @@ fn measure_tree(path: &Path, limit: u64) -> io::Result<(u64, u64)> {
     while let Some(path) = stack.pop() {
         count += 1;
         if count > limit {
-            return Err(io::Error::other("materialized file count limit exceeded"));
+            return Err(BuilderError::Rejected(
+                "materialized file count limit exceeded",
+            ));
         }
 
         let metadata = fs::symlink_metadata(&path)?;
         if metadata.is_file() && inodes.insert((metadata.dev(), metadata.ino())) {
             bytes = bytes
                 .checked_add(metadata.len().div_ceil(BLOCK_SIZE) * BLOCK_SIZE)
-                .ok_or_else(|| io::Error::other("materialized size overflow"))?;
+                .ok_or(BuilderError::Rejected("materialized size overflow"))?;
         }
         if metadata.is_dir() {
             for entry in fs::read_dir(path)? {
@@ -195,7 +193,7 @@ fn measure_tree(path: &Path, limit: u64) -> io::Result<(u64, u64)> {
     Ok((count, bytes))
 }
 
-fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> io::Result<u64> {
+fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> Result<u64, BuilderError> {
     // Reserve directory/inode space, a journal, and free blocks for materialization.
     let bytes = files
         .checked_mul(BLOCK_SIZE)
@@ -204,22 +202,22 @@ fn filesystem_size(files: u64, data_bytes: u64, capacity: u64) -> io::Result<u64
         .and_then(|bytes| bytes.checked_add(16 * 1024 * 1024))
         .and_then(|bytes| bytes.checked_add(1024 * 1024 - 1))
         .map(|bytes| (bytes / (1024 * 1024) * 1024 * 1024).max(MIN_OUTPUT_MIB * 1024 * 1024))
-        .ok_or_else(|| io::Error::other("materialized size overflow"))?;
+        .ok_or(BuilderError::Rejected("materialized size overflow"))?;
     if bytes > capacity {
-        return Err(io::Error::other(
+        return Err(BuilderError::Rejected(
             "materialized filesystem exceeds output disk limit",
         ));
     }
     Ok(bytes)
 }
 
-fn status(command: &mut Command) -> io::Result<()> {
+fn status(command: &mut Command) -> Result<(), BuilderError> {
     const STDERR_LIMIT: usize = 4096;
     let mut child = command.stderr(Stdio::piped()).spawn()?;
     let mut stderr = child
         .stderr
         .take()
-        .ok_or_else(|| io::Error::other("missing tool stderr"))?;
+        .ok_or(BuilderError::Rejected("missing tool stderr"))?;
     let mut tail = Vec::with_capacity(2 * STDERR_LIMIT);
     let mut buffer = [0u8; STDERR_LIMIT];
     loop {
@@ -227,7 +225,7 @@ fn status(command: &mut Command) -> io::Result<()> {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         tail.extend_from_slice(&buffer[..count]);
         if tail.len() > STDERR_LIMIT {
@@ -249,7 +247,7 @@ fn status(command: &mut Command) -> io::Result<()> {
     }
 
     if !status.success() {
-        return Err(io::Error::other(format!(
+        return Err(BuilderError::Tool(format!(
             "{} failed: {status}{}",
             command.get_program().to_string_lossy(),
             if detail.is_empty() {
@@ -268,18 +266,15 @@ fn main() -> ExitCode {
         Err(error) => {
             let failure = match &error {
                 BuilderError::Image(error) => ImageFailure::new(error.category(), error),
-                BuilderError::Io(error) => {
+                BuilderError::Io(error) | BuilderError::Guest(cell_guest::Error::Io(error)) => {
                     ImageFailure::from_io(error, FailureCategory::ConversionFailed)
                 }
                 error => ImageFailure::new(FailureCategory::ConversionFailed, error),
             };
-            if let Ok(command_line) = fs::read_to_string("/proc/cmdline")
-                && let Some(attempt) = command_line
-                    .split_whitespace()
-                    .find_map(|word| word.strip_prefix("cell.builder="))
+            if let Ok(Some(attempt)) = cell_guest::boot::kernel_argument(KERNEL_ARGUMENT)
                 && let Ok(report) = serde_json::to_string(&FailureReport {
                     version: VERSION,
-                    attempt: attempt.to_owned(),
+                    attempt,
                     failure,
                 })
             {
@@ -311,13 +306,13 @@ mod tests {
     }
 
     #[test]
-    fn test_successful_tool_with_stderr_does_not_become_a_failure() -> io::Result<()> {
+    fn test_successful_tool_with_stderr_does_not_become_a_failure() -> Result<(), BuilderError> {
         status(Command::new("/bin/sh").args(["-c", "printf 'tool warning\\n' >&2"]))
     }
 
     #[test]
-    fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow() -> io::Result<()>
-    {
+    fn test_filesystem_sizing_compacts_small_images_and_rejects_capacity_overflow()
+    -> Result<(), BuilderError> {
         let capacity = 512 * 1024 * 1024;
         assert_eq!(
             filesystem_size(20, 2 * 1024 * 1024, capacity)?,

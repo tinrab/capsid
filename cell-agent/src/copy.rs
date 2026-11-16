@@ -3,26 +3,26 @@ use std::{
     ffi::CStr,
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsFd, AsRawFd},
+    os::fd::AsRawFd,
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use cell_files::{Owner, Root, Snapshot};
+use cell_guest::{Result, Server, files::TEMPORARY_PREFIX, transport::Transport};
 use cell_protocol::{
     copy::{self, Ack, Action, Receipt, Request, Response},
     ports, read_frame, write_frame,
 };
-use cell_relay::{Connections, Handshake};
+use cell_relay::Handshake;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 
-use crate::{platform, transport::Transport};
+use crate::platform;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,7 +120,7 @@ impl Disk {
                 ));
             }
 
-            if name.to_bytes().starts_with(b".tmp-") {
+            if name.to_bytes().starts_with(TEMPORARY_PREFIX.as_bytes()) {
                 fs::unlinkat(&self.journal, name, AtFlags::empty())?;
                 continue;
             }
@@ -174,29 +174,12 @@ impl Disk {
             return Err(io::Error::other("copy journal record exceeds its limit"));
         }
 
-        let temporary = format!(".tmp-{}", uuid::Uuid::new_v4());
-        let result = (|| -> io::Result<()> {
-            let mut file = File::from(fs::openat(
-                &self.journal,
-                temporary.as_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )?);
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            fs::renameat(
-                &self.journal,
-                temporary.as_str(),
-                &self.journal,
-                format!("{id}.json"),
-            )?;
-            fs::fsync(&self.journal)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::unlinkat(&self.journal, temporary.as_str(), AtFlags::empty());
-        }
-        result
+        Ok(cell_guest::files::write_atomic(
+            &self.journal,
+            &format!("{id}.json"),
+            &bytes,
+            0o600,
+        )?)
     }
 }
 
@@ -334,9 +317,7 @@ fn transfer(
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let request: Request = read_frame(&mut handshake)?;
-    let owner = *owner
-        .lock()
-        .map_err(|_| io::Error::other("copy context lock poisoned"))?;
+    let owner = *cell_guest::lock(owner, "copy context")?;
     let valid = request.version == cell_protocol::VERSION
         && request.attempt_id == attempt
         && owner.is_some()
@@ -358,9 +339,7 @@ fn transfer(
     }
 
     {
-        let mut live = live
-            .lock()
-            .map_err(|_| io::Error::other("copy admission lock poisoned"))?;
+        let mut live = cell_guest::lock(&live, "copy admission")?;
         if live.active.len() >= copy::MAX_ACTIVE || !live.active.insert(request.request_id.clone())
         {
             return write_frame(
@@ -406,7 +385,7 @@ fn transfer(
                 Some(record) if record.action != request.action => return write_frame(&mut wire, &Response::Rejected { message: "copy request ID was already used with different contents or destination".into() }),
                 Some(record) => record,
                 None => {
-                    let mut live = live.lock().map_err(|_| io::Error::other("copy admission lock poisoned"))?;
+                    let mut live = cell_guest::lock(&live, "copy admission")?;
                     if live.history >= copy::MAX_HISTORY { return write_frame(&mut wire, &Response::Rejected { message: "copy history limit reached for this instance disk".into() }); }
                     let record = Record { version: cell_protocol::VERSION, action: request.action.clone(), state: State::Receiving };
                     disk.save(&request.request_id, &record)?; live.history += 1;
@@ -426,7 +405,7 @@ fn transfer(
                     return reject(
                         &mut wire,
                         &Response::Rejected {
-                            message: error.to_string().chars().take(256).collect(),
+                            message: cell_guest::diagnostic(&error),
                         },
                     );
                 }
@@ -445,7 +424,7 @@ fn transfer(
             let publication = match snapshot.publish(&root, path, owner) {
                 Ok(publication) => publication,
                 Err(error) => {
-                    let message = error.to_string().chars().take(256).collect::<String>();
+                    let message = cell_guest::diagnostic(&error);
                     record.state = State::Uncertain {
                         message: message.clone(),
                     };
@@ -470,12 +449,11 @@ fn transfer(
 
 pub(crate) struct Service {
     owner: Arc<Mutex<Option<Owner>>>,
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<io::Result<()>>>,
+    server: Server,
 }
 
 impl Service {
-    pub fn start(transport: &Transport, attempt: String) -> io::Result<Self> {
+    pub fn start(transport: &Transport, attempt: String) -> Result<Self> {
         let disk = Arc::new(Disk::open()?);
         let live = Arc::new(Mutex::new(Live {
             active: BTreeSet::new(),
@@ -483,81 +461,29 @@ impl Service {
         }));
         let owner = Arc::new(Mutex::new(None));
         let context = Arc::clone(&owner);
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = Arc::clone(&stop);
-        let listener = transport.listen(ports::COPY)?;
-        listener.set_nonblocking(true)?;
-        let worker = thread::Builder::new()
-            .name("file-copy".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let mut connections = Connections::default();
-                while !stopping.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok(stream) => {
-                            let disk = Arc::clone(&disk);
-                            let live = Arc::clone(&live);
-                            let owner = Arc::clone(&context);
-                            let attempt = attempt.clone();
-                            connections.spawn(move |stop| {
-                                let handshake =
-                                    Handshake::new(stream.as_fd().try_clone_to_owned()?.into());
-                                transfer(handshake, &attempt, &owner, &disk, live, stop)
-                            })?;
-                        }
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                            ) =>
-                        {
-                            thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                Ok(())
-            })?;
-        Ok(Self {
-            owner,
-            stop,
-            worker: Some(worker),
-        })
+        let server = Server::start(
+            transport.listen(ports::COPY)?,
+            "file-copy",
+            move |handshake, stop| {
+                transfer(
+                    handshake,
+                    &attempt,
+                    &context,
+                    &disk,
+                    Arc::clone(&live),
+                    stop,
+                )
+            },
+        )?;
+        Ok(Self { owner, server })
     }
 
-    pub fn set_owner(&self, owner: Option<Owner>) -> io::Result<()> {
-        *self
-            .owner
-            .lock()
-            .map_err(|_| io::Error::other("copy context lock poisoned"))? = owner;
+    pub fn set_owner(&self, owner: Option<Owner>) -> Result<()> {
+        *cell_guest::lock(&self.owner, "copy context")? = owner;
         Ok(())
     }
 
-    pub fn check(&mut self) -> io::Result<()> {
-        if self
-            .worker
-            .as_ref()
-            .is_some_and(|worker| worker.is_finished())
-        {
-            return match self
-                .worker
-                .take()
-                .ok_or_else(|| io::Error::other("missing copy service"))?
-                .join()
-            {
-                Ok(Err(error)) => Err(error),
-                _ => Err(io::Error::other("copy service stopped unexpectedly")),
-            };
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+    pub fn check(&mut self) -> Result<()> {
+        self.server.check()
     }
 }

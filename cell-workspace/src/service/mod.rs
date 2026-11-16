@@ -4,31 +4,42 @@ mod sessions;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{self, Read as _},
     os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _},
     path::{Path, PathBuf},
     process::Child,
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+use cell_guest::{
+    ACCEPT_POLL, Error, Result,
+    transport::{Listener, Transport},
+};
 use cell_protocol::{
-    VERSION, decode_frame, frame_length,
+    VERSION,
     ports::{WORKSPACE_CONTROL, WORKSPACE_DATA},
+    read_frame,
     workspace::{
         DataRequest, DataResponse, StorageAction, StorageGrantState, StorageRequest,
         StorageResponse, StorageResult, StorageState,
     },
+    write_frame,
 };
+use cell_relay::Handshake;
 use nix::sys::{
     quota::{self, QuotaFmt, QuotaType},
     signal::{SigSet, Signal},
     signalfd::{SfdFlags, SignalFd},
 };
-use serde::de::DeserializeOwned;
-use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
-use crate::journal::{self, Journal};
+use crate::journal::Journal;
+
+const SECTOR_BYTES: u64 = 512;
+
+const MIN_CAPACITY: u64 = 128 * 1024 * 1024;
+
+const BYTES_PER_INODE: u64 = 16384;
+
+const MAX_SFTP_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) struct Service {
     root: PathBuf,
@@ -44,13 +55,8 @@ pub(crate) struct Service {
 }
 
 impl Service {
-    pub(crate) fn open(
-        root: &Path,
-        device: &Path,
-        sftp: &Path,
-        attempt: String,
-    ) -> io::Result<Self> {
-        journal::identity(&attempt)?;
+    pub(crate) fn open(root: &Path, device: &Path, sftp: &Path, attempt: String) -> Result<Self> {
+        cell_guest::canonical_id(&attempt)?;
         let owned_root = fs::symlink_metadata(root)?;
         let backing = fs::metadata(device)?;
         if !owned_root.is_dir()
@@ -59,7 +65,7 @@ impl Service {
             || !backing.file_type().is_block_device()
             || backing.rdev() != owned_root.dev()
         {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "storage root must exclusively own its mounted block filesystem",
             ));
         }
@@ -82,11 +88,11 @@ impl Service {
         let capacity = sectors
             .trim()
             .parse::<u64>()
-            .map_err(io::Error::other)?
-            .checked_mul(512)
-            .ok_or_else(|| io::Error::other("storage capacity overflow"))?;
-        if filesystem.files() < capacity / 16384 || capacity < 128 * 1024 * 1024 {
-            return Err(io::Error::other(
+            .ok()
+            .and_then(|sectors| sectors.checked_mul(SECTOR_BYTES))
+            .ok_or(Error::Rejected("invalid storage capacity"))?;
+        if filesystem.files() < capacity / BYTES_PER_INODE || capacity < MIN_CAPACITY {
+            return Err(Error::Rejected(
                 "storage requires the ext4_quota volume profile",
             ));
         }
@@ -103,14 +109,15 @@ impl Service {
             .mode(0o600)
             .custom_flags(nix::libc::O_NOFOLLOW)
             .open(metadata.join("service.lock"))?;
-        lock.try_lock().map_err(io::Error::other)?;
+        lock.try_lock()
+            .map_err(|_| Error::Rejected("another storage service owns this root"))?;
         let binary = fs::symlink_metadata(sftp)?;
         if !binary.is_file()
             || binary.uid() != 0
             || binary.mode() & 0o022 != 0
-            || binary.len() > 4 * 1024 * 1024
+            || binary.len() > MAX_SFTP_BYTES
         {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "SFTP executable must be a bounded root-owned trusted file",
             ));
         }
@@ -118,7 +125,7 @@ impl Service {
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .to_owned();
-        journal::identity(&boot)?;
+        cell_guest::canonical_id(&boot)?;
         let mut journal = Journal::load(&metadata, &boot)?;
         sessions::recover(&journal, &boot)?;
         journal.boot = boot;
@@ -142,22 +149,22 @@ impl Service {
         })
     }
 
-    fn persist(&mut self) -> io::Result<()> {
+    fn persist(&mut self) -> Result<()> {
         self.journal
             .save(&self.metadata)
             .inspect_err(|_| self.poisoned = true)
     }
 
-    fn workspace_result(&self, id: &str) -> io::Result<StorageResult> {
+    fn workspace_result(&self, id: &str) -> Result<StorageResult> {
         let item = self
             .journal
             .workspaces
             .get(id)
-            .ok_or_else(|| io::Error::other("unknown workspace"))?;
+            .ok_or(Error::Rejected("unknown workspace"))?;
         let usage = quota::quotactl_get(
             QuotaType::USRQUOTA,
             &self.device,
-            i32::try_from(item.uid).map_err(io::Error::other)?,
+            i32::try_from(item.uid).map_err(|_| Error::Rejected("invalid storage UID"))?,
         )?;
         Ok(StorageResult::Workspace {
             workspace: id.to_owned(),
@@ -166,27 +173,27 @@ impl Service {
             state: item.state,
             bytes: usage
                 .occupied_space()
-                .ok_or_else(|| io::Error::other("quota byte usage unavailable"))?,
+                .ok_or(Error::Rejected("quota byte usage unavailable"))?,
             inodes: usage
                 .allocated_inodes()
-                .ok_or_else(|| io::Error::other("quota inode usage unavailable"))?,
+                .ok_or(Error::Rejected("quota inode usage unavailable"))?,
         })
     }
 
-    fn grant_result(&self, id: &str) -> io::Result<StorageResult> {
+    fn grant_result(&self, id: &str) -> Result<StorageResult> {
         let grant = self
             .journal
             .grants
             .get(id)
-            .ok_or_else(|| io::Error::other("unknown grant"))?;
+            .ok_or(Error::Rejected("unknown grant"))?;
         Ok(StorageResult::Grant {
             grant: grant.clone(),
         })
     }
 
-    fn control(&mut self, request: StorageRequest) -> io::Result<StorageResult> {
+    fn control(&mut self, request: StorageRequest) -> Result<StorageResult> {
         if request.version != VERSION || request.storage_attempt != self.attempt {
-            return Err(io::Error::other(
+            return Err(Error::Rejected(
                 "unsupported storage command or stale storage execution",
             ));
         }
@@ -212,7 +219,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or_else(|| io::Error::other("workspace disappeared"))?
+                        .ok_or(Error::Rejected("workspace disappeared"))?
                         .state = StorageState::Ready;
                     self.persist()?;
                 }
@@ -236,7 +243,7 @@ impl Service {
                     self.journal
                         .workspaces
                         .get_mut(&workspace)
-                        .ok_or_else(|| io::Error::other("workspace disappeared"))?
+                        .ok_or(Error::Rejected("workspace disappeared"))?
                         .state = StorageState::Removed;
                     self.persist()?;
                 }
@@ -256,7 +263,7 @@ impl Service {
                 self.journal
                     .grants
                     .get_mut(&id)
-                    .ok_or_else(|| io::Error::other("grant disappeared"))?
+                    .ok_or(Error::Rejected("grant disappeared"))?
                     .state = StorageGrantState::Revoked;
                 self.persist()?;
                 self.grant_result(&id)
@@ -265,78 +272,77 @@ impl Service {
         }
     }
 
-    fn control_connection(&mut self, stream: &mut VsockStream) -> io::Result<()> {
-        let result = read_request(stream)
+    fn control_connection(&mut self, mut stream: Handshake) -> Result<()> {
+        let result = read_frame(&mut stream)
+            .map_err(Error::from)
             .and_then(|request| self.control(request))
             .unwrap_or_else(|error| StorageResult::Error {
-                message: diagnostic(&error),
+                message: error.diagnostic(),
             });
-        cell_protocol::write_frame(
-            stream,
-            &StorageResponse {
-                version: VERSION,
-                storage_attempt: self.attempt.clone(),
-                result,
-            },
-        )
+        let response = StorageResponse {
+            version: VERSION,
+            storage_attempt: self.attempt.clone(),
+            result,
+        };
+        Ok(write_frame(&mut stream, &response)?)
     }
 
-    pub(crate) fn run(mut self) -> io::Result<()> {
+    fn data_connection(&mut self, mut stream: Handshake) {
+        let result = read_frame(&mut stream)
+            .map_err(Error::from)
+            .and_then(|request: DataRequest| self.start_session(&mut stream, request));
+        if let Err(error) = result {
+            let message = error.diagnostic();
+            let _ = write_frame(&mut stream, &DataResponse::Error { message });
+        }
+    }
+
+    fn check_admission(&self) -> Result<()> {
+        if self.poisoned {
+            return Err(Error::Rejected(
+                "storage persistence failed; admission closed",
+            ));
+        }
+        Ok(())
+    }
+
+    fn serve(&mut self, signals: &SignalFd, control: &Listener, data: &Listener) -> Result<()> {
+        loop {
+            if signals.read_signal()?.is_some() {
+                return Ok(());
+            }
+
+            self.reap()?;
+            if let Some(stream) = accept_host(control, Duration::ZERO)?
+                && let Err(error) = self.control_connection(stream)
+            {
+                eprintln!("storage control: {error}");
+            }
+
+            self.check_admission()?;
+            if let Some(stream) = accept_host(data, ACCEPT_POLL)? {
+                self.data_connection(stream);
+            }
+
+            self.check_admission()?;
+        }
+    }
+
+    pub(crate) fn run(mut self) -> Result<()> {
         let mut mask = SigSet::empty();
         mask.add(Signal::SIGTERM);
         mask.add(Signal::SIGINT);
         mask.thread_block()?;
         let signals = SignalFd::with_flags(&mask, SfdFlags::SFD_NONBLOCK | SfdFlags::SFD_CLOEXEC)?;
-        let control = listener(WORKSPACE_CONTROL)?;
-        let data = listener(WORKSPACE_DATA)?;
+        let control = Transport::Vsock.listen(WORKSPACE_CONTROL)?;
+        let data = Transport::Vsock.listen(WORKSPACE_DATA)?;
         fs::write("/ready", b"workspace-service\n")?;
-        let result = (|| {
-            loop {
-                if signals.read_signal()?.is_some() {
-                    return Ok(());
-                }
-
-                self.reap()?;
-                if let Some(mut stream) = accept_host(&control)?
-                    && let Err(error) = self.control_connection(&mut stream)
-                {
-                    eprintln!("storage control: {error}");
-                }
-
-                if self.poisoned {
-                    return Err(io::Error::other(
-                        "storage persistence failed; admission closed",
-                    ));
-                }
-
-                if let Some(mut stream) = accept_host(&data)? {
-                    let request = read_request::<DataRequest>(&mut stream);
-                    if let Err(error) =
-                        request.and_then(|request| self.start_session(&mut stream, request))
-                    {
-                        let _ = cell_protocol::write_frame(
-                            &mut stream,
-                            &DataResponse::Error {
-                                message: diagnostic(&error),
-                            },
-                        );
-                    }
-                }
-
-                if self.poisoned {
-                    return Err(io::Error::other(
-                        "storage persistence failed; admission closed",
-                    ));
-                }
-
-                thread::sleep(Duration::from_millis(10));
-            }
-        })();
+        let result = self.serve(&signals, &control, &data);
         let cleanup = self.shutdown();
         result.and(cleanup)
     }
 
-    fn shutdown(&mut self) -> io::Result<()> {
+    fn shutdown(&mut self) -> Result<()> {
         for grant in self.journal.grants.values_mut() {
             if grant.state == StorageGrantState::Active {
                 grant.state = StorageGrantState::Revoking;
@@ -364,67 +370,12 @@ impl Drop for Service {
     }
 }
 
-fn listener(port: u32) -> io::Result<VsockListener> {
-    let listener = VsockListener::bind_with_cid_port(VMADDR_CID_ANY, port)?;
-    listener.set_nonblocking(true)?;
-    Ok(listener)
-}
-
-fn accept_host(listener: &VsockListener) -> io::Result<Option<VsockStream>> {
-    match listener.accept() {
-        Ok((stream, address)) if address.cid() == VMADDR_CID_HOST => {
-            stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-            stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-            Ok(Some(stream))
-        }
-        Ok(_) => Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-        Err(error) => Err(error),
+fn accept_host(listener: &Listener, timeout: Duration) -> Result<Option<Handshake>> {
+    let Some(stream) = listener.accept_within(timeout)? else {
+        return Ok(None);
+    };
+    if !stream.is_host()? {
+        return Ok(None);
     }
-}
-
-fn read_request<T: DeserializeOwned>(stream: &mut VsockStream) -> io::Result<T> {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut header = [0; cell_protocol::FRAME_HEADER_BYTES];
-    read_before(stream, &mut header, deadline)?;
-    let mut bytes = vec![0; frame_length(header)?];
-    read_before(stream, &mut bytes, deadline)?;
-    decode_frame(&bytes)
-}
-
-fn read_before(
-    stream: &mut VsockStream,
-    mut bytes: &mut [u8],
-    deadline: Instant,
-) -> io::Result<()> {
-    while !bytes.is_empty() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "storage handshake deadline exceeded",
-            ));
-        }
-        match stream.read(bytes) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "storage handshake closed",
-                ));
-            }
-            Ok(length) => bytes = &mut bytes[length..],
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn diagnostic(error: &io::Error) -> String {
-    error.to_string().chars().take(1024).collect()
+    Ok(Some(stream.handshake()?))
 }

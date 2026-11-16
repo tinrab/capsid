@@ -1,0 +1,426 @@
+mod actions;
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use cell_guest::{Error, Result};
+use cell_protocol::{
+    ExecOverrides, ExecState, ExitOutcome, GuestAction, GuestRequest, GuestResult, GuestState,
+    ProcessSettings, ReadinessProbe, VERSION,
+    boot::{BootConfig, Purpose},
+    checkpoint::Status,
+    readiness,
+    session::Options,
+    workspace::RequiredMount,
+};
+use nix::{
+    errno::Errno,
+    sys::{
+        signal::{Signal, kill},
+        wait::{WaitPidFlag, WaitStatus, waitpid},
+    },
+    unistd::Pid,
+};
+
+use crate::{
+    checkpoint,
+    identity::ApplicationRoot,
+    process::{LaunchContext, LogBuffer, Process, validate_command},
+    readiness::Monitor,
+    sessions, volumes, workspaces,
+};
+
+const MAX_REQUEST_ID_BYTES: usize = 128;
+
+const EXIT_RETENTION: Duration = Duration::from_secs(30);
+
+pub(crate) enum MainProcess {
+    Ready,
+    Failed(String),
+    Started {
+        process: Process,
+        context: LaunchContext,
+    },
+}
+
+impl MainProcess {
+    pub fn running(&self) -> Option<&Process> {
+        match self {
+            Self::Started { process, .. } if process.is_running() => Some(process),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Launch {
+    workspaces: Vec<RequiredMount>,
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    settings: ProcessSettings,
+}
+
+struct RetainedExec {
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+    process: Process,
+}
+
+struct RetainedSession {
+    argv: Vec<String>,
+    overrides: ExecOverrides,
+    options: Options,
+    session: sessions::Session,
+}
+
+pub(crate) struct ManagementOwner {
+    user: String,
+    owner: cell_files::Owner,
+}
+
+pub(crate) struct AcceptedLaunch {
+    request_id: String,
+    launch: Launch,
+}
+
+pub(crate) enum BootMode {
+    Application { launch: Option<AcceptedLaunch> },
+    Management { owner: Option<ManagementOwner> },
+}
+
+impl BootMode {
+    pub fn is_management(&self) -> bool {
+        matches!(self, Self::Management { .. })
+    }
+
+    fn file_owner(&self) -> Option<&ManagementOwner> {
+        match self {
+            Self::Management { owner } => owner.as_ref(),
+            Self::Application { .. } => None,
+        }
+    }
+
+    fn launch(&self) -> Option<&AcceptedLaunch> {
+        match self {
+            Self::Application { launch } => launch.as_ref(),
+            Self::Management { .. } => None,
+        }
+    }
+}
+
+pub(crate) struct Agent {
+    pub checkpoint: Option<checkpoint::Barrier>,
+    pub checkpoint_receipt: Option<Status>,
+    workspaces: Option<workspaces::Mounts>,
+    readiness: Option<Monitor>,
+    pub volumes: Option<volumes::Mounted>,
+    mount_failure: Option<String>,
+    pub boot: BootMode,
+    root: ApplicationRoot,
+    pub attempt: String,
+    pub main: MainProcess,
+    execs: BTreeMap<String, RetainedExec>,
+    sessions: BTreeMap<String, RetainedSession>,
+    pub session_registry: sessions::Registry,
+    logs: Arc<Mutex<LogBuffer>>,
+    pub stop_deadline: Option<Instant>,
+    exit_deadline: Option<Instant>,
+    exit_acknowledged: bool,
+}
+
+impl Agent {
+    pub fn create(boot: &BootConfig, root: ApplicationRoot) -> Result<Self> {
+        Ok(Self {
+            checkpoint: None,
+            checkpoint_receipt: None,
+            workspaces: if workspaces::available() {
+                Some(workspaces::Mounts::prepare()?)
+            } else {
+                None
+            },
+            readiness: None,
+            volumes: None,
+            mount_failure: None,
+            boot: match boot.purpose {
+                Purpose::Files => BootMode::Management { owner: None },
+                Purpose::Application => BootMode::Application { launch: None },
+            },
+            root,
+            attempt: boot.attempt.clone(),
+            main: MainProcess::Ready,
+            execs: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            session_registry: sessions::Registry::default(),
+            logs: Arc::new(Mutex::new(LogBuffer::default())),
+            stop_deadline: None,
+            exit_deadline: None,
+            exit_acknowledged: false,
+        })
+    }
+
+    pub fn copy_owner(&self) -> Result<Option<cell_files::Owner>> {
+        if self.boot.is_management() && self.stop_deadline.is_none() {
+            return Ok(self.boot.file_owner().map(|record| record.owner));
+        }
+        match &self.main {
+            MainProcess::Started { context, .. } if self.forwarding_active() => {
+                Ok(Some(cell_files::Owner::create(
+                    context.identity.uid.as_raw(),
+                    context.identity.gid.as_raw(),
+                )?))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn forwarding_active(&self) -> bool {
+        self.main.running().is_some() && self.stop_deadline.is_none() && self.checkpoint.is_none()
+    }
+
+    fn readiness_status(&self) -> Option<readiness::Status> {
+        let MainProcess::Started { context, .. } = &self.main else {
+            return None;
+        };
+        let mut status = match &context.settings.readiness {
+            Some(ReadinessProbe::File { path }) => {
+                readiness::Status::file(self.root.ready_file(path))
+            }
+            Some(ReadinessProbe::Http { .. }) => self
+                .readiness
+                .as_ref()
+                .map(Monitor::status)
+                .unwrap_or_default(),
+            None => return None,
+        };
+        status.ready &= self.forwarding_active();
+        Some(status)
+    }
+
+    pub fn publication_ready(&self) -> bool {
+        self.readiness_status().is_none_or(|status| status.ready)
+    }
+
+    fn state(&self) -> Result<GuestState> {
+        if self.boot.file_owner().is_some() {
+            return Ok(GuestState::FilesReady);
+        }
+        match &self.main {
+            MainProcess::Ready => Ok(GuestState::Ready),
+            MainProcess::Failed(message) => Ok(GuestState::LaunchFailed {
+                message: message.clone(),
+            }),
+            MainProcess::Started { process, .. } => match process.state()? {
+                ExecState::Exited { outcome, .. } => Ok(GuestState::Exited { outcome }),
+                _ => {
+                    let readiness = self.readiness_status();
+                    Ok(GuestState::Running {
+                        pid: process.pid.as_raw() as u32,
+                        application_ready: readiness.as_ref().is_some_and(|status| status.ready),
+                        readiness,
+                    })
+                }
+            },
+        }
+    }
+
+    fn state_result(&self) -> Result<GuestResult> {
+        Ok(GuestResult::State {
+            state: self.state()?,
+        })
+    }
+
+    fn is_terminal(&self) -> Result<bool> {
+        Ok(matches!(
+            self.state()?,
+            GuestState::Exited { .. } | GuestState::LaunchFailed { .. }
+        ))
+    }
+
+    pub fn handle(&mut self, request: GuestRequest) -> GuestResult {
+        self.dispatch(request)
+            .unwrap_or_else(|error| GuestResult::Error {
+                message: error.diagnostic(),
+            })
+    }
+
+    fn dispatch(&mut self, request: GuestRequest) -> Result<GuestResult> {
+        if request.version != VERSION {
+            return Err(Error::Rejected(
+                "protocol version or run attempt does not match",
+            ));
+        }
+
+        if request.request_id.is_empty() || request.request_id.len() > MAX_REQUEST_ID_BYTES {
+            return Err(Error::Rejected("request_id must contain 1 to 128 bytes"));
+        }
+
+        if let GuestAction::Checkpoint { version, action } = request.action {
+            let status = checkpoint::handle(self, &request.attempt_id, version, action)?;
+            return Ok(GuestResult::Checkpoint { status });
+        }
+
+        if request.attempt_id != self.attempt {
+            return Err(Error::Rejected("run attempt does not match"));
+        }
+
+        if self.checkpoint.is_some()
+            && !matches!(
+                request.action,
+                GuestAction::Status | GuestAction::Hello | GuestAction::Capabilities
+            )
+        {
+            return Err(Error::Rejected("application is quiesced for checkpoint"));
+        }
+
+        let id = request.request_id;
+        match request.action {
+            GuestAction::Checkpoint { .. } => Err(Error::Rejected("checkpoint dispatch failed")),
+            GuestAction::WorkspaceMount { binding } => self.mount_workspace(binding),
+            GuestAction::WorkspaceMountStatus { grant } => self.workspace_status(&grant),
+            GuestAction::WorkspaceUnmount { grant, force } => self.unmount_workspace(&grant, force),
+            GuestAction::Hello | GuestAction::Status => self.state_result(),
+            GuestAction::Capabilities => Ok(GuestResult::Capabilities {
+                workspace_mounts: self.workspaces.is_some(),
+            }),
+            GuestAction::ManageFiles { user } => self.manage_files(user),
+            GuestAction::MountVolumes { mounts } => self.mount_volumes(mounts),
+            GuestAction::Launch {
+                workspaces,
+                argv,
+                env,
+                settings,
+            } => self.launch(
+                id,
+                Launch {
+                    workspaces,
+                    argv,
+                    env,
+                    settings,
+                },
+            ),
+            GuestAction::ExecSession {
+                argv,
+                overrides,
+                options,
+                initial_size,
+            } => self.exec_session(id, argv, overrides, options, initial_size),
+            GuestAction::Exec { argv, overrides } => self.exec(id, argv, overrides),
+            GuestAction::ExecStatus { exec_id } => self.exec_status(&exec_id),
+            GuestAction::Logs { offset } => {
+                Ok(cell_guest::lock(&self.logs, "log buffer")?.read(offset))
+            }
+            GuestAction::Stop { grace_ms } => self.stop(grace_ms),
+            GuestAction::AckExit => self.acknowledge_exit(),
+        }
+    }
+
+    pub fn tick(&mut self) -> Result<bool> {
+        if self.checkpoint.is_some() {
+            return Ok(false);
+        }
+
+        self.reap()?;
+        if let Some(mounts) = &mut self.workspaces {
+            mounts.tick()?;
+        }
+
+        for record in self.sessions.values_mut() {
+            record.session.tick()?;
+        }
+
+        let now = Instant::now();
+        if self.stop_deadline.is_some_and(|deadline| now >= deadline) {
+            // PID 1 and the caller are excluded by kill(-1). The PID-1 guard in
+            // main prevents this operation from ever being used on the host.
+            let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+        }
+
+        if self.is_terminal()? {
+            self.exit_deadline.get_or_insert(now + EXIT_RETENTION);
+        }
+        Ok(self.exit_acknowledged || self.exit_deadline.is_some_and(|deadline| now >= deadline))
+    }
+
+    fn reap(&mut self) -> Result<()> {
+        loop {
+            match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::Exited(pid, code)) => self.record_exit(pid, ExitOutcome::Code(code)),
+                Ok(WaitStatus::Signaled(pid, signal, _)) => {
+                    self.record_exit(pid, ExitOutcome::Signal(signal as i32))
+                }
+                Ok(WaitStatus::StillAlive) | Err(Errno::ECHILD) => return Ok(()),
+                Err(Errno::EINTR) | Ok(_) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn record_exit(&mut self, pid: Pid, outcome: ExitOutcome) {
+        if self
+            .workspaces
+            .as_mut()
+            .is_some_and(|mounts| mounts.exited(pid, outcome))
+        {
+            return;
+        }
+
+        if let MainProcess::Started { process, .. } = &mut self.main
+            && process.pid == pid
+        {
+            process.outcome = Some(outcome);
+            let _ = kill(Pid::from_raw(-1), Signal::SIGKILL);
+            return;
+        }
+
+        for record in self.execs.values_mut() {
+            let process = &mut record.process;
+            if process.pid == pid && process.is_running() {
+                process.outcome = Some(outcome);
+                return;
+            }
+        }
+        for record in self.sessions.values_mut() {
+            let session = &mut record.session;
+            if session.pid == pid {
+                // A poisoned buffer fails the next tick instead of losing PID ownership.
+                match session.exited(outcome) {
+                    Ok(true) => return,
+                    Ok(false) => continue,
+                    Err(error) => eprintln!("session exit recording failed: {error}"),
+                }
+                return;
+            }
+        }
+        // Reap orphaned application descendants even when no exec tracks them.
+    }
+
+    fn exec_context(&self, argv: &[String], overrides: &ExecOverrides) -> Result<LaunchContext> {
+        let MainProcess::Started { context, .. } = &self.main else {
+            return Err(Error::Rejected("exec requires a running application"));
+        };
+        if !self.forwarding_active() {
+            return Err(Error::Rejected("exec requires a running application"));
+        }
+
+        overrides.validate()?;
+        let mut env = context.env.clone();
+        env.extend(overrides.environment.clone());
+        validate_command(argv, &env)?;
+        let identity = match &overrides.user {
+            Some(user) => self.root.resolve(user)?,
+            None => context.identity.clone(),
+        };
+        let mut settings = context.settings.clone();
+        if let Some(directory) = &overrides.working_directory {
+            settings.working_directory = directory.clone();
+        }
+        Ok(LaunchContext {
+            identity,
+            settings,
+            env,
+        })
+    }
+}

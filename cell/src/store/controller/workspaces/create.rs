@@ -1,3 +1,4 @@
+use cell_protocol::workspace::{MIN_STORAGE_UID, is_storage_uid};
 use rusqlite::{Connection, params};
 
 use super::{
@@ -12,7 +13,7 @@ use crate::{
 
 const RESERVE_UIDS: &str = "
     INSERT OR IGNORE INTO workspace_storage_uids (volume, storage, next_uid)
-    VALUES (?1, ?2, 1000000)";
+    VALUES (?1, ?2, ?3)";
 
 const WORKSPACE_INODE_OVERHEAD: u64 = 16;
 
@@ -155,7 +156,10 @@ fn allocate_uid(
     volume: &Volume,
     storage: &Instance,
 ) -> Result<u32, StoreError> {
-    connection.execute(RESERVE_UIDS, params![volume.id, storage.id])?;
+    connection.execute(
+        RESERVE_UIDS,
+        params![volume.id, storage.id, MIN_STORAGE_UID],
+    )?;
     let owner: String = connection.query_row(
         "SELECT storage FROM workspace_storage_uids WHERE volume = ?1",
         [volume.id],
@@ -179,12 +183,13 @@ fn allocate_uid(
         [volume.id],
         |row| row.get(0),
     )?;
-    let next = uid
-        .checked_add(1)
-        .filter(|next| *next < u32::MAX)
-        .ok_or(StoreError::Busy(
+    if !is_storage_uid(uid) {
+        return Err(StoreError::Busy(
             "workspace storage identities are exhausted",
-        ))?;
+        ));
+    }
+
+    let next = uid + 1;
     connection.execute(
         "UPDATE workspace_storage_uids SET next_uid = ?1 WHERE volume = ?2",
         params![next, volume.id],
