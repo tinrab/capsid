@@ -13,7 +13,7 @@ use crate::{
     error::Error,
     ledger::{Commits, LedgerOperation, LedgerReply},
     store::ControllerStore,
-    workload::{Spec, mib},
+    workload::Spec,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,37 +62,6 @@ pub(crate) enum GuestReply {
     Value(Value),
 
     Attach(Box<children::Attachment>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Budget {
-    pub max: u16,
-
-    pub cpu: u16,
-
-    #[serde(with = "mib")]
-    pub memory: u32,
-
-    pub images: Vec<String>,
-}
-
-impl Budget {
-    pub const MAX_CHILDREN: u16 = 256;
-
-    pub fn validate(&self) -> Result<(), Error> {
-        if self.max == 0
-            || self.max > Self::MAX_CHILDREN
-            || self.cpu == 0
-            || self.memory == 0
-            || self.images.is_empty()
-        {
-            return Err(Error::invalid(
-                "a children budget needs max between 1 and 256, cpu, memory, and at least one image",
-            ));
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,7 +124,7 @@ pub(crate) fn execute(
     call: &GuestCall,
     now_millis: u64,
 ) -> Result<GuestReply, Error> {
-    let instance = store.get(&call.instance.to_string())?;
+    let instance = store.get(call.instance)?;
     if instance.worker != node
         || instance.attempt != call.attempt
         || instance.desired != DesiredState::Running

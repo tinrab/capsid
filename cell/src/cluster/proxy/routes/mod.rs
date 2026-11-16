@@ -10,10 +10,9 @@ use super::super::{
     registry::{Registry, controllers},
 };
 use crate::{
-    domain::{AgentTag, AttemptId, ClusterId, NodeId, WorkloadId},
+    domain::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId},
     error::Error,
     host::IgnoreNotFound,
-    ports::PublishedPort,
     publication::wire::Route,
     store::ControllerStore,
     versions,
@@ -224,7 +223,7 @@ pub(crate) fn execute(
 
     let request: Poll =
         serde_json::from_slice(body).map_err(|_| invalid("invalid proxy route poll"))?;
-    crate::ports::validate(&request.ports)?;
+    PublishedPort::validate_all(&request.ports)?;
     if request.version != versions::CLUSTER
         || request.ports.is_empty()
         || request.last_controller_epoch > epoch.get()
@@ -253,7 +252,8 @@ pub(crate) fn execute(
         || request.ports.iter().any(|p| {
             !revision
                 .spec
-                .publish
+                .launch
+                .published_ports
                 .iter()
                 .any(|declared| declared.guest_port == p.guest_port)
         })
@@ -345,7 +345,7 @@ pub(crate) fn execute(
 
     let mut ingress = Vec::new();
     for target in &route.targets {
-        let instance = store.get(&target.instance.to_string())?;
+        let instance = store.get(target.instance)?;
         let config = super::super::ingress::export(root, workload.id, target, &request.ports)?;
         if instance.worker != Some(config.node)
             || instance.attempt != target.attempt

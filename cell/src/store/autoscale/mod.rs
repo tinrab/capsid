@@ -3,8 +3,7 @@ use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use super::{ControllerStore, StoreError, workloads};
 use crate::{
     autoscale::{Action, Control, Decision, Mode, Mutation, Policy, Progress, Source},
-    domain::{RequestId, WorkloadId},
-    restart::BootTime,
+    domain::{RequestId, WorkloadId, restart::BootTime},
     workload::{DesiredSelection, Lifecycle, Workload},
 };
 

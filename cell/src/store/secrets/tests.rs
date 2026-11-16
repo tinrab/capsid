@@ -1,7 +1,7 @@
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 
 use super::*;
-use crate::{host::StateLayout, secrets::MAX_SECRET_BYTES};
+use crate::{domain::SecretReference, host::StateLayout, secrets::MAX_SECRET_BYTES};
 
 type Result = std::result::Result<(), Box<dyn std::error::Error>>;
 
@@ -462,7 +462,7 @@ fn test_launch_environment_refuses_collisions_invalid_names_and_missing_revision
                 .is_err()
         );
     }
-    let unavailable = Reference {
+    let unavailable = SecretReference {
         id: Uuid::new_v4(),
         revision: NonZeroU64::MIN,
     };

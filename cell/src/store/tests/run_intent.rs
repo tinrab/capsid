@@ -1,37 +1,15 @@
 use super::*;
 use crate::{
-    domain::{
-        NamedCreation, PreparationId, PullPolicy, ResourceLimits, RunSource, RunStage, Runtime,
-    },
+    domain::{Launch, NamedCreation, PreparationId, PullPolicy, Runtime, Source},
     host::StateLayout,
+    runs::{RunSource, RunStage},
 };
 
 fn input(name: &str) -> RunSpec {
     RunSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        template: None,
-        workspaces: Vec::new(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        readiness: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
         name: name.to_owned(),
-        image: "registry.example/team/app:latest".to_owned(),
-        pull_policy: PullPolicy::Missing,
-        argv: Vec::new(),
-        entrypoint: None,
-        environment: Default::default(),
-        working_directory: None,
-        user: None,
-        stop_signal: None,
-        resources: ResourceLimits::default(),
+        auto_remove: false,
+        launch: Launch::new(Source::Image("registry.example/team/app:latest".to_owned())),
     }
 }
 
@@ -58,9 +36,9 @@ fn spec(run: &RunSpec) -> InstanceSpec {
         name: run.name.clone(),
         image: "a".repeat(64),
         argv: vec!["/app".to_owned()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
-        resources: run.resources.clone(),
+        resources: run.launch.resources.clone(),
     }
 }
 
@@ -115,7 +93,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
     assert!(store.create(RequestId::new(), spec(&run)).is_err());
     assert!(store.create(request, spec(&input("different"))).is_err());
     let mut changed = run.clone();
-    changed.pull_policy = PullPolicy::Never;
+    changed.launch.pull_policy = PullPolicy::Never;
     assert!(store.creation_for_run(request, &changed).is_err());
     assert!(store.begin_run(request, changed, source()).is_err());
     let existing = store.create(RequestId::new(), spec(&input("existing")))?;

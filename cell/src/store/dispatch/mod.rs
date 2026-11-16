@@ -9,15 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, StoreError};
 use crate::{
-    domain::{
-        Attempt, AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId,
-        ObservedState, WorkerRecord,
-    },
+    domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     execution::{Command, MAX_COMMAND_BYTES, Observation, Receipt, command_receipt},
     image::valid_content_id,
     remote_management::Intent,
     retention::COLLECTION_BATCH,
     versions,
+    worker::{CleanupState, WorkerRecord},
 };
 
 #[derive(Default, Serialize, Deserialize)]
@@ -162,7 +160,7 @@ impl ControllerStore {
         attempt: AttemptId,
         command: NonZeroU64,
     ) -> Result<Instance, StoreError> {
-        let instance = self.get(&id.to_string())?;
+        let instance = self.get(id)?;
         if instance.worker != Some(node)
             || instance.attempt != attempt
             || instance.desired != DesiredState::Running
@@ -355,7 +353,7 @@ impl ControllerStore {
             ));
         }
 
-        let current = self.get(&id.to_string())?;
+        let current = self.get(id)?;
         if current.worker != Some(node) {
             return Err(StoreError::Conflict(
                 "worker observation belongs to another node".into(),

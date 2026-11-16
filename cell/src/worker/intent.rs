@@ -7,14 +7,13 @@ use std::{
 
 use crate::{
     checkpoint::{RestoreSource, State},
-    domain::{
-        Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, WorkerRecord,
-    },
+    domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
     host,
     logs::RetainedLog,
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
+    worker::WorkerRecord,
 };
 
 pub trait IntentStore {
@@ -43,7 +42,10 @@ pub trait IntentStore {
         ))
     }
 
-    fn template_source(&self, _instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {
+    fn template_source(
+        &self,
+        _instance: InstanceId,
+    ) -> io::Result<Option<crate::domain::TemplateId>> {
         Ok(None)
     }
 
@@ -107,7 +109,7 @@ impl IntentStore for ControllerStore {
     }
 
     fn launch_egress_grant(&mut self, instance: &Instance, node: NodeId) -> io::Result<Handle> {
-        let accepted = self.get(&instance.id.to_string())?;
+        let accepted = self.get(instance.id)?;
         if accepted.attempt != instance.attempt
             || accepted.spec != instance.spec
             || accepted.worker.is_some()
@@ -135,7 +137,10 @@ impl IntentStore for ControllerStore {
         })
     }
 
-    fn template_source(&self, instance: InstanceId) -> io::Result<Option<uuid::Uuid>> {
+    fn template_source(
+        &self,
+        instance: InstanceId,
+    ) -> io::Result<Option<crate::domain::TemplateId>> {
         self.template_launch_source(instance)
             .map_err(io::Error::from)
     }
@@ -165,7 +170,7 @@ impl IntentStore for ControllerStore {
             return Ok(None);
         }
 
-        let accepted = self.get(&instance.id.to_string())?;
+        let accepted = self.get(instance.id)?;
         if accepted.attempt != instance.attempt
             || accepted.spec != instance.spec
             || accepted.worker.is_some()
@@ -179,7 +184,7 @@ impl IntentStore for ControllerStore {
         self.resolve_secret_environment(
             key,
             &accepted.spec.secret_environment,
-            &accepted.spec.env,
+            &accepted.spec.environment,
             &accepted.spec.argv,
             &accepted.spec.process,
         )
@@ -194,7 +199,7 @@ impl IntentStore for ControllerStore {
     }
 
     fn instance(&self, id: InstanceId) -> io::Result<Instance> {
-        self.get(&id.to_string()).map_err(io::Error::from)
+        self.get(id).map_err(io::Error::from)
     }
 
     fn attempts(&self, id: InstanceId) -> io::Result<Vec<Attempt>> {

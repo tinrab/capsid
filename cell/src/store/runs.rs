@@ -9,11 +9,11 @@ use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, NamedCreation, NodeId,
         ObservedState, Operation, OperationId, OperationKind, OperationSource, OperationState,
-        RequestId, RunIntent, RunSource, RunSpec, RunStage, RunState, StartupStage,
+        RequestId, RunSpec, StartupStage, restart::Control,
     },
     execution::ACTIVE_CAPACITY,
     placement::{self, Candidate},
-    restart::Control,
+    runs::{RunIntent, RunSource, RunStage, RunState},
 };
 
 impl ControllerStore {
@@ -73,7 +73,7 @@ impl ControllerStore {
             return Ok(old);
         }
 
-        egress::validate_selection(&tx, run.egress)?;
+        egress::validate_selection(&tx, run.launch.egress)?;
         if let Some((accepted_run, accepted_source)) = pools::launch_source(&tx, request)? {
             if run != accepted_run || source != accepted_source {
                 return Err(StoreError::Conflict(
@@ -128,11 +128,11 @@ impl ControllerStore {
             return Err(StoreError::Busy("pending run queue is full"));
         }
 
-        ledgers::check(&tx, &run.ledgers)?;
+        ledgers::check(&tx, &run.launch.ledgers)?;
         let intent = RunIntent {
-            workspaces: workspaces::declarations::resolve(&tx, &run.workspaces)?,
+            workspaces: workspaces::declarations::resolve(&tx, &run.launch.workspaces)?,
             worker,
-            mounts: resolve_mounts(&tx, &run.mounts)?,
+            mounts: resolve_mounts(&tx, &run.launch.mounts)?,
             request_id: request,
             run,
             source,
@@ -304,7 +304,7 @@ impl ControllerStore {
 
         if input
             .as_ref()
-            .is_some_and(|input| input.run.egress != spec.egress)
+            .is_some_and(|input| input.run.launch.egress != spec.egress)
         {
             return Err(StoreError::Conflict(
                 "resolved egress differs from its creation input".into(),
@@ -366,7 +366,7 @@ impl ControllerStore {
         workspaces::declarations::validate(&transaction, &spec.workspaces, &spec.mounts)?;
         let intent = find_intent(&transaction, request)?;
         if intent.as_ref().is_some_and(|intent| {
-            intent.run.egress != spec.egress
+            intent.run.launch.egress != spec.egress
                 || intent.mounts != spec.mounts
                 || intent.workspaces != spec.workspaces
                 || intent.worker != worker

@@ -10,10 +10,11 @@ use std::{
 use super::Worker;
 use crate::{
     domain::{
-        self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime,
+        AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, InstanceSpec, Isolation,
+        Runtime,
     },
     egress::{
-        self, EgressPolicy,
+        self,
         gateway::{self, Proxied},
     },
     fault,
@@ -22,7 +23,7 @@ use crate::{
         internal::{Invocation, Task},
         systemd,
     },
-    image, ports,
+    image,
     private_network::{GatewayKind, Network},
     runtime::{Channel, docker},
     secrets::{self, LaunchEnvironment},
@@ -121,21 +122,12 @@ impl Worker {
 
     pub(crate) fn validate_image(&self, spec: &InstanceSpec) -> io::Result<()> {
         spec.runtime.validate(spec)?;
-        secrets::validate_bindings(&spec.secret_environment, &spec.env)?;
+        spec.validate()?;
         if !spec.secret_environment.is_empty() && self.mode != RuntimeMode::DiagnosticUnjailed {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "managed secret environments currently require the diagnostic direct supervisor",
             ));
-        }
-
-        crate::restart::validate(spec.restart, spec.auto_remove)?;
-        spec.validate_storage()?;
-        domain::validate_launch_input(&spec.name, &spec.resources, &spec.argv, &spec.env)?;
-        ports::validate(&spec.published_ports)?;
-        spec.tcp_ports()?;
-        if let Some(attachment) = &spec.private_network {
-            attachment.validate()?;
         }
 
         if !image::valid_content_id(&spec.image) {
@@ -151,7 +143,7 @@ impl Worker {
             action: cell_protocol::GuestAction::Launch {
                 workspaces: Vec::new(),
                 argv: spec.argv.clone(),
-                env: spec.env.clone(),
+                env: spec.environment.clone(),
                 settings: spec.process.clone(),
             },
         };
@@ -176,7 +168,9 @@ impl Worker {
         let mut validation = LaunchEnvironment::new(
             environment
                 .as_ref()
-                .map_or(&instance.spec.env, |environment| environment.expose()),
+                .map_or(&instance.spec.environment, |environment| {
+                    environment.expose()
+                }),
         );
         let address = gateway::proxy_address(instance.spec.runtime);
         match gateway::proxied(instance.spec.runtime, instance.spec.egress) {
@@ -337,7 +331,7 @@ impl Worker {
                 .arg(format!("--unit={}", systemd::unit_name(attempt)))
                 .arg(format!(
                     "--property=MemoryMax={}M",
-                    spec.reserved_memory_mib()?
+                    crate::admission::reserved_memory_mib(spec)?
                 ))
                 .arg(format!(
                     "--property=CPUQuota={}%",

@@ -2,13 +2,11 @@ use std::{error::Error, fs, path::Path};
 
 use super::*;
 use crate::{
-    domain::{
-        AttemptId, DesiredState, InstanceSpec, OperationKind, RequestId, SecretReference,
-        WorkerRecord,
-    },
+    domain::{AttemptId, DesiredState, InstanceSpec, OperationKind, RequestId, SecretReference},
     execution::{ACTIVE_CAPACITY, Completion},
     host::StateLayout,
     logs::RetainedLog,
+    worker::WorkerRecord,
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -153,7 +151,7 @@ fn test_recovery_ownership_requires_exact_worker_instance_and_attempt_but_retain
 
 fn spec() -> std::result::Result<InstanceSpec, serde_json::Error> {
     serde_json::from_value(
-        serde_json::json!({"name":"remote","image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":"remote","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )
 }
 

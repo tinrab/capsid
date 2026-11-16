@@ -5,10 +5,11 @@ pub(crate) use dispatch::Observation;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
-use super::{ControllerStore, Resource, StoreError, workloads};
+use super::{ControllerStore, Resource, Selector, StoreError, workloads};
 use crate::{
-    domain::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, RunSource, WorkloadId},
+    domain::{Instance, JobGroupId, JobRunId, ObservedState, RequestId, WorkloadId},
     job_group::{self, Group, State},
+    runs::RunSource,
     workload::{Kind, Spec, Workload},
 };
 
@@ -412,7 +413,8 @@ impl ControllerStore {
         admitted(&self.connection, workload)
     }
 
-    pub fn job_group(&self, target: &str) -> Result<Group, StoreError> {
+    pub fn job_group(&self, target: impl Selector) -> Result<Group, StoreError> {
+        let target = &*target.selector();
         find(&self.connection, target)
     }
 
@@ -507,7 +509,7 @@ impl ControllerStore {
         source: Option<RunSource>,
     ) -> Result<Workload, StoreError> {
         spec.validate()?;
-        if spec.kind != Kind::Job {
+        if spec.template.kind != Kind::Job {
             return Err(StoreError::Conflict(
                 "job groups accept finite jobs only".into(),
             ));
@@ -544,7 +546,7 @@ impl ControllerStore {
 
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM workloads WHERE name=?1)",
-            [&spec.name],
+            [&spec.template.name],
             |row| row.get(0),
         )?;
         if exists {

@@ -245,7 +245,11 @@ def swarm(args):
                     timeline = json.loads(path.read_bytes())
                 except (FileNotFoundError, json.JSONDecodeError):
                     continue
-                replica = config.get("spec", {}).get("env", {}).get("CELL_REPLICA", "")
+                replica = (
+                    config.get("spec", {})
+                    .get("environment", {})
+                    .get("CELL_REPLICA", "")
+                )
                 if replica.startswith("crawlers-"):
                     timelines[replica] = timeline
 
@@ -282,20 +286,20 @@ def swarm(args):
             # Each lead runs on 1 vCPU and 256 MiB and starts its own crawlers.
             command = ["coordinate-tree", "crawler", str(args.leads), str(args.workers)]
             cpu = args.leads * (1 + args.workers)
-            memory = f"{args.leads * (256 + 1024 * args.workers)}MiB"
+            memory = args.leads * (256 + 1024 * args.workers)
         else:
             command = ["coordinate", "crawler", str(args.workers)]
-            cpu, memory = args.workers, f"{args.workers}GiB"
+            cpu, memory = args.workers, args.workers * 1024
         definition = root / "coordinator.toml"
         definition.write_text(
             'name = "coordinator"\nkind = "job"\nimage = "crawler"\n'
             f'runtime = "{args.runtime}"\nisolation = "{args.isolation}"\n'
-            f"command = {json.dumps(['python', '/app/crawler.py', *command, *urls])}\n"
+            f"argv = {json.dumps(['python', '/app/crawler.py', *command, *urls])}\n"
             'egress = "public"\nevents = true\n'
             'ledgers = [{ name = "tasks", access = "append" }, '
             '{ name = "claims", access = "append" }, { name = "reports", access = "append" }]\n'
-            f'children = {{ max = 1, cpu = {cpu}, memory = "{memory}", images = ["crawler"] }}\n\n'
-            '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "128MiB"\n\n'
+            f'children = {{ max = 1, vcpus = {cpu}, memory_mib = {memory}, images = ["crawler"] }}\n\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 128\n\n"
             "[job]\ntimeout_ms = 900000\n"
             + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
@@ -425,7 +429,7 @@ def kill_crawler(root, replica, docker):
     for path in sorted((root / "attempts").glob("*/status.json")):
         status = json.loads(path.read_bytes())
         config = json.loads((path.parent / "supervisor.json").read_bytes())
-        environment = config.get("spec", {}).get("env", {})
+        environment = config.get("spec", {}).get("environment", {})
         if (
             environment.get("CELL_REPLICA") == replica
             and status.get("runtime", {}).get("kind") == "running"

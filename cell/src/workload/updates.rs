@@ -2,13 +2,15 @@ use std::{io, path::Path};
 
 use super::{Replica, UpdatePhase, UpdateStrategy, Workload};
 use crate::{
-    domain::{DesiredState, Instance, ObservedState, OperationKind, RequestId, RunState},
+    admission::Footprint,
+    domain::{DesiredState, ObservedState, OperationKind, RequestId},
     error::Error,
     fault, host,
     host::StateLayout,
     logs::RetainedLog,
     management::Jobs,
     reason,
+    runs::RunState,
     store::{ControllerStore, StoreError},
     worker::Worker,
 };
@@ -69,20 +71,6 @@ pub(crate) fn remove_launch(
         store.cancel_run(request)?;
     }
     Ok(true)
-}
-
-fn ready(instance: &Instance) -> bool {
-    instance.desired == DesiredState::Running
-        && matches!(
-            instance.observed,
-            ObservedState::Running {
-                application_ready: true,
-                ..
-            }
-        )
-        || instance.desired == DesiredState::Running
-            && instance.spec.process.readiness.is_none()
-            && matches!(instance.observed, ObservedState::Running { .. })
 }
 
 pub(crate) fn poll(
@@ -164,7 +152,7 @@ fn advance(
     let candidate = store
         .creation(rollout.selection.run_request)?
         .map(|value| value.instance);
-    let old = store.get(&rollout.previous_instance.to_string())?;
+    let old = store.get(rollout.previous_instance)?;
     if matches!(
         rollout.phase,
         UpdatePhase::Preparing { .. } | UpdatePhase::Starting { .. }
@@ -227,14 +215,7 @@ fn advance(
             }
 
             if matches!(revision.spec.placement, super::Placement::Local) {
-                worker.admit_replacement(
-                    &revision.spec.run(revision.id).resources,
-                    revision.spec.egress,
-                    revision.spec.private_network.is_some(),
-                    revision.spec.runtime,
-                    revision.spec.isolation,
-                    &store.list()?,
-                )?;
+                worker.admit_replacement(Footprint::from(&revision.spec.launch), &store.list()?)?;
             }
 
             store.request_revision_source(revision.id)?;
@@ -286,7 +267,7 @@ fn advance(
                 ))
                 .into());
             }
-            if ready(&candidate) {
+            if candidate.serves_traffic() {
                 if fault::run_blocked(root, "rollout_ready", rollout.selection.run_request)? {
                     return Ok(());
                 }
@@ -329,7 +310,7 @@ fn advance(
                 return Ok(());
             }
 
-            if !ready(&candidate) {
+            if !candidate.serves_traffic() {
                 return Err(io::Error::other(
                     "promoted candidate lost readiness before retirement",
                 )
@@ -337,7 +318,7 @@ fn advance(
             }
 
             let revision = store.workload_revision(rollout.selection.revision)?;
-            if !revision.spec.publish.is_empty() {
+            if !revision.spec.launch.published_ports.is_empty() {
                 let Some(publication) = crate::publication::acknowledged(root, workload.id)? else {
                     return Ok(());
                 };

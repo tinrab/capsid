@@ -9,6 +9,11 @@ use std::{
     },
 };
 
+use crate::{
+    domain::{EgressPolicy, InstanceSpec, Isolation, Launch, Resources, Runtime},
+    egress,
+};
+
 const HEADROOM_MIB: u64 = 512;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +133,90 @@ impl Drop for UploadAllocation {
     fn drop(&mut self) {
         self.pending.fetch_sub(self.reserved, Ordering::AcqRel);
     }
+}
+
+pub(crate) const SUPERVISOR_MEMORY_MIB: u64 = 128;
+
+const CONTAINER_SUPERVISOR_MEMORY_MIB: u64 = 32;
+
+const GVISOR_SUPERVISOR_MEMORY_MIB: u64 = 96;
+
+const PRIVATE_GATEWAY_MEMORY_MIB: u64 = 64;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Footprint<'a> {
+    pub resources: &'a Resources,
+    pub egress: EgressPolicy,
+    pub private_network: bool,
+    pub runtime: Runtime,
+    pub isolation: Isolation,
+}
+
+impl<'a> From<&'a InstanceSpec> for Footprint<'a> {
+    fn from(spec: &'a InstanceSpec) -> Self {
+        Self {
+            resources: &spec.resources,
+            egress: spec.egress,
+            private_network: spec.private_network.is_some(),
+            runtime: spec.runtime,
+            isolation: spec.isolation,
+        }
+    }
+}
+
+impl<'a> From<&'a Launch> for Footprint<'a> {
+    fn from(launch: &'a Launch) -> Self {
+        Self {
+            resources: &launch.resources,
+            egress: launch.egress,
+            private_network: launch.private_network.is_some(),
+            runtime: launch.runtime,
+            isolation: launch.isolation,
+        }
+    }
+}
+
+impl Footprint<'_> {
+    fn supervisor_memory_mib(&self) -> u64 {
+        match (self.runtime, self.isolation) {
+            (Runtime::Firecracker, _) => SUPERVISOR_MEMORY_MIB,
+            (Runtime::Docker, Isolation::Standard) => CONTAINER_SUPERVISOR_MEMORY_MIB,
+            (Runtime::Docker, Isolation::Gvisor) => GVISOR_SUPERVISOR_MEMORY_MIB,
+        }
+    }
+
+    pub(crate) fn reserved_memory_mib(&self) -> crate::error::Result<u64> {
+        Ok(self.memory_mib(
+            self.supervisor_memory_mib(),
+            egress::Budget::load()?.memory_mib(),
+        ))
+    }
+
+    pub(crate) fn memory_mib(&self, supervisor_mib: u64, network_mib: u64) -> u64 {
+        u64::from(self.resources.memory_mib)
+            .saturating_add(supervisor_mib)
+            .saturating_add(if self.private_network {
+                PRIVATE_GATEWAY_MEMORY_MIB
+            } else {
+                0
+            })
+            .saturating_add(
+                if self.egress != EgressPolicy::None || self.private_network {
+                    network_mib
+                } else {
+                    0
+                },
+            )
+            .saturating_add(if self.egress.policy().is_some() {
+                egress::gateway::MEMORY_MIB
+            } else {
+                0
+            })
+    }
+}
+
+pub(crate) fn reserved_memory_mib(spec: &InstanceSpec) -> crate::error::Result<u64> {
+    Footprint::from(spec).reserved_memory_mib()
 }
 
 #[cfg(test)]

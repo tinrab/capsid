@@ -21,8 +21,8 @@ def main():
         "ticker",
         image=image,
         kind="service",
-        command=["python", "-u", "-c", TICKER],
-        resources={"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
+        argv=["python", "-u", "-c", TICKER],
+        resources={"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
         request_id=uuid.uuid5(uuid.NAMESPACE_URL, f"ticker-{me['instance']}"),
     )
     # The replica's output grows while it runs; follow it until a few ticks.

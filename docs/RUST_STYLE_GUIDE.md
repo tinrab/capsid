@@ -257,7 +257,7 @@ Use the existing module layout. These paths show how responsibilities are divide
 | Path                           | Responsibility                                      |
 | ------------------------------ | --------------------------------------------------- |
 | `cell/src/lib.rs`              | Host crate module declarations                      |
-| `cell/src/domain.rs`           | Execution identities and lifecycle types            |
+| `cell/src/domain/mod.rs`       | Identities, launch specs, and lifecycle types       |
 | `cell/src/worker/mod.rs`       | Worker implementation and child-module declarations |
 | `cell/src/worker/retention.rs` | Retention behavior owned by the worker module       |
 | `cell-cli/src/main.rs`         | CLI entry point and startup coordination            |
@@ -377,7 +377,7 @@ Keep required inputs explicit. Use an options struct or builder when the caller 
 
 ### Represent distinct meanings with distinct types
 
-Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell/src/domain.rs](../cell/src/domain.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
+Reuse cell's existing identity types, including `InstanceId`, `AttemptId`, and `NodeId` in [cell/src/domain/ids.rs](../cell/src/domain/ids.rs). Keep an instance's identity distinct from one execution attempt, worker incarnation, or guest session. Convert external representations at the boundary that owns validation.
 
 Use a newtype when two values have different meanings, when an invariant deserves enforcement, or when a representation should be hidden. A type alias creates another name for the same type; it does not prevent values from being mixed.
 

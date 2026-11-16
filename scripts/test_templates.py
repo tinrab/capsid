@@ -594,7 +594,6 @@ class Fixture:
                 "request_id": request,
                 "run": {
                     "name": name,
-                    "image": "",
                     "template": target,
                     "environment": {"FRESH": name},
                     "egress": "none",

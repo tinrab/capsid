@@ -27,6 +27,7 @@ mod restarts;
 mod retention;
 mod runs;
 mod secrets;
+mod sql;
 mod templates;
 pub(crate) mod volumes;
 mod workload_sources;
@@ -50,22 +51,25 @@ pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_work
 pub use registry_logins::RegistryLogin;
 pub(crate) use runs::has_local_instances;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+pub use sql::Selector;
 
 use crate::{
     controllers::Status,
     domain::{
         self, Attempt, AttemptId, Completion, DesiredState, Instance, InstanceId, InstanceSpec,
         NodeId, ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId,
-        RunIntent, RunSpec, RunState, StartupStage, VolumeId,
+        RunSpec, StartupStage, VolumeId, VolumeMount, VolumeMountRequest,
+        restart::{Phase, Policy},
     },
     error::{Category, Error},
     host::StateLayout,
     ledger::Commits,
     logs::{COMPLETION_RETENTION, RetainedLog},
-    restart::{Origin, Phase, Policy},
+    restart::Origin,
     retention::HISTORY_CAPACITY,
+    runs::{RunIntent, RunState},
     versions,
-    volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState},
+    volume::{Volume, VolumeSpec, VolumeState},
     workload::{Lifecycle, State, UpdateStrategy},
 };
 
@@ -356,10 +360,10 @@ pub(crate) fn find_volume(connection: &Connection, target: &str) -> Result<Volum
 
 fn resolve_mounts(
     connection: &Connection,
-    mounts: &[MountRequest],
-) -> Result<Vec<Mount>, StoreError> {
-    MountRequest::validate_all(mounts)?;
-    let mut selected = Vec::<Mount>::new();
+    mounts: &[VolumeMountRequest],
+) -> Result<Vec<VolumeMount>, StoreError> {
+    VolumeMountRequest::validate_all(mounts)?;
+    let mut selected = Vec::<VolumeMount>::new();
     for mount in mounts {
         let volume = find_volume(connection, &mount.volume)?;
         if volume.state != VolumeState::Ready {
@@ -375,7 +379,7 @@ fn resolve_mounts(
             ));
         }
 
-        selected.push(Mount {
+        selected.push(VolumeMount {
             volume: volume.id,
             target: mount.target.clone(),
             read_only: mount.read_only,
@@ -386,12 +390,12 @@ fn resolve_mounts(
 
 fn validate_mounts(
     connection: &Connection,
-    mounts: &[Mount],
+    mounts: &[VolumeMount],
     worker: Option<NodeId>,
 ) -> Result<(), StoreError> {
     let requests: Vec<_> = mounts
         .iter()
-        .map(|mount| MountRequest {
+        .map(|mount| VolumeMountRequest {
             volume: mount.volume.to_string(),
             target: mount.target.clone(),
             read_only: mount.read_only,
@@ -564,7 +568,8 @@ impl ControllerStore {
         Ok(())
     }
 
-    pub fn get(&self, target: &str) -> Result<Instance, StoreError> {
+    pub fn get(&self, target: impl Selector) -> Result<Instance, StoreError> {
+        let target = &*target.selector();
         let record = self
             .connection
             .query_row(
@@ -646,7 +651,8 @@ impl ControllerStore {
             .transpose()
     }
 
-    pub fn attempts(&self, target: &str) -> Result<Vec<Attempt>, StoreError> {
+    pub fn attempts(&self, target: impl Selector) -> Result<Vec<Attempt>, StoreError> {
+        let target = &*target.selector();
         let instance = self.get(target)?;
         if let Some(completion) = instance.completion {
             return Ok(vec![completion.attempt]);
@@ -662,7 +668,7 @@ impl ControllerStore {
     }
 
     pub(crate) fn execution_attempts(&self, id: InstanceId) -> Result<Vec<Attempt>, StoreError> {
-        let instance = self.get(&id.to_string())?;
+        let instance = self.get(id)?;
         let mut statement = self
             .connection
             .prepare("SELECT record FROM attempt_history WHERE instance=?1 ORDER BY rowid")?;
@@ -715,7 +721,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
     ) -> Result<bool, StoreError> {
-        let mut instance = self.get(&id.to_string())?;
+        let mut instance = self.get(id)?;
         if instance.attempt != attempt
             || !instance.spec.auto_remove
             || instance.desired == DesiredState::Absent
@@ -775,7 +781,7 @@ impl ControllerStore {
         application: &RetainedLog,
         serial: &RetainedLog,
     ) -> Result<(), StoreError> {
-        let mut instance = self.get(&id.to_string())?;
+        let mut instance = self.get(id)?;
         if instance.attempt != attempt || instance.completion.is_some() {
             return Ok(());
         }
@@ -818,7 +824,7 @@ impl ControllerStore {
         id: InstanceId,
         serial: bool,
     ) -> Result<Option<RetainedLog>, StoreError> {
-        let instance = self.get(&id.to_string())?;
+        let instance = self.get(id)?;
         let Some(completion) = instance.completion else {
             return Ok(None);
         };
@@ -851,7 +857,7 @@ impl ControllerStore {
         attempt: AttemptId,
         observed: ObservedState,
     ) -> Result<bool, StoreError> {
-        let mut instance = self.get(&id.to_string())?;
+        let mut instance = self.get(id)?;
         if !domain::accepts_observation(&instance, attempt, &observed) {
             return Ok(false);
         }

@@ -396,10 +396,10 @@ def main():
             "template": "api-python",
             "replicas": 0,
             "egress": "none",
-            "command": ["/usr/local/bin/python3", "/work/project/server.py"],
-            "publish": [f"{port}:8080"],
+            "argv": ["/usr/local/bin/python3", "/work/project/server.py"],
+            "published_ports": [f"{port}:8080"],
             "environment": {"APP_REVISION": "v1"},
-            "resources": {"cpu": 1, "memory": "512MiB", "writable": "128MiB"},
+            "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
             "readiness": {"kind": "file", "path": "/tmp/ready"},
             "update": {"ready_timeout_ms": 60000, "drain_timeout_ms": 1000},
             "http": {
@@ -751,7 +751,7 @@ def main():
         image_spec.pop("template")
         image_spec["image"] = f"{registry.authority}/test/app:latest"
         image_spec["entrypoint"] = "/bin/sh"
-        image_spec["command"] = [
+        image_spec["argv"] = [
             "-c",
             "mkdir -p /www; printf image-http > /www/index.html; touch /tmp/ready; exec /bin/busybox httpd -f -p 8080 -h /www",
         ]

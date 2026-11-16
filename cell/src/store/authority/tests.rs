@@ -13,8 +13,7 @@ use rusqlite::backup::Backup;
 use super::*;
 use crate::{
     domain::{
-        DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, ResourceLimits,
-        Runtime,
+        DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId, Resources, Runtime,
     },
     host::StateLayout,
     store::{ControllerStore, WorkerJournal, check_controller_binding},
@@ -39,9 +38,9 @@ fn spec(name: &str) -> InstanceSpec {
         name: name.to_owned(),
         image: "image".to_owned(),
         argv: vec!["/app/hello".to_owned()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
-        resources: ResourceLimits::default(),
+        resources: Resources::default(),
     }
 }
 

@@ -2,11 +2,12 @@ use std::{collections::BTreeSet, error::Error, fs, slice};
 
 use super::*;
 use crate::{
-    domain::{CleanupState, ClusterId, OperationKind, RequestId, Runtime, WorkerRecord},
+    domain::{ClusterId, OperationKind, RequestId, Runtime},
     execution::{Command, Delivery},
     host::StateLayout,
     node::{Capability, Capacity, Scheduling},
     placement::{self, Candidate},
+    worker::{CleanupState, WorkerRecord},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -30,7 +31,7 @@ impl Fixture {
         let (agent, _) = worker.begin_agent()?;
         worker.accept_controller_epoch(NonZeroU64::MIN)?;
         let spec = serde_json::from_value(
-            serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/application"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+            serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/application"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
         )?;
         let parent = source
             .create_on(RequestId::new(), spec, Some(node))?

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     admission::Reservations,
-    domain::{AttemptId, CleanupState, PreparationId, RequestId, Runtime},
+    domain::{AttemptId, PreparationId, RequestId, Runtime},
     error::Error,
     host::{
         self,
@@ -43,7 +43,7 @@ use crate::{
     pruning::Roots,
     pull, store,
     supervisor::{self, ProcessState, RuntimeMode},
-    worker::DriverPaths,
+    worker::{CleanupState, DriverPaths},
 };
 
 const BUILDER_GUEST_MIB: u64 = 1024;
@@ -268,7 +268,7 @@ impl ImageJobs {
         local_alias: bool,
     ) -> io::Result<Preparation> {
         if local_alias
-            && (crate::image::validate_alias(&request.name).is_err()
+            && (crate::domain::IMAGE_ALIAS.validate(&request.name).is_err()
                 || request
                     .reference
                     .as_ref()

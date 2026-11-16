@@ -61,7 +61,7 @@ pub enum Commands {
         service: String,
 
         #[arg(long = "publish", required = true)]
-        ports: Vec<cell::ports::PublishedPort>,
+        ports: Vec<cell::domain::PublishedPort>,
     },
 
     Status {

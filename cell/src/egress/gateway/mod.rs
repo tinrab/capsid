@@ -12,8 +12,7 @@ use tokio::time::Instant;
 use super::grants::{Action, Handle, Reply, Response};
 use crate::{
     client::Client,
-    domain::{RequestId, Runtime},
-    egress::EgressPolicy,
+    domain::{EgressPolicy, RequestId, Runtime},
     error::{Category, Error},
     secrets::Value,
     versions,

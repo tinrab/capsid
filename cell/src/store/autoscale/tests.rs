@@ -8,7 +8,7 @@ use crate::{
 
 fn spec() -> Result<Spec, serde_json::Error> {
     serde_json::from_value(
-        serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","publish":["8080:80"],"autoscale":{}}),
+        serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","published_ports":["8080:80"],"autoscale":{}}),
     )
 }
 

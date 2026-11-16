@@ -86,10 +86,10 @@ def main():
         path = root / f"{name}-{value}-{count}.toml"
         text = (
             f'name="{name}"\nkind="service"\nimage="{registry.authority}/test/app:latest"\nreplicas={count}\n'
-            f'entrypoint="/bin/sh"\ncommand=["-c",{json.dumps(PROGRAM)}]\n'
-            f'publish=["{port if name == "web" else unused_port()}:8080"]\nuser="0:0"\negress="none"\nrestart="never"\n'
+            f'entrypoint="/bin/sh"\nargv=["-c",{json.dumps(PROGRAM)}]\n'
+            f'published_ports=["{port if name == "web" else unused_port()}:8080"]\nuser="0:0"\negress="none"\nrestart="never"\n'
             f'[environment]\nVALUE="{value}"\n'
-            '[resources]\ncpu=1\nmemory="128MiB"\nwritable="32MiB"\n'
+            "[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n"
             "[update]\nready_timeout_ms=30000\ndrain_timeout_ms=10000\n"
             '[readiness]\nkind="http"\nport=8080\npath="/data"\ninterval_ms=100\ntimeout_ms=100\nsuccess_threshold=1\nfailure_threshold=1\n'
         )

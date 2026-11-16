@@ -86,8 +86,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             {
                 store.check_secret_bindings(
                     secret_key,
-                    &request.run.secret_environment,
-                    &request.run.environment,
+                    &request.run.launch.secret_environment,
+                    &request.run.launch.environment,
                 )?;
             }
 
@@ -96,8 +96,8 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 && store.run_intent(request.request_id)?.is_none()
             {
                 cluster::require_worker(root, node)?;
-                cluster::egress::require(root, node, request.run.egress)?;
-                if !request.run.secret_environment.is_empty() {
+                cluster::egress::require(root, node, request.run.launch.egress)?;
+                if !request.run.launch.secret_environment.is_empty() {
                     cluster::require_secret_worker(root, node)?;
                 }
 
@@ -141,7 +141,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             store.check_secret_bindings(
                 secret_key,
                 &request.spec.secret_environment,
-                &request.spec.env,
+                &request.spec.environment,
             )?;
             let mut guard = ArtifactCache::open(root).try_lock()?;
             if request.worker.is_some() {
@@ -222,7 +222,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             store.check_secret_bindings(
                 secret_key,
                 &instance.spec.secret_environment,
-                &instance.spec.env,
+                &instance.spec.environment,
             )?;
             retention::admit_metadata(root)?;
             encode(StartReply::Accepted {

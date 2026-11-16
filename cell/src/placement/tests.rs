@@ -3,15 +3,14 @@ use std::{error::Error, fs, num::NonZeroU64, path::Path, slice};
 use super::*;
 use crate::{
     domain::{
-        DesiredState, NamedCreation, NetworkId, OperationKind, PreparationId, RunSource, RunSpec,
-        Runtime, SecretReference, VolumeId,
+        DesiredState, EgressPolicy, NamedCreation, NetworkId, OperationKind, PreparationId,
+        RunSpec, Runtime, SecretReference, VolumeId, private_network::Attachment,
     },
     drain::DrainRequest,
-    egress::EgressPolicy,
     host::StateLayout,
     job::Outcome,
     node::{Capability, Capacity, Ingress, Scheduling},
-    private_network::Attachment,
+    runs::RunSource,
     store::{ControllerStore, Resource},
     versions,
     workload::Placement,
@@ -75,7 +74,7 @@ fn test_targeted_input_errors_are_not_hidden_by_capacity_pressure() -> Result {
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let target = candidate(0);
     let (named, mut spec) = input("invalid-storage")?;
-    spec.mounts.push(crate::volume::Mount {
+    spec.mounts.push(crate::domain::VolumeMount {
         volume: VolumeId::new(),
         target: "/data".into(),
         read_only: false,
@@ -137,7 +136,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
         },
     )?;
     let definition = serde_json::from_value(
-        serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"cpu":1,"memory":"128MiB","writable":"32MiB"}}),
+        serde_json::json!({"name":"member","kind":"job","image":"test","egress":"none","resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let workload = store.submit_group_job("batch", RequestId::new(), definition)?;
     let member = store.group_memberships()?.pop().ok_or("missing member")?;
@@ -196,7 +195,7 @@ fn test_terminated_group_jobs_release_compute_but_retain_disk_reservations() -> 
     };
     store.observe_job(&run, &finished)?;
     let member = store.group_memberships()?.pop().ok_or("missing member")?;
-    let instance = store.get(&creation.instance.id.to_string())?;
+    let instance = store.get(creation.instance.id)?;
     store.reconcile_job_groups(
         &[Observation {
             member,
@@ -431,7 +430,10 @@ fn test_draining_nodes_are_excluded_atomically_and_existing_placement_receipts_s
 
 #[test]
 fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -> Result {
-    use crate::volume::{Mount, VolumeSpec, VolumeState};
+    use crate::{
+        domain::VolumeMount,
+        volume::{VolumeSpec, VolumeState},
+    };
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -448,7 +450,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         store.create_volume_on(RequestId::new(), volume_spec.clone(), Some(workers[0].node))?;
     let connection = Connection::open(&path)?;
     let (_, mut spec) = input("volume-placement")?;
-    spec.mounts = vec![Mount {
+    spec.mounts = vec![VolumeMount {
         volume: volume.id,
         target: "/data".into(),
         read_only: false,
@@ -472,7 +474,7 @@ fn test_volume_placement_pins_storage_and_never_falls_back_to_another_worker() -
         Some(workers[1].node),
     )?;
     store.observe_volume(second.id, VolumeState::Ready)?;
-    spec.mounts.push(Mount {
+    spec.mounts.push(VolumeMount {
         volume: second.id,
         target: "/other".into(),
         read_only: true,
@@ -585,7 +587,7 @@ fn candidate(cpu: usize) -> Candidate {
 
 fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<dyn Error>> {
     let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"test","resources":spec.resources}),
@@ -739,7 +741,7 @@ fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -
      -> std::result::Result<&'static str, Box<dyn Error>> {
         let mut store = ControllerStore::open(Path::new(":memory:"))?;
         let (mut run, _) = input("blocked")?;
-        run.run.egress = requested.egress;
+        run.run.launch.egress = requested.egress;
         match store.create_scheduled_run(RequestId::new(), run, requested.clone(), workers) {
             Err(StoreError::Busy(message)) => Ok(message),
             other => Err(format!("expected a queued placement: {:?}", other.err()).into()),
@@ -851,13 +853,13 @@ fn test_omitted_placement_keeps_local_wire_shape_and_cluster_accepts_publication
     let legacy =
         serde_json::json!({"name":"legacy", "kind":"service", "image":"test", "egress":"none"});
     let spec: crate::workload::Spec = serde_json::from_value(legacy.clone())?;
-    assert_eq!(spec.placement, Placement::Local);
+    assert_eq!(spec.template.placement, Placement::Local);
     assert!(serde_json::to_value(&spec)?.get("placement").is_none());
     let mut value = legacy;
     value["placement"] = serde_json::json!({"mode":"cluster"});
-    value["publish"] = serde_json::json!(["127.0.0.1:8080:80"]);
+    value["published_ports"] = serde_json::json!(["127.0.0.1:8080:80"]);
     serde_json::from_value::<crate::workload::Spec>(value.clone())?.validate()?;
-    value["restart"] = serde_json::json!("on-failure");
+    value["restart"] = serde_json::json!("on_failure");
     serde_json::from_value::<crate::workload::Spec>(value)?.validate()?;
     Ok(())
 }

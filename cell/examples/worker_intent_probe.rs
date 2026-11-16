@@ -65,14 +65,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 let request: Step = serde_json::from_slice(&input)?;
                 if let Some(observed) = request.observed {
-                    let current = source.get(&request.instance.to_string())?;
+                    let current = source.get(request.instance)?;
                     source.observe(current.id, current.attempt, observed)?;
                 }
 
                 source.request(request.instance, request.request_id, request.action)?;
-                source.get(&request.instance.to_string())?
+                source.get(request.instance)?
             };
-            serde_json::json!({"attempts": source.attempts(&instance.id.to_string())?, "instance":instance})
+            serde_json::json!({"attempts": source.attempts(instance.id)?, "instance":instance})
         }
         "apply" => {
             let delivery: Delivery = serde_json::from_slice(&input)?;

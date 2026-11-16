@@ -8,10 +8,11 @@ use cell::{
     api::{self, CreateRequest, ExecRequest, MutationRequest, RunRequest},
     client::Client,
     domain::{
-        Attempt, AttemptId, Instance, InstanceSpec, Isolation, ObservedState, Operation,
-        OperationKind, OperationState, RequestId, ResourceLimits, RunSpec, RunState, StartupStage,
+        Attempt, AttemptId, Instance, InstanceSpec, Isolation, Launch, ObservedState, Operation,
+        OperationKind, OperationState, RequestId, Resources, RunSpec, Source, StartupStage,
     },
     error::{Category, Error},
+    runs::RunState,
     store::Creation,
 };
 use cell_protocol::{ExecState, ExitOutcome, GuestResult};
@@ -61,12 +62,12 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 isolation,
                 argv,
             } = *args;
-            cell::volume::MountRequest::validate_all(&mounts)?;
+            cell::domain::VolumeMountRequest::validate_all(&mounts)?;
             let egress = match egress_policy {
                 Some(selector) => egress::selection(&client, &selector).await?,
                 None => egress,
             };
-            cell::workspace::MountRequest::validate_all(&workspaces)?;
+            cell::domain::WorkspaceMountRequest::validate_all(&workspaces)?;
             let private_network =
                 private_network::attachment(&client, network, private_services, allowed_services)
                     .await?;
@@ -75,10 +76,10 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             eprintln!("request {request_id}: resolving application image");
             let environment = parse_environment(environment)?;
             let secret_environment = secret::parse_bindings(secret_environment)?;
-            cell::secrets::validate_bindings(&secret_environment, &environment)?;
-            cell::ledger::validate_bindings(&ledgers)?;
-            cell::ports::validate(&published_ports)?;
-            cell::restart::validate(restart, auto_remove)?;
+            cell::domain::validate_secret_bindings(&secret_environment, &environment)?;
+            cell::domain::ledger::Binding::validate_all(&ledgers)?;
+            cell::domain::PublishedPort::validate_all(&published_ports)?;
+            restart.validate(auto_remove)?;
             let readiness = match (readiness_http, readiness_file) {
                 (Some(value), _) => Some(cell_protocol::ReadinessProbe::http(&value)?),
                 (_, Some(path)) => Some(cell_protocol::ReadinessProbe::File { path }),
@@ -88,7 +89,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                 probe.validate()?;
             }
 
-            let resources = ResourceLimits {
+            let resources = Resources {
                 vcpus: cpus,
                 memory_mib,
                 writable_mib,
@@ -138,7 +139,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         name,
                         image,
                         argv: if argv.is_empty() { prepared.argv } else { argv },
-                        env,
+                        environment: env,
                         process,
                         resources,
                         runtime,
@@ -156,31 +157,41 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
                         .await?
                 }
                 (None, image, template) if image.is_some() || template.is_some() => {
+                    let source = match (image, template) {
+                        (Some(image), None) => Source::Image(image),
+                        (None, Some(template)) => Source::Template(template),
+                        _ => {
+                            return Err(io::Error::other(
+                                "select either an image or a filesystem template",
+                            ));
+                        }
+                    };
                     let run = RunSpec {
-                        template,
-                        workspaces,
-                        private_network,
-                        secret_environment,
-                        ledgers,
-                        children: None,
-                        readiness,
-                        restart,
-                        auto_remove,
-                        mounts,
-                        egress,
-                        published_ports,
                         name,
-                        image: image.unwrap_or_default(),
-                        pull_policy,
-                        argv,
-                        entrypoint,
-                        environment,
-                        working_directory,
-                        user,
-                        stop_signal,
-                        resources,
-                        runtime,
-                        isolation,
+                        auto_remove,
+                        launch: Launch {
+                            pull_policy,
+                            entrypoint,
+                            argv,
+                            environment,
+                            secret_environment,
+                            working_directory,
+                            user,
+                            stop_signal,
+                            readiness,
+                            restart,
+                            workspaces,
+                            mounts,
+                            published_ports,
+                            private_network,
+                            egress,
+                            ledgers,
+                            children: None,
+                            resources,
+                            runtime,
+                            isolation,
+                            source,
+                        },
                     };
                     let response: cell::runs::RunResponse = client
                         .post(
@@ -278,7 +289,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
             }
         }
         Commands::Cancel { request } => {
-            let intent: cell::domain::RunIntent = client
+            let intent: cell::runs::RunIntent = client
                 .post(
                     &format!("/v1/runs/{request}/cancel"),
                     &serde_json::json!({}),
@@ -593,12 +604,12 @@ pub(crate) async fn wait_auto_removed(
 
 pub(crate) async fn resolve_mounts(
     client: &Client,
-    mounts: &[cell::volume::MountRequest],
-) -> io::Result<Vec<cell::volume::Mount>> {
+    mounts: &[cell::domain::VolumeMountRequest],
+) -> io::Result<Vec<cell::domain::VolumeMount>> {
     let mut selected = Vec::new();
     for mount in mounts {
         let inspection: cell::volume::Inspection = client.get(&volume_path(&mount.volume)?).await?;
-        selected.push(cell::volume::Mount {
+        selected.push(cell::domain::VolumeMount {
             volume: inspection.volume.id,
             target: mount.target.clone(),
             read_only: mount.read_only,
@@ -609,15 +620,15 @@ pub(crate) async fn resolve_mounts(
 
 async fn resolve_workspaces(
     client: &Client,
-    mounts: &[cell::workspace::MountRequest],
-) -> io::Result<Vec<cell::workspace::Mount>> {
+    mounts: &[cell::domain::WorkspaceMountRequest],
+) -> io::Result<Vec<cell::domain::WorkspaceMount>> {
     let mut selected = Vec::new();
     for mount in mounts {
-        cell::volume::validate_selector(&mount.workspace)?;
+        cell::domain::SELECTOR.validate(&mount.workspace)?;
         let inspection: cell::workspace::Inspection = client
             .get(&format!("/v1/workspaces/{}", mount.workspace))
             .await?;
-        selected.push(cell::workspace::Mount {
+        selected.push(cell::domain::WorkspaceMount {
             workspace: inspection.workspace.id,
             target: mount.target.clone(),
             access: mount.access,
@@ -627,7 +638,7 @@ async fn resolve_workspaces(
 }
 
 pub(crate) fn instance_path(target: &str) -> io::Result<String> {
-    cell::domain::validate_instance_selector(target)?;
+    cell::domain::SELECTOR.validate(target)?;
     Ok(format!("/v1/instances/{target}"))
 }
 

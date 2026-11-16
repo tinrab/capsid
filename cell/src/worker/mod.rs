@@ -2,6 +2,7 @@ mod admission;
 mod intent;
 mod launch;
 mod reconcile;
+mod record;
 mod retention;
 mod runtime;
 
@@ -17,14 +18,15 @@ use std::{
 };
 
 pub use intent::IntentStore;
+pub use record::{CleanupState, WorkerRecord};
 pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
 
 use crate::{
-    admission::{Reservations, UploadBudget},
+    admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget},
     cluster,
     domain::{
         AttemptId, Instance, InstanceId, Isolation, NetworkId, PendingReason,
-        Runtime as InstanceRuntime, SUPERVISOR_MEMORY_MIB,
+        Runtime as InstanceRuntime,
     },
     egress::{self, Budget, NetworkOptions, protection},
     error::Category,

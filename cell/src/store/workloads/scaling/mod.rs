@@ -7,8 +7,8 @@ use super::{
     save_intent,
 };
 use crate::{
-    domain::{ReplicaId, RequestId, RunState},
-    restart::Phase,
+    domain::{ReplicaId, RequestId, restart::Phase},
+    runs::RunState,
     workload::{
         DesiredSelection, FailoverPolicy, Kind, Lifecycle, MAX_OWNED_REPLICAS, MAX_REPLICAS,
         Placement, Replica, RetirementPhase, Selection, State, Template, UpdateStrategy, Workload,
@@ -67,17 +67,20 @@ pub(crate) fn validate_template_change(
         ));
     }
 
-    if !crate::workload::same_bindings(&current.publish, &next.publish) {
+    if !crate::domain::PublishedPort::same_bindings(
+        &current.launch.published_ports,
+        &next.launch.published_ports,
+    ) {
         return Err(StoreError::Conflict("service host bindings cannot change during an update; remove and redeploy to select new bindings".into()));
     }
 
-    if !workload.managed_publications() && !current.publish.is_empty() {
+    if !workload.managed_publications() && !current.launch.published_ports.is_empty() {
         return Err(StoreError::Conflict(
             "job publications are owned by each run; remove and redeploy to update them".into(),
         ));
     }
 
-    if count > 1 && next.has_exclusive_storage() {
+    if count > 1 && next.launch.has_exclusive_storage() {
         return Err(StoreError::Conflict(
             "exclusive volumes and workspace writers permit at most one replica".into(),
         ));
@@ -108,11 +111,11 @@ pub(crate) fn validate_template_change(
                     "service was manually stopped; explicitly start it before updating".into(),
                 ));
             }
-            if (instance.spec.has_exclusive_storage() || next.has_exclusive_storage())
+            if (instance.spec.has_exclusive_storage() || next.launch.has_exclusive_storage())
                 && next.update.strategy != UpdateStrategy::StopBeforeStart
             {
                 return Err(StoreError::Conflict(
-                    "exclusive volumes and workspace writers require update.strategy = 'stop-before-start'".into(),
+                    "exclusive volumes and workspace writers require update.strategy = 'stop_before_start'".into(),
                 ));
             }
         }
@@ -144,7 +147,9 @@ pub(crate) fn retire_unavailable(
         replica.failure = Some(cause);
         let blocked = if !instance.spec.mounts.is_empty() || !definition.mounts.is_empty() {
             Some("worker unavailable: local volumes remain pinned to their original node")
-        } else if instance.spec.has_exclusive_storage() || definition.spec.has_exclusive_storage() {
+        } else if instance.spec.has_exclusive_storage()
+            || definition.spec.launch.has_exclusive_storage()
+        {
             Some(
                 "worker unavailable: workspace writer requires confirmed fencing before replacement",
             )
@@ -261,22 +266,8 @@ pub(crate) fn reconcile_slots(
         .enumerate()
         .filter(|(_, replica)| active(replica))
     {
-        let healthy = created(connection, replica.run_request)?.is_some_and(|instance| {
-            instance.desired == crate::domain::DesiredState::Running
-                && matches!(
-                    instance.observed,
-                    crate::domain::ObservedState::Running {
-                        application_ready: true,
-                        ..
-                    }
-                )
-                || instance.desired == crate::domain::DesiredState::Running
-                    && instance.spec.process.readiness.is_none()
-                    && matches!(
-                        instance.observed,
-                        crate::domain::ObservedState::Running { .. }
-                    )
-        });
+        let healthy = created(connection, replica.run_request)?
+            .is_some_and(|instance| instance.serves_traffic());
         let stable = replica
             .rollout
             .as_ref()

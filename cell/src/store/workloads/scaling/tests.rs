@@ -24,10 +24,10 @@ fn bind(
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{}", replica.run_request);
     let mut resolved: crate::domain::InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},
+        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
-    resolved.restart = revision.spec.restart;
+    resolved.restart = revision.spec.launch.restart;
     let created = store
         .create_run(
             replica.run_request,
@@ -54,7 +54,7 @@ fn bind(
             instance: created.id,
         },
     )?;
-    Ok(store.get(&created.id.to_string())?)
+    Ok(store.get(created.id)?)
 }
 
 #[test]
@@ -116,7 +116,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec(1)?;
-    definition.restart = crate::restart::Policy::UnlessStopped;
+    definition.template.launch.restart = crate::domain::restart::Policy::UnlessStopped;
     let first = store.deploy_workload(RequestId::new(), definition)?;
     let instance = bind(&mut store, &first, 0)?;
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
@@ -129,7 +129,7 @@ fn test_retirement_suspends_restart_and_cancels_an_already_accepted_start_atomic
     // Pending startup can own no established application stream, but its old
     // create/start operation must not launch after scale acceptance.
     let zero = store.scale_workload("web", RequestId::new(), 0)?;
-    let current = store.get(&instance.id.to_string())?;
+    let current = store.get(instance.id)?;
     assert_eq!(current.desired, DesiredState::Stopped);
     assert_eq!(current.restart.phase, Phase::Suspended);
     assert!(matches!(
@@ -156,7 +156,7 @@ fn test_scale_down_prefers_unhealthy_replicas_and_preserves_manual_suspension() 
         current.replicas[2].run_request,
         first.replicas[2].run_request
     );
-    assert!(store.manually_stopped(&store.get(&good.id.to_string())?)?);
+    assert!(store.manually_stopped(&store.get(good.id)?)?);
     Ok(())
 }
 
@@ -169,7 +169,7 @@ fn test_one_candidate_across_service_and_count_changes_do_not_retry_failed_templ
         bind(&mut store, &first, index)?;
     }
     let mut changed = spec(3)?;
-    changed.command = vec!["replacement".into()];
+    changed.template.launch.argv = vec!["replacement".into()];
     let updated = store.deploy_workload(RequestId::new(), changed)?;
     assert_eq!(
         updated
@@ -213,7 +213,7 @@ fn test_jobs_and_exclusive_mounts_reject_scaling_before_receipt_or_launch_alloca
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut job = spec(1)?;
-    job.kind = Kind::Job;
+    job.template.kind = Kind::Job;
     let first = store.deploy_workload(RequestId::new(), job)?;
     let request = RequestId::new();
     assert!(matches!(

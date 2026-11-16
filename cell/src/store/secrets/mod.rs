@@ -5,10 +5,8 @@ use uuid::Uuid;
 
 use super::{ControllerStore, StoreError};
 use crate::{
-    domain::RequestId,
-    secrets::{
-        Bindings, Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Metadata, Reference, Value,
-    },
+    domain::{RequestId, SECRET_NAME, SecretBindings, SecretReference},
+    secrets::{Context, HostKey, LaunchEnvironment, MAX_SECRET_BYTES, Metadata, Value},
 };
 
 const KEY_CHECK: &[u8] = b"cell-managed-secret-key-v1";
@@ -32,7 +30,7 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
-    expected: Option<Reference>,
+    expected: Option<SecretReference>,
     result: Metadata,
 }
 
@@ -83,7 +81,7 @@ fn metadata(connection: &Connection, name: &str) -> Result<Option<Metadata>, Sto
 fn stored_metadata(name: String, id: String, revision: i64) -> Result<Metadata, StoreError> {
     Ok(Metadata {
         name,
-        reference: Reference {
+        reference: SecretReference {
             id: Uuid::parse_str(&id).map_err(|_| StoreError::Corrupt("secret identity"))?,
             revision: u64::try_from(revision)
                 .ok()
@@ -97,7 +95,7 @@ fn resolve(
     connection: &Connection,
     key: &HostKey,
     authority: Uuid,
-    reference: Reference,
+    reference: SecretReference,
 ) -> Result<Value, StoreError> {
     let envelope = connection
         .query_row(
@@ -113,20 +111,16 @@ fn resolve(
     )?)
 }
 
-fn sql_revision(reference: Reference) -> Result<i64, StoreError> {
+fn sql_revision(reference: SecretReference) -> Result<i64, StoreError> {
     i64::try_from(reference.revision.get())
         .map_err(|_| StoreError::Conflict("secret revision exceeds the database limit".into()))
-}
-
-fn validate_name(name: &str) -> Result<(), StoreError> {
-    Ok(crate::secrets::validate_name(name)?)
 }
 
 impl ControllerStore {
     pub fn resolve_secret_environment(
         &self,
         key: Option<&HostKey>,
-        bindings: &Bindings,
+        bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
         argv: &[String],
         settings: &cell_protocol::ProcessSettings,
@@ -139,7 +133,7 @@ impl ControllerStore {
     pub fn check_secret_bindings(
         &self,
         key: Option<&HostKey>,
-        bindings: &Bindings,
+        bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
     ) -> Result<(), StoreError> {
         self.secret_values(key, bindings, ordinary).map(drop)
@@ -148,10 +142,10 @@ impl ControllerStore {
     fn secret_values(
         &self,
         key: Option<&HostKey>,
-        bindings: &Bindings,
+        bindings: &SecretBindings,
         ordinary: &BTreeMap<String, String>,
     ) -> Result<LaunchEnvironment, StoreError> {
-        crate::secrets::validate_bindings(bindings, ordinary)?;
+        crate::domain::validate_secret_bindings(bindings, ordinary)?;
         let mut environment = LaunchEnvironment::new(ordinary);
         if !bindings.is_empty() {
             let key = key.ok_or(StoreError::Busy("managed secret key is unavailable"))?;
@@ -196,10 +190,10 @@ impl ControllerStore {
         request: RequestId,
         key: &HostKey,
         name: &str,
-        expected: Option<Reference>,
+        expected: Option<SecretReference>,
         plaintext: &[u8],
     ) -> Result<Metadata, StoreError> {
-        validate_name(name)?;
+        SECRET_NAME.validate(name)?;
         if plaintext.len() > MAX_SECRET_BYTES {
             return Err(StoreError::Conflict("secret exceeds 64 KiB".into()));
         }
@@ -251,7 +245,7 @@ impl ControllerStore {
                 ));
             }
         };
-        let reference = Reference {
+        let reference = SecretReference {
             id,
             revision: NonZeroU64::new(revision)
                 .ok_or_else(|| StoreError::Corrupt("secret revision"))?,
@@ -293,11 +287,15 @@ impl ControllerStore {
     }
 
     pub fn secret(&self, name: &str) -> Result<Option<Metadata>, StoreError> {
-        validate_name(name)?;
+        SECRET_NAME.validate(name)?;
         metadata(&self.connection, name)
     }
 
-    pub fn resolve_secret(&self, key: &HostKey, reference: Reference) -> Result<Value, StoreError> {
+    pub fn resolve_secret(
+        &self,
+        key: &HostKey,
+        reference: SecretReference,
+    ) -> Result<Value, StoreError> {
         let authority = self.authority_epoch()?.0;
         if !check_key(&self.connection, key, authority)? {
             return Err(StoreError::Conflict(

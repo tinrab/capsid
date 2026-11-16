@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::Connection;
 
 use crate::{
+    admission::Footprint,
     domain::{
         Instance, InstanceId, InstanceSpec, Isolation, NodeId, ObservedState, RequestId, Runtime,
         WorkloadId,
@@ -176,13 +177,8 @@ fn select_for<'a>(
         }
 
         let memory = |instance: &InstanceSpec| {
-            crate::domain::execution_memory_mib(
-                &instance.resources,
-                instance.egress,
-                instance.private_network.is_some(),
-                capabilities.overhead_mib,
-                capabilities.public_egress_mib,
-            )
+            Footprint::from(instance)
+                .memory_mib(capabilities.overhead_mib, capabilities.public_egress_mib)
         };
         let management =
             crate::store::management_reservations(connection, candidate.node, &candidate.report)?;

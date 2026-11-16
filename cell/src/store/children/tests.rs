@@ -4,10 +4,11 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    domain::{AttemptId, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime},
-    guest::Budget,
+    domain::{
+        AttemptId, ChildBudget, InstanceSpec, Isolation, NamedCreation, OperationKind, Runtime,
+        Source, ledger::Binding,
+    },
     host::StateLayout,
-    ledger::Binding,
     workload::AcquisitionState,
 };
 
@@ -15,14 +16,14 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn parent(
     store: &mut ControllerStore,
-    children: Option<Budget>,
+    children: Option<ChildBudget>,
 ) -> std::result::Result<Instance, StoreError> {
     parent_on(store, children, Runtime::Firecracker, Isolation::Standard)
 }
 
 fn parent_on(
     store: &mut ControllerStore,
-    children: Option<Budget>,
+    children: Option<ChildBudget>,
     runtime: Runtime,
     isolation: Isolation,
 ) -> std::result::Result<Instance, StoreError> {
@@ -46,18 +47,18 @@ fn parent_on(
         name: "coordinator".to_owned(),
         image: "image".to_owned(),
         argv: vec!["/app/run".to_owned()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
         resources: Default::default(),
     };
     Ok(store.create(RequestId::new(), spec)?.instance)
 }
 
-fn budget() -> Budget {
-    Budget {
+fn budget() -> ChildBudget {
+    ChildBudget {
         max: 2,
-        cpu: 2,
-        memory: 1024,
+        vcpus: 2,
+        memory_mib: 1024,
         images: vec!["crawler:1".into()],
     }
 }
@@ -65,7 +66,7 @@ fn budget() -> Budget {
 fn child(name: &str) -> std::result::Result<Spec, serde_json::Error> {
     serde_json::from_value(json!({
         "name": name, "kind": "job", "image": "crawler:1", "egress": "none",
-        "resources": {"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
+        "resources": {"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
     }))
 }
 
@@ -100,26 +101,26 @@ fn test_children_stay_within_their_parents_budget_and_replay_by_request() -> Res
     ));
 
     let mut large = child("large")?;
-    large.resources.cpu = 2;
+    large.template.launch.resources.vcpus = 2;
     assert!(matches!(
         store.spawn_child(&parent, RequestId::new(), large),
         Err(StoreError::QuotaExceeded(_))
     ));
     let mut image = child("image")?;
-    image.source = Source::Image("other:1".into());
+    image.template.launch.source = Source::Image("other:1".into());
     assert!(denied(store.spawn_child(&parent, RequestId::new(), image)));
     let mut wider = child("wider")?;
-    wider.egress = crate::egress::EgressPolicy::Public;
+    wider.template.launch.egress = crate::domain::EgressPolicy::Public;
     assert!(denied(store.spawn_child(&parent, RequestId::new(), wider)));
     let mut writer = child("writer")?;
-    writer.ledgers = vec![Binding {
+    writer.template.launch.ledgers = vec![Binding {
         name: "results".into(),
         access: Access::Append,
         ledger: None,
     }];
     assert!(denied(store.spawn_child(&parent, RequestId::new(), writer)));
     let mut published = child("published")?;
-    published.placement = Placement::Cluster {
+    published.template.placement = Placement::Cluster {
         labels: Default::default(),
     };
     assert!(denied(store.spawn_child(
@@ -165,8 +166,8 @@ fn test_children_run_on_their_parents_runtime_and_isolation() -> Result {
     )?;
     let (_, child) = store.spawn_child(&parent, RequestId::new(), child("a")?)?;
     let revision = store.workload_revision(child.revision)?;
-    assert_eq!(revision.spec.runtime, Runtime::Docker);
-    assert_eq!(revision.spec.isolation, Isolation::Gvisor);
+    assert_eq!(revision.spec.launch.runtime, Runtime::Docker);
+    assert_eq!(revision.spec.launch.isolation, Isolation::Gvisor);
     Ok(())
 }
 
@@ -211,11 +212,11 @@ fn test_children_outlive_a_running_parent_but_not_a_stopped_one() -> Result {
     Ok(())
 }
 
-fn budget_of(cpu: u16, memory: u32) -> Budget {
-    Budget {
+fn budget_of(vcpus: u16, memory_mib: u32) -> ChildBudget {
+    ChildBudget {
         max: 4,
-        cpu,
-        memory,
+        vcpus,
+        memory_mib,
         images: vec!["crawler:1".into()],
     }
 }
@@ -223,14 +224,14 @@ fn budget_of(cpu: u16, memory: u32) -> Budget {
 fn bind(
     store: &mut ControllerStore,
     child: &Workload,
-    children: Option<Budget>,
+    children: Option<ChildBudget>,
 ) -> std::result::Result<Instance, Box<dyn Error>> {
     let revision = store.workload_revision(child.revision)?;
     let request = child.replicas[0].run_request;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
     let mut resolved: InstanceSpec = serde_json::from_value(json!({
-        "name": run.name, "image": "a".repeat(64), "argv": ["/bin/true"], "env": {},
+        "name": run.name, "image": "a".repeat(64), "argv": ["/bin/true"], "environment": {},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
     }))?;
     resolved.children = children;
@@ -247,12 +248,12 @@ fn bind(
     let created = store
         .create_run(request, NamedCreation { run, manifest }, resolved)?
         .instance;
-    Ok(store.get(&created.id.to_string())?)
+    Ok(store.get(created.id)?)
 }
 
-fn lead(name: &str, children: Budget) -> std::result::Result<Spec, serde_json::Error> {
+fn lead(name: &str, children: ChildBudget) -> std::result::Result<Spec, serde_json::Error> {
     let mut spec = child(name)?;
-    spec.children = Some(children);
+    spec.template.launch.children = Some(children);
     Ok(spec)
 }
 
@@ -269,7 +270,7 @@ fn test_nested_budgets_are_carved_from_the_parents_and_narrow_down_the_tree() ->
     )?;
     let parent = parent(&mut store, Some(budget_of(4, 4096)))?;
     let mut wider = lead("wider", budget_of(1, 256))?;
-    if let Some(own) = &mut wider.children {
+    if let Some(own) = &mut wider.template.launch.children {
         own.images.push("other:1".into());
     }
     assert!(denied(store.spawn_child(&parent, RequestId::new(), wider)));
@@ -332,8 +333,8 @@ fn test_trees_stop_four_levels_below_the_operators_sandbox() -> Result {
 
 #[test]
 fn test_children_never_reach_policies_or_brokers_their_parent_lacks() {
-    use crate::egress::{EgressPolicy, access::Reference};
-    let reference = |id| Reference {
+    use crate::domain::{EgressPolicy, PolicyReference};
+    let reference = |id| PolicyReference {
         id: uuid::Uuid::from_u128(id),
         revision: NonZeroU64::MIN,
     };

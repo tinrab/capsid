@@ -41,7 +41,7 @@ fn test_cancelled_bootstrap_claims_attempt_without_spawning_vmm() -> io::Result<
             name: "cancelled".to_owned(),
             image: "unused".to_owned(),
             argv: vec!["/app/hello".to_owned()],
-            env: Default::default(),
+            environment: Default::default(),
             process: Default::default(),
             resources: Default::default(),
         },

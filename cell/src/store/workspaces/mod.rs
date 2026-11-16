@@ -310,8 +310,8 @@ impl ControllerStore {
 
     pub fn resolve_workspaces(
         &self,
-        requests: &[workspace::MountRequest],
-    ) -> Result<Vec<workspace::Mount>, StoreError> {
+        requests: &[crate::domain::WorkspaceMountRequest],
+    ) -> Result<Vec<crate::domain::WorkspaceMount>, StoreError> {
         declarations::resolve(&self.connection, requests)
     }
 
@@ -319,7 +319,7 @@ impl ControllerStore {
         &mut self,
         input: workspace::CreateRequest,
     ) -> Result<Workspace, StoreError> {
-        crate::volume::validate_name(&input.name)?;
+        crate::domain::NAME.validate(&input.name)?;
         input.quota.validate()?;
         let tx = self
             .connection

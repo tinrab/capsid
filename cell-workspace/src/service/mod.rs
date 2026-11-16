@@ -87,7 +87,7 @@ impl Service {
             .ok_or_else(|| io::Error::other("storage capacity overflow"))?;
         if filesystem.files() < capacity / 16384 || capacity < 128 * 1024 * 1024 {
             return Err(io::Error::other(
-                "storage requires the ext4-quota volume profile",
+                "storage requires the ext4_quota volume profile",
             ));
         }
 

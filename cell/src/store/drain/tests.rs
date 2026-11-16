@@ -2,11 +2,10 @@ use std::{error::Error, fs};
 
 use super::*;
 use crate::{
-    domain::{
-        DesiredState, Instance, InstanceSpec, NamedCreation, OperationKind, RunSource, RunSpec,
-    },
+    domain::{DesiredState, Instance, InstanceSpec, NamedCreation, OperationKind, RunSpec},
     host::StateLayout,
     job::Outcome,
+    runs::RunSource,
     volume::{VolumeSpec, VolumeState},
     workload::{Spec, State, UpdatePhase, Workload},
 };
@@ -15,7 +14,7 @@ type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn instance_spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
     serde_json::from_value(
-        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )
 }
 
@@ -188,7 +187,7 @@ fn bound_workload(
     let mut run = revision.spec.run(revision.id);
     run.name = "serving".into();
     let mut resolved = instance_spec("serving")?;
-    resolved.resources = run.resources.clone();
+    resolved.resources = run.launch.resources.clone();
     let instance = store
         .create_test_run_on(
             workload.replicas[0].run_request,
@@ -239,10 +238,7 @@ fn test_job_deadline_is_observational_and_finished_data_requires_operator_cleanu
         store.node_drain(node, now + 2000)?.phase,
         Phase::DeadlineExceeded
     );
-    assert_eq!(
-        store.get(&instance.id.to_string())?.desired,
-        DesiredState::Running
-    );
+    assert_eq!(store.get(instance.id)?.desired, DesiredState::Running);
     let job = workload.job.ok_or("missing finite run")?;
     let run = store.job_run(&workload.id.to_string(), job)?;
     let mut finished = run.clone();

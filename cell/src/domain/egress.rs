@@ -1,0 +1,146 @@
+use std::{fmt, num::NonZeroU64, str::FromStr};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyReference {
+    pub id: Uuid,
+
+    pub revision: NonZeroU64,
+}
+
+impl fmt::Display for PolicyReference {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.id, self.revision)
+    }
+}
+
+impl FromStr for PolicyReference {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        let (id, revision) = value
+            .split_once(':')
+            .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
+        let id = Uuid::parse_str(id).map_err(|_| Error::invalid("invalid network identity"))?;
+        let revision: NonZeroU64 = revision
+            .parse()
+            .map_err(|_| Error::invalid("invalid network revision"))?;
+        if id.is_nil() || revision.get() > i64::MAX as u64 {
+            return Err(Error::invalid("invalid network reference"));
+        }
+        Ok(Self { id, revision })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EgressPolicy {
+    #[default]
+    None,
+
+    Public,
+
+    Restricted(PolicyReference),
+
+    Brokered(PolicyReference),
+}
+
+impl EgressPolicy {
+    pub fn policy(&self) -> Option<PolicyReference> {
+        match self {
+            Self::None | Self::Public => None,
+            Self::Restricted(reference) | Self::Brokered(reference) => Some(*reference),
+        }
+    }
+
+    pub fn public(&self) -> bool {
+        matches!(self, Self::Public | Self::Brokered(_))
+    }
+
+    pub fn permits_child(&self, child: &Self) -> bool {
+        match child {
+            Self::None => true,
+            Self::Public => self.public(),
+            Self::Restricted(reference) => self.policy() == Some(*reference),
+            Self::Brokered(_) => child == self,
+        }
+    }
+
+    pub fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Public, _) | (_, Self::None) | (Self::Brokered(_), Self::Public) => true,
+            (Self::Restricted(caller), Self::Restricted(backend))
+            | (Self::Brokered(caller), Self::Restricted(backend) | Self::Brokered(backend)) => {
+                caller == backend
+            }
+            _ => false,
+        }
+    }
+}
+
+impl FromStr for EgressPolicy {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        const EXPECTED: &str =
+            "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION";
+        match value {
+            "none" => Ok(Self::None),
+            "public" => Ok(Self::Public),
+            _ => {
+                let (policy, reference) = value
+                    .split_once(':')
+                    .ok_or_else(|| Error::invalid(EXPECTED))?;
+                let reference = reference.parse().map_err(|error| {
+                    Error::invalid("invalid egress policy reference").with_source(error)
+                })?;
+                match policy {
+                    "restricted" => Ok(Self::Restricted(reference)),
+                    "brokered" => Ok(Self::Brokered(reference)),
+                    _ => Err(Error::invalid(EXPECTED)),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_private_backends_never_reach_more_than_their_caller() {
+        let reference = |revision| {
+            EgressPolicy::Restricted(PolicyReference {
+                id: Uuid::from_u128(1),
+                revision: NonZeroU64::new(revision).unwrap_or(NonZeroU64::MIN),
+            })
+        };
+        let (none, public) = (EgressPolicy::None, EgressPolicy::Public);
+        for backend in [none, public, reference(1), reference(2)] {
+            assert!(public.covers(&backend));
+        }
+        assert!(none.covers(&none));
+        assert!(!none.covers(&public));
+        assert!(!none.covers(&reference(1)));
+        assert!(reference(1).covers(&none));
+        assert!(reference(1).covers(&reference(1)));
+        assert!(!reference(1).covers(&reference(2)));
+        assert!(!reference(1).covers(&public));
+        let brokered = |revision| match reference(revision) {
+            EgressPolicy::Restricted(reference) => EgressPolicy::Brokered(reference),
+            other => other,
+        };
+        for backend in [none, public, reference(1), brokered(1)] {
+            assert!(brokered(1).covers(&backend));
+        }
+        assert!(!brokered(1).covers(&reference(2)));
+        assert!(!brokered(1).covers(&brokered(2)));
+        assert!(!reference(1).covers(&brokered(1)));
+    }
+}

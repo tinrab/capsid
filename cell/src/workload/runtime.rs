@@ -71,7 +71,7 @@ pub(crate) fn inspect(
         _ => (None, None, None),
     };
     let publication = if workload.managed_publications()
-        && !revision.spec.publish.is_empty()
+        && !revision.spec.launch.published_ports.is_empty()
         && workload.state != super::Lifecycle::Removed
     {
         Some(crate::publication::inspect(root, workload.id)?)
@@ -147,12 +147,12 @@ pub(crate) fn poll(
         }
 
         store.reconcile_workload(workload.id)?;
-        let workload = store.workload(&workload.id.to_string())?;
+        let workload = store.workload(workload.id)?;
         for replica in &workload.replicas {
             poll_replica(root, worker, store, management, &workload, replica)?;
         }
 
-        let current = store.workload(&workload.id.to_string())?;
+        let current = store.workload(workload.id)?;
         if current.state == super::Lifecycle::Deleting
             && current
                 .replicas
@@ -196,7 +196,7 @@ fn poll_replica(
                 return Ok(());
             }
 
-            if revision.spec.has_exclusive_storage()
+            if revision.spec.launch.has_exclusive_storage()
                 && workload.replicas.iter().any(|other| {
                     other.id != replica.id
                         && matches!(other.state, State::Retiring { .. } | State::Deleting { .. })
@@ -210,7 +210,7 @@ fn poll_replica(
                 return Ok(());
             }
 
-            if workload.managed_publications() && !revision.spec.publish.is_empty() {
+            if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
                 let publication = crate::publication::inspect(root, workload.id)?;
                 if !publication.bound {
                     store.block_replica(
@@ -296,20 +296,21 @@ fn poll_replica(
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>();
-            let publication =
-                if workload.managed_publications() && !revision.spec.publish.is_empty() {
-                    let ids = instances
-                        .iter()
-                        .map(|instance| instance.id)
-                        .collect::<Vec<_>>();
-                    let Some(publication) = crate::publication::withdrawn(root, workload.id, &ids)?
-                    else {
-                        return Ok(());
-                    };
-                    Some(publication)
-                } else {
-                    None
+            let publication = if workload.managed_publications()
+                && !revision.spec.launch.published_ports.is_empty()
+            {
+                let ids = instances
+                    .iter()
+                    .map(|instance| instance.id)
+                    .collect::<Vec<_>>();
+                let Some(publication) = crate::publication::withdrawn(root, workload.id, &ids)?
+                else {
+                    return Ok(());
                 };
+                Some(publication)
+            } else {
+                None
+            };
             let now = host::boot_time()?;
             match phase {
                 super::RetirementPhase::Withdrawing => {
@@ -382,7 +383,7 @@ fn poll_replica(
 }
 
 fn publisher_stopped(root: &Path, workload: &Workload, revision: &Revision) -> io::Result<bool> {
-    if workload.managed_publications() && !revision.spec.publish.is_empty() {
+    if workload.managed_publications() && !revision.spec.launch.published_ports.is_empty() {
         crate::publication::stopped(root, workload.id)
     } else {
         Ok(true)

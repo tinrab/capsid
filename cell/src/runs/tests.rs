@@ -57,7 +57,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         ArtifactCache::configure(root, None)?;
         let image = "a".repeat(64);
         prepared_metadata(root, &image)?;
-        let id = crate::domain::PreparationId::new();
+        let id = PreparationId::new();
         let prepared = serde_json::json!({
             "kind":"ready", "cache_hit":false,
             "image":{"id":image,"manifest":format!("sha256:{}", "b".repeat(64)),"assets":"fixture",
@@ -166,7 +166,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
         );
         assert_eq!(
             worker.reservations(&store.list()?, None)?.memory_mib,
-            created.instance.spec.reserved_memory_mib()?
+            crate::admission::reserved_memory_mib(&created.instance.spec)?
         );
         assert_eq!(std::fs::read_dir(root.attempts())?.count(), 0);
     }
@@ -202,7 +202,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     let path = root.as_path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"source", "image":"a".repeat(64), "argv":["/bin/sh"], "env":{},
+        "name":"source", "image":"a".repeat(64), "argv":["/bin/sh"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     prepared_metadata(root.as_path(), &spec.image)?;
@@ -239,7 +239,7 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
     store.observe_template(&captured, &ready)?;
     let request = RequestId::new();
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"clone", "image":"", "template":"python",
+        "name":"clone", "template":"python",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     spec.name = "clone".into();

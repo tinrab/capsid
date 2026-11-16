@@ -7,10 +7,9 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::{EgressGrantId, RequestId},
+    domain::{EgressGrantId, EgressPolicy, NAME, PolicyReference, RequestId},
     egress::{
-        EgressPolicy,
-        access::{self, Definition, Entry, PutRequest, Reference, RemoveRequest},
+        access::{Definition, Entry, PutRequest, RemoveRequest},
         grants::{Grant, Inspection, OperationFilter, OperationPage, RevokeRequest},
     },
 };
@@ -50,7 +49,7 @@ pub enum Commands {
         #[arg(long)]
         file: PathBuf,
         #[arg(long)]
-        expect: Option<Reference>,
+        expect: Option<PolicyReference>,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
@@ -65,7 +64,7 @@ pub enum Commands {
     },
 
     Rm {
-        reference: Reference,
+        reference: PolicyReference,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
@@ -77,13 +76,13 @@ pub async fn selection(client: &Client, selector: &str) -> io::Result<EgressPoli
         None => (false, selector),
     };
     let path = if selector.contains(':') {
-        let reference: Reference = selector.parse()?;
+        let reference: PolicyReference = selector.parse()?;
         format!(
             "/v1/egress/revisions/{}/{}",
             reference.id, reference.revision
         )
     } else {
-        access::validate_name(selector)?;
+        NAME.validate(selector)?;
         format!("/v1/egress/names/{selector}")
     };
     let entry: Entry = client.get(&path).await?;
@@ -145,7 +144,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             expect,
             request_id,
         } => {
-            access::validate_name(&name)?;
+            NAME.validate(&name)?;
             let mut bytes = Vec::new();
             File::open(file)?.take(65_537).read_to_end(&mut bytes)?;
             if bytes.len() > 65_536 {
@@ -174,7 +173,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
         }
         Commands::Ls { after } => {
             if let Some(name) = &after {
-                access::validate_name(name)?;
+                NAME.validate(name)?;
             }
 
             let path = after.map_or_else(
@@ -186,13 +185,13 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
         }
         Commands::Inspect { target } => {
             let path = if target.contains(':') {
-                let reference: Reference = target.parse()?;
+                let reference: PolicyReference = target.parse()?;
                 format!(
                     "/v1/egress/revisions/{}/{}",
                     reference.id, reference.revision
                 )
             } else {
-                access::validate_name(&target)?;
+                NAME.validate(&target)?;
                 format!("/v1/egress/names/{target}")
             };
             let entry: Entry = client.get(&path).await?;

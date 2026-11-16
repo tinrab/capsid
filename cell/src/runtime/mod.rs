@@ -15,7 +15,7 @@ pub use firecracker::Firecracker;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    egress::EgressPolicy,
+    domain::EgressPolicy,
     supervisor::{self, SupervisorConfig},
 };
 

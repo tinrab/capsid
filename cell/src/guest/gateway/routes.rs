@@ -13,12 +13,11 @@ use super::{
     MAX_COMMAND_BYTES, MAX_DECISION_WAIT, MAX_DEFINITION_BYTES, authority, not_found,
 };
 use crate::{
-    domain::{AttemptId, RequestId},
+    domain::{AttemptId, RequestId, ledger::Binding},
     error::Error,
     ledger::{
-        AppendRequest, Binding, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply,
-        MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query,
-        SnapshotRequest,
+        AppendRequest, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply, MAX_ENTRY_BYTES,
+        MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query, SnapshotRequest,
     },
     workload::Spec,
 };
@@ -236,7 +235,7 @@ fn bindings(context: &Context) -> Vec<Value> {
 
 fn identity(context: &Context) -> Value {
     let instance = &context.instance;
-    let environment = &instance.spec.env;
+    let environment = &instance.spec.environment;
     json!({
         "instance": instance.id,
         "attempt": instance.attempt,

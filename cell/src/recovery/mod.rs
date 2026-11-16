@@ -29,8 +29,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{
     disk::RecoveryInventory,
     domain::{
-        Attempt, AttemptId, CleanupState, Instance, InstanceId, NodeId, PreparationId,
-        ProcessIdentity, VolumeId, WorkerRecord, WorkloadId,
+        Attempt, AttemptId, Instance, InstanceId, NodeId, PreparationId, ProcessIdentity, VolumeId,
+        WorkloadId,
     },
     host::{self, IgnoreNotFound, StateLayout},
     management,
@@ -38,6 +38,7 @@ use crate::{
     publication,
     volume::{Ownership, Volume, VolumeState},
     volume_jobs,
+    worker::{CleanupState, WorkerRecord},
 };
 
 mod remote;

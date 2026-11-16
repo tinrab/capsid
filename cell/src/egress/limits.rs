@@ -1,4 +1,9 @@
-use std::io;
+use std::sync::LazyLock;
+
+use crate::error::{Error, Result};
+
+static BUDGET: LazyLock<serde_json::Result<Budget>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../../../network/limits.json")));
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,8 +22,10 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    pub fn load() -> io::Result<Self> {
-        serde_json::from_str(include_str!("../../../network/limits.json")).map_err(io::Error::other)
+    pub fn load() -> Result<&'static Self> {
+        BUDGET
+            .as_ref()
+            .map_err(|_| Error::internal("embedded network limits are invalid"))
     }
 
     pub fn policy(&self, template: &str) -> String {
@@ -43,5 +50,15 @@ impl Budget {
     pub fn memory_mib(&self) -> u64 {
         (u64::from(self.dns_tcp_workers) + 2) * u64::from(self.dns_address_space_mib)
             + u64::from(self.kernel_memory_mib)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_embedded_limits_parse() {
+        assert!(Budget::load().is_ok());
     }
 }

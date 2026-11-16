@@ -3,10 +3,11 @@ use std::{io, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    admission::Footprint,
     cluster::{self, private_services},
     domain::{
-        NamedCreation, NodeId, PullPolicy, RequestId, RunIntent, RunSource, RunSpec, RunStage,
-        RunState,
+        InstanceId, InstanceSpec, NamedCreation, NodeId, PreparationId, PullPolicy, RequestId,
+        RunSpec, Source, TemplateId, VolumeMount, WorkspaceMount,
     },
     error::{Category, Error},
     fault,
@@ -20,6 +21,75 @@ use crate::{
     template::files,
     worker::Worker,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RunSource {
+    Template {
+        template: TemplateId,
+
+        manifest: cell_protocol::ContentDigest,
+
+        spec: Box<InstanceSpec>,
+    },
+
+    Registry {
+        reference: cell_registry::RegistryReference,
+
+        pull_request: RequestId,
+    },
+
+    Preparation {
+        preparation: PreparationId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStage {
+    Capacity,
+
+    Queued,
+
+    Resolving,
+
+    Transferring,
+
+    Preparing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunState {
+    Pending { stage: RunStage },
+
+    Created { instance: InstanceId },
+
+    Failed { reason: String },
+
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunIntent {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<WorkspaceMount>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<VolumeMount>,
+
+    pub request_id: RequestId,
+
+    pub run: RunSpec,
+
+    pub source: RunSource,
+
+    pub state: RunState,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -59,19 +129,12 @@ fn local_capacity(
     worker: &Worker,
     store: &ControllerStore,
     request: RequestId,
-    spec: &crate::domain::InstanceSpec,
+    spec: &InstanceSpec,
 ) -> Result<bool, Error> {
     if fault::run_blocked(root, "run_capacity", request)? {
         return Ok(false);
     }
-    match worker.admit_replacement(
-        &spec.resources,
-        spec.egress,
-        spec.private_network.is_some(),
-        spec.runtime,
-        spec.isolation,
-        &store.list()?,
-    ) {
+    match worker.admit_replacement(Footprint::from(spec), &store.list()?) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
         Err(error) => Err(error.into()),
@@ -84,7 +147,7 @@ fn try_create(
     store: &mut ControllerStore,
     request: RequestId,
     input: NamedCreation,
-    spec: crate::domain::InstanceSpec,
+    spec: InstanceSpec,
     target: Option<NodeId>,
 ) -> Result<Option<Creation>, Error> {
     if let Some(node) = target {
@@ -138,46 +201,49 @@ pub(crate) fn start(
 
     let _guard = ArtifactCache::open(root).try_lock()?;
     run.validate()?;
-    store.validate_private_attachment(run.private_network.as_ref())?;
-    if run.private_network.is_some()
+    store.validate_private_attachment(run.launch.private_network.as_ref())?;
+    if run.launch.private_network.is_some()
         && let Some(node) = target
     {
         private_services::require(root, node)?;
     }
 
-    let mounts = store.resolve_mounts(&run.mounts)?;
-    let workspaces = store.resolve_workspaces(&run.workspaces)?;
+    let mounts = store.resolve_mounts(&run.launch.mounts)?;
+    let workspaces = store.resolve_workspaces(&run.launch.workspaces)?;
     if target.is_none() {
-        worker.validate_egress(run.egress)?;
-        if run.private_network.is_some() {
+        worker.validate_egress(run.launch.egress)?;
+        if run.launch.private_network.is_some() {
             crate::egress::preflight_private()?;
         }
     }
 
-    if let Some(template) = &run.template {
-        if target.is_some() {
-            return Err(io::Error::other(
-                "filesystem templates currently support local standalone runs only",
-            )
-            .into());
+    let image = match &run.launch.source {
+        Source::Image(image) => image.clone(),
+        Source::Template(template) => {
+            if target.is_some() {
+                return Err(io::Error::other(
+                    "filesystem templates currently support local standalone runs only",
+                )
+                .into());
+            }
+
+            let record = store.template(template)?;
+            let (manifest, mut spec) = files::select(root, &record, &run)?;
+            spec.mounts = mounts;
+            spec.workspaces = workspaces;
+            worker.validate(&spec)?;
+            let source = RunSource::Template {
+                template: record.id,
+                manifest,
+                spec: Box::new(spec),
+            };
+            return Ok(RunResponse::Pending(Box::new(
+                store.begin_run(request, run, source)?,
+            )));
         }
+    };
 
-        let record = store.template(template)?;
-        let (manifest, mut spec) = files::select(root, &record, &run)?;
-        spec.mounts = mounts;
-        spec.workspaces = workspaces;
-        worker.validate(&spec)?;
-        let source = RunSource::Template {
-            template: record.id,
-            manifest,
-            spec: Box::new(spec),
-        };
-        return Ok(RunResponse::Pending(Box::new(
-            store.begin_run(request, run, source)?,
-        )));
-    }
-
-    let source = match images.lookup(&run.image, Some(run.runtime)) {
+    let source = match images.lookup(&image, Some(run.launch.runtime)) {
         Ok(entry) => match entry.preparation.state {
             PreparationState::Ready { image, .. }
                 if entry.preparation.availability == Availability::Available =>
@@ -244,7 +310,7 @@ pub(crate) fn start(
             }
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if run.pull_policy == PullPolicy::Never {
+            if run.launch.pull_policy == PullPolicy::Never {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     "image is not cached and pull policy is never; use cell pull or --pull missing",
@@ -254,7 +320,7 @@ pub(crate) fn start(
 
             images.require_assets()?;
             RunSource::Registry {
-                reference: run.image.parse().map_err(io::Error::other)?,
+                reference: image.parse().map_err(io::Error::other)?,
                 pull_request: RequestId::new(),
             }
         }
@@ -337,7 +403,7 @@ fn advance(
                 PullRequest {
                     request_id: *pull_request,
                     reference: reference.clone(),
-                    runtime: intent.run.runtime,
+                    runtime: intent.run.launch.runtime,
                 },
                 images,
             )?;

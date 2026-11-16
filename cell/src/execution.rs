@@ -3,9 +3,10 @@ use std::{io::Result, num::NonZeroU64};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId, WorkerRecord},
+    domain::{AgentTag, Attempt, AttemptId, ClusterId, Instance, NodeId},
     logs::RetainedLog,
     remote_management::Intent,
+    worker::WorkerRecord,
 };
 
 pub const MAX_COMMAND_BYTES: usize = 64 * 1024;

@@ -139,9 +139,9 @@ def main():
         path.write_text(
             f'name = "{name}"\nkind = "{kind}"\n'
             f'image = "{registry.authority}/test/app:latest"\n'
-            f'entrypoint = "/bin/sh"\ncommand = ["-c", {json.dumps(command)}]\n'
+            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(command)}]\n'
             'user = "0:0"\negress = "none"\n' + extra + "\n"
-            '[resources]\ncpu = 1\nmemory = "128MiB"\nwritable = "32MiB"\n\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n\n"
             '[placement]\nmode = "cluster"\n\n' + tables
         )
         return path
@@ -342,7 +342,7 @@ def main():
                 "web",
                 WEB.format(body=body),
                 kind="service",
-                extra=f'publish = ["127.0.0.1:{port}:8080"]',
+                extra=f'published_ports = ["127.0.0.1:{port}:8080"]',
                 tables=READINESS,
             )
 

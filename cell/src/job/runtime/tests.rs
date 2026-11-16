@@ -1,15 +1,16 @@
 use super::*;
 use crate::{
     cluster::{Availability, Node},
-    domain::{Instance, InstanceSpec, NamedCreation, NodeId, OperationKind},
+    domain::{
+        EgressPolicy, Instance, InstanceSpec, NamedCreation, NodeId, OperationKind,
+        restart::BootTime,
+    },
     egress::{
-        EgressPolicy,
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         grants::{Handle, Issue, Scope, Target},
     },
     error::Category,
     host::StateLayout,
-    restart::BootTime,
     runtime::Firecracker,
     supervisor::RuntimeMode,
     worker::DriverPaths,
@@ -83,14 +84,14 @@ impl Fixture {
         let spec = serde_json::from_value(serde_json::json!({
             "name":"batch", "kind":"job", "image":"hello",
             "egress":EgressPolicy::Restricted(policy.reference),
-            "job":{"retry":"on-failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}
+            "job":{"retry":"on_failure", "max_attempts":3,"backoff_ms":100,"timeout_ms":100}
         }))?;
         let workload = store.deploy_workload(RequestId::new(), spec)?;
         let revision = store.workload_revision(workload.revision)?;
         let run = revision.spec.run(revision.id);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},
-            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32},"egress":run.egress
+            "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
+            "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32},"egress":run.launch.egress
         }))?;
         let instance = store
             .create_test_run_on(
@@ -142,7 +143,7 @@ impl Fixture {
     }
 
     fn observe(&mut self, state: ObservedState) -> Result {
-        let instance = self.store.get(&self.instance.id.to_string())?;
+        let instance = self.store.get(self.instance.id)?;
         self.store.observe(instance.id, instance.attempt, state)?;
         Ok(())
     }
@@ -175,7 +176,7 @@ fn test_terminal_startup_rejection_finishes_an_on_failure_job_without_allocating
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, finished);
     assert_eq!(
-        fixture.store.get(&fixture.instance.id.to_string())?.attempt,
+        fixture.store.get(fixture.instance.id)?.attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -200,10 +201,7 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
             }
         );
         assert_eq!(
-            fixture
-                .store
-                .get(&fixture.instance.id.to_string())?
-                .observed,
+            fixture.store.get(fixture.instance.id)?.observed,
             ObservedState::Pending {
                 stage: StartupStage::Admission,
                 reason: Some(PendingReason::ResourceCapacity),
@@ -218,11 +216,11 @@ fn test_blocked_worker_admission_keeps_job_preparing_and_cancelled_work_cannot_s
     fixture.worker.reconcile(&mut fixture.store)?;
     fixture.poll(122000)?;
     assert_eq!(fixture.run()?.attempts, 0);
-    let stopped = fixture.store.get(&fixture.instance.id.to_string())?;
+    let stopped = fixture.store.get(fixture.instance.id)?;
     assert_eq!(stopped.observed, ObservedState::Stopped { outcome: None });
     fs::remove_file(flag)?;
     fixture.worker.reconcile(&mut fixture.store)?;
-    let retained = fixture.store.get(&fixture.instance.id.to_string())?;
+    let retained = fixture.store.get(fixture.instance.id)?;
     assert_eq!(retained.attempt, stopped.attempt);
     assert_eq!(retained.observed, stopped.observed);
     Ok(())
@@ -312,7 +310,7 @@ fn test_unknown_preparation_is_charged_once_and_never_automatically_retried() ->
     fixture.poll(121000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
-        fixture.store.get(&fixture.instance.id.to_string())?.attempt,
+        fixture.store.get(fixture.instance.id)?.attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -349,7 +347,7 @@ fn test_lost_worker_during_preparation_retains_uncertainty_after_reconnection() 
     fixture.poll(61000)?;
     assert_eq!(fixture.run()?, unknown);
     assert_eq!(
-        fixture.store.get(&fixture.instance.id.to_string())?.attempt,
+        fixture.store.get(fixture.instance.id)?.attempt,
         fixture.instance.attempt
     );
     Ok(())
@@ -414,7 +412,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
         outcome: Some(cell_protocol::ExitOutcome::Code(1)),
     })?;
     let current = fixture.run()?;
-    let instance = fixture.store.get(&fixture.instance.id.to_string())?;
+    let instance = fixture.store.get(fixture.instance.id)?;
     finish(
         &mut fixture.store,
         &current,
@@ -440,7 +438,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
             .store
             .start_job(&retry, instance.id, plan, &now(1100), &[])?
     );
-    let next = fixture.store.get(&instance.id.to_string())?;
+    let next = fixture.store.get(instance.id)?;
     assert_ne!(next.attempt, instance.attempt);
     assert_eq!(next.spec.egress, EgressPolicy::Restricted(grant.policy));
     fixture.poll(121000)?;

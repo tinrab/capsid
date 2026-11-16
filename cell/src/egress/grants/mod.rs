@@ -8,8 +8,10 @@ pub use inspection::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::access::{Destination, Operation, Reference};
-use crate::domain::{AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, RequestId};
+use super::access::{Destination, Operation};
+use crate::domain::{
+    AttemptId, ClusterId, EgressGrantId, InstanceId, NodeId, PolicyReference, RequestId,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,7 +145,7 @@ pub struct Grant {
 
     pub scope: Scope,
 
-    pub policy: Reference,
+    pub policy: PolicyReference,
 
     pub issued_millis: i64,
 

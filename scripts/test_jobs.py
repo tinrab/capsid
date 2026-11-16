@@ -99,9 +99,9 @@ def main():
         path = root / f"{name}.toml"
         text = (
             f'name = "{name}"\nkind = "job"\nimage = "{registry.authority}/test/app:latest"\n'
-            f'entrypoint = "/bin/sh"\ncommand = ["-c", {json.dumps(command)}]\n'
+            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(command)}]\n'
             'user = "0:0"\negress = "none"\n' + extra + "\n"
-            '[resources]\ncpu = 1\nmemory = "128MiB"\nwritable = "32MiB"\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
         )
         if settings:
             text += "[job]\n" + settings + "\n"
@@ -159,9 +159,9 @@ def main():
     try:
         session.start()
         for extra, settings in [
-            ('restart = "on-failure"', ""),
-            ('publish = ["9123:80"]', ""),
-            ("", 'retry = "on-failure"\nmax_attempts = 17'),
+            ('restart = "on_failure"', ""),
+            ('published_ports = ["9123:80"]', ""),
+            ("", 'retry = "on_failure"\nmax_attempts = 17'),
             ("", 'retry = "never"\nmax_attempts = 2'),
         ]:
             session.execute(
@@ -311,7 +311,7 @@ def main():
             "failed_process_creation_is_retained_as_failure_without_inventing_an_application_exit"
         )
 
-        settings = 'retry = "on-failure"\nmax_attempts = 3\nbackoff_ms = 100'
+        settings = 'retry = "on_failure"\nmax_attempts = 3\nbackoff_ms = 100'
         value = deploy(
             definition("eventual", COUNTER + '[ "$n" -ge 3 ]', settings=settings)
         )

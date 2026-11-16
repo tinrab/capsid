@@ -12,8 +12,8 @@ fn test_collection_batches_rotate_between_owners_with_large_histories()
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     for name in ["one", "two"] {
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":name, "image":"a".repeat(64), "argv":["/bin/false"], "env":{},
-            "resources":crate::domain::ResourceLimits::default()
+            "name":name, "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
+            "resources":crate::domain::Resources::default()
         }))?;
         let instance = store.create(RequestId::new(), spec)?.instance;
         for _ in 0..(HISTORY_CAPACITY + COLLECTION_BATCH) {
@@ -52,8 +52,8 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "restart":"on-failure"
+        "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
+        "resources":crate::domain::Resources::default(), "restart":"on_failure"
     }))?;
     let creation = store.create(RequestId::new(), spec)?;
     let id = creation.instance.id;

@@ -8,11 +8,8 @@ use uuid::Uuid;
 
 use super::{ControllerStore, StoreError};
 use crate::{
-    domain::RequestId,
-    egress::{
-        EgressPolicy,
-        access::{self, Definition, Entry, Policy, Reference},
-    },
+    domain::{EgressPolicy, NAME, PolicyReference, RequestId},
+    egress::access::{Definition, Entry, Policy},
 };
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -33,11 +30,11 @@ pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
 enum Mutation {
     Put {
         name: String,
-        expected: Option<Reference>,
+        expected: Option<PolicyReference>,
         definition: Box<Definition>,
     },
     Remove {
-        reference: Reference,
+        reference: PolicyReference,
     },
 }
 
@@ -48,7 +45,7 @@ struct Receipt {
     result: Entry,
 }
 
-fn revision(reference: Reference) -> Result<i64, StoreError> {
+fn revision(reference: PolicyReference) -> Result<i64, StoreError> {
     if reference.id.is_nil() {
         return Err(StoreError::Conflict(
             "invalid network catalogue identity".into(),
@@ -58,7 +55,7 @@ fn revision(reference: Reference) -> Result<i64, StoreError> {
         .map_err(|_| StoreError::Conflict("invalid network catalogue revision".into()))
 }
 
-fn resolve(connection: &Connection, reference: Reference) -> Result<Entry, StoreError> {
+fn resolve(connection: &Connection, reference: PolicyReference) -> Result<Entry, StoreError> {
     let record: String = connection
         .query_row(
             "SELECT record FROM egress_revisions WHERE id=?1 AND revision=?2",
@@ -182,10 +179,10 @@ impl ControllerStore {
         &mut self,
         request: RequestId,
         name: &str,
-        expected: Option<Reference>,
+        expected: Option<PolicyReference>,
         definition: Definition,
     ) -> Result<Entry, StoreError> {
-        access::validate_name(name)?;
+        NAME.validate(name)?;
         definition.validate()?;
         let mutation = Mutation::Put {
             name: name.to_owned(),
@@ -225,7 +222,7 @@ impl ControllerStore {
         }
 
         let reference = match (current(&tx, name)?, expected) {
-            (None, None) => Reference {
+            (None, None) => PolicyReference {
                 id: Uuid::new_v4(),
                 revision: NonZeroU64::MIN,
             },
@@ -239,7 +236,7 @@ impl ControllerStore {
                 let next = revision(expected)?
                     .checked_add(1)
                     .ok_or_else(|| StoreError::Conflict("network revision limit reached".into()))?;
-                Reference {
+                PolicyReference {
                     id: expected.id,
                     revision: NonZeroU64::new(next as u64)
                         .ok_or_else(|| StoreError::Conflict("invalid network revision".into()))?,
@@ -274,7 +271,7 @@ impl ControllerStore {
         Ok(entry)
     }
 
-    pub fn egress_revision(&self, reference: Reference) -> Result<Entry, StoreError> {
+    pub fn egress_revision(&self, reference: PolicyReference) -> Result<Entry, StoreError> {
         resolve(&self.connection, reference)
     }
 
@@ -285,7 +282,7 @@ impl ControllerStore {
     pub fn remove_egress(
         &mut self,
         request: RequestId,
-        reference: Reference,
+        reference: PolicyReference,
     ) -> Result<Entry, StoreError> {
         let mutation = Mutation::Remove { reference };
         let tx = self

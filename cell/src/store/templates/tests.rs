@@ -11,7 +11,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn stopped(store: &mut ControllerStore) -> Result<Instance> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"source","image":"a".repeat(64),"argv":["/bin/sh"],"env":{"TOKEN":"not-copied"},
+        "name":"source","image":"a".repeat(64),"argv":["/bin/sh"],"environment":{"TOKEN":"not-copied"},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
@@ -93,13 +93,13 @@ fn test_deletion_preserves_accepted_consumer_and_rejects_new_consumers() -> Resu
     let (_, record) = capture(&mut store)?;
     let record = ready(&mut store, &record)?;
     let mut run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"clone","image":"","template":"python","argv":[],"entrypoint":null,
+        "name":"clone","template":"python","argv":[],"entrypoint":null,
         "working_directory":null,"user":null,"stop_signal":null,
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let mut spec = store.get("source")?.spec;
     spec.name = "clone".into();
-    spec.env.clear();
+    spec.environment.clear();
     let source = RunSource::Template {
         template: record.id,
         manifest: cell_protocol::ContentDigest::read(b"manifest".as_slice())?,
@@ -190,7 +190,7 @@ fn test_created_and_stopped_clones_pin_template_until_instance_removal() -> Resu
     let mut spec = store.get("source")?.spec;
     spec.name = "clone".into();
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"clone", "template":"python", "image":"",
+        "name":"clone", "template":"python",
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let manifest = cell_protocol::ContentDigest::read(b"manifest".as_slice())?;
@@ -233,11 +233,11 @@ fn job_source(
 ) -> Result<(crate::workload::Spec, RunSource)> {
     let definition = serde_json::from_value(serde_json::json!({
         "name":name,"kind":"job","template":"python","egress":"none",
-        "command":["/bin/true"],"resources":{"cpu":1,"memory":"128MiB","writable":"32MiB"}
+        "argv":["/bin/true"],"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let mut spec = store.get("source")?.spec;
     spec.name = name.into();
-    spec.env.clear();
+    spec.environment.clear();
     spec.argv = vec!["/bin/true".into()];
     Ok((
         definition,
@@ -283,7 +283,7 @@ fn test_service_revisions_pin_templates_through_scaling_rollback_and_removal() -
     )?;
     let second = ready(&mut store, &second)?;
     let (_, selection) = job_source(&store, &second, "workers")?;
-    definition.template.source = crate::workload::Source::Template("python-v2".into());
+    definition.template.launch.source = crate::domain::Source::Template("python-v2".into());
     let updated =
         store.deploy_workload_with_source(RequestId::new(), definition, Some(selection))?;
     assert_ne!(updated.revision, first.revision);
@@ -393,7 +393,7 @@ fn test_queued_template_jobs_pin_before_group_admission_and_survive_reopen() -> 
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.workloads()?.len(), 1);
-    assert_eq!(store.template(&record.id.to_string())?, deleting);
+    assert_eq!(store.template(record.id)?, deleting);
     Ok(())
 }
 
@@ -547,10 +547,10 @@ fn test_capture_rejects_a_source_that_can_restart_or_has_external_state() -> Res
     let baseline = serde_json::to_value(&instance.spec)?;
     for (key, value) in [
         ("auto_remove", serde_json::json!(true)),
-        ("restart", serde_json::json!("unless-stopped")),
+        ("restart", serde_json::json!("unless_stopped")),
         (
             "secret_environment",
-            serde_json::json!({"TOKEN":{"id":Uuid::new_v4(),"revision":1}}),
+            serde_json::json!({"TOKEN":{"id":uuid::Uuid::new_v4(),"revision":1}}),
         ),
     ] {
         let mut input = baseline.clone();

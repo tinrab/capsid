@@ -44,13 +44,13 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
                 command_sequence: command.sequence,
                 instance: command.instance.clone(),
                 completion: None,
-                ownership: Some(crate::domain::WorkerRecord {
+                ownership: Some(crate::worker::WorkerRecord {
                     instance: instance.id,
                     attempt: instance.attempt,
                     host_boot_id: "boot".into(),
                     supervisor: None,
                     observed: command.instance.observed.clone(),
-                    cleanup: crate::domain::CleanupState::TerminationConfirmed,
+                    cleanup: crate::worker::CleanupState::TerminationConfirmed,
                 }),
             },
         )?;
@@ -60,7 +60,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             &[super::super::job_groups::Observation {
                 member,
                 run,
-                instance: Some(store.get(&instance.id.to_string())?),
+                instance: Some(store.get(instance.id)?),
                 terminated: true,
             }],
             &now,
@@ -81,7 +81,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             &[super::super::job_groups::Observation {
                 member,
                 run: run.clone(),
-                instance: Some(store.get(&instance.id.to_string())?),
+                instance: Some(store.get(instance.id)?),
                 terminated: true,
             }],
             &now,
@@ -89,7 +89,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
         assert_eq!(store.inspect_job_group("group")?.occupied, 1);
         assert!(super::super::job_groups::dormant(
             &store.connection,
-            &store.get(&instance.id.to_string())?
+            &store.get(instance.id)?
         )?);
         let mut candidates = capacity(node, cpu, memory)?;
         match axis {
@@ -118,10 +118,7 @@ fn test_dormant_group_retry_reacquires_capacity_without_spending_attempts() -> R
             store.start_job(&run, instance.id, plan, &now, &candidates),
             Err(StoreError::Busy(_))
         ));
-        assert_eq!(
-            store.get(&instance.id.to_string())?.attempt,
-            instance.attempt
-        );
+        assert_eq!(store.get(instance.id)?.attempt, instance.attempt);
         assert_eq!(store.job_run("batch", run.id)?, run);
         store.observe(
             peer.id,
@@ -183,7 +180,7 @@ fn setup_on(
     let revision = store.workload_revision(workload.revision)?;
     let run = revision.spec.run(revision.id);
     let resolved = serde_json::from_value(
-        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let instance = store
         .create_test_run_on(
@@ -204,7 +201,7 @@ fn setup_on(
             instance: instance.id,
         },
     )?;
-    let workload = store.workload(&workload.id.to_string())?;
+    let workload = store.workload(workload.id)?;
     let run = store.job_run("batch", workload.job.ok_or("missing job")?)?;
     let mut finished = run.clone();
     finished.attempts = 1;
@@ -283,10 +280,7 @@ fn test_grouped_lifecycle_replays_are_bounded_without_suppressing_a_new_retry_ca
             .request(instance.id, RequestId::new(), OperationKind::Remove)
             .is_err()
     );
-    assert_eq!(
-        store.get(&instance.id.to_string())?.attempt,
-        instance.attempt
-    );
+    assert_eq!(store.get(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
 
@@ -303,10 +297,7 @@ fn test_group_cancellation_suppresses_an_already_accepted_retry_without_replacin
     };
     store.cancel_job_group("group", RequestId::new())?;
     assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
-    assert_eq!(
-        store.get(&instance.id.to_string())?.attempt,
-        instance.attempt
-    );
+    assert_eq!(store.get(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     assert_eq!(store.job_runs("batch")?.len(), 2);
     assert!(matches!(
@@ -351,18 +342,12 @@ fn test_admitted_group_retry_waits_for_node_resume_before_creating_a_new_attempt
         store.start_job(&run, instance.id, plan, &now, &capacity(node, 1, 4096)?),
         Err(StoreError::Busy(_))
     ));
-    assert_eq!(
-        store.get(&instance.id.to_string())?.attempt,
-        instance.attempt
-    );
+    assert_eq!(store.get(instance.id)?.attempt, instance.attempt);
     assert_eq!(store.job_run("batch", run.id)?, run);
     assert_eq!(store.inspect_job_group("group")?.occupied, 1);
     store.resume_node(node, RequestId::new(), 1)?;
     assert!(store.start_job(&run, instance.id, plan, &now, &capacity(node, 1, 4096)?)?);
-    assert_ne!(
-        store.get(&instance.id.to_string())?.attempt,
-        instance.attempt
-    );
+    assert_ne!(store.get(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
 
@@ -434,13 +419,10 @@ fn test_retry_is_atomic_and_original_deploy_receipt_keeps_its_run() -> Result {
         return Err("missing retry plan".into());
     };
     assert!(store.start_job(&run, instance.id, plan, &now, &[])?);
-    let started = store.get(&instance.id.to_string())?;
+    let started = store.get(instance.id)?;
     assert_ne!(started.attempt, instance.attempt);
     assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
-    assert_eq!(
-        store.get(&instance.id.to_string())?.attempt,
-        started.attempt
-    );
+    assert_eq!(store.get(instance.id)?.attempt, started.attempt);
     assert_eq!(store.job_run("batch", run.id)?.attempts, 0);
     assert_eq!(
         store.job_run("batch", run.id)?.state,
@@ -468,10 +450,7 @@ fn test_an_old_manual_stop_allows_explicit_retry_but_a_later_stop_cancels_it() -
     };
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
     assert!(!store.start_job(&run, instance.id, plan, &now, &[])?);
-    assert_eq!(
-        store.get(&instance.id.to_string())?.attempt,
-        instance.attempt
-    );
+    assert_eq!(store.get(instance.id)?.attempt, instance.attempt);
     Ok(())
 }
 
@@ -563,7 +542,7 @@ fn test_deletion_cannot_erase_a_newly_observed_unknown_outcome() -> Result {
         return Err("missing retry".into());
     };
     store.start_job(&run, instance.id, plan, &now, &[])?;
-    let instance = store.get(&instance.id.to_string())?;
+    let instance = store.get(instance.id)?;
     store.observe(
         instance.id,
         instance.attempt,

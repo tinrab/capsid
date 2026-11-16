@@ -53,7 +53,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{}", replica.run_request);
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},
+        "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = store
@@ -82,7 +82,7 @@ fn bind(store: &mut ControllerStore, workload: &Workload, index: usize) -> Resul
             instance: instance.id,
         },
     )?;
-    Ok(store.get(&instance.id.to_string())?)
+    Ok(store.get(instance.id)?)
 }
 
 fn target(workload: &Workload, instance: &Instance) -> PublicationTarget {
@@ -227,10 +227,7 @@ fn test_acknowledged_lower_ordinal_retires_without_stopping_busy_sibling() -> Re
         selected.replicas[1].state,
         ReplicaState::Bound { instance: busy.id }
     );
-    assert_eq!(
-        store.get(&busy.id.to_string())?.desired,
-        DesiredState::Running
-    );
+    assert_eq!(store.get(busy.id)?.desired, DesiredState::Running);
     Ok(())
 }
 
@@ -244,10 +241,7 @@ fn test_timeout_and_pause_preserve_worker_until_fenced_cancellation() -> Result 
     let state = store.reconcile_queue_retirement(&workload, Some(&control), &time(10001))?;
     let retirement = state.retirement.ok_or("missing retirement")?;
     assert!(matches!(retirement.phase, Phase::Cancelling { .. }));
-    assert_eq!(
-        store.get(&instance.id.to_string())?.desired,
-        DesiredState::Running
-    );
+    assert_eq!(store.get(instance.id)?.desired, DesiredState::Running);
     let idle = Mutation {
         request_id: RequestId::new(),
         operation: Operation::AcknowledgeIdle {
@@ -409,10 +403,7 @@ fn test_policy_removal_retains_cancellation_and_accepts_original_reporter_ack() 
         .retirement
         .ok_or("missing retained cancellation")?;
     assert!(matches!(retirement.phase, Phase::Cancelling { .. }));
-    assert_eq!(
-        store.get(&instance.id.to_string())?.desired,
-        DesiredState::Running
-    );
+    assert_eq!(store.get(instance.id)?.desired, DesiredState::Running);
     let acknowledgement = Mutation {
         request_id: RequestId::new(),
         operation: Operation::AcknowledgeCancellation {

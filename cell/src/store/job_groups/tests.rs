@@ -22,7 +22,7 @@ fn observations(store: &ControllerStore, terminated: bool) -> Result<Vec<Observa
         .group_memberships()?
         .into_iter()
         .map(|member| {
-            let workload = store.workload(&member.workload.to_string())?;
+            let workload = store.workload(member.workload)?;
             let run =
                 store.job_run(&workload.id.to_string(), workload.job.ok_or("missing run")?)?;
             let instance = store
@@ -248,10 +248,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
     let retired = store.create_job_group(RequestId::new(), spec("retired")?)?;
     store.remove_job_group("retired", RequestId::new())?;
     store.reconcile_job_groups(&[], &now)?;
-    assert_eq!(
-        store.job_group(&retired.id.to_string())?.state,
-        State::Removed
-    );
+    assert_eq!(store.job_group(retired.id)?.state, State::Removed);
     let tx = store
         .connection
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -304,10 +301,7 @@ fn test_full_receipt_history_preserves_cancellation_removal_and_original_replays
         store.finish_workload_removal(workload.id)?;
     }
     store.reconcile_job_groups(&observations(&store, true)?, &now)?;
-    assert_eq!(
-        store.job_group(&group.id.to_string())?.state,
-        State::Removed
-    );
+    assert_eq!(store.job_group(group.id)?.state, State::Removed);
     assert_eq!(store.cancel_job_group("batch", cancel)?.id, group.id);
     assert_eq!(store.remove_job_group("batch", remove)?.id, group.id);
     let count: i64 = store.connection.query_row(
@@ -350,10 +344,7 @@ fn test_member_reapply_and_removal_receipts_cannot_grow_without_bound() -> Resul
     store.finish_workload_removal(deleting.id)?;
     store.remove_job_group("batch", RequestId::new())?;
     store.reconcile_job_groups(&observations(&store, true)?, &crate::host::boot_time()?)?;
-    assert_eq!(
-        store.job_group(&group.id.to_string())?.state,
-        State::Removed
-    );
+    assert_eq!(store.job_group(group.id)?.state, State::Removed);
     let count: i64 = store.connection.query_row(
         "SELECT COUNT(*) FROM requests WHERE kind='workload' AND
             json_extract(record,'$.workload')=?1",
@@ -407,7 +398,7 @@ fn test_cancelling_a_reserved_member_rejects_delayed_creation() -> Result {
     let launch = workload.job_replica().ok_or("missing replica")?.run_request;
     store.cancel_job_group("batch", RequestId::new())?;
     let resolved = serde_json::from_value(
-        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     assert!(
         store
@@ -438,7 +429,7 @@ fn test_invalid_and_already_owned_jobs_leave_no_partial_membership_or_receipt() 
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let group = store.create_job_group(RequestId::new(), spec("batch")?)?;
     let mut service = job("service")?;
-    service.kind = Kind::Service;
+    service.template.kind = Kind::Service;
     let id = RequestId::new();
     assert!(store.submit_group_job("batch", id, service).is_err());
     assert!(request(&store.connection, id)?.is_none());

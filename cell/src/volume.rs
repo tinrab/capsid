@@ -1,10 +1,10 @@
-use std::{collections::BTreeSet, fmt, slice, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{
-        AttemptId, InstanceId, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+        AttemptId, InstanceId, NAME, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
     },
     error::{Error, Result},
 };
@@ -68,27 +68,6 @@ pub const MAX_SIZE_MIB: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MountRequest {
-    pub volume: String,
-
-    pub target: String,
-
-    #[serde(default)]
-    pub read_only: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mount {
-    pub volume: VolumeId,
-
-    pub target: String,
-
-    pub read_only: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct VolumeSpec {
     pub name: String,
 
@@ -106,7 +85,7 @@ pub struct VolumeSpec {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum Filesystem {
     #[default]
     Ext4,
@@ -127,7 +106,7 @@ impl fmt::Display for Filesystem {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Ext4 => "ext4",
-            Self::Ext4Quota => "ext4-quota",
+            Self::Ext4Quota => "ext4_quota",
         })
     }
 }
@@ -138,8 +117,8 @@ impl FromStr for Filesystem {
     fn from_str(value: &str) -> Result<Self> {
         match value {
             "ext4" => Ok(Self::Ext4),
-            "ext4-quota" => Ok(Self::Ext4Quota),
-            _ => Err(Error::invalid("expected ext4 or ext4-quota")),
+            "ext4_quota" => Ok(Self::Ext4Quota),
+            _ => Err(Error::invalid("expected ext4 or ext4_quota")),
         }
     }
 }
@@ -176,7 +155,7 @@ pub struct Volume {
 
 impl VolumeSpec {
     pub fn validate(&self) -> Result<()> {
-        validate_name(&self.name)?;
+        NAME.validate(&self.name)?;
         if self.runtime == Runtime::Docker
             && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)
         {
@@ -205,80 +184,6 @@ impl VolumeSpec {
     }
 }
 
-pub fn validate_selector(target: &str) -> Result<()> {
-    if target.parse::<VolumeId>().is_err() {
-        validate_name(target)?;
-    }
-    Ok(())
-}
-
-pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > 64
-        || !name.as_bytes()[0].is_ascii_alphanumeric()
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-        || name.parse::<VolumeId>().is_ok()
-    {
-        return Err(Error::invalid(
-            "volume names require 1 to 64 letters, digits, underscores, or hyphens; UUIDs select immutable IDs",
-        ));
-    }
-    Ok(())
-}
-
-pub use cell_protocol::volume::validate_targets;
-
-impl MountRequest {
-    pub fn validate_all(mounts: &[Self]) -> Result<()> {
-        validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
-        let mut volumes = BTreeSet::new();
-        for mount in mounts {
-            validate_selector(&mount.volume)?;
-            if !volumes.insert(&mount.volume) {
-                return Err(Error::invalid("a volume cannot be attached twice"));
-            }
-        }
-        Ok(())
-    }
-}
-
-impl FromStr for MountRequest {
-    type Err = Error;
-
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let mut volume = None;
-        let mut target = None;
-        let mut mode = None;
-        for field in input.split(',') {
-            let (key, value) = field.split_once('=').ok_or_else(|| {
-                Error::invalid("use --mount volume=NAME,target=/directory,mode=rw")
-            })?;
-            match key {
-                "volume" if volume.is_none() => volume = Some(value.to_owned()),
-                "target" if target.is_none() => target = Some(value.to_owned()),
-                "mode" if mode.is_none() && matches!(value, "rw" | "ro") => {
-                    mode = Some(value == "ro")
-                }
-                _ => {
-                    return Err(Error::invalid(
-                        "unsupported or duplicate mount field; only named local volumes with rw or ro access are supported",
-                    ));
-                }
-            }
-        }
-
-        let mount = Self {
-            volume: volume.ok_or_else(|| Error::invalid("mount requires volume=NAME"))?,
-            target: target.ok_or_else(|| Error::invalid("mount requires target=/directory"))?,
-            read_only: mode.unwrap_or(false),
-        };
-        Self::validate_all(slice::from_ref(&mount))?;
-        Ok(mount)
-    }
-}
-
 pub fn parse_size(value: &str) -> Result<u64> {
     for (unit, multiplier) in [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)] {
         if let Some(number) = value.strip_suffix(unit) {
@@ -299,30 +204,6 @@ pub fn parse_size(value: &str) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> Result<()>
-    {
-        for input in [
-            "source=/home/user,target=/data",
-            "volume=data,target=/data,mode=shared",
-            "volume=data,target=/data,shared=true",
-            "volume=data,target=/data,mode=ro,mode=rw",
-            "volume=data,target=/../data",
-            "volume=data,target=/proc/data",
-            "volume=data,target=/",
-            "volume=data,target=/data//child",
-            "volume=data,target=/data/.",
-        ] {
-            assert!(input.parse::<MountRequest>().is_err(), "accepted {input}");
-        }
-        let good = "volume=data,target=/var/lib/database,mode=ro".parse::<MountRequest>()?;
-        assert!(good.read_only);
-        assert!(MountRequest::validate_all(&[good.clone(), good]).is_err());
-        assert!(validate_targets(["/data", "/data/child"]).is_err());
-        assert!(validate_targets(["/data", "/database"]).is_ok());
-        Ok(())
-    }
 
     #[test]
     fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result<()> {

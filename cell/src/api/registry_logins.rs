@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Action, ApiState, Error};
-use crate::{secrets, store::RegistryLogin};
+use crate::store::RegistryLogin;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -33,7 +33,7 @@ pub(crate) async fn put(
     Json(mut login): Json<RegistryLogin>,
 ) -> Result<Json<Value>, Error> {
     login.registry = normalize(&login.registry)?;
-    secrets::validate_name(&login.secret)?;
+    crate::domain::SECRET_NAME.validate(&login.secret)?;
     state.call(Action::RegistryLoginPut(login)).await
 }
 

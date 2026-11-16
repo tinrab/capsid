@@ -148,7 +148,7 @@ impl Jobs {
                     continue;
                 }
 
-                let mut instance = store.get(&id.to_string())?;
+                let mut instance = store.get(id)?;
                 if instance.worker.is_none() {
                     instance.attempt = attempt;
                     if worker.instance_terminated(&instance)? {
@@ -178,8 +178,8 @@ impl Jobs {
                 let position = (start + index) % values.len();
                 let mut value = store.workspace_attachment(values[position].id)?;
                 let workspace = store.workspace(&value.workspace.to_string())?;
-                let client = store.get(&value.instance.to_string())?;
-                let storage = store.get(&workspace.storage.to_string())?;
+                let client = store.get(value.instance)?;
+                let storage = store.get(workspace.storage)?;
                 let changed = client.attempt != value.execution.attempt
                     || client.desired != DesiredState::Running
                     || matches!(

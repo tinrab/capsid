@@ -3,19 +3,20 @@ use std::{error::Error, fs, num::NonZeroU64};
 use super::*;
 use crate::{
     disk::{Disk, DiskClaims},
-    domain::{CleanupState, InstanceSpec, ObservedState, OperationKind, RequestId, WorkerRecord},
+    domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
     recovery::{self, Blocker, tests},
     store::ControllerStore,
     volume::{Filesystem, VolumeSpec, VolumeState},
+    worker::{CleanupState, WorkerRecord},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec() -> std::result::Result<InstanceSpec, serde_json::Error> {
     serde_json::from_value(serde_json::json!({
-        "name":"remote", "image":"a".repeat(64), "argv":["/bin/true"], "env":{},
+        "name":"remote", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
 }

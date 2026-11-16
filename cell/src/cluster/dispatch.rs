@@ -363,7 +363,7 @@ pub(crate) fn execute(
                 let environment = store.resolve_secret_environment(
                     secret_key,
                     &instance.spec.secret_environment,
-                    &instance.spec.env,
+                    &instance.spec.environment,
                     &instance.spec.argv,
                     &instance.spec.process,
                 )?;
@@ -496,7 +496,7 @@ pub(crate) fn execute(
                         id: image,
                     })
                 } else if let Some(id) = image_id {
-                    let instance = store.get(&id.to_string())?;
+                    let instance = store.get(id)?;
                     if instance.worker != Some(request.session.node) {
                         return Err(io::Error::new(
                             io::ErrorKind::PermissionDenied,
@@ -562,9 +562,9 @@ pub(crate) fn execute(
                     }
                     lease.intent.runtime_image
                 } else {
-                    Some(store.get(&request.instance.to_string())?.spec.image)
+                    Some(store.get(request.instance)?.spec.image)
                 };
-                let instance = store.get(&request.instance.to_string())?;
+                let instance = store.get(request.instance)?;
                 if instance.worker != Some(request.session.node)
                     || allowed_image.as_deref() != Some(request.image.as_str())
                     || !crate::image::valid_content_id(&request.digest)

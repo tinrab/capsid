@@ -20,8 +20,8 @@ use tokio::{
 };
 
 use crate::{
+    domain::PublishedPort,
     network::{Destination, Endpoint},
-    ports::PublishedPort,
 };
 
 use super::{Lease, Shared};

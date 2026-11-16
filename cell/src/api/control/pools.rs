@@ -18,7 +18,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     match action {
         Action::PoolCreate(request) => {
             if let Some(record) = store.pool_create_replay(&request)? {
-                return encode(store.inspect_pool(&record.id.to_string())?);
+                return encode(store.inspect_pool(record.id)?);
             }
 
             request.spec.validate()?;
@@ -27,7 +27,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             let (manifest, sandbox) = files::select(root, &template, &run)?;
             worker.validate(&sandbox)?;
             let record = store.create_pool(request, template.id, manifest, sandbox)?;
-            encode(store.inspect_pool(&record.id.to_string())?)
+            encode(store.inspect_pool(record.id)?)
         }
         Action::Pools => encode(
             store

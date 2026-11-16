@@ -6,9 +6,8 @@ pub use inspection::ExecutionLifecycle;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{ProcessIdentity, RequestId, WorkloadId},
+    domain::{ProcessIdentity, RequestId, WorkloadId, restart::BootTime},
     error::Error,
-    restart::BootTime,
     workload::{Kind, MAX_REPLICAS, Placement, PublicationTarget, Template},
 };
 
@@ -83,8 +82,9 @@ impl Policy {
 
         if template.kind != Kind::Service
             || !matches!(template.placement, Placement::Local)
-            || matches!(self.source, Source::Connections { .. }) && template.publish.is_empty()
-            || template.has_exclusive_storage()
+            || matches!(self.source, Source::Connections { .. })
+                && template.launch.published_ports.is_empty()
+            || template.launch.has_exclusive_storage()
         {
             return Err(Error::invalid(
                 "autoscaling requires a local service without exclusive storage; connection policies also require managed TCP publications",
@@ -383,7 +383,7 @@ mod tests {
             let policy = spec.autoscale.as_mut().ok_or("missing policy")?;
             policy.max_replicas = 2;
             policy.source = Source::default();
-            spec.template.publish = vec!["8080:80".parse()?];
+            spec.template.launch.published_ports = vec!["8080:80".parse()?];
             assert!(spec.validate().is_err());
         }
         Ok(())
@@ -393,7 +393,7 @@ mod tests {
     fn test_policy_rejects_invalid_bounds_timing_and_unsupported_services()
     -> Result<(), Box<dyn std::error::Error>> {
         let spec: crate::workload::Spec = serde_json::from_value(
-            serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","publish":["8080:80"],"autoscale":{}}),
+            serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","published_ports":["8080:80"],"autoscale":{}}),
         )?;
         spec.validate()?;
         for patch in [
@@ -413,15 +413,15 @@ mod tests {
             assert_eq!(error.category(), Category::InvalidInput, "{patch}");
         }
         let mut job = spec.clone();
-        job.kind = Kind::Job;
+        job.template.kind = Kind::Job;
         assert!(job.validate().is_err());
         let mut cluster = spec.clone();
-        cluster.placement = Placement::Cluster {
+        cluster.template.placement = Placement::Cluster {
             labels: Default::default(),
         };
         assert!(cluster.validate().is_err());
         let mut unpublished = spec;
-        unpublished.publish.clear();
+        unpublished.template.launch.published_ports.clear();
         assert!(unpublished.validate().is_err());
         Ok(())
     }

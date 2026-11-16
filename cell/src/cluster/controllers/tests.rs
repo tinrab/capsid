@@ -273,7 +273,7 @@ async fn test_a_removed_controller_leaves_the_group_endpoints_and_peer_authority
 
 fn local_spec() -> Result<InstanceSpec> {
     Ok(serde_json::from_value(json!({
-        "name": "local", "image": "a".repeat(64), "argv": ["/bin/true"], "env": {},
+        "name": "local", "image": "a".repeat(64), "argv": ["/bin/true"], "environment": {},
         "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32}
     }))?)
 }

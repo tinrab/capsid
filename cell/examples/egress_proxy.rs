@@ -6,9 +6,9 @@ use std::{
 };
 
 use cell::{
-    domain::{EgressGrantId, InstanceSpec, NodeId, RequestId, ResourceLimits},
+    domain::{EgressGrantId, EgressPolicy, InstanceSpec, NodeId, RequestId, Resources},
     egress::{
-        EgressPolicy, NetworkOptions,
+        NetworkOptions,
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         gateway::{self, Authority, Authorized},
         grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
@@ -203,8 +203,8 @@ async fn probe(path: &std::ffi::OsStr) -> io::Result<()> {
         )
         .map_err(io::Error::other)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"host-proxy-fixture", "image":"fixture", "argv":["/fixture"], "env":{},
-        "resources":ResourceLimits::default(), "egress":EgressPolicy::Restricted(policy.reference)
+        "name":"host-proxy-fixture", "image":"fixture", "argv":["/fixture"], "environment":{},
+        "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
     let instance = store
         .create(RequestId::new(), spec)

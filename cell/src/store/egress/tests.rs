@@ -201,8 +201,8 @@ fn test_catalogue_pages_are_bounded_and_resume_after_the_last_name() -> Result {
 #[test]
 fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_changes() -> Result {
     use crate::{
-        domain::{InstanceSpec, RunSource, RunSpec},
-        egress::EgressPolicy,
+        domain::{EgressPolicy, InstanceSpec, RunSpec},
+        runs::RunSource,
     };
 
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
@@ -214,7 +214,7 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     )?;
     let selection = EgressPolicy::Restricted(first.reference);
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "resources":crate::domain::ResourceLimits::default(),
+        "name":"agent", "image":"fixture", "resources":crate::domain::Resources::default(),
         "egress":selection
     }))?;
     let request = RequestId::new();
@@ -240,18 +240,26 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
         policy("replacement.example.com:443")?,
     )?;
     assert_eq!(
-        store.begin_run(request, run.clone(), source)?.run.egress,
+        store
+            .begin_run(request, run.clone(), source)?
+            .run
+            .launch
+            .egress,
         selection
     );
     assert_eq!(
-        store.workload_revision(workload.revision)?.spec.egress,
+        store
+            .workload_revision(workload.revision)?
+            .spec
+            .launch
+            .egress,
         selection
     );
     let reapplied = store.deploy_workload(RequestId::new(), declaration.clone())?;
     assert_eq!(reapplied.revision, workload.revision);
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "egress":selection
+        "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "egress":selection
     }))?;
     let input = NamedCreation {
         run,
@@ -271,13 +279,13 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
     };
     store.observe_revision_source(&acquisition, state)?;
     let mut next = declaration;
-    next.egress = EgressPolicy::Restricted(second.reference);
+    next.template.launch.egress = EgressPolicy::Restricted(second.reference);
     let updated = store.deploy_workload(RequestId::new(), next)?;
     assert_ne!(updated.revision, workload.revision);
     let rolled = store.rollback_workload("service", RequestId::new(), workload.revision)?;
     assert_eq!(rolled.revision, workload.revision);
     assert_eq!(
-        store.workload_revision(rolled.revision)?.spec.egress,
+        store.workload_revision(rolled.revision)?.spec.launch.egress,
         selection
     );
     Ok(())
@@ -286,17 +294,17 @@ fn test_declarations_and_creation_keep_the_selected_revision_after_catalogue_cha
 #[test]
 fn test_missing_or_wrong_kind_policies_cannot_reserve_run_or_workload_intent() -> Result {
     use crate::{
-        domain::{RunSource, RunSpec},
-        egress::EgressPolicy,
+        domain::{EgressPolicy, PolicyReference, RunSpec},
+        runs::RunSource,
     };
 
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
-    let selected = Reference {
+    let selected = PolicyReference {
         id: Uuid::new_v4(),
         revision: NonZeroU64::MIN,
     };
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "resources":crate::domain::ResourceLimits::default(),
+        "name":"agent", "image":"fixture", "resources":crate::domain::Resources::default(),
         "egress":EgressPolicy::Restricted(selected)
     }))?;
     let request = RequestId::new();

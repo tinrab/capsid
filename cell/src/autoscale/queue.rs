@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{domain::RequestId, restart::BootTime, workload::PublicationTarget};
+use crate::{
+    domain::{RequestId, restart::BootTime},
+    workload::PublicationTarget,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

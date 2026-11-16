@@ -17,7 +17,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     match action {
         Action::GroupCreate(request) => {
             let group = store.create_job_group(request.request_id, request.spec)?;
-            encode(store.inspect_job_group(&group.id.to_string())?)
+            encode(store.inspect_job_group(group.id)?)
         }
         Action::Groups => encode(store.job_groups()?),
         Action::Group(target) => encode(store.inspect_job_group(&target)?),
@@ -28,19 +28,21 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             {
                 workload
             } else {
-                worker.validate_egress(request.spec.egress)?;
-                store.validate_private_attachment(request.spec.private_network.as_ref())?;
-                if request.spec.private_network.is_some()
-                    && matches!(request.spec.placement, Placement::Local)
+                worker.validate_egress(request.spec.template.launch.egress)?;
+                store.validate_private_attachment(
+                    request.spec.template.launch.private_network.as_ref(),
+                )?;
+                if request.spec.template.launch.private_network.is_some()
+                    && matches!(request.spec.template.placement, Placement::Local)
                 {
                     crate::egress::preflight_private()?;
                 }
 
-                if !request.spec.secret_environment.is_empty() {
+                if !request.spec.template.launch.secret_environment.is_empty() {
                     store.check_secret_bindings(
                         secret_key,
-                        &request.spec.secret_environment,
-                        &request.spec.environment,
+                        &request.spec.template.launch.secret_environment,
+                        &request.spec.template.launch.environment,
                     )?;
                 }
 
@@ -61,11 +63,11 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         }
         Action::GroupCancel(target, request) => {
             let group = store.cancel_job_group(&target, request.request_id)?;
-            encode(store.inspect_job_group(&group.id.to_string())?)
+            encode(store.inspect_job_group(group.id)?)
         }
         Action::GroupRemove(target, request) => {
             let group = store.remove_job_group(&target, request.request_id)?;
-            encode(store.inspect_job_group(&group.id.to_string())?)
+            encode(store.inspect_job_group(group.id)?)
         }
         _ => unreachable!("action routed to the wrong resource handler"),
     }

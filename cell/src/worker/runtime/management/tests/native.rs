@@ -15,8 +15,8 @@ use super::{
 use crate::{
     cluster::Role,
     domain::{
-        CleanupState, ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind,
-        ProcessIdentity, RequestId,
+        ClusterId, InstanceId, InstanceSpec, ObservedState, OperationKind, ProcessIdentity,
+        RequestId,
     },
     execution::Delivery,
     host::StateLayout,
@@ -26,7 +26,7 @@ use crate::{
     store::{ControllerStore, StoreError},
     supervisor::{ProcessState, RuntimeMode, Snapshot, SupervisorConfig},
     versions,
-    worker::{DriverPaths, Runtime},
+    worker::{CleanupState, DriverPaths, Runtime},
 };
 
 struct Owned {
@@ -289,7 +289,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"managed","image":image,
-        "argv":["/bin/busybox","sh","-c","echo launch >> /tmp/launches; exec /bin/busybox sleep 3600"],"env":{},
+        "argv":["/bin/busybox","sh","-c","echo launch >> /tmp/launches; exec /bin/busybox sleep 3600"],"environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":64}}),
     )?;
     let parent = source

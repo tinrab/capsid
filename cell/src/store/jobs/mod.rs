@@ -4,10 +4,11 @@ use super::{ControllerStore, Resource, StoreError, workloads};
 use crate::{
     domain::{
         DesiredState, InstanceId, JobRunId, ObservedState, Operation, OperationKind, RequestId,
+        restart::BootTime,
     },
     job::{Outcome, RetryPlan, Run, State},
     placement::{self, Candidate},
-    restart::{BootTime, Origin},
+    restart::Origin,
     workload::{Lifecycle, State as WorkloadState, Workload},
 };
 

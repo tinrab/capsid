@@ -113,18 +113,18 @@ def run(
             "kind": kind,
             "image": f"{registry.authority}/test/app:latest",
             "entrypoint": "/bin/sh",
-            "command": ["-c", program],
+            "argv": ["-c", program],
             "user": "0:0",
             "egress": egress,
-            "publish": list(publish),
-            "resources": {"cpu": cpu, "memory": "512MiB", "writable": "128MiB"},
+            "published_ports": list(publish),
+            "resources": {"vcpus": cpu, "memory_mib": 512, "writable_mib": 128},
             "environment": {"CELL_FIXTURE_VERSION": version},
         }
         if worker is not None:
             value["placement"] = {"mode": "cluster"}
         if kind == "job":
             value["job"] = {
-                "retry": "on-failure",
+                "retry": "on_failure",
                 "max_attempts": 2,
                 "backoff_ms": 100,
                 "timeout_ms": timeout_ms,

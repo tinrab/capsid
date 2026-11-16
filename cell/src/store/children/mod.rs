@@ -7,9 +7,11 @@ use super::{
     workloads::{deploy_with_source, find, owner, request, revision},
 };
 use crate::{
-    domain::{DesiredState, Instance, InstanceId, ObservedState, RequestId, WorkloadId},
-    ledger::{Access, validate_name},
-    workload::{Lifecycle, Placement, Source, Spec, Template, Workload},
+    domain::{
+        DesiredState, Instance, InstanceId, NAME, ObservedState, RequestId, Source, WorkloadId,
+        ledger::Access,
+    },
+    workload::{Lifecycle, Placement, Spec, Template, Workload},
 };
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -51,14 +53,16 @@ const MAX_DEPTH: usize = 4;
 fn charge(template: &Template, replicas: u16) -> (u32, u32) {
     let replicas = u32::from(replicas);
     let (own_cpu, own_memory) = template
+        .launch
         .children
         .as_ref()
-        .map_or((0, 0), |own| (u32::from(own.cpu), own.memory));
+        .map_or((0, 0), |own| (u32::from(own.vcpus), own.memory_mib));
     (
-        (u32::from(template.resources.cpu) + own_cpu) * replicas,
+        (u32::from(template.launch.resources.vcpus) + own_cpu) * replicas,
         template
+            .launch
             .resources
-            .memory
+            .memory_mib
             .saturating_add(own_memory)
             .saturating_mul(replicas),
     )
@@ -92,7 +96,7 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         .children
         .as_ref()
         .ok_or_else(|| StoreError::Denied("this sandbox declares no children budget".into()))?;
-    let Source::Image(image) = &spec.source else {
+    let Source::Image(image) = &spec.template.launch.source else {
         return Err(StoreError::Denied(
             "children start from an image in the budget".into(),
         ));
@@ -103,19 +107,19 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         ));
     }
 
-    if !spec.publish.is_empty()
-        || !spec.mounts.is_empty()
-        || !spec.workspaces.is_empty()
-        || spec.private_network.is_some()
-        || !spec.secret_environment.is_empty()
-        || spec.http.is_some()
+    if !spec.template.launch.published_ports.is_empty()
+        || !spec.template.launch.mounts.is_empty()
+        || !spec.template.launch.workspaces.is_empty()
+        || spec.template.launch.private_network.is_some()
+        || !spec.template.launch.secret_environment.is_empty()
+        || spec.template.http.is_some()
         || spec.autoscale.is_some()
-        || spec.placement != Placement::Local
+        || spec.template.placement != Placement::Local
     {
         return Err(StoreError::Denied("children cannot publish ports, mount storage, join private networks, receive secrets, autoscale, or choose placement".into()));
     }
 
-    if let Some(own) = &spec.children {
+    if let Some(own) = &spec.template.launch.children {
         own.validate()?;
         if !own.images.iter().all(|image| budget.images.contains(image)) {
             return Err(StoreError::Denied(
@@ -124,13 +128,17 @@ fn check_definition(parent: &Instance, spec: &Spec) -> Result<(), StoreError> {
         }
     }
 
-    if !parent.spec.egress.permits_child(&spec.egress) {
+    if !parent
+        .spec
+        .egress
+        .permits_child(&spec.template.launch.egress)
+    {
         return Err(StoreError::Denied(
             "a child cannot reach further than its parent".into(),
         ));
     }
 
-    for binding in &spec.ledgers {
+    for binding in &spec.template.launch.ledgers {
         let granted = parent
             .spec
             .ledgers
@@ -155,20 +163,20 @@ impl ControllerStore {
         request_id: RequestId,
         mut spec: Spec,
     ) -> Result<(String, Workload), StoreError> {
-        let name = spec.name.clone();
-        validate_name(&name)?;
+        let name = spec.template.name.clone();
+        NAME.validate(&name)?;
         check_definition(parent, &spec)?;
         // Children follow their parent: onto its runtime and isolation, and
         // onto enrolled workers when it runs on one.
-        spec.template.runtime = parent.spec.runtime;
-        spec.template.isolation = parent.spec.isolation;
+        spec.template.launch.runtime = parent.spec.runtime;
+        spec.template.launch.isolation = parent.spec.isolation;
         if parent.worker.is_some() {
-            spec.placement = Placement::Cluster {
+            spec.template.placement = Placement::Cluster {
                 labels: Default::default(),
             };
         }
 
-        spec.name = workload_name(parent.id, &name);
+        spec.template.name = workload_name(parent.id, &name);
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -193,14 +201,14 @@ impl ControllerStore {
                 ));
             }
 
-            let (mut cpu, mut memory) = charge(&spec, spec.replicas);
+            let (mut cpu, mut memory) = charge(&spec.template, spec.replicas);
             for (_, child) in &children {
                 let existing = revision(&tx, child.revision)?.spec;
                 let (child_cpu, child_memory) = charge(&existing, child.desired_replicas);
                 cpu += child_cpu;
                 memory = memory.saturating_add(child_memory);
             }
-            if cpu > u32::from(budget.cpu) || memory > budget.memory {
+            if cpu > u32::from(budget.vcpus) || memory > budget.memory_mib {
                 return Err(StoreError::QuotaExceeded(
                     "the children budget has no CPU or memory left for this child",
                 ));

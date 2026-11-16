@@ -578,9 +578,9 @@ def main():
         image_spec = copy.deepcopy(spec)
         image_spec.pop("template")
         image_spec["image"] = f"{registry.authority}/test/app:latest"
-        image_spec["publish"] = []
+        image_spec["published_ports"] = []
         image_spec["entrypoint"] = "/bin/sh"
-        image_spec["command"] = ["-c", "touch /tmp/ready; while :; do sleep 1; done"]
+        image_spec["argv"] = ["-c", "touch /tmp/ready; while :; do sleep 1; done"]
         _, image_initial = deploy(image_spec)
         image_queue = Coordinator(session, root)
         assert image_initial["source"]["state"]["kind"] == "deferred"

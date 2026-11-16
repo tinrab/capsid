@@ -1,7 +1,6 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     io,
-    str::FromStr,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -12,7 +11,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
-    domain::{AttemptId, InstanceId, LedgerId, RequestId},
+    domain::{AttemptId, InstanceId, LedgerId, NAME, RequestId},
     error::{Error, Result},
 };
 
@@ -74,24 +73,6 @@ pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
 
 pub const MAX_LEASE_MILLIS: u64 = 10 * 60 * 1000;
 
-pub const MAX_BINDINGS: usize = 16;
-
-pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > 64
-        || !name.as_bytes()[0].is_ascii_alphanumeric()
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-        || name.parse::<LedgerId>().is_ok()
-    {
-        return Err(Error::invalid(
-            "ledger names require 1 to 64 letters, digits, underscores, or hyphens; UUIDs select immutable IDs",
-        ));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -133,7 +114,7 @@ pub struct Spec {
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
-        validate_name(&self.name)?;
+        NAME.validate(&self.name)?;
         self.limits.validate()
     }
 }
@@ -275,59 +256,6 @@ pub struct Page {
     pub next: u64,
 
     pub tail: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Access {
-    Read,
-
-    Append,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Binding {
-    pub name: String,
-
-    pub access: Access,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ledger: Option<LedgerId>,
-}
-
-impl FromStr for Binding {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let (name, access) = match value.split_once(':') {
-            None => (value, Access::Append),
-            Some((name, "read")) => (name, Access::Read),
-            Some((name, "append")) => (name, Access::Append),
-            Some(_) => return Err(Error::invalid("ledger access must be read or append")),
-        };
-        validate_name(name)?;
-        Ok(Self {
-            name: name.into(),
-            access,
-            ledger: None,
-        })
-    }
-}
-
-pub fn validate_bindings(bindings: &[Binding]) -> Result<()> {
-    if bindings.len() > MAX_BINDINGS {
-        return Err(Error::invalid("at most 16 ledgers may be bound"));
-    }
-
-    let mut seen = BTreeSet::new();
-    for binding in bindings {
-        validate_name(&binding.name)?;
-        if !seen.insert(binding.name.as_str()) {
-            return Err(Error::invalid("duplicate ledger binding"));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -4,17 +4,15 @@ use serde::{Deserialize, Serialize};
 
 use super::{registry::Registry, sessions::Session};
 use crate::{
-    domain::{AttemptId, CleanupState, InstanceId, NodeId, ProcessIdentity},
-    egress::{
-        EgressPolicy,
-        grants::{self, Handle, Scope},
-    },
+    domain::{AttemptId, EgressPolicy, InstanceId, NodeId, ProcessIdentity},
+    egress::grants::{self, Handle, Scope},
     error::Error,
     host,
     node::Capability,
     secrets::HostKey,
     store::ControllerStore,
     versions,
+    worker::CleanupState,
 };
 
 pub(crate) const PATH: &str = "/worker/v1/egress";
@@ -188,7 +186,7 @@ pub(crate) fn execute(
                         return Err(denied());
                     }
                 } else {
-                    let instance = store.get(&scope.instance.to_string())?;
+                    let instance = store.get(scope.instance)?;
                     if instance.attempt != scope.attempt {
                         if store
                             .execution_attempts(instance.id)?

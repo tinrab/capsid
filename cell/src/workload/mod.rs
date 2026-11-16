@@ -1,33 +1,22 @@
 mod http;
 
-use std::{
-    collections::BTreeMap,
-    fmt::{Display, Formatter},
-    ops::{Deref, DerefMut},
-};
+use std::collections::BTreeMap;
 
 pub use http::{Http, HttpInspection};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{
-        AttemptId, Instance, InstanceId, InstanceSpec, Isolation, JobRunId, ProcessIdentity,
-        PullPolicy, ReplicaId, RequestId, ResourceLimits, RevisionId, RunSource, RunSpec, RunStage,
-        Runtime, SecretBindings, WorkloadId,
+        AttemptId, Instance, InstanceId, InstanceSpec, JobRunId, Launch, ProcessIdentity,
+        ReplicaId, RequestId, RevisionId, RunSpec, Source, TemplateId, VolumeMount, WorkloadId,
+        WorkspaceMount, is_default, restart::BootTime,
     },
     drain::Migration,
-    egress::EgressPolicy,
     error::{Error, Result},
     failure::Retirement,
-    guest::Budget,
     job::{Run, Settings},
-    ledger::Binding,
     node,
-    ports::PublishedPort,
-    private_network::Attachment,
-    restart::BootTime,
-    volume::MountRequest,
-    workspace::{Access, Mount},
+    runs::{RunSource, RunStage},
 };
 
 pub const MAX_WORKLOADS: usize = 128;
@@ -59,17 +48,8 @@ pub struct ScaleRequest {
     pub replicas: u16,
 }
 
-pub(crate) fn same_bindings(left: &[PublishedPort], right: &[PublishedPort]) -> bool {
-    left.len() == right.len()
-        && left.iter().all(|binding| {
-            right.iter().any(|other| {
-                binding.bind_address == other.bind_address && binding.host_port == other.host_port
-            })
-        })
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum UpdateStrategy {
     #[default]
     Rolling,
@@ -176,89 +156,13 @@ pub enum Kind {
     Job,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Resources {
-    pub cpu: u8,
-
-    #[serde(with = "mib")]
-    pub memory: u32,
-
-    #[serde(with = "mib")]
-    pub writable: u32,
-
-    #[serde(default)]
-    pub gpus: u8,
-}
-
-impl Default for Resources {
-    fn default() -> Self {
-        let limits = ResourceLimits::default();
-        Self {
-            cpu: limits.vcpus,
-            memory: limits.memory_mib,
-            writable: limits.writable_mib,
-            gpus: limits.gpus,
-        }
-    }
-}
-
-pub(crate) mod mib {
-    use serde::{Deserialize, Deserializer, Serializer, de};
-
-    use crate::error::Error;
-
-    pub fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&format!("{value}MiB"))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        crate::volume::parse_size(&value)
-            .and_then(|size| {
-                u32::try_from(size).map_err(|_| Error::invalid("size exceeds 4096 TiB"))
-            })
-            .map_err(de::Error::custom)
-    }
-}
-
-mod publications {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
-
-    use crate::ports::PublishedPort;
-
-    pub fn serialize<S: Serializer>(
-        ports: &[PublishedPort],
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        ports
-            .iter()
-            .map(|p| format!("{}:{}:{}", p.bind_address, p.host_port, p.guest_port))
-            .collect::<Vec<_>>()
-            .serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Vec<PublishedPort>, D::Error> {
-        Vec::<String>::deserialize(deserializer)?
-            .iter()
-            .map(|value| value.parse().map_err(D::Error::custom))
-            .collect()
-    }
-}
-
 fn one() -> u16 {
     1
 }
 
-fn public_egress() -> EgressPolicy {
-    EgressPolicy::Public
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
-    #[serde(default, skip_serializing_if = "FailoverPolicy::is_retain")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub failover: FailoverPolicy,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,56 +175,6 @@ pub struct Spec {
     pub template: Template,
 }
 
-impl Deref for Spec {
-    type Target = Template;
-
-    fn deref(&self) -> &Template {
-        &self.template
-    }
-}
-
-impl DerefMut for Spec {
-    fn deref_mut(&mut self) -> &mut Template {
-        &mut self.template
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Source {
-    Image(String),
-
-    Template(String),
-}
-
-impl<'de> Deserialize<'de> for Source {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Read named fields so nested flattening consumes only the source keys.
-        #[derive(Deserialize)]
-        struct Fields {
-            image: Option<String>,
-            template: Option<String>,
-        }
-        let fields = Fields::deserialize(deserializer)?;
-        match (fields.image, fields.template) {
-            (Some(image), None) => Ok(Self::Image(image)),
-            (None, Some(template)) => Ok(Self::Template(template)),
-            _ => Err(serde::de::Error::custom(
-                "declare exactly one image or template source",
-            )),
-        }
-    }
-}
-
-impl Display for Source {
-    fn fmt(&self, output: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Image(image) => write!(output, "image={image}"),
-            Self::Template(template) => write!(output, "template={template}"),
-        }
-    }
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailoverPolicy {
@@ -330,102 +184,36 @@ pub enum FailoverPolicy {
     ReplaceUnreachable,
 }
 
-impl FailoverPolicy {
-    fn is_retain(&self) -> bool {
-        *self == Self::Retain
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Template {
+    pub name: String,
+
+    pub kind: Kind,
+
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<Http>,
 
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<crate::workspace::MountRequest>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub private_network: Option<Attachment>,
-
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub secret_environment: SecretBindings,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ledgers: Vec<Binding>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub children: Option<Budget>,
-
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub events: bool,
 
-    #[serde(default, skip_serializing_if = "Placement::is_local")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub placement: Placement,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Settings>,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub update: UpdateSettings,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readiness: Option<cell_protocol::ReadinessProbe>,
-
-    pub name: String,
-
-    pub kind: Kind,
-
     #[serde(flatten)]
-    pub source: Source,
-
-    #[serde(default)]
-    pub restart: crate::restart::Policy,
-
-    #[serde(default)]
-    pub pull: PullPolicy,
-
-    #[serde(default)]
-    pub command: Vec<String>,
-
-    #[serde(default)]
-    pub entrypoint: Option<String>,
-
-    #[serde(default)]
-    pub environment: BTreeMap<String, String>,
-
-    #[serde(default)]
-    pub working_directory: Option<String>,
-
-    #[serde(default)]
-    pub user: Option<String>,
-
-    #[serde(default)]
-    pub stop_signal: Option<cell_protocol::StopSignal>,
-
-    #[serde(default, with = "publications")]
-    pub publish: Vec<PublishedPort>,
-
-    #[serde(default)]
-    pub mounts: Vec<MountRequest>,
-
-    #[serde(default = "public_egress")]
-    pub egress: EgressPolicy,
-
-    #[serde(default)]
-    pub resources: Resources,
-
-    #[serde(default)]
-    pub runtime: Runtime,
-
-    #[serde(default)]
-    pub isolation: Isolation,
+    pub launch: Launch,
 }
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
         if self.failover == FailoverPolicy::ReplaceUnreachable
-            && (self.kind != Kind::Service || !matches!(self.placement, Placement::Cluster { .. }))
+            && (self.template.kind != Kind::Service
+                || !matches!(self.template.placement, Placement::Cluster { .. }))
         {
             return Err(Error::invalid(
                 "replace_unreachable failover requires a cluster service",
@@ -441,7 +229,7 @@ impl Spec {
             }
         }
 
-        if self.kind == Kind::Job && self.replicas != 1 {
+        if self.template.kind == Kind::Job && self.replicas != 1 {
             return Err(Error::invalid("finite jobs require exactly one replica"));
         }
 
@@ -449,7 +237,7 @@ impl Spec {
             return Err(Error::invalid("service replicas must be 0..16"));
         }
 
-        if self.replicas > 1 && self.template.has_exclusive_storage() {
+        if self.replicas > 1 && self.template.launch.has_exclusive_storage() {
             return Err(Error::invalid(
                 "exclusive volumes and workspace writers permit at most one replica",
             ));
@@ -469,22 +257,15 @@ impl Template {
         settings
     }
 
-    pub(crate) fn has_exclusive_storage(&self) -> bool {
-        !self.mounts.is_empty()
-            || self
-                .workspaces
-                .iter()
-                .any(|mount| mount.access == Access::ReadWrite)
-    }
-
     pub fn validate(&self) -> Result<()> {
+        let launch = &self.launch;
         if let Some(http) = &self.http {
             http.validate()?;
             if self.kind != Kind::Service
                 || !self.placement.is_local()
-                || self.publish.is_empty()
-                || self
-                    .publish
+                || launch.published_ports.is_empty()
+                || launch
+                    .published_ports
                     .iter()
                     .any(|port| !port.bind_address.is_loopback())
             {
@@ -504,9 +285,9 @@ impl Template {
             }
             Kind::Job => {
                 self.job.clone().unwrap_or_default().validate()?;
-                if !self.restart.is_never()
-                    || !self.publish.is_empty()
-                    || self.readiness.is_some()
+                if !launch.restart.is_never()
+                    || !launch.published_ports.is_empty()
+                    || launch.readiness.is_some()
                     || self.update != UpdateSettings::default()
                 {
                     return Err(Error::invalid(
@@ -525,27 +306,10 @@ impl Template {
             ));
         }
 
-        if self.name.parse::<WorkloadId>().is_ok() {
+        if matches!(launch.source, Source::Template(_)) && !self.placement.is_local() {
             return Err(Error::invalid(
-                "workload names cannot be UUIDs; UUID selectors identify workloads",
+                "filesystem templates require local placement; remote placement requires an image",
             ));
-        }
-
-        match &self.source {
-            Source::Image(image)
-                if image.is_empty() || image.len() > 4096 || image.contains(['\0', '\r', '\n']) =>
-            {
-                return Err(Error::invalid("invalid workload image reference"));
-            }
-            Source::Template(template) => {
-                crate::domain::validate_instance_selector(template)?;
-                if !matches!(self.placement, Placement::Local) {
-                    return Err(Error::invalid(
-                        "filesystem templates require local placement; remote placement requires an image",
-                    ));
-                }
-            }
-            Source::Image(_) => {}
         }
         self.run_for_name(self.name.clone()).validate()
     }
@@ -555,40 +319,10 @@ impl Template {
     }
 
     fn run_for_name(&self, name: String) -> RunSpec {
-        let (image, template) = match &self.source {
-            Source::Image(image) => (image.clone(), None),
-            Source::Template(template) => (String::new(), Some(template.clone())),
-        };
         RunSpec {
-            template,
-            workspaces: self.workspaces.clone(),
-            private_network: self.private_network.clone(),
-            secret_environment: self.secret_environment.clone(),
-            ledgers: self.ledgers.clone(),
-            children: self.children.clone(),
-            readiness: self.readiness.clone(),
-            restart: self.restart,
             name,
-            image,
-            pull_policy: self.pull,
             auto_remove: false,
-            mounts: self.mounts.clone(),
-            egress: self.egress,
-            published_ports: self.publish.clone(),
-            argv: self.command.clone(),
-            entrypoint: self.entrypoint.clone(),
-            environment: self.environment.clone(),
-            working_directory: self.working_directory.clone(),
-            user: self.user.clone(),
-            stop_signal: self.stop_signal,
-            resources: ResourceLimits {
-                vcpus: self.resources.cpu,
-                memory_mib: self.resources.memory,
-                writable_mib: self.resources.writable,
-                gpus: self.resources.gpus,
-            },
-            runtime: self.runtime,
-            isolation: self.isolation,
+            launch: self.launch.clone(),
         }
     }
 }
@@ -606,7 +340,7 @@ pub enum Placement {
 }
 
 impl Placement {
-    fn is_local(&self) -> bool {
+    pub(crate) fn is_local(&self) -> bool {
         matches!(self, Self::Local)
     }
 }
@@ -667,7 +401,7 @@ pub enum RetirementPhase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
-    #[serde(default, skip_serializing_if = "FailoverPolicy::is_retain")]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub failover: FailoverPolicy,
 
     #[serde(default = "initial_generation")]
@@ -784,7 +518,7 @@ impl Workload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub workspaces: Vec<Mount>,
+    pub workspaces: Vec<WorkspaceMount>,
 
     pub id: RevisionId,
 
@@ -792,7 +526,7 @@ pub struct Revision {
 
     pub spec: Template,
 
-    pub mounts: Vec<crate::volume::Mount>,
+    pub mounts: Vec<VolumeMount>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -827,7 +561,7 @@ pub enum AcquisitionState {
 
     Ready {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        template: Option<uuid::Uuid>,
+        template: Option<TemplateId>,
 
         manifest: cell_protocol::ContentDigest,
 

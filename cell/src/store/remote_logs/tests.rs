@@ -2,19 +2,18 @@ use std::{error::Error, fs, num::NonZeroU64, path::Path};
 
 use super::*;
 use crate::{
-    domain::{
-        CleanupState, InstanceSpec, NodeId, ObservedState, OperationKind, RequestId, WorkerRecord,
-    },
+    domain::{InstanceSpec, NodeId, ObservedState, OperationKind, RequestId},
     execution::{Observation, command_receipt},
     host::StateLayout,
     logs::COMPLETION_RETENTION,
+    worker::{CleanupState, WorkerRecord},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn spec(name: &str) -> std::result::Result<InstanceSpec, serde_json::Error> {
     serde_json::from_value(
-        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )
 }
 

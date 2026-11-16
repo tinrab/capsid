@@ -5,10 +5,9 @@ use super::{
     save, workloads,
 };
 use crate::{
-    domain::{DesiredState, Instance, ObservedState},
+    domain::{DesiredState, Instance, ObservedState, restart::BootTime},
     job::{Run, State as JobState},
     job_group::{Group, State},
-    restart::BootTime,
     store::jobs,
     workload::{Lifecycle, State as ReplicaState},
 };

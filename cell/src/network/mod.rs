@@ -16,7 +16,11 @@ use cell_protocol::{
     read_frame, write_frame,
 };
 
-use crate::{domain::AttemptId, ports::PublishedPort, runtime::Channel, workload::MAX_REPLICAS};
+use crate::{
+    domain::{AttemptId, PublishedPort},
+    runtime::Channel,
+    workload::MAX_REPLICAS,
+};
 
 pub(crate) struct Publications {
     listeners: Arc<Vec<(TcpListener, PublishedPort)>>,
@@ -63,7 +67,7 @@ impl Backends {
                 return Err(io::Error::other("duplicate VM attempt in routing targets"));
             }
 
-            crate::ports::validate(&endpoint.ports)?;
+            PublishedPort::validate_all(&endpoint.ports)?;
         }
         Ok(Self { endpoints })
     }

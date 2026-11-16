@@ -592,8 +592,8 @@ def lab(args):
         manifest = root / "private-job.toml"
         manifest.write_text(
             'name = "private-job"\nkind = "job"\nimage = "api"\negress = "none"\n'
-            'entrypoint = "/app/private-network"\ncommand = ["query", "db:5432"]\n'
-            '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "64MiB"\n'
+            'entrypoint = "/app/private-network"\nargv = ["query", "db:5432"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n"
             f'[private_network]\nnetwork = "{network["id"]}"\nallow = ["db:5432"]\n'
             '[placement]\nmode = "cluster"\n[placement.labels]\npool = "worker0"\n'
         )

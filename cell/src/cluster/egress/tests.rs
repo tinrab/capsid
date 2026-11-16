@@ -3,8 +3,10 @@ use std::{error::Error, mem, path::Path};
 use super::*;
 use crate::{
     cluster::{self, Enrollment, Role, pki, sessions},
-    domain::{AgentId, AgentTag, Instance, NodeId, ObservedState, OperationKind, RequestId},
-    egress::{EgressPolicy, access},
+    domain::{
+        AgentId, AgentTag, EgressPolicy, Instance, NodeId, ObservedState, OperationKind, RequestId,
+    },
+    egress::access,
     execution::{self, Command},
     host,
     host::StateLayout,
@@ -110,8 +112,8 @@ impl Fixture {
             }),
         )?;
         let spec = serde_json::from_value(serde_json::json!({
-            "name":"agent", "image":"fixture", "argv":["/bin/true"], "env":{},
-            "resources":crate::domain::ResourceLimits::default(),
+            "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
+            "resources":crate::domain::Resources::default(),
             "egress":EgressPolicy::Restricted(policy.reference)
         }))?;
         let instance = store

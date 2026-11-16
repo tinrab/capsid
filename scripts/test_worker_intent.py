@@ -250,7 +250,7 @@ def main():
             "name": "accepted",
             "image": selected,
             "argv": ["/bin/busybox", "sleep", "3600"],
-            "env": {"PATH": "/bin:/usr/bin"},
+            "environment": {"PATH": "/bin:/usr/bin"},
             "resources": {"vcpus": 1, "memory_mib": 128, "writable_mib": 32},
         }
         original = invoke(

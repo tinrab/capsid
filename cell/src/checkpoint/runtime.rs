@@ -36,7 +36,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
                 }
             }
             State::Captured => {
-                let instance = store.get(&record.instance.to_string())?;
+                let instance = store.get(record.instance)?;
                 if instance.attempt == record.source_attempt
                     && worker.instance_terminated(&instance)?
                 {
@@ -44,7 +44,7 @@ pub(crate) fn poll(root: &Path, store: &mut ControllerStore, worker: &Worker) ->
                 }
             }
             State::Restoring { attempt, .. } => {
-                let instance = store.get(&record.instance.to_string())?;
+                let instance = store.get(record.instance)?;
                 if instance.attempt != *attempt {
                     return Err(invalid(
                         "checkpoint restore attempt changed outside its lifecycle owner",

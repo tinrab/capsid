@@ -2,13 +2,13 @@ use std::{error::Error, fs, mem, num::NonZeroU64};
 
 use super::*;
 use crate::{
-    domain::{AgentTag, CleanupState, ClusterId, NodeId, ResourceLimits, WorkerRecord},
+    domain::{AgentTag, ClusterId, NodeId, Resources},
     execution::{Command, Delivery},
     retention::HISTORY_CAPACITY,
     runtime::Firecracker,
     supervisor::RuntimeMode,
     versions,
-    worker::{DriverPaths, Worker},
+    worker::{CleanupState, DriverPaths, Worker, WorkerRecord},
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -48,7 +48,7 @@ impl Fixture {
         let node = journal.node_id()?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
         let spec: InstanceSpec = serde_json::from_value(
-            serde_json::json!({"name":"retained","image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":ResourceLimits::default()}),
+            serde_json::json!({"name":"retained","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":Resources::default()}),
         )?;
         let initial = source
             .create_on(RequestId::new(), spec, Some(node))?

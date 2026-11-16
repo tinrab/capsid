@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     disk::DiskClaims,
-    domain::DiskStagingId,
-    egress::EgressPolicy,
+    domain::{DiskStagingId, EgressPolicy},
     host::{
         self, StateLayout,
         internal::{Invocation, Task},

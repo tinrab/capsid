@@ -110,10 +110,10 @@ def main():
             program = 'echo "$VALUE" >> /data/history; ' + program
         text = (
             f'name = "{name}"\nkind = "service"\nimage = "{image or registry.authority + "/test/app:latest"}"\n'
-            f'entrypoint = "/bin/sh"\ncommand = ["-c", {json.dumps(program)}]\n'
-            f'publish = ["{port}:8080"]\nuser = "0:0"\negress = "none"\nrestart = "never"\n'
+            f'entrypoint = "/bin/sh"\nargv = ["-c", {json.dumps(program)}]\n'
+            f'published_ports = ["{port}:8080"]\nuser = "0:0"\negress = "none"\nrestart = "never"\n'
             f'[environment]\nVALUE = "{value}"\n'
-            '[resources]\ncpu = 1\nmemory = "128MiB"\nwritable = "32MiB"\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n"
             '[readiness]\nkind = "http"\nport = 8080\n'
             f'path = "{"/absent" if missing else "/data"}"\ninterval_ms = 100\ntimeout_ms = 100\n'
         )
@@ -573,7 +573,7 @@ def main():
             flag = pause("rollout_before_create")
         accepted = deploy(
             definition(
-                "writer", "two", port, volume="data", strategy="stop-before-start"
+                "writer", "two", port, volume="data", strategy="stop_before_start"
             ),
             "-d",
         )
@@ -613,7 +613,7 @@ def main():
             "broken",
             port,
             volume="data",
-            strategy="stop-before-start",
+            strategy="stop_before_start",
             missing=True,
         )
         deploy(failed_path, "-d")
@@ -643,7 +643,7 @@ def main():
             == "one\ntwo\nbroken\none\n"
         )
         stateless = deploy(
-            definition("writer", "stateless", port, strategy="stop-before-start")
+            definition("writer", "stateless", port, strategy="stop_before_start")
         )
         session.command("scale", "writer", "--replicas", "2", "--json")
         session.wait(lambda: len(inspect("writer")["publication"]["targets"]) == 2)

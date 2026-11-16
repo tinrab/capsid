@@ -252,7 +252,7 @@ def main():
             )
         session.start()
         session.command(
-            "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4-quota"
+            "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4_quota"
         )
         session.command(
             "run",
@@ -544,9 +544,9 @@ def main():
         job = args.report_dir / "workspace-job.toml"
         job.write_text(
             'name="workspace-job"\nkind="job"\nimage="workspace-job"\negress="none"\n'
-            'entrypoint="/bin/sh"\ncommand=["-c", "/bin/workspace-probe publish /workspaces/job/job-result job-first-write"]\n'
+            'entrypoint="/bin/sh"\nargv=["-c", "/bin/workspace-probe publish /workspaces/job/job-result job-first-write"]\n'
             '[[workspaces]]\nworkspace="shared"\ntarget="/workspaces/job"\naccess="read_write"\n'
-            '[resources]\ncpu=1\nmemory="256MiB"\nwritable="64MiB"\n'
+            "[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n"
         )
         session.command("job-group", "submit", group, job)
         session.command(

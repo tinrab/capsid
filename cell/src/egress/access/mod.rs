@@ -1,36 +1,19 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::{self, Display, Formatter},
     io,
     net::IpAddr,
-    num::{NonZeroU16, NonZeroU64},
-    str::FromStr,
+    num::NonZeroU16,
 };
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
-    domain::{RequestId, SecretReference},
+    domain::{NAME, PolicyReference, RequestId, SecretReference},
     error::Error,
 };
 
 pub(crate) fn invalid(message: &'static str) -> io::Error {
     Error::invalid(message).into()
-}
-
-pub fn validate_name(name: &str) -> io::Result<()> {
-    if name.is_empty()
-        || name.len() > 64
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    {
-        return Err(invalid(
-            "name must contain 1..64 ASCII letters, digits, hyphens or underscores",
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -138,38 +121,6 @@ impl Destination {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Reference {
-    pub id: Uuid,
-
-    pub revision: NonZeroU64,
-}
-
-impl Display for Reference {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}:{}", self.id, self.revision)
-    }
-}
-
-impl FromStr for Reference {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self, Error> {
-        let (id, revision) = value
-            .split_once(':')
-            .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
-        let id = Uuid::parse_str(id).map_err(|_| Error::invalid("invalid network identity"))?;
-        let revision: NonZeroU64 = revision
-            .parse()
-            .map_err(|_| Error::invalid("invalid network revision"))?;
-        if id.is_nil() || revision.get() > i64::MAX as u64 {
-            return Err(Error::invalid("invalid network reference"));
-        }
-        Ok(Self { id, revision })
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PutRequest {
@@ -177,7 +128,7 @@ pub struct PutRequest {
 
     pub name: String,
 
-    pub expected: Option<Reference>,
+    pub expected: Option<PolicyReference>,
 
     pub definition: Definition,
 }
@@ -187,7 +138,7 @@ pub struct PutRequest {
 pub struct RemoveRequest {
     pub request_id: RequestId,
 
-    pub reference: Reference,
+    pub reference: PolicyReference,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,7 +168,7 @@ impl Definition {
 pub struct Entry {
     pub name: String,
 
-    pub reference: Reference,
+    pub reference: PolicyReference,
 
     pub definition: Definition,
 }
@@ -273,7 +224,7 @@ pub struct Policy {
     pub permissions: Vec<Permission>,
 
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub brokers: BTreeMap<String, Reference>,
+    pub brokers: BTreeMap<String, PolicyReference>,
 
     pub limits: Limits,
 }
@@ -287,7 +238,7 @@ impl Policy {
 
         let mut references = BTreeSet::new();
         for (name, reference) in &self.brokers {
-            validate_name(name)?;
+            NAME.validate(name)?;
             if reference.id.is_nil()
                 || reference.revision.get() > i64::MAX as u64
                 || !references.insert((reference.id, reference.revision))

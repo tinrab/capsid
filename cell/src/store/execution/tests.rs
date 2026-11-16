@@ -3,12 +3,13 @@ use std::{error::Error, fs};
 use super::*;
 use crate::{
     domain::{
-        ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, ResourceLimits,
-        StartupStage, WorkerRecord, WorkspaceAttachmentId,
+        ClusterId, DesiredState, InstanceSpec, NodeId, OperationId, RequestId, Resources,
+        StartupStage, WorkspaceAttachmentId,
     },
     execution::Command,
     store::ControllerStore,
     versions,
+    worker::WorkerRecord,
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -88,11 +89,11 @@ impl Fixture {
         fs::create_dir(root.path().join("worker"))?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"accepted","image":"a".repeat(64),"argv":["/bin/true"],"env":{},
-            "resources":ResourceLimits {vcpus:1,memory_mib:128,writable_mib:32,gpus:0}
+            "name":"accepted","image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
+            "resources":Resources {vcpus:1,memory_mib:128,writable_mib:32,gpus:0}
         }))?;
         let instance = source.create(RequestId::new(), spec)?.instance;
-        let attempts = source.attempts(&instance.id.to_string())?;
+        let attempts = source.attempts(instance.id)?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
         journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;
@@ -146,7 +147,10 @@ fn test_secret_request_scope_tracks_accepted_spec_attempt_worker_and_stop_comman
             0 => other.attempt = AttemptId::new(),
             1 => other.worker = Some(NodeId::new()),
             2 => {
-                other.spec.env.insert("OTHER".into(), "changed".into());
+                other
+                    .spec
+                    .environment
+                    .insert("OTHER".into(), "changed".into());
             }
             _ => other.id = InstanceId::new(),
         }

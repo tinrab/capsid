@@ -8,7 +8,7 @@
 name = "coordinator"
 kind = "job"
 image = "crawler"
-command = [
+argv = [
     "python",
     "/app/crawler.py",
     "coordinate",
@@ -24,12 +24,12 @@ ledgers = [
     { name = "claims", access = "append" },
     { name = "reports", access = "append" },
 ]
-children = { max = 1, cpu = 4, memory = "4GiB", images = ["crawler"] }
+children = { max = 1, vcpus = 4, memory_mib = 4096, images = ["crawler"] }
 
 [resources]
-cpu = 1
-memory = "256MiB"
-writable = "128MiB"
+vcpus = 1
+memory_mib = 256
+writable_mib = 128
 
 [job]
 timeout_ms = 900000

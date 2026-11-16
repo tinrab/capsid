@@ -63,7 +63,7 @@ fn bind(
         let mut run = revision.spec.run(revision.id);
         run.name = format!("wl-{}", replica.run_request);
         let mut spec: InstanceSpec = serde_json::from_value(
-            serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":run.resources}),
+            serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":run.launch.resources}),
         )?;
         spec.mounts = revision.mounts.clone();
         let created = store
@@ -192,10 +192,7 @@ fn test_replacement_restores_multiple_replica_slots_without_forgetting_old_owner
     let identity = replaced.replica_environment(&replaced.replicas[0]);
     assert!(identity["CELL_REPLICA"].starts_with("service-"));
     for instance in old {
-        assert_ne!(
-            store.get(&instance.id.to_string())?.observed,
-            ObservedState::Removed
-        );
+        assert_ne!(store.get(instance.id)?.observed, ObservedState::Removed);
     }
     store.reconcile_workload(workload.id)?;
     assert_eq!(store.workload("service")?, replaced);
@@ -250,7 +247,7 @@ fn test_volumes_jobs_and_manual_stops_never_turn_into_fresh_stateless_execution(
     store.observe_worker_availability(1, &time("a", 30_000), slice::from_ref(&offline))?;
     for (workload, instances) in owners {
         store.reconcile_workload(workload.id)?;
-        let current = store.workload(&workload.id.to_string())?;
+        let current = store.workload(workload.id)?;
         assert_eq!(current.replicas.len(), 1);
         assert!(
             matches!(current.replicas[0].state,State::Bound{instance} if instance==instances[0].id)
@@ -297,7 +294,7 @@ fn test_default_service_retains_its_execution_through_loss_reopen_and_reconnect(
             .is_some_and(|reason| reason.contains("retaining"))
     );
     assert_eq!(
-        store.get(&instances[0].id.to_string())?.desired,
+        store.get(instances[0].id.to_string())?.desired,
         DesiredState::Running
     );
     drop(store);

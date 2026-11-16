@@ -7,14 +7,13 @@ use std::{
 };
 
 use sha2::{Digest as _, Sha256};
-use uuid::Uuid;
 
 use super::{DISK_HEADROOM, Manifest, Record};
 use crate::{
     admission::Reservations,
     checkpoint::{Artifact, open_file},
     disk::{Disk, DiskLease},
-    domain::{InstanceSpec, RunSpec},
+    domain::{InstanceSpec, RunSpec, TemplateId},
     fault,
     host::{self, IgnoreNotFound},
     image::PreparedImage,
@@ -45,22 +44,22 @@ pub(crate) fn select(
     Ok((manifest, spec))
 }
 
-pub(crate) fn directory(root: &Path, id: Uuid) -> PathBuf {
+pub(crate) fn directory(root: &Path, id: TemplateId) -> PathBuf {
     root.join("templates").join(id.to_string())
 }
 
 pub(crate) struct Lock(File);
 
 impl Lock {
-    pub(crate) fn acquire(root: &Path, id: Uuid) -> io::Result<Self> {
+    pub(crate) fn acquire(root: &Path, id: TemplateId) -> io::Result<Self> {
         Self::open(root, id, false)
     }
 
-    fn read(root: &Path, id: Uuid) -> io::Result<Self> {
+    fn read(root: &Path, id: TemplateId) -> io::Result<Self> {
         Self::open(root, id, true)
     }
 
-    fn open(root: &Path, id: Uuid, shared: bool) -> io::Result<Self> {
+    fn open(root: &Path, id: TemplateId, shared: bool) -> io::Result<Self> {
         let locks = root.join("template-locks");
         host::private_directory(&locks)?;
         let file = OpenOptions::new()
@@ -230,7 +229,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
     result
 }
 
-pub(crate) fn verify(root: &Path, id: Uuid, manifest: &Manifest) -> io::Result<()> {
+pub(crate) fn verify(root: &Path, id: TemplateId, manifest: &Manifest) -> io::Result<()> {
     if manifest.version != versions::STATE || manifest.id != id {
         return Err(io::Error::other(
             "template manifest identity or version mismatch",
@@ -248,7 +247,7 @@ pub(crate) fn verify(root: &Path, id: Uuid, manifest: &Manifest) -> io::Result<(
 
 pub(crate) fn instantiate(
     root: &Path,
-    id: Uuid,
+    id: TemplateId,
     spec: &InstanceSpec,
     destination: &Path,
 ) -> io::Result<()> {
@@ -335,7 +334,7 @@ fn copy(
     Ok(actual)
 }
 
-pub(crate) fn remove(root: &Path, id: Uuid) -> io::Result<()> {
+pub(crate) fn remove(root: &Path, id: TemplateId) -> io::Result<()> {
     let _lock = Lock::acquire(root, id)?;
     fs::remove_dir_all(directory(root, id)).ignore_not_found()?;
 
@@ -394,7 +393,7 @@ mod tests {
         fs::write(&first, b"private change")?;
         assert_eq!(fs::read(&source)?, b"immutable environment");
         assert_eq!(fs::read(&second)?, b"immutable environment");
-        let id = Uuid::new_v4();
+        let id = TemplateId::new();
         let lock = Lock::acquire(root.path(), id)?;
         assert!(remove(root.path(), id).is_err());
         drop(lock);

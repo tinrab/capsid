@@ -2,15 +2,15 @@ use rusqlite::Connection;
 
 use super::{State, StoreError, attach, find};
 use crate::{
-    domain::{Instance, RequestId, WorkloadId, WorkspaceId},
-    workspace::{self, Mount, MountRequest},
+    domain::{Instance, RequestId, WorkloadId, WorkspaceId, WorkspaceMount, WorkspaceMountRequest},
+    workspace,
 };
 
 pub(crate) fn resolve(
     connection: &Connection,
-    requests: &[MountRequest],
-) -> Result<Vec<Mount>, StoreError> {
-    MountRequest::validate_all(requests)?;
+    requests: &[WorkspaceMountRequest],
+) -> Result<Vec<WorkspaceMount>, StoreError> {
+    WorkspaceMountRequest::validate_all(requests)?;
     requests
         .iter()
         .map(|request| {
@@ -20,7 +20,7 @@ pub(crate) fn resolve(
                     "declared workspace is not ready".into(),
                 ));
             }
-            Ok(Mount {
+            Ok(WorkspaceMount {
                 workspace: workspace.id,
                 target: request.target.clone(),
                 access: request.access,
@@ -31,10 +31,10 @@ pub(crate) fn resolve(
 
 pub(crate) fn validate(
     connection: &Connection,
-    mounts: &[Mount],
-    blocks: &[crate::volume::Mount],
+    mounts: &[WorkspaceMount],
+    blocks: &[crate::domain::VolumeMount],
 ) -> Result<(), StoreError> {
-    Mount::validate_all(mounts)?;
+    WorkspaceMount::validate_all(mounts)?;
     for mount in mounts {
         if find(connection, &mount.workspace.to_string())?.state != State::Ready {
             return Err(StoreError::Conflict(

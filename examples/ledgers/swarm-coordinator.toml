@@ -8,7 +8,7 @@
 name = "swarm-coordinator"
 kind = "job"
 image = "ledger-examples"
-command = [
+argv = [
     "python",
     "/app/swarm.py",
     "coordinate",
@@ -23,14 +23,14 @@ ledgers = [
     { name = "claims", access = "append" },
     { name = "results", access = "append" },
 ]
-children = { max = 1, cpu = 3, memory = "768MiB", images = ["ledger-examples"] }
+children = { max = 1, vcpus = 3, memory_mib = 768, images = ["ledger-examples"] }
 
 [resources]
-cpu = 1
-memory = "256MiB"
-writable = "64MiB"
+vcpus = 1
+memory_mib = 256
+writable_mib = 64
 
 [job]
-retry = "on-failure"
+retry = "on_failure"
 max_attempts = 3
 timeout_ms = 600000

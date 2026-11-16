@@ -112,7 +112,7 @@ def crawl(name):
 
 
 LEDGERS = {"tasks": "read", "claims": "append", "reports": "append"}
-CRAWLER = {"cpu": 1, "memory": "1GiB", "writable": "256MiB"}
+CRAWLER = {"vcpus": 1, "memory_mib": 1024, "writable_mib": 256}
 
 
 def start_crawlers(image, count):
@@ -123,11 +123,11 @@ def start_crawlers(image, count):
         image=image,
         kind="service",
         replicas=count,
-        command=["python", "/app/crawler.py", "crawl"],
+        argv=["python", "/app/crawler.py", "crawl"],
         egress="public",
         # A crawler whose VM dies restarts as the same replica and finishes
-        # the tasks it won; `on-failure` would not retry an unknown outcome.
-        restart="unless-stopped",
+        # the tasks it won; `on_failure` would not retry an unknown outcome.
+        restart="unless_stopped",
         resources=CRAWLER,
         ledgers=LEDGERS,
         request_id=uuid.uuid5(NAMESPACE, f"crawlers-{me['instance']}"),
@@ -148,15 +148,15 @@ def start_leads(image, leads, count):
         image=image,
         kind="service",
         replicas=leads,
-        command=["python", "/app/crawler.py", "lead", image, str(count)],
+        argv=["python", "/app/crawler.py", "lead", image, str(count)],
         egress="public",
-        restart="unless-stopped",
-        resources={"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
+        restart="unless_stopped",
+        resources={"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
         ledgers=LEDGERS,
         children={
             "max": 1,
-            "cpu": count,
-            "memory": f"{count}GiB",
+            "vcpus": count,
+            "memory_mib": count * 1024,
             "images": [image],
         },
         request_id=uuid.uuid5(NAMESPACE, f"leads-{me['instance']}"),

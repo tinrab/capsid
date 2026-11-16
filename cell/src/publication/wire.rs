@@ -7,10 +7,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, ProcessIdentity, WorkloadId},
+    domain::{AttemptId, ProcessIdentity, WorkloadId, restart::BootTime},
     host,
     network::MAX_ROUTED_ATTEMPTS,
-    restart::BootTime,
     versions,
     workload::{HttpInspection, PublicationTarget},
 };

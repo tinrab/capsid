@@ -459,7 +459,7 @@ pub(crate) fn supervise(
                         argv: config.spec.argv.clone(),
                         env: launch_environment
                             .as_ref()
-                            .map_or(&config.spec.env, |environment| environment.expose())
+                            .map_or(&config.spec.environment, |environment| environment.expose())
                             .clone(),
                         settings: config.spec.process.clone(),
                     },

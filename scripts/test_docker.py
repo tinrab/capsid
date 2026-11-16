@@ -492,7 +492,7 @@ def main():
             "--name",
             "flaky",
             "--restart",
-            "on-failure",
+            "on_failure",
             IMAGE,
             "--",
             "/bin/sh",

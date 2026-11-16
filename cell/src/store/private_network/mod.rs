@@ -7,10 +7,10 @@ use crate::{
     domain::{
         AttemptId, DesiredState, Instance, InstanceId, NetworkId, NodeId, ObservedState, RequestId,
         ServiceId,
+        private_network::{Attachment, ServicePort},
     },
     private_network::{
-        Attachment, ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network,
-        NetworkSpec, Service, ServicePort,
+        ConnectRequest, ConnectionStatus, Denial, Inspection, Member, Network, NetworkSpec, Service,
     },
     workload::{Lifecycle, State, Workload},
 };
@@ -147,7 +147,7 @@ impl ControllerStore {
                     worker: instance.worker,
                     active: crate::private_network::active(instance)
                         && roles[&instance.id].may_call,
-                    ready: crate::private_network::ready(instance) && roles[&instance.id].may_serve,
+                    ready: instance.serves_traffic() && roles[&instance.id].may_serve,
                     attachment: attachment.clone(),
                     denial: if !crate::private_network::active(instance)
                         || !roles[&instance.id].may_call
@@ -166,7 +166,7 @@ impl ControllerStore {
                                 .iter()
                                 .filter(|backend| {
                                     backend.worker.is_some() == instance.worker.is_some()
-                                        && crate::private_network::ready(backend)
+                                        && backend.serves_traffic()
                                         && roles[&backend.id].may_serve
                                         && backend.spec.private_network.as_ref().is_some_and(|a| {
                                             a.network == network.id
@@ -202,7 +202,7 @@ impl ControllerStore {
         request: &ConnectRequest,
         worker: Option<NodeId>,
     ) -> Result<(NetworkId, ServiceId, ServicePort), StoreError> {
-        let source = self.get(&request.instance.to_string())?;
+        let source = self.get(request.instance)?;
         // The owning worker checks its live local attempt before
         // asking. A job can connect before its first application observation
         // reaches the controller. Pending intent remains bound to that worker
@@ -262,14 +262,14 @@ impl ControllerStore {
         worker: Option<NodeId>,
     ) -> Result<(ServiceId, Vec<Instance>), StoreError> {
         let (network, service, binding) = self.private_source(request, worker)?;
-        let caller = self.get(&request.instance.to_string())?.spec.egress;
+        let caller = self.get(request.instance)?.spec.egress;
         let mut instances = self.list()?;
         instances.sort_by_key(|i| i.id);
         let mut targets = Vec::new();
         let mut broader = false;
         for instance in instances {
             if instance.worker.is_some() == worker.is_some()
-                && crate::private_network::ready(&instance)
+                && instance.serves_traffic()
                 && self.private_role(&instance)?.may_serve
                 && instance
                     .spec
@@ -300,9 +300,9 @@ impl ControllerStore {
         attempt: AttemptId,
     ) -> Result<Instance, StoreError> {
         let (network, current, binding) = self.private_source(request, Some(worker))?;
-        let instance = self.get(&target.to_string())?;
+        let instance = self.get(target)?;
         if !self
-            .get(&request.instance.to_string())?
+            .get(request.instance)?
             .spec
             .egress
             .covers(&instance.spec.egress)
@@ -312,7 +312,7 @@ impl ControllerStore {
 
         if current != service
             || instance.attempt != attempt
-            || !crate::private_network::ready(&instance)
+            || !instance.serves_traffic()
             || !self.private_role(&instance)?.may_serve
             || !instance
                 .spec

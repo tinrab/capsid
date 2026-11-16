@@ -398,7 +398,7 @@ fn test_authoritative_attempt_checks_reject_foreign_nodes_unknown_attempts_and_s
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let node = NodeId::new();
     let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":"remote", "image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":"remote", "image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let instance = store
         .create_on(RequestId::new(), spec, Some(node))?
@@ -454,7 +454,7 @@ fn test_workspace_startup_admits_workspace_control_without_application_access() 
     let node = NodeId::new();
     let spec = serde_json::from_value(serde_json::json!({
         "name":"booting", "image":"a".repeat(64), "argv":["/bin/true"],
-        "env":{}, "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
+        "environment":{}, "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))?;
     let instance = store
         .create_on(RequestId::new(), spec, Some(node))?

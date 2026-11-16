@@ -136,7 +136,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
         let mut run = revision.spec.run(revision.id);
         run.name = format!("wl-{}", replica.run_request);
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},
+            "name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let instance = store

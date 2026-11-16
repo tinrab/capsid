@@ -3,7 +3,7 @@ use std::fs;
 use super::*;
 use crate::{
     api::control::dispatch,
-    domain::{NamedCreation, ObservedState, ResourceLimits, Runtime},
+    domain::{Launch, NamedCreation, ObservedState, Resources, Runtime, Source},
     error::Category,
     host::StateLayout,
     preparation::ImageJobs,
@@ -63,9 +63,9 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         name: "retry".to_owned(),
         image: "a".repeat(64),
         argv: vec!["/echo".to_owned()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
-        resources: ResourceLimits::default(),
+        resources: Resources::default(),
     };
     let original = store.create(request_id, spec.clone())?;
     store.observe(
@@ -132,30 +132,9 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
 
     let request_id = RequestId::new();
     let run = RunSpec {
-        isolation: Default::default(),
-        runtime: Runtime::Firecracker,
-        template: None,
-        workspaces: Vec::new(),
-        private_network: None,
-        secret_environment: Default::default(),
-        ledgers: Default::default(),
-        children: None,
-        readiness: None,
-        restart: Default::default(),
-        auto_remove: false,
-        mounts: Vec::new(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
         name: "named-retry".to_owned(),
-        image: "alias-no-longer-present".to_owned(),
-        pull_policy: Default::default(),
-        argv: Vec::new(),
-        entrypoint: None,
-        environment: Default::default(),
-        working_directory: None,
-        user: None,
-        stop_signal: None,
-        resources: ResourceLimits::default(),
+        auto_remove: false,
+        launch: Launch::new(Source::Image("alias-no-longer-present".to_owned())),
     };
     let original = store.create_run(
         request_id,
@@ -179,9 +158,9 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
             name: run.name.clone(),
             image: "b".repeat(64),
             argv: vec!["/app".to_owned()],
-            env: Default::default(),
+            environment: Default::default(),
             process: Default::default(),
-            resources: run.resources.clone(),
+            resources: run.launch.resources.clone(),
         },
     )?;
     store.observe(
@@ -237,14 +216,8 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         None,
     );
     assert!(busy.is_err_and(|error| error.category() == Category::Busy));
-    let changed = RunSpec {
-        template: None,
-        restart: Default::default(),
-        egress: Default::default(),
-        published_ports: Vec::new(),
-        image: "a different alias".to_owned(),
-        ..run
-    };
+    let mut changed = run.clone();
+    changed.launch.source = Source::Image("a different alias".to_owned());
     let conflict = dispatch(
         Action::Run(RunRequest {
             worker: None,

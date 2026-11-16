@@ -6,12 +6,14 @@ use uuid::Uuid;
 
 use super::{ControllerStore, Resource, StoreError, find_instance};
 use crate::{
-    domain::{DesiredState, Instance, LedgerId, RequestId},
+    domain::{
+        DesiredState, Instance, LedgerId, NAME, RequestId,
+        ledger::{Access, Binding},
+    },
     ledger::{
-        Access, AppendRequest, Appended, Binding, Entry, Lease, LeaseRequest, LeaseToken, Ledger,
-        LedgerOperation, LedgerReply, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES,
-        MAX_READ_ENTRIES, Page, Query, Snapshot, SnapshotRequest, Spec, State, Writer,
-        validate_bindings, validate_name,
+        AppendRequest, Appended, Entry, Lease, LeaseRequest, LeaseToken, Ledger, LedgerOperation,
+        LedgerReply, MAX_LEASE_MILLIS, MAX_LEDGERS, MAX_READ_BYTES, MAX_READ_ENTRIES, Page, Query,
+        Snapshot, SnapshotRequest, Spec, State, Writer,
     },
 };
 
@@ -22,7 +24,7 @@ pub(crate) fn events_name(workload: &str) -> String {
 }
 
 pub(crate) fn ensure_events(connection: &Connection, name: &str) -> Result<(), StoreError> {
-    validate_name(name)?;
+    NAME.validate(name)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM ledgers WHERE name=?1)",
         [name],
@@ -724,7 +726,7 @@ fn holds(connection: &Connection, holder: Writer) -> Result<bool, StoreError> {
 }
 
 pub(crate) fn pin(connection: &Connection, bindings: &mut [Binding]) -> Result<(), StoreError> {
-    validate_bindings(bindings)?;
+    Binding::validate_all(bindings)?;
     for binding in bindings {
         let ledger = find(connection, &binding.name)?;
         if binding.ledger.is_some_and(|pinned| pinned != ledger.id) {

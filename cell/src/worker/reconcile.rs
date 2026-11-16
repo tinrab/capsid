@@ -7,10 +7,7 @@ use super::Worker;
 use crate::{
     checkpoint::restore,
     disk::{self, Disk, DiskLease},
-    domain::{
-        CleanupState, DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage,
-        WorkerRecord,
-    },
+    domain::{DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage},
     egress::{self, grants::Scope},
     error::Category,
     fault, host,
@@ -19,7 +16,7 @@ use crate::{
     runtime::docker,
     supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
     versions,
-    worker::IntentStore,
+    worker::{CleanupState, IntentStore, WorkerRecord},
 };
 
 const CONTAINER_COLLECTION: Duration = Duration::from_secs(60);

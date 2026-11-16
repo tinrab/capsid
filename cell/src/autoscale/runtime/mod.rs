@@ -9,9 +9,8 @@ use std::{
 
 use super::{ConnectionDemand, Control, Demand, Direction, Mode, Progress, Source, Window};
 use crate::{
-    domain::{DesiredState, ObservedState},
+    domain::{DesiredState, ObservedState, restart::BootTime},
     host, publication, reason,
-    restart::BootTime,
     store::ControllerStore,
     workload::{PublicationTarget, State, Workload},
 };
@@ -58,7 +57,7 @@ impl Runtime {
         mut control: Control,
         now: &BootTime,
     ) -> io::Result<()> {
-        let workload = store.workload(&control.workload.to_string())?;
+        let workload = store.workload(control.workload)?;
         if control.observer != Some(self.observer) {
             control.observer = Some(self.observer);
             control.observer_started = Some(now.clone());
@@ -189,7 +188,7 @@ fn ready_targets(
                     .map_or(String::new(), |reason| format!(": {reason}"))
             )));
         };
-        let instance = store.get(&instance.to_string())?;
+        let instance = store.get(instance)?;
         if instance.desired != DesiredState::Running {
             return Err(io::Error::other(if store.manually_stopped(&instance)? {
                 "replica is manually suspended; explicit start is required"

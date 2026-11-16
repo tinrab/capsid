@@ -622,7 +622,7 @@ pub(crate) fn check(store: &ControllerStore, target: &Target, access: Access) ->
         return Ok(());
     }
 
-    let instance = store.get(&target.instance.to_string())?;
+    let instance = store.get(target.instance)?;
     if let Access::WorkspaceData { attachment, grant } = access {
         crate::workspace::data::check_destination(store, target, attachment, grant)?;
     }

@@ -6,8 +6,7 @@ use crate::{
         Control, Decision, Mode, Source,
         queue::{Authority, Mutation, Observation, Operation, Phase, Report, Retirement, State},
     },
-    domain::{DesiredState, ObservedState, RequestId, WorkloadId},
-    restart::BootTime,
+    domain::{DesiredState, ObservedState, RequestId, WorkloadId, restart::BootTime},
     workload::{Lifecycle, MAX_REPLICAS, PublicationTarget, Workload},
 };
 

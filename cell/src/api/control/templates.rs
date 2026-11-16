@@ -22,7 +22,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     match action {
         Action::TemplateCreate(request) => {
             if let Some(record) = store.template_create_replay(&request)? {
-                return encode(store.inspect_template(&record.id.to_string())?);
+                return encode(store.inspect_template(record.id)?);
             }
 
             let instance = store.get(&request.instance)?;
@@ -55,13 +55,13 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 })?;
             files::headroom(root, reservation.saturating_add(reserved.disk_bytes))?;
             let record = store.create_template(&request, reservation)?;
-            encode(store.inspect_template(&record.id.to_string())?)
+            encode(store.inspect_template(record.id)?)
         }
         Action::Templates => {
             let mut values = Vec::new();
             for record in store.templates()? {
                 if record.state != State::Deleted {
-                    values.push(store.inspect_template(&record.id.to_string())?);
+                    values.push(store.inspect_template(record.id)?);
                 }
             }
             encode(values)
@@ -69,7 +69,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::Template(target) => encode(store.inspect_template(&target)?),
         Action::TemplateRemove(target, request) => {
             let record = store.remove_template(&target, request.request_id)?;
-            encode(store.inspect_template(&record.id.to_string())?)
+            encode(store.inspect_template(record.id)?)
         }
         _ => unreachable!("action routed to the wrong resource handler"),
     }

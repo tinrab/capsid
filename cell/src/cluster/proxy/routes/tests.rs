@@ -55,7 +55,7 @@ impl Fixture {
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"base","egress":"none",
-            "publish":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
+            "published_ports":["127.0.0.1:8000:8080"],"placement":{"mode":"cluster"}}),
         )?;
         let workload = store.deploy_workload(RequestId::new(), spec)?.id;
         let route = Route {

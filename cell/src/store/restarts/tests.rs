@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::{
-    domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime},
+    domain::{Instance, InstanceSpec, ObservedState, RequestId, Runtime, restart::Policy},
     host::StateLayout,
-    restart::{Policy, delay_ms},
+    restart::delay_ms,
 };
 
 fn instance(
@@ -12,8 +12,8 @@ fn instance(
     policy: Policy,
 ) -> Result<Instance, Box<dyn std::error::Error>> {
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"retry", "image":"a".repeat(64), "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "restart":policy
+        "name":"retry", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "restart":policy
     }))?;
     Ok(store.create(RequestId::new(), spec)?.instance)
 }
@@ -188,14 +188,15 @@ fn test_a_remote_instance_restarts_on_its_own_worker_after_it_reports_terminatio
     use std::num::NonZeroU64;
 
     use crate::{
-        domain::{CleanupState, NodeId, WorkerRecord},
+        domain::NodeId,
         execution::{Observation, command_receipt},
+        worker::{CleanupState, WorkerRecord},
     };
 
     let mut store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let node = NodeId::new();
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"remote", "image":"a".repeat(64), "argv":["/bin/true"], "env":{},
+        "name":"remote", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}, "restart":Policy::OnFailure
     }))?;
     let first = store

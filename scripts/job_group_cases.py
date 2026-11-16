@@ -215,7 +215,7 @@ def retries_and_timeouts(lab):
         group,
         "retry-known",
         "if [ ! -e /tmp/failed ]; then touch /tmp/failed; /bin/busybox sync; echo first-failure; exit 7; fi; echo retry-success",
-        retry="on-failure",
+        retry="on_failure",
         attempts=2,
         discard_response=True,
     )
@@ -278,7 +278,7 @@ def restore_unknown(lab):
         group,
         "unknown-held",
         "echo held-start; while [ ! -e /tmp/release ]; do sleep 0.1; done; sleep 2; echo held-done",
-        retry="on-failure",
+        retry="on_failure",
         attempts=2,
         timeout_ms=180000,
     )

@@ -51,15 +51,15 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
 pub(crate) async fn attachment(
     client: &Client,
     target: Option<String>,
-    provide: Vec<cell::private_network::ServicePort>,
-    allow: Vec<cell::private_network::ServicePort>,
-) -> io::Result<Option<cell::private_network::Attachment>> {
+    provide: Vec<cell::domain::private_network::ServicePort>,
+    allow: Vec<cell::domain::private_network::ServicePort>,
+) -> io::Result<Option<cell::domain::private_network::Attachment>> {
     let Some(target) = target else {
         return Ok(None);
     };
     let network: cell::private_network::Network =
         client.get(&format!("/v1/networks/{target}")).await?;
-    let attachment = cell::private_network::Attachment {
+    let attachment = cell::domain::private_network::Attachment {
         network: network.id,
         provide,
         allow,

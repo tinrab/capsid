@@ -5,9 +5,8 @@ use super::{
     Outcome, RequestId, Result, Scope, Usage, fixture, fixture_with_requests, params, target,
 };
 use crate::{
-    domain::{InstanceSpec, OperationKind},
+    domain::{EgressPolicy, InstanceSpec, OperationKind},
     egress::{
-        EgressPolicy,
         access::Destination,
         grants::{Allowance, Authorization, OperationFilter},
     },
@@ -159,8 +158,8 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
             .is_err()
     );
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"other", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "egress":EgressPolicy::Restricted(grant.policy)
+        "name":"other", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
     }))?;
     let other = store.create(RequestId::new(), spec)?.instance;
     let foreign = store.issue_egress_grant(
@@ -261,8 +260,8 @@ fn test_broker_inspection_uses_overall_balances_and_pinned_secret_metadata() -> 
         Definition::Policy(policy),
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"with-api", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "egress":EgressPolicy::Restricted(selected.reference)
+        "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let issued = store.issue_egress_grant(

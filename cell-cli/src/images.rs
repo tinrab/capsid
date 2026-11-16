@@ -6,9 +6,10 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::{RequestId, RunState},
+    domain::RequestId,
     preparation::{self, CatalogEntry, ImportRequest, Preparation, PreparationState},
     pruning::{PruneOperation, PruneRequest, PruneState},
+    runs::RunState,
     store::Creation,
 };
 
@@ -227,7 +228,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
 }
 
 pub(crate) fn image_path(name: &str) -> io::Result<String> {
-    if cell::image::validate_alias(name).is_ok() {
+    if cell::domain::IMAGE_ALIAS.validate(name).is_ok() {
         return Ok(format!("/v1/image-catalog/{name}"));
     }
 
@@ -310,7 +311,7 @@ pub(crate) async fn wait_run(
             cell::runs::RunResponse::Pending(intent) => match intent.state {
                 RunState::Pending { stage } => {
                     if previous != Some(stage) {
-                        if stage == cell::domain::RunStage::Capacity
+                        if stage == cell::runs::RunStage::Capacity
                             && let Some(worker) = intent.worker
                         {
                             eprintln!(
@@ -320,12 +321,11 @@ pub(crate) async fn wait_run(
                             eprintln!(
                                 "run request {request}: {}",
                                 match stage {
-                                    cell::domain::RunStage::Capacity =>
-                                        "waiting for local capacity",
-                                    cell::domain::RunStage::Queued => "queued",
-                                    cell::domain::RunStage::Resolving => "resolving",
-                                    cell::domain::RunStage::Transferring => "transferring",
-                                    cell::domain::RunStage::Preparing => "preparing",
+                                    cell::runs::RunStage::Capacity => "waiting for local capacity",
+                                    cell::runs::RunStage::Queued => "queued",
+                                    cell::runs::RunStage::Resolving => "resolving",
+                                    cell::runs::RunStage::Transferring => "transferring",
+                                    cell::runs::RunStage::Preparing => "preparing",
                                 }
                             );
                         }

@@ -167,9 +167,9 @@ async fn test_local_authority_authenticates_the_node_and_cleans_up_stopped_dispa
     }))?;
     let policy = store.put_egress(RequestId::new(), "agent", None, definition)?;
     let spec: InstanceSpec = serde_json::from_value(json!({
-        "name":"stopped-agent", "image":"unused", "argv":["/bin/true"], "env":{},
-        "resources":cell::domain::ResourceLimits::default(),
-        "egress":cell::egress::EgressPolicy::Restricted(policy.reference)
+        "name":"stopped-agent", "image":"unused", "argv":["/bin/true"], "environment":{},
+        "resources":cell::domain::Resources::default(),
+        "egress":cell::domain::EgressPolicy::Restricted(policy.reference)
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let now = i64::try_from(cell::host::unix_millis()?)?;

@@ -126,7 +126,7 @@ impl Jobs {
                 continue;
             }
 
-            let instance = store.get(&value.instance.to_string())?;
+            let instance = store.get(value.instance)?;
             if instance.attempt != value.execution.attempt
                 || instance.desired != DesiredState::Running
                 || !crate::workspace::client_ready(&instance)

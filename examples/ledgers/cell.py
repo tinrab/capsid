@@ -9,7 +9,7 @@ credentials or cluster addresses are needed.
     me = cell.identity()
     tasks = cell.Ledger("tasks")
     index = tasks.append({"url": "https://example.com"})
-    worker = cell.spawn("crawler", image="crawler:1", command=["python", "crawl.py"])
+    worker = cell.spawn("crawler", image="crawler:1", argv=["python", "crawl.py"])
     print(worker.wait())
     model = cell.broker("anthropic")  # e.g. Anthropic(base_url=model, api_key="-")
 """
@@ -217,7 +217,7 @@ class _Held:
 def spawn(
     name,
     image,
-    command=None,
+    argv=None,
     kind="job",
     replicas=1,
     environment=None,
@@ -234,9 +234,9 @@ def spawn(
     `ledgers` maps this sandbox's binding names to `"read"` or `"append"`; a
     child never gets more than its parent. Retrying with the same `request_id`
     returns the original child. Children end when this sandbox ends. With
-    `restart="unless-stopped"`, a child restarts as the same replica even after
-    its VM dies; `"on-failure"` restarts only confirmed failures. `children`
-    gives the child its own budget, `{max, cpu, memory, images}`, taken from
+    `restart="unless_stopped"`, a child restarts as the same replica even after
+    its VM dies; `"on_failure"` restarts only confirmed failures. `children`
+    gives the child its own budget, `{max, vcpus, memory_mib, images}`, taken from
     this sandbox's.
     """
     client = _client(client)
@@ -253,8 +253,8 @@ def spawn(
     }
     if kind == "service":
         definition["replicas"] = replicas
-    if command is not None:
-        definition["command"] = command
+    if argv is not None:
+        definition["argv"] = argv
     if resources is not None:
         definition["resources"] = resources
     if restart is not None:

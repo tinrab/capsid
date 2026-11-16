@@ -608,8 +608,8 @@ def main():
         job_definition.write_text(
             'name = "peer-job"\nkind = "job"\nimage = "base"\n'
             'user = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\n'
-            'command = ["-c", "echo peer-job-complete; exit 0"]\n'
-            '[resources]\ncpu = 1\nmemory = "512MiB"\nwritable = "128MiB"\n'
+            'argv = ["-c", "echo peer-job-complete; exit 0"]\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 512\nwritable_mib = 128\n"
             '[placement]\nmode = "cluster"\n[placement.labels]\npool = "peer"\n'
         )
         job_request = str(uuid.uuid4())
@@ -646,7 +646,7 @@ def main():
         port = allocate_port()
         definition = root / "service.toml"
         definition.write_text(
-            f'name = "peer-web"\nkind = "service"\nimage = "base"\nreplicas = 1\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\ncommand = ["-c", {json.dumps("echo peer-boot; " + PROGRAM)}]\npublish = ["127.0.0.1:{port}:8080"]\n[resources]\ncpu = 1\nmemory = "512MiB"\nwritable = "128MiB"\n[readiness]\nkind = "http"\nport = 8080\npath = "/data"\ninterval_ms = 200\ntimeout_ms = 100\nsuccess_threshold = 1\nfailure_threshold = 3\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "peer"\n'
+            f'name = "peer-web"\nkind = "service"\nimage = "base"\nreplicas = 1\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = ["-c", {json.dumps("echo peer-boot; " + PROGRAM)}]\npublished_ports = ["127.0.0.1:{port}:8080"]\n[resources]\nvcpus = 1\nmemory_mib = 512\nwritable_mib = 128\n[readiness]\nkind = "http"\nport = 8080\npath = "/data"\ninterval_ms = 200\ntimeout_ms = 100\nsuccess_threshold = 1\nfailure_threshold = 3\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "peer"\n'
         )
         if args.private_services:
             with definition.open("a") as declaration:

@@ -4,11 +4,11 @@
 name = "session"
 kind = "job"
 image = "ledger-examples"
-command = ["python", "/app/session.py"]
+argv = ["python", "/app/session.py"]
 egress = "none"
 ledgers = [{ name = "session", access = "append" }]
 
 [resources]
-cpu = 1
-memory = "256MiB"
-writable = "64MiB"
+vcpus = 1
+memory_mib = 256
+writable_mib = 64

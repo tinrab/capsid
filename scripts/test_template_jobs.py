@@ -59,15 +59,15 @@ def definition(name, value=0, *, fail_once=False, mode="hold", timeout_ms=90000)
         "kind": "job",
         "template": "python",
         "egress": "none",
-        "command": ["/usr/local/bin/python3", "/work/project/job.py"],
+        "argv": ["/usr/local/bin/python3", "/work/project/job.py"],
         "environment": {
             "TASK_INPUT": str(value),
             "FAIL_ONCE": "yes" if fail_once else "no",
             "MODE": mode,
         },
-        "resources": {"cpu": 1, "memory": "512MiB", "writable": "128MiB"},
+        "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
         "job": {
-            "retry": "on-failure" if fail_once else "never",
+            "retry": "on_failure" if fail_once else "never",
             "max_attempts": 2 if fail_once else 1,
             "backoff_ms": 100,
             "timeout_ms": timeout_ms,
@@ -264,7 +264,7 @@ def main():
         remote = definition("invalid-remote")
         remote["placement"] = {"mode": "cluster", "labels": {}}
         wrong_size = definition("invalid-size")
-        wrong_size["resources"]["writable"] = "256MiB"
+        wrong_size["resources"]["writable_mib"] = 256
         for invalid in (remote, wrong_size):
             lab.request(
                 "POST",

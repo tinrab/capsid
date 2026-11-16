@@ -5,13 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, Resource, StoreError, WorkerJournal};
 use crate::{
-    domain::{
-        AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId, ObservedState,
-        RequestId, WorkerRecord,
-    },
+    domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, RequestId},
     execution::Command,
     node::{Capability, Inspection},
     remote_management::{self as protocol, Desired, Intent, Observation, State},
+    worker::{CleanupState, WorkerRecord},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

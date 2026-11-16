@@ -104,13 +104,13 @@ def plan(image, count, questions):
         image=image,
         kind="service",
         replicas=count,
-        command=["python", "/app/agents.py", "answer", str(count)],
+        argv=["python", "/app/agents.py", "answer", str(count)],
         # The same pinned policy: public access plus the same broker routes.
         egress=me["egress"],
         # An answerer whose VM dies restarts as the same replica, locally or
         # on its worker, and redoes its share; finished answers stand.
-        restart="unless-stopped",
-        resources={"cpu": 1, "memory": "256MiB", "writable": "64MiB"},
+        restart="unless_stopped",
+        resources={"vcpus": 1, "memory_mib": 256, "writable_mib": 64},
         ledgers={"tasks": "read", "answers": "append"},
         request_id=uuid.uuid5(NAMESPACE, f"answerers-{me['instance']}"),
     )

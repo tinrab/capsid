@@ -32,7 +32,7 @@ pub struct Spec {
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
-        domain::validate_instance_name(&self.name)?;
+        domain::NAME.validate(&self.name)?;
         if self.concurrency.get() > MAX_CONCURRENCY {
             return Err(Error::invalid("group concurrency must be 1..16"));
         }

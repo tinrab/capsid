@@ -113,7 +113,7 @@ pub async fn deploy(
 ) -> io::Result<ExitCode> {
     let mut spec = read_spec(file)?;
     if let Some(selector) = egress_policy {
-        spec.egress = crate::egress::selection(client, selector).await?;
+        spec.template.launch.egress = crate::egress::selection(client, selector).await?;
     }
 
     let request_id = request_id.unwrap_or_default();
@@ -247,7 +247,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
                     output::stdout(),
                     "{}\t{}\t{}",
                     value.revision.id,
-                    value.revision.spec.source,
+                    value.revision.spec.launch.source,
                     pinned,
                 )?;
             }
@@ -878,10 +878,10 @@ mod tests {
     fn test_definitions_normalize_defaults_quantities_and_port_spellings()
     -> Result<(), Box<dyn std::error::Error>> {
         let first: Spec = toml::from_str(
-            "name='web'\nkind='service'\nimage='hello'\npublish=['8080:80']\n[resources]\nmemory='1GiB'",
+            "name='web'\nkind='service'\nimage='hello'\npublished_ports=['8080:80']\n[resources]\nmemory_mib=1024",
         )?;
         let other: Spec = toml::from_str(
-            "image='hello'\nkind='service'\nname='web'\nreplicas=1\nrestart='never'\negress='public'\npublish=['127.0.0.1:8080:80/tcp']\n[resources]\ncpu=1\nmemory='1024MiB'\nwritable='2048MiB'",
+            "image='hello'\nkind='service'\nname='web'\nreplicas=1\nrestart='never'\negress='none'\npublished_ports=['127.0.0.1:8080:80/tcp']\n[resources]\nvcpus=1\nmemory_mib=1024\nwritable_mib=2048",
         )?;
         assert_eq!(first, other);
         Ok(())
@@ -897,8 +897,8 @@ mod tests {
             "restart='always'",
             "unknown=true",
             "[resources]\ncpus=1",
-            "[resources]\nmemory='1MB'",
-            "[resources]\nmemory='32MiB'",
+            "[resources]\nmemory='512MiB'",
+            "[resources]\nmemory_mib=32",
         ] {
             std::fs::write(
                 &path,
@@ -910,9 +910,9 @@ mod tests {
         assert!(read_spec(&path).is_err());
         std::fs::write(
             &path,
-            "name='batch'\nkind='job'\nimage='hello'\n[job]\nretry='on-failure'\nmax_attempts=3",
+            "name='batch'\nkind='job'\nimage='hello'\n[job]\nretry='on_failure'\nmax_attempts=3",
         )?;
-        assert_eq!(read_spec(&path)?.kind, cell::workload::Kind::Job);
+        assert_eq!(read_spec(&path)?.template.kind, cell::workload::Kind::Job);
         Ok(())
     }
 }

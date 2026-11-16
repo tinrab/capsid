@@ -441,11 +441,11 @@ impl Client {
         &self,
         name: &str,
         request: RequestId,
-        expected: Option<crate::secrets::Reference>,
+        expected: Option<crate::domain::SecretReference>,
         value: &crate::secrets::Value,
     ) -> io::Result<crate::secrets::Metadata> {
         use axum::http::{HeaderMap, HeaderValue};
-        crate::secrets::validate_name(name)?;
+        crate::domain::SECRET_NAME.validate(name)?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "content-type",

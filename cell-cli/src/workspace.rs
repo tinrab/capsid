@@ -65,7 +65,7 @@ pub enum Commands {
 }
 
 fn path(target: &str) -> io::Result<String> {
-    cell::volume::validate_selector(target)?;
+    cell::domain::SELECTOR.validate(target)?;
     Ok(format!("/v1/workspaces/{target}"))
 }
 

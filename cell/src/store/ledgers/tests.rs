@@ -215,7 +215,7 @@ fn bound_spec(name: &str, bindings: Vec<Binding>) -> InstanceSpec {
         name: name.to_owned(),
         image: "image".to_owned(),
         argv: vec!["/app/hello".to_owned()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
         resources: Default::default(),
     }

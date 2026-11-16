@@ -6,8 +6,8 @@ use std::{
 
 use cell::{
     client::Client,
-    domain::RequestId,
-    secrets::{HostKey, Metadata, Reference, Value},
+    domain::{RequestId, SecretReference},
+    secrets::{HostKey, Metadata, Value},
 };
 use clap::Subcommand;
 
@@ -21,7 +21,7 @@ pub enum Commands {
     Put {
         name: String,
         #[arg(long)]
-        expect: Option<Reference>,
+        expect: Option<SecretReference>,
         #[arg(long)]
         request_id: Option<RequestId>,
         #[arg(long)]
@@ -57,7 +57,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             request_id,
             json,
         } => {
-            cell::secrets::validate_name(&name)?;
+            cell::domain::SECRET_NAME.validate(&name)?;
             let health: serde_json::Value = client.get("/v1/health").await?;
             if health
                 .get("managed_secret_key_configured")
@@ -101,7 +101,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
             }
         }
         Commands::Inspect { name } => {
-            cell::secrets::validate_name(&name)?;
+            cell::domain::SECRET_NAME.validate(&name)?;
             let metadata: Metadata = client.get(&format!("/v1/secrets/{name}")).await?;
             crate::print_json(&metadata)?;
         }
@@ -109,8 +109,8 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<ExitCode>
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn parse_bindings(values: Vec<String>) -> io::Result<cell::secrets::Bindings> {
-    let mut bindings = cell::secrets::Bindings::new();
+pub fn parse_bindings(values: Vec<String>) -> io::Result<cell::domain::SecretBindings> {
+    let mut bindings = cell::domain::SecretBindings::new();
     for value in values {
         let (name, reference) = value
             .split_once('=')
@@ -123,6 +123,6 @@ pub fn parse_bindings(values: Vec<String>) -> io::Result<cell::secrets::Bindings
         }
     }
 
-    cell::secrets::validate_bindings(&bindings, &Default::default())?;
+    cell::domain::validate_secret_bindings(&bindings, &Default::default())?;
     Ok(bindings)
 }

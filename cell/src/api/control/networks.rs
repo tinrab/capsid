@@ -19,11 +19,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     match action {
         Action::PrivateConnect(request) => {
             let (service, target) = store.private_destination(&request, None)?;
-            crate::private_network::verify_source(
-                root,
-                &store.get(&request.instance.to_string())?,
-                &request,
-            )?;
+            crate::private_network::verify_source(root, &store.get(request.instance)?, &request)?;
             let config: SupervisorConfig =
                 host::read_json(&root.attempt(target.attempt).supervisor())?;
             if config.instance != target.id || config.attempt != target.attempt {

@@ -2,8 +2,8 @@ use std::{cmp::Ordering, io, path::Path};
 
 use crate::{
     autoscale::{Control, Demand, Direction, HttpDemand, Progress, SAMPLE_MAX_AGE_MS, Source},
+    domain::restart::BootTime,
     publication,
-    restart::BootTime,
     store::ControllerStore,
     workload::Workload,
 };
@@ -130,7 +130,7 @@ mod tests {
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let spec: Spec = serde_json::from_value(
             serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
-            "http":{},"publish":["8080:80"],"egress":"none",
+            "http":{},"published_ports":["8080:80"],"egress":"none",
             "autoscale":{"min_replicas":0,"max_replicas":2,"scale_up_window_ms":1000,"scale_down_window_ms":2000,"cooldown_ms":1000,
                 "source":{"kind":"http","concurrency_per_replica":1}}}),
         )?;

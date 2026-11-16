@@ -3,16 +3,14 @@ pub(crate) mod runtime;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     domain::{
-        AttemptId, Instance, InstanceId, InstanceSpec, Isolation, PullPolicy, RequestId,
-        ResourceLimits, RunIntent, RunSpec, Runtime,
+        AttemptId, EgressPolicy, Instance, InstanceId, InstanceSpec, Launch, LeaseId, NAME, PoolId,
+        PullPolicy, RequestId, Resources, RunSpec, SELECTOR, Source, TemplateId, restart::BootTime,
     },
-    egress::EgressPolicy,
     error::{Error, Result},
-    restart::BootTime,
+    runs::RunIntent,
 };
 
 pub const MAX_POOLS: u32 = 32;
@@ -71,7 +69,8 @@ pub struct Spec {
     #[serde(default = "readiness_default")]
     pub ready_timeout_ms: u64,
 
-    pub resources: ResourceLimits,
+    #[serde(default)]
+    pub resources: Resources,
 
     #[serde(default)]
     pub egress: EgressPolicy,
@@ -88,8 +87,8 @@ pub struct Spec {
 
 impl Spec {
     pub fn validate(&self) -> Result<()> {
-        crate::domain::validate_instance_name(&self.name)?;
-        crate::domain::validate_instance_selector(&self.template)?;
+        NAME.validate(&self.name)?;
+        SELECTOR.validate(&self.template)?;
         if self.max_total == 0
             || self.max_total > MAX_MEMBERS
             || self.ready > self.max_total
@@ -107,30 +106,17 @@ impl Spec {
 
     pub(crate) fn run(&self) -> RunSpec {
         RunSpec {
-            runtime: Runtime::Firecracker,
-            isolation: Isolation::Standard,
-            template: Some(self.template.clone()),
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: BTreeMap::new(),
-            ledgers: Default::default(),
-            children: None,
-            readiness: self.readiness.clone(),
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: self.egress,
-            published_ports: Vec::new(),
             name: self.name.clone(),
-            image: String::new(),
-            pull_policy: PullPolicy::Never,
-            argv: self.argv.clone(),
-            entrypoint: None,
-            environment: self.environment.clone(),
-            working_directory: None,
-            user: None,
-            stop_signal: None,
-            resources: self.resources.clone(),
+            auto_remove: false,
+            launch: Launch {
+                pull_policy: PullPolicy::Never,
+                argv: self.argv.clone(),
+                environment: self.environment.clone(),
+                readiness: self.readiness.clone(),
+                egress: self.egress,
+                resources: self.resources.clone(),
+                ..Launch::new(Source::Template(self.template.clone()))
+            },
         }
     }
 }
@@ -157,13 +143,13 @@ pub enum State {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
-    pub id: Uuid,
+    pub id: PoolId,
 
     pub request_id: RequestId,
 
     pub spec: Spec,
 
-    pub template: Uuid,
+    pub template: TemplateId,
 
     pub manifest: cell_protocol::ContentDigest,
 
@@ -216,7 +202,7 @@ pub enum MemberState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Member {
-    pub pool: Uuid,
+    pub pool: PoolId,
 
     pub run_request: RequestId,
 
@@ -304,9 +290,9 @@ pub struct ClaimRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claim {
-    pub id: Uuid,
+    pub id: LeaseId,
 
-    pub pool: Uuid,
+    pub pool: PoolId,
 
     pub request: ClaimRequest,
 
@@ -320,7 +306,7 @@ pub struct Claim {
 pub struct Deadline {
     pub version: u32,
 
-    pub lease: Uuid,
+    pub lease: LeaseId,
 
     pub selection: Selection,
 }

@@ -151,7 +151,7 @@ def main():
         )
 
         port = unused_port()
-        run("web", port, options=("--restart", "on-failure"))
+        run("web", port, options=("--restart", "on_failure"))
         initial = session.wait(lambda: ready("web", False))
         assert (
             shell("web", "/bin/busybox wget -qO- http://127.0.0.1:8080/data")
@@ -292,7 +292,7 @@ def main():
         port = unused_port()
         definition = root / "slow.toml"
         definition.write_text(
-            f'name="slow"\nkind="service"\nimage="app"\nentrypoint="/bin/sh"\ncommand=["-c",{json.dumps(PROGRAM)}]\npublish=["{port}:8080"]\negress="none"\n[resources]\ncpu=1\nmemory="128MiB"\nwritable="32MiB"\n[readiness]\nkind="http"\nport=8080\npath="/cgi-bin/slow"\ninterval_ms=200\ntimeout_ms=100\nsuccess_threshold=2\nfailure_threshold=2\n'
+            f'name="slow"\nkind="service"\nimage="app"\nentrypoint="/bin/sh"\nargv=["-c",{json.dumps(PROGRAM)}]\npublished_ports=["{port}:8080"]\negress="none"\n[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n[readiness]\nkind="http"\nport=8080\npath="/cgi-bin/slow"\ninterval_ms=200\ntimeout_ms=100\nsuccess_threshold=2\nfailure_threshold=2\n'
         )
         child = subprocess.Popen(
             [

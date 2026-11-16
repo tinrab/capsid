@@ -4,9 +4,9 @@ use std::{error::Error, fs};
 
 use super::*;
 use crate::{
-    domain::{InstanceSpec, NodeId, ResourceLimits, Runtime},
+    domain::{InstanceSpec, NodeId, Resources, Runtime, VolumeMount},
     host::StateLayout,
-    volume::{Mount, VolumeSpec},
+    volume::VolumeSpec,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -29,7 +29,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
     )?;
     f.store
         .request(f.client.id, RequestId::new(), OperationKind::Start)?;
-    let current = f.store.get(&f.client.id.to_string())?;
+    let current = f.store.get(f.client.id)?;
     assert_ne!(current.attempt, f.client.attempt);
     assert_eq!(
         current.startup_workspaces,
@@ -47,7 +47,7 @@ fn test_restart_freezes_attached_workspaces_before_dispatch() -> Result {
         },
     )?;
     assert_eq!(
-        f.store.get(&f.client.id.to_string())?.startup_workspaces,
+        f.store.get(f.client.id)?.startup_workspaces,
         current.startup_workspaces
     );
     Ok(())
@@ -61,9 +61,9 @@ fn spec(name: &str) -> InstanceSpec {
         name: name.into(),
         image: "image".into(),
         argv: vec!["/app/hello".into()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
-        resources: ResourceLimits::default(),
+        resources: Resources::default(),
         private_network: None,
         secret_environment: Default::default(),
         ledgers: Default::default(),
@@ -101,7 +101,7 @@ impl Fixture {
         )?;
         store.observe_volume(volume.id, VolumeState::Ready)?;
         let mut storage = spec("storage");
-        storage.mounts.push(Mount {
+        storage.mounts.push(VolumeMount {
             volume: volume.id,
             target: workspace::STORAGE_TARGET.into(),
             read_only: false,

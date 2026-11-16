@@ -2,9 +2,12 @@ use rusqlite::{TransactionBehavior, params};
 
 use super::{ControllerStore, StoreError, request_in_transaction};
 use crate::{
-    domain::{AttemptId, DesiredState, InstanceId, OperationKind},
+    domain::{
+        AttemptId, DesiredState, InstanceId, OperationKind,
+        restart::{BootTime, Control, Phase, Plan},
+    },
     placement::{self, Candidate},
-    restart::{BootTime, Control, Decision, Origin, Phase, Plan, decision},
+    restart::{Decision, Origin, decision},
 };
 
 impl ControllerStore {

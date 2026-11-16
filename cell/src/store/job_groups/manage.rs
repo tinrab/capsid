@@ -4,11 +4,12 @@ use super::{
     ControllerStore, Request, StoreError, find, members, receipt, request, save, workloads,
 };
 use crate::{
-    domain::{JobGroupId, OperationKind, RequestId, RunState},
+    domain::{JobGroupId, OperationKind, RequestId},
     job::{Outcome, State as JobState},
     job_group::{Group, Inspection, Member, Progress, State},
     restart::Origin,
-    store::{jobs, request_in_transaction},
+    runs::RunState,
+    store::{Selector, jobs, request_in_transaction},
     workload::{Lifecycle, State as ReplicaState},
 };
 
@@ -17,7 +18,8 @@ fn matches_target(target: &str, accepted: &str, group: JobGroupId) -> bool {
 }
 
 impl ControllerStore {
-    pub fn inspect_job_group(&self, target: &str) -> Result<Inspection, StoreError> {
+    pub fn inspect_job_group(&self, target: impl Selector) -> Result<Inspection, StoreError> {
+        let target = &*target.selector();
         let group = find(&self.connection, target)?;
         let mut values = Vec::new();
         for member in members(&self.connection, Some(group.id))? {

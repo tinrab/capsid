@@ -2,11 +2,8 @@ use std::{error::Error, fs, path::Path};
 
 use super::*;
 use crate::{
-    domain::{InstanceSpec, NodeId},
-    egress::{
-        EgressPolicy,
-        access::{Destination, Operation, Permission},
-    },
+    domain::{EgressPolicy, InstanceSpec, NodeId},
+    egress::access::{Destination, Operation, Permission},
     host::StateLayout,
 };
 
@@ -47,8 +44,8 @@ fn fixture_with_requests(path: &Path, requests: u64) -> Result<Fixture> {
         }),
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(),
+        "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(),
         "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
     let creation = store.create(RequestId::new(), spec)?;
@@ -116,8 +113,8 @@ fn test_confirmed_termination_before_issuance_survives_reopen_and_fences_late_la
         mut store, grant, ..
     } = fixture(&path)?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"late-grant", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "egress":EgressPolicy::Restricted(grant.policy)
+        "name":"late-grant", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(grant.policy)
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let owner = Scope {
@@ -570,8 +567,8 @@ fn test_broker_rules_and_nested_budgets_are_checked_before_charging_either_owner
         Definition::Policy(policy),
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"with-api", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "egress":EgressPolicy::Restricted(selected.reference)
+        "name":"with-api", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Restricted(selected.reference)
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let issued = store.issue_egress_grant(
@@ -702,8 +699,8 @@ fn test_a_brokered_guest_lists_its_routes_and_usage_without_the_credential() -> 
         Definition::Policy(policy),
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"brokered", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":crate::domain::ResourceLimits::default(), "egress":EgressPolicy::Brokered(selected.reference)
+        "name":"brokered", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":crate::domain::Resources::default(), "egress":EgressPolicy::Brokered(selected.reference)
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let call = GuestCall {

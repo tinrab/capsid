@@ -8,37 +8,10 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    domain::{self, AttemptId, InstanceId, InstanceSpec},
+    domain::{self, AttemptId, InstanceId, InstanceSpec, private_network::Attachment},
     error::{Error, Result},
-    private_network::Attachment,
     versions,
 };
-
-pub use crate::domain::SecretBindings as Bindings;
-
-pub fn validate_bindings(bindings: &Bindings, ordinary: &BTreeMap<String, String>) -> Result<()> {
-    if bindings.len().saturating_add(ordinary.len()) > 128 {
-        return Err(Error::invalid(
-            "combined application environment exceeds 128 entries",
-        ));
-    }
-
-    for (name, reference) in bindings {
-        if name.is_empty() || name.len() > 128 || name.contains(['=', '\0']) {
-            return Err(Error::invalid("invalid secret environment name"));
-        }
-
-        if ordinary.contains_key(name) {
-            return Err(Error::invalid(
-                "secret and ordinary environment names overlap",
-            ));
-        }
-        if reference.id.is_nil() || reference.revision.get() > i64::MAX as u64 {
-            return Err(Error::invalid("invalid secret environment reference"));
-        }
-    }
-    Ok(())
-}
 
 pub struct LaunchEnvironment {
     values: BTreeMap<String, String>,
@@ -119,7 +92,7 @@ impl LaunchEnvironment {
         settings: &cell_protocol::ProcessSettings,
         workspaces: &[cell_protocol::workspace::RequiredMount],
     ) -> Result<()> {
-        domain::validate_application_input(argv, &self.values)?;
+        domain::validate_process_input(argv, &self.values)?;
         if argv.is_empty() || argv[0].is_empty() {
             return Err(Error::invalid("invalid application command"));
         }
@@ -276,10 +249,10 @@ fn validate_incoming(
         ));
     }
 
-    validate_bindings(&spec.secret_environment, &spec.env)?;
-    if incoming.env.len() != spec.env.len() + spec.secret_environment.len()
+    domain::validate_secret_bindings(&spec.secret_environment, &spec.environment)?;
+    if incoming.env.len() != spec.environment.len() + spec.secret_environment.len()
         || spec
-            .env
+            .environment
             .iter()
             .any(|(name, value)| incoming.env.get(name) != Some(value))
         || spec

@@ -23,8 +23,8 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
         let mut run = revision.spec.run(revision.id);
         run.name = format!("wl-{request}");
         let resolved: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":run.name,"image":"a".repeat(64),"argv":["application"],"env":{},
-            "resources":domain::ResourceLimits::default(),"private_network":revision.spec.private_network
+            "name":run.name,"image":"a".repeat(64),"argv":["application"],"environment":{},
+            "resources":domain::Resources::default(),"private_network":revision.spec.launch.private_network
         }))?;
         let source = store.request_revision_source(revision.id)?;
         let manifest = cell_protocol::ContentDigest::read(b"private rollout".as_slice())?;
@@ -47,7 +47,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
                 readiness: None,
             },
         )?;
-        Ok(store.get(&instance.id.to_string())?)
+        Ok(store.get(instance.id)?)
     };
     let workload = store.deploy_workload(RequestId::new(), definition.clone())?;
     let replica = &workload.replicas[0];
@@ -70,7 +70,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
         old.id
     );
     let mut next = definition;
-    next.command = vec!["replacement".into()];
+    next.template.launch.argv = vec!["replacement".into()];
     let updated = store.deploy_workload(RequestId::new(), next)?;
     let rollout = updated.replicas[0]
         .rollout
@@ -92,10 +92,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
         UpdatePhase::Switching,
         Some(candidate.id),
     )?;
-    assert_eq!(
-        store.get(&old.id.to_string())?.desired,
-        DesiredState::Running
-    );
+    assert_eq!(store.get(old.id)?.desired, DesiredState::Running);
     assert!(store.private_destination(&request(&old), None).is_err());
     assert_eq!(
         store.private_destination(&request(&candidate), None)?.1.id,
@@ -122,8 +119,8 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
                 allow: Vec<&str>|
      -> Result<InstanceSpec, serde_json::Error> {
         serde_json::from_value(
-            serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["app"],"env":{},
-            "resources":domain::ResourceLimits::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
+            serde_json::json!({"name":name,"image":"a".repeat(64),"argv":["app"],"environment":{},
+            "resources":domain::Resources::default(),"private_network":{"network":network.id,"provide":provide,"allow":allow}}),
         )
     };
     let source = store
@@ -163,7 +160,7 @@ fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt
     let (service, selected) = store.private_destination(&request, Some(source_node))?;
     assert_eq!(selected.id, target.id);
     assert!(matches!(
-        store.get(&source.id.to_string())?.observed,
+        store.get(source.id)?.observed,
         ObservedState::Pending { .. }
     ));
     store.check_private_destination(&request, source_node, service, target.id, target.attempt)?;
@@ -212,8 +209,8 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
                 allow: Vec<_>|
      -> Result<InstanceSpec, serde_json::Error> {
         serde_json::from_value(serde_json::json!({
-            "name": name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["app"], "env":{},
-            "resources":domain::ResourceLimits::default(),
+            "name": name, "image":format!("sha256:{}", "a".repeat(64)), "argv":["app"], "environment":{},
+            "resources":domain::Resources::default(),
             "private_network":{"network":network.id,"provide":provide,"allow":allow}
         }))
     };
@@ -347,6 +344,8 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
     );
     assert!(store.workloads()?.is_empty());
     workload
+        .template
+        .launch
         .private_network
         .as_mut()
         .ok_or("missing attachment")?
@@ -356,6 +355,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
         store
             .workload_revision(selected.revision)?
             .spec
+            .launch
             .private_network
             .as_ref()
             .ok_or("missing attachment")?
@@ -436,7 +436,7 @@ fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_bl
         name: "db".into(),
         image: format!("sha256:{}", "a".repeat(64)),
         argv: vec!["postgres".into()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
         resources: Default::default(),
     };

@@ -10,7 +10,7 @@ use std::{
 use super::{IntentStore, Worker};
 use crate::{
     admission::Reservations,
-    domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, WorkerRecord},
+    domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState},
     egress::grants::{Handle, Scope},
     error::Error,
     host::StateLayout,
@@ -19,6 +19,7 @@ use crate::{
     secrets::{HostKey, LaunchEnvironment},
     store::WorkerJournal,
     volume_jobs::{self, Jobs},
+    worker::WorkerRecord,
 };
 
 type Report = Result<Inspection, (io::ErrorKind, String)>;

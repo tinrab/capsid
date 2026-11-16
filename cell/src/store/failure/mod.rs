@@ -2,9 +2,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{ControllerStore, StoreError};
 use crate::{
-    domain::{NodeId, RequestId},
+    domain::{NodeId, RequestId, restart::BootTime},
     failure::{self, Loss, Phase},
-    restart::BootTime,
 };
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {

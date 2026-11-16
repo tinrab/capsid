@@ -3,11 +3,10 @@ use std::{collections::BTreeMap, io, path::Path};
 use super::{Outcome, RetryPlan, Run, Settings, State};
 use crate::{
     cluster,
-    domain::{DesiredState, Instance, ObservedState, RequestId, StartupStage},
+    domain::{DesiredState, Instance, ObservedState, RequestId, StartupStage, restart::BootTime},
     error::Error,
     failure::Uncertainty,
     fault, host, management, reason,
-    restart::BootTime,
     store::{ControllerStore, StoreError},
     worker::Worker,
     workload::{Lifecycle, State as WorkloadState, Workload},
@@ -525,7 +524,7 @@ fn poll_at(
             match store.start_job(&run, instance.id, plan, now, &candidates) {
                 Ok(started) => {
                     if started && instance.worker.is_none() {
-                        worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
+                        worker.reserve_attempt(&store.get(instance.id)?)?;
                     }
                 }
                 Err(error @ StoreError::Busy(_)) => {

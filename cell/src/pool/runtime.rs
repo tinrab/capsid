@@ -2,10 +2,11 @@ use std::{io, path::Path};
 
 use super::{ClaimState, Deadline, End, MemberState, State};
 use crate::{
-    domain::{DesiredState, Instance, ObservedState, RunState},
+    domain::{DesiredState, Instance, ObservedState},
     error::Error,
     fault, host,
     host::StateLayout,
+    runs::RunState,
     store::ControllerStore,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
@@ -74,7 +75,7 @@ pub(crate) fn commit_claim(
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Expired, None)?);
         }
 
-        let instance = store.get(&selection.instance.to_string())?;
+        let instance = store.get(selection.instance)?;
         if instance.attempt != selection.attempt || !ready(root, &instance)? {
             return Ok(store.end_pool_claim(&claim.id.to_string(), End::Exited, None)?);
         }
@@ -127,7 +128,7 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
                                 store.observe_pool_member(member, MemberState::Ready)?;
                             }
 
-                            let current = store.pool(&record.id.to_string())?;
+                            let current = store.pool(record.id)?;
                             if member.state != MemberState::Ready
                                 && (current.failures != 0
                                     || current.blocked.is_some()
@@ -211,7 +212,7 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
                     commit_claim(root, store, claim)?;
                 }
                 ClaimState::Active { selection } => {
-                    let current = store.get(&selection.instance.to_string())?;
+                    let current = store.get(selection.instance)?;
                     let reason = if record.state == State::Removing && record.force {
                         Some(End::Removed)
                     } else if current.attempt != selection.attempt
@@ -242,7 +243,7 @@ pub(crate) fn poll(root: &Path, worker: &Worker, store: &mut ControllerStore) ->
             }
         }
 
-        let current = store.pool(&record.id.to_string())?;
+        let current = store.pool(record.id)?;
         if current.state == State::Removing
             && store
                 .pool_members(record.id)?

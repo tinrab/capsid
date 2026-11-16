@@ -1,4 +1,4 @@
-use std::{net::Ipv4Addr, num::NonZeroU16, str::FromStr};
+use std::{fmt, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "String", into = "String")]
 pub struct PublishedPort {
     pub bind_address: Ipv4Addr,
 
@@ -53,25 +53,61 @@ impl FromStr for PublishedPort {
     }
 }
 
-pub fn validate(ports: &[PublishedPort]) -> Result<()> {
-    if ports.len() > forwarding::MAX_PORTS {
-        return Err(Error::invalid("at most 16 TCP publications are supported"));
+impl fmt::Display for PublishedPort {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}:{}:{}",
+            self.bind_address, self.host_port, self.guest_port
+        )
+    }
+}
+
+impl TryFrom<String> for PublishedPort {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        value.parse()
+    }
+}
+
+impl From<PublishedPort> for String {
+    fn from(value: PublishedPort) -> Self {
+        value.to_string()
+    }
+}
+
+impl PublishedPort {
+    pub(crate) fn same_bindings(left: &[Self], right: &[Self]) -> bool {
+        left.len() == right.len()
+            && left.iter().all(|binding| {
+                right.iter().any(|other| {
+                    binding.bind_address == other.bind_address
+                        && binding.host_port == other.host_port
+                })
+            })
     }
 
-    for (index, port) in ports.iter().enumerate() {
-        if port.bind_address.is_multicast() || port.bind_address == Ipv4Addr::BROADCAST {
-            return Err(Error::invalid("invalid TCP publication address"));
+    pub fn validate_all(ports: &[Self]) -> Result<()> {
+        if ports.len() > forwarding::MAX_PORTS {
+            return Err(Error::invalid("at most 16 TCP publications are supported"));
         }
-        if ports[..index].iter().any(|other| {
-            other.host_port == port.host_port
-                && (other.bind_address == port.bind_address
-                    || other.bind_address.is_unspecified()
-                    || port.bind_address.is_unspecified())
-        }) {
-            return Err(Error::invalid("duplicate or overlapping TCP publications"));
+
+        for (index, port) in ports.iter().enumerate() {
+            if port.bind_address.is_multicast() || port.bind_address == Ipv4Addr::BROADCAST {
+                return Err(Error::invalid("invalid TCP publication address"));
+            }
+            if ports[..index].iter().any(|other| {
+                other.host_port == port.host_port
+                    && (other.bind_address == port.bind_address
+                        || other.bind_address.is_unspecified()
+                        || port.bind_address.is_unspecified())
+            }) {
+                return Err(Error::invalid("duplicate or overlapping TCP publications"));
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -109,8 +145,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let wildcard = "0.0.0.0:8080:80".parse()?;
         let local = "127.0.0.1:8080:81".parse()?;
-        assert!(validate(&[wildcard, local]).is_err());
-        assert!(validate(&["8080:80".parse()?, "8081:80".parse()?]).is_ok());
+        assert!(PublishedPort::validate_all(&[wildcard, local]).is_err());
+        assert!(PublishedPort::validate_all(&["8080:80".parse()?, "8081:80".parse()?]).is_ok());
         Ok(())
     }
 }

@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, io, path::Path};
 
 use crate::{
+    admission::Footprint,
     cluster,
-    domain::{NamedCreation, PullPolicy, RequestId, RevisionId, RunSource, RunStage},
+    domain::{NamedCreation, PullPolicy, RequestId, RevisionId, VolumeMountRequest},
     error::Error,
     fault,
     host::IgnoreNotFound,
@@ -11,10 +12,10 @@ use crate::{
     pruning::Roots,
     pull::{PullJobs, PullRequest, PullState},
     reason,
+    runs::{RunSource, RunStage},
     storage::ArtifactCache,
     store::{ControllerStore, Creation, StoreError},
     template::files,
-    volume::MountRequest,
     worker::Worker,
 };
 
@@ -27,15 +28,15 @@ pub(crate) fn select_template(
     definition: &super::Spec,
 ) -> Result<Option<RunSource>, Error> {
     definition.validate()?;
-    let super::Source::Template(target) = &definition.source else {
+    let super::Source::Template(target) = &definition.template.launch.source else {
         return Ok(None);
     };
     let _cache = ArtifactCache::open(root).try_lock()?;
     let record = store.template(target)?;
-    let run = definition.run(RevisionId::new());
+    let run = definition.template.run(RevisionId::new());
     let (manifest, mut spec) = files::select(root, &record, &run)?;
-    spec.mounts = store.resolve_mounts(&run.mounts)?;
-    spec.workspaces = store.resolve_workspaces(&run.workspaces)?;
+    spec.mounts = store.resolve_mounts(&run.launch.mounts)?;
+    spec.workspaces = store.resolve_workspaces(&run.launch.workspaces)?;
     worker.validate(&spec)?;
     Ok(Some(RunSource::Template {
         template: record.id,
@@ -59,7 +60,7 @@ pub(crate) fn poll(
         }
 
         let revision = store.workload_revision(source.revision)?;
-        if store.workload(&revision.workload.to_string())?.state != Lifecycle::Active {
+        if store.workload(revision.workload)?.state != Lifecycle::Active {
             continue;
         }
 
@@ -123,13 +124,13 @@ fn advance(
     let selected = match &source.state {
         AcquisitionState::Queued => {
             let _guard = ArtifactCache::open(root).try_lock()?;
-            let super::Source::Image(image) = &revision.spec.source else {
+            let super::Source::Image(image) = &revision.spec.launch.source else {
                 return Err(io::Error::other(
                     "template workload was accepted without its pinned source",
                 )
                 .into());
             };
-            let selection = match images.lookup(image, Some(revision.spec.runtime)) {
+            let selection = match images.lookup(image, Some(revision.spec.launch.runtime)) {
                 Ok(entry) => match entry.preparation.state {
                     PreparationState::Ready { image, .. }
                         if entry.preparation.availability == Availability::Available =>
@@ -161,7 +162,7 @@ fn advance(
                     }
                 },
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    if revision.spec.pull == PullPolicy::Never {
+                    if revision.spec.launch.pull_policy == PullPolicy::Never {
                         return Err(io::Error::other("image is not cached and pull policy is never; use cell pull or --pull missing").into());
                     }
 
@@ -201,7 +202,7 @@ fn advance(
                 PullRequest {
                     request_id: *pull_request,
                     reference: reference.clone(),
-                    runtime: revision.spec.runtime,
+                    runtime: revision.spec.launch.runtime,
                 },
                 images,
             )?;
@@ -274,11 +275,11 @@ pub(crate) fn launch(
 ) -> Result<Option<Creation>, Error> {
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
-    run.environment.extend(identity.clone());
-    run.mounts = revision
+    run.launch.environment.extend(identity.clone());
+    run.launch.mounts = revision
         .mounts
         .iter()
-        .map(|mount| MountRequest {
+        .map(|mount| VolumeMountRequest {
             volume: mount.volume.to_string(),
             target: mount.target.clone(),
             read_only: mount.read_only,
@@ -307,7 +308,7 @@ pub(crate) fn launch(
     let _guard = ArtifactCache::open(root).try_lock()?;
     let mut spec = *resolved;
     spec.name.clone_from(&run.name);
-    spec.env.extend(identity.clone());
+    spec.environment.extend(identity.clone());
     match &revision.spec.placement {
         super::Placement::Local => {
             worker.validate(&spec)?;
@@ -315,14 +316,7 @@ pub(crate) fn launch(
                 fault::service_capacity(root, request)?;
             }
 
-            worker.admit_replacement(
-                &spec.resources,
-                spec.egress,
-                spec.private_network.is_some(),
-                spec.runtime,
-                spec.isolation,
-                &store.list()?,
-            )?;
+            worker.admit_replacement(Footprint::from(&spec), &store.list()?)?;
             let creation = store.create_run(request, NamedCreation { run, manifest }, spec)?;
             worker.reserve_attempt(&creation.instance)?;
             Ok(Some(creation))

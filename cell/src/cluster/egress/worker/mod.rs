@@ -29,13 +29,14 @@ use zeroize::Zeroizing;
 use super::{Action, Request, Termination};
 use crate::{
     cluster::{sessions::Session, transport},
-    domain::{AttemptId, CleanupState, Instance, InstanceId, PendingReason, WorkerRecord},
+    domain::{AttemptId, Instance, InstanceId, PendingReason},
     egress::{
         gateway,
         grants::{Handle, Scope},
     },
     error::{Category, Error},
     versions,
+    worker::{CleanupState, WorkerRecord},
 };
 
 pub(crate) const MEMORY_MIB: u64 = 64;

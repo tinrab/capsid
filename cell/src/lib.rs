@@ -30,7 +30,6 @@ pub mod network;
 pub mod node;
 mod placement;
 pub mod pool;
-pub mod ports;
 pub mod preparation;
 pub mod private_network;
 pub mod pruning;

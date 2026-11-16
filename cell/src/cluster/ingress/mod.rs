@@ -29,12 +29,11 @@ use super::{Endpoint, Identity, Info, now, pki, private_read, worker::load_membe
 use crate::{
     client::Stream,
     domain::{
-        AttemptId, ClusterId, DesiredState, InstanceId, NodeId, ObservedState, RevisionId,
+        AttemptId, ClusterId, DesiredState, InstanceId, NodeId, PublishedPort, RevisionId,
         WorkloadId,
     },
     host::{self, IgnoreNotFound, StateLayout},
     node::{Ingress, Inspection},
-    ports::PublishedPort,
     reason,
     runtime::Channel,
     store::WorkerJournal,
@@ -663,15 +662,9 @@ fn guest(root: &Path, grant: &Grant) -> io::Result<UnixStream> {
         || config.attempt != grant.attempt
         || config.publisher != Some(grant.workload)
         || !matches!(config.purpose, supervisor::Purpose::Application)
-        || !matches!(status.observed, ObservedState::Running { .. })
-        || instance.spec.process.readiness.is_some()
-            && !matches!(
-                status.observed,
-                ObservedState::Running {
-                    application_ready: true,
-                    ..
-                }
-            )
+        || !status
+            .observed
+            .serves_traffic(instance.spec.process.readiness.is_some())
     {
         return Err(io::Error::other(
             "ingress requires the current ready application VM",

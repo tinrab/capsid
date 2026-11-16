@@ -5,11 +5,12 @@ use serde::Serialize;
 
 use super::{Blocker, RecordKey, records};
 use crate::{
-    domain::{AttemptId, CleanupState, DesiredState, Instance, InstanceId, NodeId, VolumeId},
+    domain::{AttemptId, DesiredState, Instance, InstanceId, NodeId, VolumeId},
     host::StateLayout,
     store::{self, ManagementLease},
     versions,
     volume::VolumeState,
+    worker::CleanupState,
 };
 
 #[derive(Debug, Serialize)]

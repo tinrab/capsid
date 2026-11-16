@@ -183,7 +183,7 @@ def main():
         chatty.write_text(
             header
             + 'name = "chatty"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
-            'command = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
+            'argv = ["python", "-c", "import sys; sys.path.insert(0, \'/app\'); '
             "import cell\\nfor _ in range(150): cell.identity()\\nprint('done')\"]\n"
             + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
@@ -201,8 +201,8 @@ def main():
         supervisor.write_text(
             header
             + 'name = "supervisor"\nkind = "job"\nimage = "ledger-examples"\negress = "none"\n'
-            'command = ["python", "/app/supervise.py", "ledger-examples"]\n'
-            'children = { max = 1, cpu = 1, memory = "256MiB", images = ["ledger-examples"] }\n'
+            'argv = ["python", "/app/supervise.py", "ledger-examples"]\n'
+            'children = { max = 1, vcpus = 1, memory_mib = 256, images = ["ledger-examples"] }\n'
             + ('\n[placement]\nmode = "cluster"\n' if args.enrolled else "")
         )
         session.command("deploy", supervisor, timeout=300)

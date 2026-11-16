@@ -169,9 +169,9 @@ def main():
     def definition(name, kind="service", port=None, host=None):
         path = root / f"{name}.toml"
         command = ["-c", SERVER] if port else ["-c", "exec /bin/busybox sleep 3600"]
-        publication = f'publish = ["127.0.0.1:{port}:8080"]\n' if port else ""
+        publication = f'published_ports = ["127.0.0.1:{port}:8080"]\n' if port else ""
         path.write_text(
-            f'name = "{name}"\nkind = "{kind}"\nimage = "base"\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\ncommand = {json.dumps(command)}\n{publication}[environment]\nVALUE = "drain"\n[resources]\ncpu = 1\nmemory = "128MiB"\nwritable = "32MiB"\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'
+            f'name = "{name}"\nkind = "{kind}"\nimage = "base"\nuser = "0:0"\negress = "none"\nentrypoint = "/bin/sh"\nargv = {json.dumps(command)}\n{publication}[environment]\nVALUE = "drain"\n[resources]\nvcpus = 1\nmemory_mib = 128\nwritable_mib = 32\n[placement]\nmode = "cluster"\n[placement.labels]\npool = "compute"\n'
             + (f'host = "{host}"\n' if host else "")
             + (
                 "[update]\nready_timeout_ms = 120000\ndrain_timeout_ms = 10000\n"

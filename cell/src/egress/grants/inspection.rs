@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Grant, Reservation, Usage};
 use crate::{
-    domain::RequestId,
-    egress::access::{BrokerRoute, Policy, Reference},
+    domain::{PolicyReference, RequestId},
+    egress::access::{BrokerRoute, Policy},
     error::Error,
 };
 
@@ -36,7 +36,7 @@ pub struct Allowance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerInspection {
-    pub reference: Reference,
+    pub reference: PolicyReference,
 
     pub route: BrokerRoute,
 

@@ -4,11 +4,12 @@ use super::*;
 use crate::{
     domain::{
         DesiredState, Instance, InstanceSpec, NamedCreation, NodeId, ObservedState, OperationKind,
-        PreparationId, ReplicaId, RunSource, RunStage, RunState,
+        PreparationId, ReplicaId, Source,
     },
     host::StateLayout,
     ledger::{Limits, Query, Writer},
-    workload::{AcquisitionState, MAX_WORKLOADS, Placement, Source},
+    runs::{RunSource, RunStage, RunState},
+    workload::{AcquisitionState, MAX_WORKLOADS, Placement},
 };
 
 #[test]
@@ -29,10 +30,10 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance()
     )?;
     store.observe_volume(local.id, crate::volume::VolumeState::Ready)?;
     let mut definition = spec()?;
-    definition.placement = Placement::Cluster {
+    definition.template.placement = Placement::Cluster {
         labels: Default::default(),
     };
-    definition.mounts = vec![crate::volume::MountRequest {
+    definition.template.launch.mounts = vec![crate::domain::VolumeMountRequest {
         volume: local.id.to_string(),
         target: "/data".into(),
         read_only: false,
@@ -51,14 +52,14 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance()
         Some(NodeId::new()),
     )?;
     store.observe_volume(remote.id, crate::volume::VolumeState::Ready)?;
-    definition.mounts[0].volume = remote.id.to_string();
-    definition.placement = Placement::Local;
+    definition.template.launch.mounts[0].volume = remote.id.to_string();
+    definition.template.placement = Placement::Local;
     assert!(matches!(
         store.deploy_workload(RequestId::new(), definition.clone()),
         Err(StoreError::Conflict(_))
     ));
     assert!(store.workloads()?.is_empty());
-    definition.placement = Placement::Cluster {
+    definition.template.placement = Placement::Cluster {
         labels: Default::default(),
     };
     store.deploy_workload(RequestId::new(), definition)?;
@@ -92,7 +93,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
     )?;
     tx.commit()?;
     for replica in [&first, &second] {
-        let mut run = spec()?.run(replica.revision);
+        let mut run = spec()?.template.run(replica.revision);
         run.name = format!("wl-{}", replica.run_request);
         store.begin_run(
             replica.run_request,
@@ -115,10 +116,7 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
         },
     )?;
     store.observe_replica(workload.id, first.id, &State::Pending, State::Removed)?;
-    assert_eq!(
-        store.workload(&workload.id.to_string())?.replicas[0].state,
-        failure
-    );
+    assert_eq!(store.workload(workload.id)?.replicas[0].state, failure);
     let deleting = store.remove_workload(&workload.id.to_string(), RequestId::new())?;
     for replica in &deleting.replicas {
         assert!(matches!(
@@ -131,13 +129,10 @@ fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_laun
         store.observe_replica(workload.id, replica.id, &replica.state, State::Removed)?;
     }
     store.finish_workload_removal(workload.id)?;
-    assert_eq!(
-        store.workload(&workload.id.to_string())?.state,
-        Lifecycle::Removed
-    );
+    assert_eq!(store.workload(workload.id)?.state, Lifecycle::Removed);
     drop(store);
     let store = ControllerStore::open(&path)?;
-    let retained = store.workload(&workload.id.to_string())?;
+    let retained = store.workload(workload.id)?;
     assert_eq!(
         retained
             .replicas
@@ -178,7 +173,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
     let resolved: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":run.name,"image":"a".repeat(64),"argv":["/bin/true"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let source = store.request_revision_source(revision.id)?;
     store.observe_revision_source(
@@ -207,7 +202,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
             readiness: None,
         },
     )?;
-    Ok(store.get(&created.id.to_string())?)
+    Ok(store.get(created.id)?)
 }
 
 #[test]
@@ -235,7 +230,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
         [stop.to_string()],
     )?;
     assert_eq!(store.remove_workload("web", RequestId::new())?, deleting);
-    let operation = store.operation(store.get(&instance.id.to_string())?.operation)?;
+    let operation = store.operation(store.get(instance.id)?.operation)?;
     assert!(operation.source.is_operator());
     Ok(())
 }
@@ -257,16 +252,16 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
         },
     )?;
     store.request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(store.manually_stopped(&store.get(&instance.id.to_string())?)?);
+    assert!(store.manually_stopped(&store.get(instance.id)?)?);
     let mut changed = spec()?;
-    changed.command = vec!["new".into()];
+    changed.template.launch.argv = vec!["new".into()];
     assert!(matches!(
         store.deploy_workload(RequestId::new(), changed),
         Err(StoreError::Conflict(_))
     ));
     assert_eq!(store.workload_revisions("web")?.len(), 1);
     store.service_request(instance.id, RequestId::new(), OperationKind::Stop)?;
-    assert!(!store.manually_stopped(&store.get(&instance.id.to_string())?)?);
+    assert!(!store.manually_stopped(&store.get(instance.id)?)?);
     Ok(())
 }
 
@@ -287,7 +282,7 @@ fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop(
         },
     )?;
     let mut changed = spec()?;
-    changed.command = vec!["new".into()];
+    changed.template.launch.argv = vec!["new".into()];
     let accepted = store.deploy_workload(RequestId::new(), changed)?;
     let rollout = accepted.replicas[0]
         .rollout
@@ -327,14 +322,8 @@ fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop(
             instance: instance.id
         }
     );
-    assert_eq!(
-        store.get(&candidate.id.to_string())?.desired,
-        DesiredState::Stopped
-    );
-    assert_eq!(
-        store.get(&instance.id.to_string())?.desired,
-        DesiredState::Running
-    );
+    assert_eq!(store.get(candidate.id)?.desired, DesiredState::Stopped);
+    assert_eq!(store.get(instance.id)?.desired, DesiredState::Running);
     Ok(())
 }
 
@@ -357,7 +346,7 @@ fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_
         },
     )?;
     let mut updated = spec()?;
-    updated.command = vec!["new-command".into()];
+    updated.template.launch.argv = vec!["new-command".into()];
     let request = RequestId::new();
     let accepted = store.deploy_workload(request, updated.clone())?;
     let rollout = accepted.replicas[0].rollout.as_ref().ok_or("no rollout")?;
@@ -404,7 +393,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
         State::Bound { instance: old.id },
     )?;
     let mut input = spec()?;
-    input.command = vec!["updated".into()];
+    input.template.launch.argv = vec!["updated".into()];
     let accepted = store.deploy_workload(RequestId::new(), input)?;
     let rollout = accepted.replicas[0].rollout.clone().ok_or("no rollout")?;
     let revision = store.workload_revision(rollout.selection.revision)?;
@@ -456,7 +445,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
         State::Bound { instance: old.id },
     )?;
     let mut input = spec()?;
-    input.command = vec!["updated".into()];
+    input.template.launch.argv = vec!["updated".into()];
     let accepted = store.deploy_workload(RequestId::new(), input)?;
     let selection = accepted.replicas[0]
         .rollout
@@ -494,10 +483,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
         RunState::Cancelled
     );
     assert!(store.pending_runs()?.is_empty());
-    assert_eq!(
-        store.get(&old.id.to_string())?.desired,
-        DesiredState::Stopped
-    );
+    assert_eq!(store.get(old.id)?.desired, DesiredState::Stopped);
     Ok(())
 }
 
@@ -507,7 +493,11 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec()?;
-    definition.publish.push("8080:80".parse()?);
+    definition
+        .template
+        .launch
+        .published_ports
+        .push("8080:80".parse()?);
     let request = RequestId::new();
     let workload = store.deploy_workload(request, definition.clone())?;
     let revision = store.workload_revision(workload.revision)?;
@@ -574,7 +564,7 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition()
     let id = RequestId::new();
     let first = store.deploy_workload(id, spec()?)?;
     let mut changed = spec()?;
-    changed.source = Source::Image("other".into());
+    changed.template.launch.source = Source::Image("other".into());
     assert!(matches!(
         store.deploy_workload(id, changed.clone()),
         Err(StoreError::Conflict(_))
@@ -622,7 +612,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     for index in 0..MAX_WORKLOADS {
         let mut input = spec()?;
-        input.name = format!("service-{index}");
+        input.template.name = format!("service-{index}");
         store.deploy_workload(RequestId::new(), input)?;
     }
     let request = RequestId::new();
@@ -680,7 +670,7 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec()?;
-    definition.events = true;
+    definition.template.events = true;
     let mut workload = store.deploy_workload(RequestId::new(), definition)?;
     let ledger = store.ledger("web-events")?;
     assert_eq!(ledger.next, 1);

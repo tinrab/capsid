@@ -137,7 +137,7 @@ impl Jobs {
             }
 
             self.cursor = position + 1;
-            let instance = store.get(&workspace.storage.to_string())?;
+            let instance = store.get(workspace.storage)?;
             let selected = select_route(root, store, &instance);
             let route = match selected {
                 Ok(route) => route,

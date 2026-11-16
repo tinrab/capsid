@@ -202,7 +202,7 @@ impl ControllerStore {
                 let id: WorkloadId = owner
                     .parse()
                     .map_err(|_| StoreError::Corrupt("workload owner"))?;
-                let workload = self.workload(&id.to_string())?;
+                let workload = self.workload(id)?;
                 if let Some(job) = workload.job {
                     let run = self.job_run(&workload.id.to_string(), job)?;
                     Blocker::Job {
@@ -216,8 +216,9 @@ impl ControllerStore {
                     let revision = self.workload_revision(workload.revision)?;
                     let mut progressing = workload.state == Lifecycle::Active
                         && matches!(revision.spec.placement, Placement::Cluster { .. })
-                        && !revision.spec.has_exclusive_storage()
-                        && (workload.managed_publications() || revision.spec.publish.is_empty())
+                        && !revision.spec.launch.has_exclusive_storage()
+                        && (workload.managed_publications()
+                            || revision.spec.launch.published_ports.is_empty())
                         && !instance.spec.has_exclusive_storage()
                         && instance.desired == DesiredState::Running;
                     let mut reason = if progressing {

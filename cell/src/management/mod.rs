@@ -27,8 +27,10 @@ fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
 use crate::{
     admission::Reservations,
     disk::{Disk, DiskLease},
-    domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, RequestId, Runtime},
-    egress::EgressPolicy,
+    domain::{
+        AttemptId, DesiredState, EgressPolicy, Instance, InstanceId, ObservedState, RequestId,
+        Runtime,
+    },
     fault, host,
     remote_management::{Desired, Intent},
     supervisor::{
@@ -209,7 +211,7 @@ impl Jobs {
                         memory_mib: if job.terminated {
                             0
                         } else {
-                            job.config.spec.reserved_memory_mib()?
+                            crate::admission::reserved_memory_mib(&job.config.spec)?
                         },
                         disk_bytes: staging_bytes(runtime),
                     })

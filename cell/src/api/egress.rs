@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use super::{Action, ApiState, Error, Message};
 use crate::{
-    domain::{EgressGrantId, RequestId},
+    domain::{EgressGrantId, PolicyReference, RequestId},
     egress::{
-        access::{PutRequest, Reference, RemoveRequest},
+        access::{PutRequest, RemoveRequest},
         grants::{CredentialRequest, Handle, OperationFilter, Request, RevokeRequest},
     },
     host,
@@ -204,6 +204,6 @@ pub(crate) async fn revision(
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
 ) -> Result<Json<Value>, Error> {
     state
-        .call(Action::EgressRevision(Reference { id, revision }))
+        .call(Action::EgressRevision(PolicyReference { id, revision }))
         .await
 }

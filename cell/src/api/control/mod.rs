@@ -54,7 +54,7 @@ fn remote_spec_options(spec: &InstanceSpec) -> io::Result<()> {
 }
 
 fn remote_run_options(run: &RunSpec) -> io::Result<()> {
-    if !run.published_ports.is_empty() {
+    if !run.launch.published_ports.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "remote runs require no publications; use a cluster service declaration to publish ports",

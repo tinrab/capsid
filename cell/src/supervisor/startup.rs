@@ -2,7 +2,10 @@ use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{domain::AttemptId, host, restart::BootTime};
+use crate::{
+    domain::{AttemptId, restart::BootTime},
+    host,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

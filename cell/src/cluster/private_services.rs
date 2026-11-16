@@ -421,7 +421,6 @@ where
 
 fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream> {
     use crate::{
-        domain::ObservedState,
         host,
         supervisor::{self, SupervisorConfig},
     };
@@ -443,15 +442,9 @@ fn guest(root: &Path, dial: &Dial) -> io::Result<std::os::unix::net::UnixStream>
         || status.attempt != dial.attempt
         || status.host_boot_id != host::boot_id()?
         || !host::process_is_live(&status.supervisor)?
-        || !matches!(status.observed, ObservedState::Running { .. })
-        || instance.spec.process.readiness.is_some()
-            && !matches!(
-                status.observed,
-                ObservedState::Running {
-                    application_ready: true,
-                    ..
-                }
-            )
+        || !status
+            .observed
+            .serves_traffic(instance.spec.process.readiness.is_some())
         || !config
             .spec
             .private_network

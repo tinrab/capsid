@@ -5,15 +5,12 @@ use sha2::{Digest, Sha256};
 
 use super::{StoreError, WorkerJournal, agent, node};
 use crate::{
-    domain::{
-        Attempt, AttemptId, CleanupState, DesiredState, Instance, InstanceId, ObservedState,
-        WorkerRecord,
-    },
+    domain::{Attempt, AttemptId, DesiredState, Instance, InstanceId, ObservedState},
     execution::{self, Completion, Delivery, Observation, Receipt},
     logs::RetainedLog,
-    ports,
     retention::{COLLECTION_BATCH, HISTORY_CAPACITY},
     versions,
+    worker::{CleanupState, WorkerRecord},
 };
 
 const MAX_ACTIVE: i64 = execution::ACTIVE_CAPACITY;
@@ -201,17 +198,8 @@ impl WorkerJournal {
             ));
         }
 
-        crate::domain::validate_launch_input(
-            &incoming.spec.name,
-            &incoming.spec.resources,
-            &incoming.spec.argv,
-            &incoming.spec.env,
-        )?;
-        incoming.spec.process.validate()?;
-        crate::restart::validate(incoming.spec.restart, incoming.spec.auto_remove)?;
-        incoming.spec.validate_storage()?;
+        incoming.spec.validate()?;
         super::volumes::validate_mounts(&tx, incoming, delivery.node)?;
-        ports::validate(&incoming.spec.published_ports)?;
         if !crate::image::valid_content_id(&incoming.spec.image)
             || incoming.spec.argv.first().is_none_or(|v| v.is_empty())
         {
@@ -280,7 +268,7 @@ impl WorkerJournal {
                 let proof: Option<WorkerRecord> =
                     proof.map(|r| serde_json::from_str(&r)).transpose()?;
                 // An unknown outcome is fine once termination is confirmed:
-                // the controller retries one only under `unless-stopped`.
+                // the controller retries one only under `unless_stopped`.
                 if retained.iter().any(|a| a.id == incoming.attempt)
                     || incoming.previous_attempt != Some(old.instance.attempt)
                     || !matches!(

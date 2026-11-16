@@ -2,8 +2,9 @@ use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{ControllerStore, StoreError, workloads};
 use crate::{
-    domain::{RequestId, RevisionId, RunSource},
-    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision, Source},
+    domain::{RequestId, RevisionId, Source},
+    runs::RunSource,
+    workload::{Acquisition, AcquisitionState, Lifecycle, Placement, Revision},
 };
 
 pub(crate) fn read(
@@ -42,9 +43,9 @@ pub(crate) fn accept_template(
         ));
     };
     super::templates::admit_source(connection, selection)?;
-    if !matches!(revision.spec.source, Source::Template(_))
+    if !matches!(revision.spec.launch.source, Source::Template(_))
         || !matches!(revision.spec.placement, Placement::Local)
-        || spec.egress != revision.spec.egress
+        || spec.egress != revision.spec.launch.egress
         || spec.mounts != revision.mounts
         || spec.workspaces != revision.workspaces
     {
@@ -139,7 +140,7 @@ impl ControllerStore {
         )?)?;
         let workload = workloads::find(&tx, &revision.workload.to_string())?;
         if let AcquisitionState::Ready { resolved, .. } = &state
-            && resolved.egress != revision.spec.egress
+            && resolved.egress != revision.spec.launch.egress
         {
             return Err(StoreError::Conflict(
                 "resolved egress differs from its workload revision".into(),

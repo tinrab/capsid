@@ -5,9 +5,8 @@ use super::{
     RequestId, Target, collect_cleanup, io, lock, monitor, watch,
 };
 use crate::{
-    domain::{InstanceSpec, NodeId, ResourceLimits},
+    domain::{EgressPolicy, InstanceSpec, NodeId, Resources},
     egress::{
-        EgressPolicy,
         access::{Definition, Destination, Limits, Operation, Permission, Policy},
         gateway::Authorized,
         grants::{Handle, Issue, Scope, State, Usage},
@@ -65,8 +64,8 @@ fn fixture() -> Result<Fixture> {
         }),
     )?;
     let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"agent", "image":"fixture", "argv":["/bin/true"], "env":{},
-        "resources":ResourceLimits::default(), "egress":EgressPolicy::Restricted(policy.reference)
+        "name":"agent", "image":"fixture", "argv":["/bin/true"], "environment":{},
+        "resources":Resources::default(), "egress":EgressPolicy::Restricted(policy.reference)
     }))?;
     let instance = store.create(RequestId::new(), spec)?.instance;
     let grant = store.issue_egress_grant(

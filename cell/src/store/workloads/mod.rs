@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    ControllerStore, Resource, StoreError, find_intent,
+    ControllerStore, Resource, Selector, StoreError, find_intent,
     ledgers::{ensure_events, events_name, record_event},
     resolve_mounts, save_intent,
 };
@@ -16,14 +16,15 @@ use crate::{
     autoscale::Action,
     domain::{
         DesiredState, Instance, InstanceId, JobRunId, OperationKind, ReplicaId, RequestId,
-        RevisionId, RunSource, RunState, VolumeId, WorkloadId,
+        RevisionId, Source, VolumeId, WorkloadId,
     },
     drain::Mode,
     reason,
     restart::Origin,
+    runs::{RunSource, RunState},
     workload::{
         AcquisitionState, DesiredSelection, Http, Kind, Lifecycle, MAX_WORKLOADS, Placement,
-        PublicationTarget, Replica, Revision, Rollout, Selection, Source, Spec, State, Template,
+        PublicationTarget, Replica, Revision, Rollout, Selection, Spec, State, Template,
         UpdatePhase, UpdateSettings, UpdateStrategy, Workload,
     },
 };
@@ -31,8 +32,8 @@ use crate::{
 fn template_mounts(
     connection: &Connection,
     template: &Template,
-) -> Result<Vec<crate::volume::Mount>, StoreError> {
-    let mounts = resolve_mounts(connection, &template.mounts)?;
+) -> Result<Vec<crate::domain::VolumeMount>, StoreError> {
+    let mounts = resolve_mounts(connection, &template.launch.mounts)?;
     let target = match &template.placement {
         Placement::Local => None,
         Placement::Cluster { .. } => {
@@ -415,8 +416,8 @@ fn start_node_migration(
 
     let definition = revision(connection, workload.revision)?;
     if !matches!(definition.spec.placement, Placement::Cluster { .. })
-        || definition.spec.has_exclusive_storage()
-        || !workload.managed_publications() && !definition.spec.publish.is_empty()
+        || definition.spec.launch.has_exclusive_storage()
+        || !workload.managed_publications() && !definition.spec.launch.published_ports.is_empty()
     {
         return Ok(());
     }
@@ -552,20 +553,20 @@ pub(crate) fn deploy_with_source(
     }
 
     let declared = spec.clone();
-    super::egress::validate_selection(tx, spec.egress)?;
-    if spec.events {
-        ensure_events(tx, &events_name(&spec.name))?;
+    super::egress::validate_selection(tx, spec.template.launch.egress)?;
+    if spec.template.events {
+        ensure_events(tx, &events_name(&spec.template.name))?;
     }
 
-    if matches!(spec.source, Source::Template(_)) && source.is_none() {
+    if matches!(spec.template.launch.source, Source::Template(_)) && source.is_none() {
         return Err(StoreError::Conflict(
             "template workloads require source resolution before acceptance".into(),
         ));
     }
 
     let mut spec = spec;
-    super::private_network::validate_attachment(tx, spec.private_network.as_ref())?;
-    let mut workload = match find(tx, &spec.name) {
+    super::private_network::validate_attachment(tx, spec.template.launch.private_network.as_ref())?;
+    let mut workload = match find(tx, &spec.template.name) {
         Ok(mut old) => {
             if super::job_groups::membership(tx, old.id)?.is_some() {
                 return Err(StoreError::Conflict("group members are immutable; replay their accepted submission or use workload retry".into()));
@@ -586,7 +587,7 @@ pub(crate) fn deploy_with_source(
             let current = revision(tx, old.revision)?;
             if old.desired_replicas != spec.replicas
                 && !old.managed_publications()
-                && !current.spec.publish.is_empty()
+                && !current.spec.launch.published_ports.is_empty()
             {
                 return Err(StoreError::Conflict(
                     "job publications are owned by each run; remove and redeploy to scale".into(),
@@ -596,11 +597,11 @@ pub(crate) fn deploy_with_source(
             if current.spec != spec.template {
                 super::autoscale_queue::supersede(tx, old.id, "template updated")?;
                 validate_template_change(tx, &old, &current.spec, &spec.template, spec.replicas)?;
-                super::ledgers::check(tx, &spec.template.ledgers)?;
+                super::ledgers::check(tx, &spec.template.launch.ledgers)?;
                 let next = Revision {
                     workspaces: super::workspaces::declarations::resolve(
                         tx,
-                        &spec.template.workspaces,
+                        &spec.template.launch.workspaces,
                     )?,
                     id: RevisionId::new(),
                     workload: old.id,
@@ -611,7 +612,7 @@ pub(crate) fn deploy_with_source(
                 old.revision = next.id;
                 old.template_generation = increment(old.template_generation)?;
                 old.generation = increment(old.generation)?;
-                old.update = spec.effective_update();
+                old.update = spec.template.effective_update();
             } else if old.desired_replicas != spec.replicas || old.failover != spec.failover {
                 old.generation = increment(old.generation)?;
             }
@@ -637,12 +638,12 @@ pub(crate) fn deploy_with_source(
                 failover: spec.failover,
                 generation: 1,
                 template_generation: 1,
-                update: spec.effective_update(),
+                update: spec.template.effective_update(),
                 id: WorkloadId::new(),
-                name: spec.name.clone(),
+                name: spec.template.name.clone(),
                 revision: RevisionId::new(),
                 state: Lifecycle::Active,
-                job: (spec.kind == Kind::Job).then(JobRunId::new),
+                job: (spec.template.kind == Kind::Job).then(JobRunId::new),
                 replicas: Vec::new(),
                 desired_replicas: spec.replicas,
             };
@@ -654,13 +655,13 @@ pub(crate) fn deploy_with_source(
                     serde_json::to_string(&workload)?
                 ],
             )?;
-            super::ledgers::check(tx, &spec.template.ledgers)?;
+            super::ledgers::check(tx, &spec.template.launch.ledgers)?;
             insert_revision(
                 tx,
                 &Revision {
                     workspaces: super::workspaces::declarations::resolve(
                         tx,
-                        &spec.template.workspaces,
+                        &spec.template.launch.workspaces,
                     )?,
                     id: workload.revision,
                     workload: workload.id,
@@ -740,7 +741,7 @@ pub(crate) fn scale_in_transaction(
     }
 
     let template = revision(connection, workload.revision)?;
-    validate_count(replicas, template.spec.has_exclusive_storage())?;
+    validate_count(replicas, template.spec.launch.has_exclusive_storage())?;
     if workload.desired_replicas != replicas {
         workload.generation = increment(workload.generation)?;
     }
@@ -776,7 +777,7 @@ impl ControllerStore {
             "SELECT COUNT(*) FROM workloads w JOIN workload_revisions r ON
             r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND
             json_extract(w.record,'$.job') IS NULL AND
-            json_array_length(json_extract(r.record,'$.spec.publish'))>0",
+            json_array_length(json_extract(r.record,'$.spec.published_ports'))>0",
             [],
             |row| row.get(0),
         )?;
@@ -784,7 +785,7 @@ impl ControllerStore {
             "SELECT r.record FROM workloads w JOIN workload_revisions r ON
             r.id=json_extract(w.record,'$.revision') WHERE w.name IS NOT NULL AND
             json_extract(w.record,'$.job') IS NULL AND
-            json_array_length(json_extract(r.record,'$.spec.publish'))>0",
+            json_array_length(json_extract(r.record,'$.spec.published_ports'))>0",
         )?;
         let mut additional = 0;
         for record in query.query_map([], |row| row.get::<_, String>(0))? {
@@ -905,7 +906,8 @@ impl ControllerStore {
             .is_some())
     }
 
-    pub fn workload(&self, target: &str) -> Result<Workload, StoreError> {
+    pub fn workload(&self, target: impl Selector) -> Result<Workload, StoreError> {
+        let target = &*target.selector();
         find(&self.connection, target)
     }
 

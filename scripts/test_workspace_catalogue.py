@@ -76,7 +76,7 @@ def main():
             "--size",
             "32MiB",
             "--filesystem",
-            "ext4-quota",
+            "ext4_quota",
             expected=1,
         )
         assert json.loads(session.command("volume", "ls", "--json")) == []
@@ -88,11 +88,11 @@ def main():
                 "--size",
                 "128MiB",
                 "--filesystem",
-                "ext4-quota",
+                "ext4_quota",
                 "--json",
             )
         )
-        assert volume["spec"]["filesystem"] == "ext4-quota"
+        assert volume["spec"]["filesystem"] == "ext4_quota"
         session.command(
             "run",
             "-d",

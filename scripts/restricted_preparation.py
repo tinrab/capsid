@@ -259,7 +259,7 @@ def rejected(session, execution_state, report, definition, policy, code):
         assert outcome["kind"] == "failed" and outcome["code"] == code
         inspection = command("workload", "inspect", "preparation-job")
         settings = inspection["revision"]["spec"]["job"]
-        assert settings["retry"] == "on-failure" and settings["max_attempts"] == 2
+        assert settings["retry"] == "on_failure" and settings["max_attempts"] == 2
         instance = inspection["instance"]
         assert instance["attempt"] == outcome["attempt"]
         observed = instance["observed"]

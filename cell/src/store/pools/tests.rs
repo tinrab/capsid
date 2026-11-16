@@ -5,9 +5,9 @@ use crate::{
     checkpoint::Artifact,
     domain::{
         AttemptId, Instance, InstanceSpec, NamedCreation, ObservedState, OperationKind, RequestId,
-        RunSource,
     },
     host::{self, StateLayout},
+    runs::RunSource,
     store::ControllerStore,
     template::{CreateRequest, Manifest, State},
     versions,
@@ -26,7 +26,7 @@ impl Fixture {
         let directory = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&directory.path().controller_db())?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"source","image":"a".repeat(64),"argv":["/bin/sleep","infinity"],"env":{},
+            "name":"source","image":"a".repeat(64),"argv":["/bin/sleep","infinity"],"environment":{},
             "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
         }))?;
         let source = store.create(RequestId::new(), spec.clone())?.instance;
@@ -114,7 +114,7 @@ impl Fixture {
         self.store
             .observe_pool_member(&member, MemberState::Ready)?;
         let ready = super::member(&self.store.connection, member.run_request)?;
-        Ok((ready, self.store.get(&instance.id.to_string())?))
+        Ok((ready, self.store.get(instance.id)?))
     }
 
     fn claim(&mut self) -> Result<Claim> {
@@ -238,7 +238,9 @@ fn test_empty_pool_pins_a_deleting_template_and_replenishes_from_its_accepted_so
         matches!(intent.source,RunSource::Template { template,.. } if template == fixture.pool.template)
     );
     let mut run = intent.run;
-    run.environment.insert("CHANGED".into(), "yes".into());
+    run.launch
+        .environment
+        .insert("CHANGED".into(), "yes".into());
     assert!(
         fixture
             .store
@@ -284,7 +286,7 @@ fn test_pool_waiter_cancellation_never_cancels_an_active_lease() -> Result {
     assert_eq!(
         fixture
             .store
-            .pool_claim(&waiting.request.request_id.to_string())?
+            .pool_claim(waiting.request.request_id)?
             .state,
         cancelled.state
     );
@@ -351,7 +353,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
         0,
     )?;
     fixture.store.recover_pool_waiters()?;
-    let cancelled = fixture.store.pool_claim(&reserved.id.to_string())?;
+    let cancelled = fixture.store.pool_claim(reserved.id)?;
     assert!(matches!(
         cancelled.state,
         ClaimState::Retiring {
@@ -360,7 +362,7 @@ fn test_pool_restart_cancels_uncommitted_claims_and_retains_their_cleanup_owners
         }
     ));
     assert!(matches!(
-        fixture.store.pool_claim(&queued.id.to_string())?.state,
+        fixture.store.pool_claim(queued.id)?.state,
         ClaimState::Ended {
             selection: None,
             reason: End::Cancelled

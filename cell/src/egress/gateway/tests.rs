@@ -3,11 +3,11 @@ use std::num::NonZeroU64;
 use uuid::Uuid;
 
 use super::*;
-use crate::egress::access::Reference;
+use crate::domain::PolicyReference;
 
 #[test]
 fn test_containers_reach_public_destinations_through_the_gateway() {
-    let reference = Reference {
+    let reference = PolicyReference {
         id: Uuid::from_u128(1),
         revision: NonZeroU64::MIN,
     };

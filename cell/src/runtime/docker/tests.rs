@@ -4,7 +4,7 @@ use bollard::models::MountType;
 
 use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
-    domain::{AttemptId, InstanceId, InstanceSpec, Isolation, ResourceLimits, Runtime},
+    domain::{AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime},
     runtime::RuntimeConfig,
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
 };
@@ -38,9 +38,9 @@ fn config(docker: &Docker) -> SupervisorConfig {
             name: "web".to_owned(),
             image: "unused".to_owned(),
             argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
-            env: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
+            environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
             process: Default::default(),
-            resources: ResourceLimits {
+            resources: Resources {
                 vcpus: 2,
                 memory_mib: 256,
                 writable_mib: 64,

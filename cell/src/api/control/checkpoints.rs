@@ -45,7 +45,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::Checkpoint(target) => encode(store.checkpoint(&target)?),
         Action::CheckpointRestore(target, request) => {
             let checkpoint = store.checkpoint_restore_target(&target, request.request_id)?;
-            let instance = store.get(&checkpoint.instance.to_string())?;
+            let instance = store.get(checkpoint.instance)?;
             if let Some(operation) = store.operation_for_request(
                 request.request_id,
                 instance.id,
@@ -80,7 +80,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             quota::reserve(root, manifest.stored_bytes())?;
             worker.admit_restart(&instance, &store.list()?)?;
             let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
-            worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
+            worker.reserve_attempt(&store.get(instance.id)?)?;
             let operation = store
                 .operation_for_request(request.request_id, instance.id, OperationKind::Start)?
                 .ok_or_else(|| {
@@ -91,7 +91,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::CheckpointRemove(target, request) => {
             let record = store.checkpoint_remove_target(&target, request.request_id)?;
             if !matches!(record.state, State::Deleted) {
-                let instance = store.get(&record.instance.to_string())?;
+                let instance = store.get(record.instance)?;
                 if record.restores.contains(&instance.attempt)
                     && !worker.instance_terminated(&instance)?
                 {

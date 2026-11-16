@@ -2,8 +2,9 @@ use std::error::Error;
 
 use super::*;
 use crate::{
-    domain::{AgentId, AgentTag, CleanupState, NodeId, ObservedState, PendingReason},
+    domain::{AgentId, AgentTag, NodeId, ObservedState, PendingReason},
     error,
+    worker::CleanupState,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;

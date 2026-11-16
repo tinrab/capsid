@@ -106,20 +106,20 @@ mod tests {
     fn test_http_zero_policy_requires_local_http_publications_and_valid_limits()
     -> Result<(), Box<dyn std::error::Error>> {
         let value = serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
-            "http":{},"publish":["8080:80"],"egress":"none",
+            "http":{},"published_ports":["8080:80"],"egress":"none",
             "autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":1}}});
         let spec: crate::workload::Spec = serde_json::from_value(value.clone())?;
         spec.validate()?;
         assert!(
-            spec.effective_update().drain_timeout_ms
+            spec.template.effective_update().drain_timeout_ms
                 >= Http::default().response_timeout_ms + Http::default().upstream_timeout_ms
         );
         assert!(Http::default().memory_mib() > 0);
         for patch in [
             serde_json::json!({"replicas":3}),
             serde_json::json!({"http":null}),
-            serde_json::json!({"publish":[]}),
-            serde_json::json!({"publish":["0.0.0.0:8080:80"]}),
+            serde_json::json!({"published_ports":[]}),
+            serde_json::json!({"published_ports":["0.0.0.0:8080:80"]}),
             serde_json::json!({"placement":{"mode":"cluster","labels":{}}}),
             serde_json::json!({"http":{"max_waiting":0}}),
             serde_json::json!({"http":{"body_bytes":4096,"buffer_bytes":2048}}),

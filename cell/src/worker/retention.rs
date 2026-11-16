@@ -3,12 +3,13 @@ use std::{fs, io};
 use super::Worker;
 use crate::{
     disk,
-    domain::{Attempt, CleanupState, WorkerRecord},
+    domain::Attempt,
     fault, host,
     host::StateLayout,
     store::{ControllerStore, WorkerJournal},
     supervisor::{ProcessState, Snapshot},
     versions,
+    worker::{CleanupState, WorkerRecord},
 };
 
 impl Worker {
@@ -28,7 +29,7 @@ impl Worker {
                 continue;
             }
 
-            if store.get(&attempt.instance.to_string())?.worker.is_some() {
+            if store.get(attempt.instance)?.worker.is_some() {
                 continue;
             }
             if let Err(error) = self.collect_attempt(store, &attempt) {
@@ -160,8 +161,8 @@ mod tests {
             },
         )?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-            "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "env":{},
-            "resources":crate::domain::ResourceLimits::default()
+            "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
+            "resources":crate::domain::Resources::default()
         }))?;
         let first = store.create(RequestId::new(), spec)?.instance;
         for _ in 0..crate::retention::HISTORY_CAPACITY {

@@ -36,7 +36,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
             encode(store.inspect_egress_grant(id, now)?)
         }
         Action::EgressStatus(target) => {
-            domain::validate_instance_selector(&target)?;
+            domain::SELECTOR.validate(&target)?;
             let instance = store.get(&target)?;
             let grant = store
                 .egress_grant_for_attempt(instance.attempt)?

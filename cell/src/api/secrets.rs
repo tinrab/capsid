@@ -8,14 +8,14 @@ use serde_json::Value;
 
 use super::{Action, ApiState, Error};
 use crate::{
-    domain::RequestId,
-    secrets::{self, EXPECTED_HEADER, REQUEST_HEADER, Reference},
+    domain::{RequestId, SecretReference},
+    secrets::{self, EXPECTED_HEADER, REQUEST_HEADER},
 };
 
 pub(crate) struct Put {
     pub name: String,
     pub request_id: RequestId,
-    pub expected: Option<Reference>,
+    pub expected: Option<SecretReference>,
     pub value: secrets::Value,
 }
 
@@ -25,7 +25,7 @@ pub(crate) async fn put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, Error> {
-    secrets::validate_name(&name)?;
+    crate::domain::SECRET_NAME.validate(&name)?;
     if !state.secret_key_configured {
         return Err(Error::busy(
             "managed secrets require daemon --secret-key-file",
@@ -83,6 +83,6 @@ pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, Error> {
-    secrets::validate_name(&name)?;
+    crate::domain::SECRET_NAME.validate(&name)?;
     state.call(Action::Secret(name)).await
 }

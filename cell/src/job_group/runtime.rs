@@ -10,8 +10,8 @@ use crate::{
 pub(crate) fn poll(worker: &Worker, store: &mut ControllerStore) -> Result<(), Error> {
     let mut observations = Vec::new();
     for member in store.group_memberships()? {
-        let mut workload = store.workload(&member.workload.to_string())?;
-        if store.job_group(&member.group.to_string())?.state == super::State::Removing
+        let mut workload = store.workload(member.workload)?;
+        if store.job_group(member.group)?.state == super::State::Removing
             && workload.state == Lifecycle::Active
         {
             workload = store.remove_workload(&member.workload.to_string(), member.remove)?;

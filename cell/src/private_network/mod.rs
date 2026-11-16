@@ -1,149 +1,22 @@
 use std::{
-    collections::BTreeSet,
-    fmt,
     net::Ipv4Addr,
     num::NonZeroU16,
     path::{Path, PathBuf},
-    str::FromStr,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::{AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId},
+    domain::{
+        AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId,
+        private_network::{Attachment, Name, ServicePort},
+    },
     error::{Error, Result},
     host::StateLayout,
-    ports::PublishedPort,
     runtime::Channel,
 };
 
-pub(crate) fn gateway_memory_mib(attached: bool) -> u64 {
-    if attached { 64 } else { 0 }
-}
-
 pub const MAX_SERVICES: usize = 64;
-
-pub const MAX_PORTS: usize = 16;
-
-pub(crate) fn tcp_ports(
-    published_ports: &[PublishedPort],
-    attachment: Option<&Attachment>,
-) -> Result<BTreeSet<NonZeroU16>> {
-    let ports: BTreeSet<_> = published_ports
-        .iter()
-        .map(|p| p.guest_port)
-        .chain(
-            attachment
-                .into_iter()
-                .flat_map(|a| a.provide.iter().map(|p| p.port)),
-        )
-        .collect();
-    if ports.len() > cell_protocol::forwarding::MAX_PORTS {
-        return Err(Error::invalid(
-            "too many combined private and published TCP ports",
-        ));
-    }
-    Ok(ports)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Name(String);
-
-impl Name {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for Name {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-        if value.is_empty()
-            || value.len() > 63
-            || value == "localhost"
-            || value.bytes().all(|b| b.is_ascii_digit())
-            || value.parse::<NetworkId>().is_ok()
-            || !value.bytes().all(|b| alnum(b) || b == b'-')
-            || !value.as_bytes().first().is_some_and(|&b| alnum(b))
-            || !value.as_bytes().last().is_some_and(|&b| alnum(b))
-        {
-            return Err(Error::invalid(
-                "private names must be lowercase DNS labels, excluding numeric labels, UUIDs, and localhost",
-            ));
-        }
-        Ok(Self(value.to_owned()))
-    }
-}
-
-impl fmt::Display for Name {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl TryFrom<String> for Name {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<Name> for String {
-    fn from(value: Name) -> Self {
-        value.0
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct ServicePort {
-    pub service: Name,
-
-    pub port: NonZeroU16,
-}
-
-impl FromStr for ServicePort {
-    type Err = Error;
-
-    fn from_str(value: &str) -> Result<Self> {
-        let (name, port) = value
-            .split_once(':')
-            .ok_or_else(|| Error::invalid("expected private service NAME:PORT"))?;
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Error::invalid("invalid private TCP port"));
-        }
-        Ok(Self {
-            service: name.parse()?,
-            port: port
-                .parse()
-                .map_err(|_| Error::invalid("private TCP port must be between 1 and 65535"))?,
-        })
-    }
-}
-
-impl fmt::Display for ServicePort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.service, self.port)
-    }
-}
-
-impl TryFrom<String> for ServicePort {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self> {
-        value.parse()
-    }
-}
-
-impl From<ServicePort> for String {
-    fn from(value: ServicePort) -> Self {
-        value.to_string()
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,16 +33,8 @@ impl NetworkSpec {
                 "private network requires between 1 and 64 service ports",
             ));
         }
-        distinct(&self.services)
+        ServicePort::validate_distinct(&self.services)
     }
-}
-
-fn distinct(ports: &[ServicePort]) -> Result<()> {
-    let mut seen = BTreeSet::new();
-    if ports.iter().any(|p| !seen.insert(p)) {
-        return Err(Error::invalid("duplicate private service port"));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,19 +119,6 @@ pub(crate) fn active(instance: &Instance) -> bool {
         )
 }
 
-pub(crate) fn ready(instance: &Instance) -> bool {
-    use crate::domain::{DesiredState, ObservedState};
-    instance.desired == DesiredState::Running
-        && (matches!(
-            instance.observed,
-            ObservedState::Running {
-                application_ready: true,
-                ..
-            }
-        ) || (instance.spec.process.readiness.is_none()
-            && matches!(instance.observed, ObservedState::Running { .. })))
-}
-
 impl Network {
     pub fn service(&self, port: &ServicePort) -> Result<&Service> {
         self.services
@@ -289,31 +141,6 @@ impl Network {
             self.service(port)?;
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Attachment {
-    pub network: NetworkId,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provide: Vec<ServicePort>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allow: Vec<ServicePort>,
-}
-
-impl Attachment {
-    pub fn validate(&self) -> Result<()> {
-        if self.provide.len() > MAX_PORTS || self.allow.len() > MAX_PORTS {
-            return Err(Error::invalid(
-                "private attachment exceeds 16 provided ports or access rules",
-            ));
-        }
-
-        distinct(&self.provide)?;
-        distinct(&self.allow)
     }
 }
 
@@ -434,17 +261,21 @@ mod tests {
     fn test_combined_port_limit_is_checked_before_image_acquisition()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut run: crate::domain::RunSpec = serde_json::from_value(serde_json::json!({
-            "name":"ports", "image":"hello", "resources":crate::domain::ResourceLimits::default(),
+            "name":"ports", "image":"hello", "resources":crate::domain::Resources::default(),
             "private_network":{"network":NetworkId::new(), "provide":["db:5432"]}
         }))?;
-        run.published_ports = (1..=16)
+        run.launch.published_ports = (1..=16)
             .map(|n| format!("{}:{}", 10000 + n, 20000 + n).parse())
             .collect::<Result<_, _>>()?;
         assert!(run.validate().is_err());
-        run.published_ports[0].guest_port = 5432.try_into()?;
+        run.launch.published_ports[0].guest_port = 5432.try_into()?;
         run.validate()?;
         assert_eq!(
-            tcp_ports(&run.published_ports, run.private_network.as_ref())?.len(),
+            crate::domain::private_network::tcp_ports(
+                &run.launch.published_ports,
+                run.launch.private_network.as_ref()
+            )?
+            .len(),
             16
         );
         Ok(())

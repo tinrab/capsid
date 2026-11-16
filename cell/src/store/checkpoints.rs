@@ -10,9 +10,9 @@ use crate::{
     checkpoint::{CreateRequest, Record, State},
     domain::{
         AttemptId, DesiredState, InstanceId, ObservedState, Operation, OperationKind,
-        OperationState, RequestId,
+        OperationState, RequestId, restart::Phase,
     },
-    restart::{Origin, Phase},
+    restart::Origin,
 };
 
 #[derive(Serialize, serde::Deserialize)]
@@ -610,9 +610,8 @@ impl ControllerStore {
 mod tests {
     use super::*;
     use crate::{
-        domain::Runtime,
+        domain::{Runtime, restart::Policy},
         host::StateLayout,
-        restart::Policy,
         store::{Instance, InstanceSpec},
     };
 
@@ -623,7 +622,7 @@ mod tests {
             name: name.into(),
             image: "image".into(),
             argv: vec!["/app/session".into()],
-            env: Default::default(),
+            environment: Default::default(),
             process: Default::default(),
             resources: Default::default(),
             workspaces: Vec::new(),
@@ -646,7 +645,7 @@ mod tests {
                 readiness: None,
             },
         )?;
-        store.get(&instance.id.to_string())
+        store.get(instance.id)
     }
 
     fn complete_capture(

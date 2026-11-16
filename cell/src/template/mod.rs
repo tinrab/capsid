@@ -2,11 +2,13 @@ pub(crate) mod files;
 pub(crate) mod runtime;
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::{
     checkpoint::Artifact,
-    domain::{AttemptId, InstanceId, InstanceSpec, RequestId, RevisionId, RunSpec, WorkloadId},
+    domain::{
+        AttemptId, InstanceId, InstanceSpec, PoolId, RequestId, RevisionId, RunSpec, TemplateId,
+        WorkloadId,
+    },
     error::{Error, Result},
     image::PreparedImage,
 };
@@ -32,7 +34,7 @@ pub struct Defaults {
 pub struct Manifest {
     pub version: u32,
 
-    pub id: Uuid,
+    pub id: TemplateId,
 
     pub image: String,
 
@@ -62,7 +64,7 @@ pub enum State {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
-    pub id: Uuid,
+    pub id: TemplateId,
 
     pub name: Option<String>,
 
@@ -114,7 +116,7 @@ pub struct Inspection {
 
     pub workload_consumers: Vec<WorkloadId>,
 
-    pub pool_consumers: Vec<Uuid>,
+    pub pool_consumers: Vec<PoolId>,
 
     pub revision_consumers: Vec<RevisionConsumer>,
 
@@ -134,7 +136,7 @@ pub struct RevisionConsumer {
 
 impl Record {
     pub(crate) fn resolve(&self, input: &RunSpec, image: &PreparedImage) -> Result<InstanceSpec> {
-        if input.resources.writable_mib != self.writable_mib {
+        if input.launch.resources.writable_mib != self.writable_mib {
             return Err(Error::invalid(format!(
                 "template private disk requires --writable-mib {}; resizing is unsupported",
                 self.writable_mib

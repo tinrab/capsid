@@ -1,10 +1,10 @@
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
-use super::{ControllerStore, Resource, StoreError, find_instance, workloads};
+use super::{ControllerStore, Resource, Selector, StoreError, find_instance, workloads};
 use crate::{
-    domain::{DesiredState, InstanceId, ObservedState, RequestId, RunSource},
+    domain::{DesiredState, InstanceId, ObservedState, RequestId, TemplateId},
+    runs::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, Record, RevisionConsumer,
         STORAGE_BUDGET, State,
@@ -18,11 +18,11 @@ enum Receipt {
     Create {
         selector: String,
         name: Option<String>,
-        template: Uuid,
+        template: TemplateId,
     },
     Remove {
         selector: String,
-        template: Uuid,
+        template: TemplateId,
     },
 }
 
@@ -122,7 +122,7 @@ fn reserved(connection: &Connection) -> Result<u64, StoreError> {
         .map(|value| value as u64)?)
 }
 
-fn consumers(connection: &Connection, template: Uuid) -> Result<Vec<RequestId>, StoreError> {
+fn consumers(connection: &Connection, template: TemplateId) -> Result<Vec<RequestId>, StoreError> {
     connection
         .prepare(
             "SELECT r.request FROM run_intents r LEFT JOIN instances i ON
@@ -144,7 +144,7 @@ fn consumers(connection: &Connection, template: Uuid) -> Result<Vec<RequestId>, 
 
 fn revision_consumers(
     connection: &Connection,
-    template: Uuid,
+    template: TemplateId,
 ) -> Result<Vec<RevisionConsumer>, StoreError> {
     connection
         .prepare(
@@ -206,11 +206,13 @@ impl ControllerStore {
             .collect()
     }
 
-    pub fn template(&self, target: &str) -> Result<Record, StoreError> {
+    pub fn template(&self, target: impl Selector) -> Result<Record, StoreError> {
+        let target = &*target.selector();
         lookup(&self.connection, target)
     }
 
-    pub fn inspect_template(&self, target: &str) -> Result<Inspection, StoreError> {
+    pub fn inspect_template(&self, target: impl Selector) -> Result<Inspection, StoreError> {
+        let target = &*target.selector();
         let record = self.template(target)?;
         let revision_consumers = revision_consumers(&self.connection, record.id)?;
         let mut workload_consumers: Vec<_> = revision_consumers
@@ -245,7 +247,7 @@ impl ControllerStore {
                 name,
                 template,
             }) if selector == request.instance && name == request.name => {
-                self.template(&template.to_string()).map(Some)
+                self.template(template).map(Some)
             }
             _ => Err(StoreError::Conflict(
                 "request ID belongs to another template mutation or capture input".into(),
@@ -262,10 +264,10 @@ impl ControllerStore {
             return Ok(record);
         }
 
-        crate::domain::validate_instance_selector(&request.instance)?;
+        crate::domain::SELECTOR.validate(&request.instance)?;
         if let Some(name) = &request.name {
-            crate::domain::validate_instance_name(name)?;
-            if name.parse::<Uuid>().is_ok() {
+            crate::domain::NAME.validate(name)?;
+            if name.parse::<TemplateId>().is_ok() {
                 return Err(StoreError::Conflict(
                     "template names cannot be UUIDs; use a descriptive name or omit it".into(),
                 ));
@@ -352,7 +354,7 @@ impl ControllerStore {
         let mut process = instance.spec.process.clone();
         process.readiness = None;
         let record = Record {
-            id: Uuid::new_v4(),
+            id: TemplateId::new(),
             name: request.name.clone(),
             request_id: request.request_id,
             instance: instance.id,
@@ -464,7 +466,7 @@ impl ControllerStore {
     pub(crate) fn template_launch_source(
         &self,
         instance: InstanceId,
-    ) -> Result<Option<Uuid>, StoreError> {
+    ) -> Result<Option<TemplateId>, StoreError> {
         let instance = find_instance(&self.connection, instance)?;
         let request: String = self.connection.query_row(
             "SELECT creation_request FROM instances WHERE id=?1",

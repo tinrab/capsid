@@ -19,10 +19,9 @@ use super::{
 };
 use crate::{
     cluster::{p2p::Network, peers},
-    domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, WorkloadId},
+    domain::{AgentTag, AttemptId, NodeId, ProcessIdentity, PublishedPort, WorkloadId},
     host::{self, IgnoreNotFound, StateLayout},
     network::{Backends, Destination, Endpoint, Publications, Routing},
-    ports::PublishedPort,
     reason,
     store::WorkerJournal,
     versions,
@@ -149,11 +148,11 @@ fn validate(
             ));
         }
     }
-    Ok(crate::ports::validate(ports)?)
+    Ok(PublishedPort::validate_all(ports)?)
 }
 
 pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Result<()> {
-    crate::ports::validate(&ports)?;
+    PublishedPort::validate_all(&ports)?;
     if ports.is_empty() || service.is_empty() || service.len() > 128 {
         return Err(io::Error::other(
             "proxy requires a service and explicit publications",

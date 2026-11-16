@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    domain::{InstanceSpec, RunSpec, Runtime},
+    domain::{InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings},
     error::{Category, Error, Result},
     host,
 };
@@ -440,25 +440,13 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
         ));
     }
 
-    if manifest.argv.len() > 128
-        || manifest.argv.first().is_some_and(|value| value.is_empty())
-        || manifest
-            .argv
-            .iter()
-            .any(|s| s.len() > 4096 || s.contains('\0'))
-        || manifest.env.len() > 128
-        || manifest.env.iter().any(|(k, v)| {
-            k.is_empty()
-                || k.len() > 128
-                || k.contains(['=', '\0'])
-                || v.len() > 4096
-                || v.contains('\0')
-        })
-    {
+    if manifest.argv.first().is_some_and(|value| value.is_empty()) {
         return Err(ImageError::Invalid(
-            "invalid application arguments or environment".to_owned(),
+            "empty application executable".to_owned(),
         ));
     }
+
+    validate_process_input(&manifest.argv, &manifest.env)?;
 
     manifest.process.validate()?;
     Ok(manifest)
@@ -482,44 +470,45 @@ pub fn resolve_run(
     prepared: &str,
     defaults: &cell_protocol::image::ImageDefaults,
 ) -> Result<InstanceSpec, ImageError> {
+    let launch = &input.launch;
     let mut process = process_defaults(defaults)?;
-    process.readiness = input.readiness.clone();
-    if let Some(value) = &input.user {
+    process.readiness = launch.readiness.clone();
+    if let Some(value) = &launch.user {
         process.user.clone_from(value);
     }
 
-    if let Some(value) = &input.working_directory {
+    if let Some(value) = &launch.working_directory {
         process.working_directory.clone_from(value);
     }
 
-    if let Some(signal) = input.stop_signal {
+    if let Some(signal) = launch.stop_signal {
         process.stop_signal = signal;
     }
 
     process.validate()?;
+    validate_secret_bindings(&launch.secret_environment, &launch.environment)?;
     let mut environment = defaults.environment.clone();
-    crate::secrets::validate_bindings(&input.secret_environment, &input.environment)?;
-    environment.retain(|name, _| !input.secret_environment.contains_key(name));
-    environment.extend(input.environment.clone());
+    environment.retain(|name, _| !launch.secret_environment.contains_key(name));
+    environment.extend(launch.environment.clone());
     Ok(InstanceSpec {
-        workspaces: Vec::new(),
-        private_network: input.private_network.clone(),
-        secret_environment: input.secret_environment.clone(),
-        ledgers: input.ledgers.clone(),
-        children: input.children.clone(),
-        restart: input.restart,
-        auto_remove: input.auto_remove,
-        mounts: Vec::new(),
-        egress: input.egress,
-        published_ports: input.published_ports.clone(),
         name: input.name.clone(),
         image: prepared.to_owned(),
-        argv: defaults.resolve_argv(&input.argv, input.entrypoint.as_deref()),
-        env: environment,
+        argv: defaults.resolve_argv(&launch.argv, launch.entrypoint.as_deref()),
+        environment,
+        secret_environment: launch.secret_environment.clone(),
         process,
-        resources: input.resources.clone(),
-        runtime: input.runtime,
-        isolation: input.isolation,
+        restart: launch.restart,
+        auto_remove: input.auto_remove,
+        workspaces: Vec::new(),
+        mounts: Vec::new(),
+        published_ports: launch.published_ports.clone(),
+        private_network: launch.private_network.clone(),
+        egress: launch.egress,
+        ledgers: launch.ledgers.clone(),
+        children: launch.children.clone(),
+        resources: launch.resources.clone(),
+        runtime: launch.runtime,
+        isolation: launch.isolation,
     })
 }
 
@@ -528,19 +517,6 @@ pub fn valid_content_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-pub fn validate_alias(name: &str) -> Result<(), Error> {
-    if name.is_empty()
-        || name.len() > 128
-        || !name.as_bytes()[0].is_ascii_alphanumeric()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-    {
-        return Err(Error::invalid("invalid local image alias"));
-    }
-    Ok(())
 }
 
 pub fn content_id(bytes: &[u8]) -> String {

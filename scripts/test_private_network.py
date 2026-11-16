@@ -616,9 +616,9 @@ def lab(args):
         manifest = root / "client.toml"
         definition = (
             'name = "private-client"\nkind = "service"\nimage = "api"\n'
-            'entrypoint = "/app/private-network"\ncommand = ["serve", "db:5432"]\negress = "none"\n'
+            'entrypoint = "/app/private-network"\nargv = ["serve", "db:5432"]\negress = "none"\n'
             'readiness = { kind = "http", port = 8080, path = "/query" }\n'
-            '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "64MiB"\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n"
             f'[private_network]\nnetwork = "{network["id"]}"\nprovide = ["web:8080"]\nallow = ["db:5432"]\n'
         )
         manifest.write_text(definition)
@@ -644,9 +644,7 @@ def lab(args):
         assert probe(client["id"], "query", "db:5432") == "cell-private\n"
         assert probe("api", "http", "web:8080") == "cell-private\n"
         # Change the template to replace a replica through normal reconciliation.
-        manifest.write_text(
-            definition.replace('memory = "256MiB"', 'memory = "257MiB"')
-        )
+        manifest.write_text(definition.replace("memory_mib = 256", "memory_mib = 257"))
         cli("deploy", manifest, "--json")
         replacement_client = session.wait(
             lambda: (
@@ -666,8 +664,8 @@ def lab(args):
             )
             .replace('provide = ["web:8080"]\n', "")
             .replace(
-                'entrypoint = "/app/private-network"\ncommand = ["serve", "db:5432"]',
-                'entrypoint = "/app/private-network"\ncommand = ["query", "db:5432"]',
+                'entrypoint = "/app/private-network"\nargv = ["serve", "db:5432"]',
+                'entrypoint = "/app/private-network"\nargv = ["query", "db:5432"]',
             )
         )
         cli("deploy", manifest, "--json")

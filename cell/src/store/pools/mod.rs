@@ -1,17 +1,16 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use uuid::Uuid;
 
-use super::{ControllerStore, Resource, StoreError, find_instance, templates};
+use super::{ControllerStore, Resource, Selector, StoreError, find_instance, templates};
 use crate::{
     domain::{
-        AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, ObservedState, RequestId,
-        RunSource, RunSpec, RunStage, RunState,
+        AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, LeaseId, ObservedState,
+        PoolId, RequestId, RunSpec, Source, TemplateId, restart::BootTime,
     },
     pool::{
         self, Change, Claim, ClaimRequest, ClaimState, End, Member, MemberState, Record, Selection,
         State,
     },
-    restart::BootTime,
+    runs::{RunSource, RunStage, RunState},
 };
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), StoreError> {
@@ -48,7 +47,7 @@ fn save(connection: &Connection, record: &Record) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn members(connection: &Connection, pool: Uuid) -> Result<Vec<Member>, StoreError> {
+fn members(connection: &Connection, pool: PoolId) -> Result<Vec<Member>, StoreError> {
     connection
         .prepare("SELECT record FROM pool_members WHERE pool=?1 ORDER BY rowid")?
         .query_map([pool.to_string()], |row| row.get::<_, String>(0))?
@@ -169,7 +168,7 @@ fn replay(
 fn receipt(
     connection: &Connection,
     request: RequestId,
-    pool: Uuid,
+    pool: PoolId,
     input: &str,
 ) -> Result<(), StoreError> {
     connection.execute(
@@ -181,18 +180,15 @@ fn receipt(
 
 pub(crate) fn template_consumers(
     connection: &Connection,
-    template: Uuid,
-) -> Result<Vec<Uuid>, StoreError> {
+    template: TemplateId,
+) -> Result<Vec<PoolId>, StoreError> {
     connection
         .prepare(
             "SELECT id FROM sandbox_pools WHERE json_extract(record,'$.template')=?1
         AND json_extract(record,'$.state')<>'removed' ORDER BY id",
         )?
-        .query_map([template.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| {
-            Uuid::parse_str(&row?)
-                .map_err(|_| StoreError::Conflict("invalid retained pool identity".into()))
-        })
+        .query_map([template], |row| row.get::<_, PoolId>(0))?
+        .map(|row| Ok(row?))
         .collect()
 }
 
@@ -212,7 +208,7 @@ pub(crate) fn launch_source(
     };
     let record = lookup(connection, &owner)?;
     let mut run = record.spec.run();
-    run.template = Some(record.template.to_string());
+    run.launch.source = Source::Template(record.template.to_string());
     run.name = format!("pool-{request}");
     let mut spec = record.sandbox;
     spec.name = run.name.clone();
@@ -359,7 +355,8 @@ impl ControllerStore {
             .collect()
     }
 
-    pub fn pool(&self, target: &str) -> Result<Record, StoreError> {
+    pub fn pool(&self, target: impl Selector) -> Result<Record, StoreError> {
+        let target = &*target.selector();
         lookup(&self.connection, target)
     }
 
@@ -377,7 +374,7 @@ impl ControllerStore {
     pub(crate) fn create_pool(
         &mut self,
         request: pool::CreateRequest,
-        template: Uuid,
+        template: TemplateId,
         manifest: cell_protocol::ContentDigest,
         sandbox: InstanceSpec,
     ) -> Result<Record, StoreError> {
@@ -412,7 +409,7 @@ impl ControllerStore {
         }
 
         let record = Record {
-            id: Uuid::new_v4(),
+            id: PoolId::new(),
             request_id: request.request_id,
             spec: request.spec,
             template,
@@ -488,13 +485,13 @@ impl ControllerStore {
         Ok(record)
     }
 
-    pub(crate) fn pool_members(&self, pool: Uuid) -> Result<Vec<Member>, StoreError> {
+    pub(crate) fn pool_members(&self, pool: PoolId) -> Result<Vec<Member>, StoreError> {
         members(&self.connection, pool)
     }
 
     pub(crate) fn allocate_pool_member(
         &mut self,
-        pool: Uuid,
+        pool: PoolId,
         now: &BootTime,
     ) -> Result<Option<Member>, StoreError> {
         let tx = self
@@ -591,7 +588,8 @@ impl ControllerStore {
         Ok(next)
     }
 
-    pub fn inspect_pool(&self, target: &str) -> Result<pool::Inspection, StoreError> {
+    pub fn inspect_pool(&self, target: impl Selector) -> Result<pool::Inspection, StoreError> {
+        let target = &*target.selector();
         let record = self.pool(target)?;
         let members = self
             .pool_members(record.id)?
@@ -652,11 +650,12 @@ impl ControllerStore {
         })
     }
 
-    pub fn pool_claim(&self, target: &str) -> Result<Claim, StoreError> {
+    pub fn pool_claim(&self, target: impl Selector) -> Result<Claim, StoreError> {
+        let target = &*target.selector();
         claim(&self.connection, target)
     }
 
-    pub(crate) fn pool_claims(&self, pool: Uuid) -> Result<Vec<Claim>, StoreError> {
+    pub(crate) fn pool_claims(&self, pool: PoolId) -> Result<Vec<Claim>, StoreError> {
         self.connection
             .prepare("SELECT record FROM pool_claims WHERE pool=?1 ORDER BY rowid")?
             .query_map([pool.to_string()], |row| row.get::<_, String>(0))?
@@ -715,7 +714,7 @@ impl ControllerStore {
         }
 
         let mut value = Claim {
-            id: Uuid::new_v4(),
+            id: LeaseId::new(),
             pool: record.id,
             lease_ms,
             state: ClaimState::Waiting {

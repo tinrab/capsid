@@ -5,15 +5,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     domain::{
         AttemptId, Instance, JobRunId, ObservedState, OperationId, RequestId, RevisionId,
-        WorkloadId,
+        WorkloadId, restart::BootTime,
     },
     failure::Uncertainty,
     reason,
-    restart::BootTime,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[serde(rename_all = "snake_case")]
 pub enum RetryPolicy {
     #[default]
     Never,

@@ -4,18 +4,19 @@ use rustix::fs::MetadataExt;
 
 use super::Worker;
 use crate::{
-    admission::{self, Reservations, UploadAllocation},
+    admission::{self, Footprint, Reservations, UploadAllocation, reserved_memory_mib},
     cluster::{self, egress::MEMORY_MIB},
     domain::{
-        self, CleanupState, Instance, InstanceId, InstanceSpec, Isolation, ObservedState,
-        PendingReason, ResourceLimits, Runtime, StartupStage, WorkerRecord,
+        Instance, InstanceId, InstanceSpec, ObservedState, PendingReason, Resources, Runtime,
+        StartupStage,
     },
-    egress::{EgressPolicy, protection},
+    egress::protection,
     fault,
     host::StateLayout,
     pull::ACQUISITION_RESERVATION,
     restart, retention,
     runtime::docker,
+    worker::{CleanupState, WorkerRecord},
 };
 
 impl Worker {
@@ -134,20 +135,16 @@ impl Worker {
 
     pub(crate) fn admit_replacement(
         &self,
-        resources: &ResourceLimits,
-        egress: EgressPolicy,
-        private_network: bool,
-        runtime: Runtime,
-        isolation: Isolation,
+        footprint: Footprint<'_>,
         all: &[Instance],
     ) -> io::Result<()> {
         retention::admit_metadata(&self.root)?;
-        self.admit_cpus(resources, all, None)?;
-        self.admit_gpus(resources, all, None)?;
+        self.admit_cpus(footprint.resources, all, None)?;
+        self.admit_gpus(footprint.resources, all, None)?;
         self.admit_capacity(
-            domain::reserved_memory_mib(resources, egress, private_network, runtime, isolation)?,
+            footprint.reserved_memory_mib()?,
             self.reservations(all, None)?,
-            u64::from(resources.writable_mib),
+            u64::from(footprint.resources.writable_mib),
         )
         .map_err(|error| io::Error::new(io::ErrorKind::WouldBlock, error))
     }
@@ -255,7 +252,7 @@ impl Worker {
                 Err(error) => return Err(error),
             };
             resources += Reservations {
-                memory_mib: instance.spec.reserved_memory_mib()?,
+                memory_mib: reserved_memory_mib(&instance.spec)?,
                 disk_bytes: (u64::from(instance.spec.resources.writable_mib) * 1024 * 1024)
                     .saturating_sub(allocated),
             };
@@ -314,7 +311,7 @@ impl Worker {
 
     pub(crate) fn admit_cpus(
         &self,
-        resources: &ResourceLimits,
+        resources: &Resources,
         all: &[Instance],
         exclude: Option<InstanceId>,
     ) -> io::Result<()> {
@@ -329,7 +326,7 @@ impl Worker {
 
     pub(crate) fn admit_gpus(
         &self,
-        resources: &ResourceLimits,
+        resources: &Resources,
         all: &[Instance],
         exclude: Option<InstanceId>,
     ) -> io::Result<()> {
@@ -454,7 +451,7 @@ impl Worker {
         reserved: Reservations,
         disk_mib: u64,
     ) -> io::Result<()> {
-        self.admit_capacity(spec.reserved_memory_mib()?, reserved, disk_mib)
+        self.admit_capacity(reserved_memory_mib(spec)?, reserved, disk_mib)
     }
 
     pub(crate) fn admit_volume(&self, disk_mib: u64, all: &[Instance]) -> io::Result<()> {

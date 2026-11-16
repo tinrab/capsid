@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::*;
-use crate::domain::{AttemptId, InstanceId, InstanceSpec};
+use crate::domain::{AttemptId, InstanceId, InstanceSpec, SecretReference};
 
 fn context() -> Result<Context> {
     Context::create(Uuid::from_u128(1), Uuid::from_u128(2), 1)
@@ -221,11 +221,11 @@ fn test_explicit_key_creation_is_private_random_and_never_replaces_existing_path
 
 #[test]
 fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections() -> Result<()> {
-    let reference = Reference {
+    let reference = SecretReference {
         id: Uuid::from_u128(4),
         revision: NonZeroU64::MIN,
     };
-    assert_eq!(reference.to_string().parse::<Reference>()?, reference);
+    assert_eq!(reference.to_string().parse::<SecretReference>()?, reference);
     for value in [
         "",
         "password",
@@ -233,7 +233,7 @@ fn test_reference_text_round_trips_and_rejects_invalid_or_unsupported_selections
         "00000000-0000-0000-0000-000000000000:1",
         "00000000-0000-0000-0000-000000000004:9223372036854775808",
     ] {
-        assert!(value.parse::<Reference>().is_err());
+        assert!(value.parse::<SecretReference>().is_err());
     }
     Ok(())
 }
@@ -254,18 +254,18 @@ fn test_input_preserves_binary_bytes_and_rejects_excess_data() -> Result<()> {
 
 fn handoff_fixture() -> Result<(InstanceSpec, LaunchEnvironment)> {
     let mut spec: InstanceSpec = serde_json::from_value(serde_json::json!({
-        "name":"bound", "image":"a".repeat(64), "argv":["/bin/true"], "env":{"LANG":"C"},
+        "name":"bound", "image":"a".repeat(64), "argv":["/bin/true"], "environment":{"LANG":"C"},
         "resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}
     }))
     .map_err(io::Error::other)?;
     spec.secret_environment.insert(
         "TOKEN".into(),
-        Reference {
+        SecretReference {
             id: Uuid::new_v4(),
             revision: NonZeroU64::MIN,
         },
     );
-    let mut environment = LaunchEnvironment::new(&spec.env);
+    let mut environment = LaunchEnvironment::new(&spec.environment);
     environment.insert_secret("TOKEN", b"private-handoff-value")?;
     Ok((spec, environment))
 }
@@ -280,7 +280,7 @@ fn test_inherited_socket_handoff_preserves_exact_values_and_scope() -> Result<()
     sender.shutdown(Shutdown::Write)?;
     let received = receive_launch_environment(&mut receiver, instance, attempt, &spec)?;
     assert_eq!(received.expose(), environment.expose());
-    assert_eq!(spec.env.len(), 1);
+    assert_eq!(spec.environment.len(), 1);
     assert!(
         !serde_json::to_string(&spec)
             .map_err(io::Error::other)?
@@ -361,7 +361,7 @@ fn test_remote_secret_envelope_is_bounded_and_matches_exact_launch_identity_and_
     assert!(decode_launch_environment(&bytes, InstanceId::new(), attempt, &spec).is_err());
     assert!(decode_launch_environment(&bytes, instance, AttemptId::new(), &spec).is_err());
     let mut other = spec.clone();
-    other.env.insert("LANG".into(), "changed".into());
+    other.environment.insert("LANG".into(), "changed".into());
     assert!(decode_launch_environment(&bytes, instance, attempt, &other).is_err());
     assert!(
         decode_launch_environment(

@@ -6,10 +6,13 @@ use std::error::Error;
 use super::*;
 use crate::{
     domain::{
-        CleanupState, NamedCreation, NodeId, PreparationId, RunSource, Runtime, WorkerRecord,
+        Launch, NamedCreation, NodeId, PreparationId, Runtime, Source, VolumeMount,
+        VolumeMountRequest,
     },
     host::StateLayout,
     logs::{COMPLETION_RETENTION, LOG_CAPACITY, RetainedLog},
+    runs::RunSource,
+    worker::{CleanupState, WorkerRecord},
 };
 
 #[test]
@@ -85,7 +88,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity()
             Err(StoreError::Conflict(_))
         ));
     }
-    assert_eq!(store.volume(&first.id.to_string())?.worker, Some(node));
+    assert_eq!(store.volume(first.id)?.worker, Some(node));
     Ok(())
 }
 
@@ -107,7 +110,7 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result<(), Box<
         Some(node),
     )?;
     store.observe_volume(volume.id, VolumeState::Ready)?;
-    let mounts = [Mount {
+    let mounts = [VolumeMount {
         volume: volume.id,
         target: "/data".into(),
         read_only: false,
@@ -180,7 +183,7 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     Ok(())
 }
 
-use crate::domain::ResourceLimits;
+use crate::domain::Resources;
 
 #[test]
 fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
@@ -208,7 +211,7 @@ fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
             outcome: Some(cell_protocol::ExitOutcome::Code(0))
         }
     )?);
-    assert_eq!(store.get(&instance.id.to_string())?.observed, known);
+    assert_eq!(store.get(instance.id)?.observed, known);
     Ok(())
 }
 
@@ -230,7 +233,7 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
         instance.attempt,
         ObservedState::Stopped { outcome: None }
     )?);
-    assert_eq!(store.get(&instance.id.to_string())?.observed, known);
+    assert_eq!(store.get(instance.id)?.observed, known);
     Ok(())
 }
 
@@ -255,7 +258,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
     let mut serial = RetainedLog::default();
     serial.append(0, b"boot\n")?;
     assert!(store.begin_auto_remove(id, attempt, &app, &serial)?);
-    let pending = store.get(&id.to_string())?;
+    let pending = store.get(id)?;
     assert_eq!(pending.desired, DesiredState::Absent);
     assert_eq!(pending.observed, ObservedState::Deleting);
     assert_eq!(
@@ -317,7 +320,7 @@ fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails
             )
             .is_err()
     );
-    let retained = store.get(&instance.id.to_string())?;
+    let retained = store.get(instance.id)?;
     assert!(retained.completion.is_none());
     assert_eq!(retained.desired, DesiredState::Stopped);
     assert_eq!(
@@ -391,7 +394,7 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
             .begin_auto_remove(instance.id, instance.attempt, &bad, &Default::default())
             .is_err()
     );
-    assert!(store.get(&instance.id.to_string())?.completion.is_none());
+    assert!(store.get(instance.id)?.completion.is_none());
     Ok(())
 }
 
@@ -440,7 +443,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
         }
     ));
     assert!(matches!(
-        store.attempts(&id.to_string())?[0].observed,
+        store.attempts(id)?[0].observed,
         ObservedState::Stopped {
             outcome: Some(cell_protocol::ExitOutcome::Code(37))
         }
@@ -465,39 +468,18 @@ fn spec(name: &str) -> InstanceSpec {
         name: name.to_owned(),
         image: "image".to_owned(),
         argv: vec!["/app/hello".to_owned()],
-        env: Default::default(),
+        environment: Default::default(),
         process: Default::default(),
-        resources: ResourceLimits::default(),
+        resources: Resources::default(),
     }
 }
 
 fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
     Ok(NamedCreation {
         run: RunSpec {
-            isolation: Default::default(),
-            runtime: Runtime::Firecracker,
-            template: None,
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: Default::default(),
-            ledgers: Default::default(),
-            children: None,
-            readiness: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
             name: name.to_owned(),
-            image: "local-name".to_owned(),
-            pull_policy: Default::default(),
-            argv: Vec::new(),
-            entrypoint: None,
-            environment: Default::default(),
-            working_directory: None,
-            user: None,
-            stop_signal: None,
-            resources: ResourceLimits::default(),
+            auto_remove: false,
+            launch: Launch::new(Source::Image("local-name".to_owned())),
         },
         manifest: cell_protocol::ContentDigest::read(b"original manifest".as_slice())?,
     })
@@ -546,7 +528,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal()
     assert_eq!(retried.instance.spec, original.instance.spec);
     assert_eq!(retried.instance.creation_input.as_ref(), Some(&input));
     let mut different = input.run.clone();
-    different.user = Some("0".to_owned());
+    different.launch.user = Some("0".to_owned());
     assert!(matches!(
         reopened.creation_for_run(request, &different),
         Err(StoreError::Conflict(_))
@@ -681,7 +663,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     let volume = store.create_volume(RequestId::new(), allocation.clone())?;
     store.observe_volume(volume.id, VolumeState::Ready)?;
     let mut input = named("pending")?.run;
-    input.mounts = vec![MountRequest {
+    input.launch.mounts = vec![VolumeMountRequest {
         volume: "data".into(),
         target: "/data".into(),
         read_only: false,
@@ -706,8 +688,8 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
     )?;
     assert!(store.remove_volume("data", RequestId::new()).is_err());
     let aliased = vec![
-        input.mounts[0].clone(),
-        MountRequest {
+        input.launch.mounts[0].clone(),
+        VolumeMountRequest {
             volume: volume.id.to_string(),
             target: "/other".into(),
             read_only: true,

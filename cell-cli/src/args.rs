@@ -658,9 +658,9 @@ impl Cli {
 #[derive(Subcommand, Debug)]
 pub enum NetworkCommands {
     Create {
-        name: cell::private_network::Name,
+        name: cell::domain::private_network::Name,
         #[arg(long = "service", required = true)]
-        services: Vec<cell::private_network::ServicePort>,
+        services: Vec<cell::domain::private_network::ServicePort>,
         #[arg(long)]
         request_id: Option<RequestId>,
     },
@@ -703,7 +703,7 @@ pub(crate) struct RunArgs {
     pub(crate) secret_environment: Vec<String>,
 
     #[arg(long = "ledger")]
-    pub(crate) ledgers: Vec<cell::ledger::Binding>,
+    pub(crate) ledgers: Vec<cell::domain::ledger::Binding>,
     #[arg(short = 'w', long = "workdir")]
     pub(crate) working_directory: Option<String>,
     #[arg(short = 'u', long)]
@@ -718,25 +718,25 @@ pub(crate) struct RunArgs {
     pub(crate) readiness_file: Option<String>,
 
     #[arg(short = 'p', long = "publish")]
-    pub(crate) published_ports: Vec<cell::ports::PublishedPort>,
+    pub(crate) published_ports: Vec<cell::domain::PublishedPort>,
 
     #[arg(long = "mount")]
-    pub(crate) mounts: Vec<cell::volume::MountRequest>,
+    pub(crate) mounts: Vec<cell::domain::VolumeMountRequest>,
 
     #[arg(long = "workspace")]
-    pub(crate) workspaces: Vec<cell::workspace::MountRequest>,
+    pub(crate) workspaces: Vec<cell::domain::WorkspaceMountRequest>,
 
     #[arg(long)]
     pub(crate) network: Option<String>,
 
     #[arg(long = "private-service", requires = "network")]
-    pub(crate) private_services: Vec<cell::private_network::ServicePort>,
+    pub(crate) private_services: Vec<cell::domain::private_network::ServicePort>,
 
     #[arg(long = "allow-service", requires = "network")]
-    pub(crate) allowed_services: Vec<cell::private_network::ServicePort>,
+    pub(crate) allowed_services: Vec<cell::domain::private_network::ServicePort>,
 
-    #[arg(long, env = "CELL_EGRESS", default_value = "public")]
-    pub(crate) egress: cell::egress::EgressPolicy,
+    #[arg(long, env = "CELL_EGRESS", default_value = "none")]
+    pub(crate) egress: cell::domain::EgressPolicy,
 
     #[arg(long, conflicts_with = "egress")]
     pub(crate) egress_policy: Option<String>,
@@ -747,7 +747,7 @@ pub(crate) struct RunArgs {
     pub(crate) auto_remove: bool,
 
     #[arg(long, default_value = "never")]
-    pub(crate) restart: cell::restart::Policy,
+    pub(crate) restart: cell::domain::restart::Policy,
     #[arg(long)]
     pub(crate) request_id: Option<RequestId>,
     #[arg(long, default_value_t = 512)]

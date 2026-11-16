@@ -276,8 +276,8 @@ class Lab:
         path = self.output / f"{name}.toml"
         path.write_text(
             f'name={json.dumps(name)}\nkind="job"\nimage="group-input"\negress="none"\n'
-            f'entrypoint="/bin/sh"\ncommand={json.dumps(["-c", shell])}\n'
-            '[resources]\ncpu=1\nmemory="128MiB"\nwritable="32MiB"\n'
+            f'entrypoint="/bin/sh"\nargv={json.dumps(["-c", shell])}\n'
+            "[resources]\nvcpus=1\nmemory_mib=128\nwritable_mib=32\n"
             '[placement]\nmode="cluster"\n[placement.labels]\npool="jobs"\n'
             f"[job]\nretry={json.dumps(retry)}\nmax_attempts={attempts}\nbackoff_ms=100\ntimeout_ms={timeout_ms}\n"
         )

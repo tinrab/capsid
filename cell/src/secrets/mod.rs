@@ -10,7 +10,7 @@ use std::{
 };
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, Nonce, RandomizedNonceKey};
-pub use launch::{Bindings, LaunchEnvironment, validate_bindings};
+pub use launch::LaunchEnvironment;
 pub(crate) use launch::{
     decode_launch_environment, encode_launch_environment, receive_launch_environment,
     send_launch_environment,
@@ -18,34 +18,20 @@ pub(crate) use launch::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
-
-pub use crate::domain::SecretReference as Reference;
+use crate::{
+    domain::SecretReference,
+    error::{Error, Result},
+};
 
 pub(crate) const REQUEST_HEADER: &str = "x-cell-secret-request";
 pub(crate) const EXPECTED_HEADER: &str = "x-cell-secret-expected";
-
-pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > 128
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        || !name.as_bytes()[0].is_ascii_alphanumeric()
-    {
-        return Err(Error::invalid(
-            "secret name must start with an ASCII letter or digit and contain at most 128 letters, digits, dots, dashes, or underscores",
-        ));
-    }
-    Ok(())
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metadata {
     pub name: String,
 
-    pub reference: Reference,
+    pub reference: SecretReference,
 }
 
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;

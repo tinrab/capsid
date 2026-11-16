@@ -70,13 +70,13 @@ def definition(port, template="python-v1", *, fail_ready=False):
         "replicas": 1,
         "egress": "none",
         "restart": "never",
-        "command": ["/usr/local/bin/python3", "/work/project/server.py"],
-        "publish": [f"{port}:8080"],
+        "argv": ["/usr/local/bin/python3", "/work/project/server.py"],
+        "published_ports": [f"{port}:8080"],
         "environment": {
             "RUNTIME_SETTING": "fresh",
             "FAIL_READY": "yes" if fail_ready else "no",
         },
-        "resources": {"cpu": 1, "memory": "512MiB", "writable": "128MiB"},
+        "resources": {"vcpus": 1, "memory_mib": 512, "writable_mib": 128},
         "readiness": {"kind": "file", "path": "/tmp/ready"},
         "update": {
             "ready_timeout_ms": 4000 if fail_ready else 60000,
@@ -534,8 +534,8 @@ def main():
             image_spec = definition(port)
             image_spec.pop("template")
             image_spec["image"] = args.image
-            image_spec["pull"] = "never"
-            image_spec["command"] = [
+            image_spec["pull_policy"] = "never"
+            image_spec["argv"] = [
                 "/usr/local/bin/python3",
                 "-c",
                 "import http.server,pathlib; pathlib.Path('/tmp/ready').touch(); "

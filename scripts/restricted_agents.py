@@ -30,7 +30,7 @@ def replica_configs(execution, ordinal):
             config = json.loads(path.read_bytes())
         except (FileNotFoundError, json.JSONDecodeError):
             continue
-        replica = config.get("spec", {}).get("env", {}).get("CELL_REPLICA", "")
+        replica = config.get("spec", {}).get("environment", {}).get("CELL_REPLICA", "")
         if replica.startswith("answerers-") and replica.endswith(f"-{ordinal}"):
             yield path
 
@@ -170,7 +170,7 @@ def run(root, report, image, assets, enrolled):
         planner = root / "planner.toml"
         planner.write_text(
             'name = "planner"\nkind = "job"\nimage = "ledger-examples"\n'
-            "command = "
+            "argv = "
             + json.dumps(
                 [
                     "python",
@@ -183,8 +183,8 @@ def run(root, report, image, assets, enrolled):
             )
             + "\n"
             'ledgers = [{ name = "tasks", access = "append" }, { name = "answers", access = "append" }]\n'
-            f'children = {{ max = 1, cpu = {ANSWERERS}, memory = "{ANSWERERS * 256}MiB", images = ["ledger-examples"] }}\n\n'
-            '[resources]\ncpu = 1\nmemory = "256MiB"\nwritable = "64MiB"\n\n'
+            f'children = {{ max = 1, vcpus = {ANSWERERS}, memory_mib = {ANSWERERS * 256}, images = ["ledger-examples"] }}\n\n'
+            "[resources]\nvcpus = 1\nmemory_mib = 256\nwritable_mib = 64\n\n"
             "[job]\ntimeout_ms = 300000\n"
             + ('\n[placement]\nmode = "cluster"\n' if enrolled else "")
         )

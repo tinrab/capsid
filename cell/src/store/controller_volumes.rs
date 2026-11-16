@@ -1,16 +1,18 @@
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use super::{
-    ControllerStore, StoreError, VolumeRequest, drain, failure, find_volume, resolve_mounts,
+    ControllerStore, Selector, StoreError, VolumeRequest, drain, failure, find_volume,
+    resolve_mounts,
 };
 use crate::{
-    domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId},
+    domain::{AttemptId, InstanceId, NodeId, RequestId, VolumeId, VolumeMount, VolumeMountRequest},
     remote_volumes::CAPACITY,
-    volume::{Mount, MountRequest, Volume, VolumeSpec, VolumeState},
+    volume::{Volume, VolumeSpec, VolumeState},
 };
 
 impl ControllerStore {
-    pub fn volume(&self, target: &str) -> Result<Volume, StoreError> {
+    pub fn volume(&self, target: impl Selector) -> Result<Volume, StoreError> {
+        let target = &*target.selector();
         find_volume(&self.connection, target)
     }
 
@@ -47,7 +49,7 @@ impl ControllerStore {
                         spec: old,
                         volume,
                         worker: original,
-                    } if old == *spec && original == worker => self.volume(&volume.to_string()),
+                    } if old == *spec && original == worker => self.volume(volume),
                     _ => Err(StoreError::Conflict(
                         "volume request ID was already used with different input".into(),
                     )),
@@ -161,7 +163,10 @@ impl ControllerStore {
         Ok(volume)
     }
 
-    pub(crate) fn resolve_mounts(&self, mounts: &[MountRequest]) -> Result<Vec<Mount>, StoreError> {
+    pub(crate) fn resolve_mounts(
+        &self,
+        mounts: &[VolumeMountRequest],
+    ) -> Result<Vec<VolumeMount>, StoreError> {
         resolve_mounts(&self.connection, mounts)
     }
 
@@ -209,7 +214,7 @@ impl ControllerStore {
                     volume,
                     target: original,
                 } if target == original || target == volume.to_string() => {
-                    self.volume(&volume.to_string()).map(Some)
+                    self.volume(volume).map(Some)
                 }
                 _ => Err(StoreError::Conflict(
                     "volume request ID was already used for another action or volume".into(),
@@ -275,7 +280,7 @@ impl ControllerStore {
         id: VolumeId,
         state: VolumeState,
     ) -> Result<bool, StoreError> {
-        let mut volume = self.volume(&id.to_string())?;
+        let mut volume = self.volume(id)?;
         if !matches!(
             (&volume.state, &state),
             (

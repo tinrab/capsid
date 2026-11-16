@@ -69,7 +69,7 @@ pub struct Inspection {
 
     pub diagnostic_unjailed: bool,
 
-    #[serde(default, skip_serializing_if = "Isolation::is_standard")]
+    #[serde(default, skip_serializing_if = "crate::domain::is_default")]
     pub minimum_isolation: Isolation,
 
     pub capacity: Capacity,

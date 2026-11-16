@@ -3,8 +3,9 @@ use std::{collections::BTreeMap, io};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
 
 use crate::{
+    domain::NAME,
     egress::{
-        access::{self, BrokerRoute, Destination, Operation},
+        access::{BrokerRoute, Destination, Operation},
         grants::Target,
     },
     error::Error,
@@ -178,7 +179,7 @@ pub(crate) fn prepare_broker(
         .strip_prefix("/broker/")
         .and_then(|path| path.split_once('/'))
         .ok_or_else(invalid)?;
-    access::validate_name(alias)?;
+    NAME.validate(alias)?;
     let route = routes
         .get(alias)
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, "broker route denied"))?;

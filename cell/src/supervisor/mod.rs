@@ -19,11 +19,11 @@ use crate::{
     checkpoint::restore::Intent,
     disk::{Disk, DiskClaims},
     domain::{
-        AttemptId, InstanceId, InstanceSpec, ObservedState, ProcessIdentity, StartupStage,
-        WorkloadId,
+        AttemptId, EgressPolicy, InstanceId, InstanceSpec, ObservedState, ProcessIdentity,
+        StartupStage, WorkloadId,
     },
     egress::{
-        EgressPolicy, NetworkLease, NetworkOptions, NetworkPlan,
+        NetworkLease, NetworkOptions, NetworkPlan,
         gateway::{self, Proxied},
     },
     fault, host,
@@ -78,7 +78,7 @@ pub struct SupervisorConfig {
     pub restricted_context: Option<gateway::Context>,
 
     #[serde(default)]
-    pub(crate) template: Option<uuid::Uuid>,
+    pub(crate) template: Option<crate::domain::TemplateId>,
 
     #[serde(default)]
     pub(crate) restore: Option<Intent>,
@@ -296,8 +296,8 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     };
     let proxied = gateway::proxied(config.spec.runtime, config.spec.egress);
     if proxied != Proxied::Nothing {
-        let environment =
-            launch_environment.get_or_insert_with(|| LaunchEnvironment::new(&config.spec.env));
+        let environment = launch_environment
+            .get_or_insert_with(|| LaunchEnvironment::new(&config.spec.environment));
         let address = gateway::proxy_address(config.spec.runtime);
         if proxied == Proxied::Brokers {
             environment.configure_broker(address);

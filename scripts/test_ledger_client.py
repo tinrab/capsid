@@ -315,7 +315,7 @@ class LedgerClientTest(unittest.TestCase):
         child = cell.spawn(
             "crawler",
             image="crawler:1",
-            command=["python", "crawl.py"],
+            argv=["python", "crawl.py"],
             ledgers={"results": "append"},
             request_id=request,
             client=client,

@@ -8,7 +8,7 @@ use cell::{
     domain::{LedgerId, RequestId},
     ledger::{
         AppendRequest, Appended, CreateRequest, Ledger, Limits, Page, RemoveRequest, Snapshot,
-        SnapshotRequest, Spec, validate_name,
+        SnapshotRequest, Spec,
     },
 };
 use clap::Subcommand;
@@ -80,7 +80,7 @@ pub enum Commands {
 
 fn path(target: &str) -> io::Result<String> {
     if target.parse::<LedgerId>().is_err() {
-        validate_name(target)?;
+        cell::domain::NAME.validate(target)?;
     }
     Ok(format!("/v1/ledgers/{target}"))
 }

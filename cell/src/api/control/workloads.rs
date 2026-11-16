@@ -19,7 +19,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
     match action {
         Action::Deploy(request) => {
             request.spec.validate()?;
-            worker.validate_egress(request.spec.egress)?;
+            worker.validate_egress(request.spec.template.launch.egress)?;
             if let Some(workload) = store.workload_deployment(request.request_id, &request.spec)? {
                 let mut inspection = runtime::inspect(root, store, workload)?;
                 inspection.submission = store.workload_selection(request.request_id)?;
@@ -30,23 +30,25 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                 return encode(inspection);
             }
 
-            store.validate_private_attachment(request.spec.private_network.as_ref())?;
-            if request.spec.private_network.is_some()
-                && matches!(request.spec.placement, Placement::Local)
+            store.validate_private_attachment(
+                request.spec.template.launch.private_network.as_ref(),
+            )?;
+            if request.spec.template.launch.private_network.is_some()
+                && matches!(request.spec.template.placement, Placement::Local)
             {
                 crate::egress::preflight_private()?;
             }
 
-            if !request.spec.secret_environment.is_empty() {
+            if !request.spec.template.launch.secret_environment.is_empty() {
                 store.check_secret_bindings(
                     secret_key,
-                    &request.spec.secret_environment,
-                    &request.spec.environment,
+                    &request.spec.template.launch.secret_environment,
+                    &request.spec.template.launch.environment,
                 )?;
             }
 
-            if !request.spec.publish.is_empty() {
-                match store.workload(&request.spec.name) {
+            if !request.spec.template.launch.published_ports.is_empty() {
+                match store.workload(&request.spec.template.name) {
                     Ok(_) => {}
                     Err(StoreError::NotFound {
                         resource: Resource::Workload,
@@ -55,7 +57,12 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
                         worker.reserve_publications(store.publication_memory_mib()?);
                         worker.admit_publication(
                             &store.list()?,
-                            request.spec.http.as_ref().map_or(0, Http::memory_mib),
+                            request
+                                .spec
+                                .template
+                                .http
+                                .as_ref()
+                                .map_or(0, Http::memory_mib),
                         )?;
                     }
                     Err(error) => return Err(error.into()),

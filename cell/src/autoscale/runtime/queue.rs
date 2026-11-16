@@ -2,7 +2,7 @@ use std::{cmp::Ordering, io};
 
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
 use crate::{
-    autoscale::queue::Phase, restart::BootTime, store::ControllerStore, workload::Workload,
+    autoscale::queue::Phase, domain::restart::BootTime, store::ControllerStore, workload::Workload,
 };
 
 pub(crate) fn observe(

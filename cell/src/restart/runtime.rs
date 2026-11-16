@@ -1,17 +1,17 @@
 use std::{collections::BTreeMap, io, path::Path};
 
+use super::{Decision, RESET_AFTER_MS, decision, delay_ms};
 use crate::{
     cluster::{placement_candidates, require_worker},
-    domain::{DesiredState, Instance, ObservedState, RequestId},
+    domain::{
+        DesiredState, Instance, ObservedState, RequestId,
+        restart::{BootTime, Control, Phase, Plan, Waiting},
+    },
     fault, host, management,
     placement::Candidate,
     reason,
     store::{ControllerStore, StoreError},
     worker::Worker,
-};
-
-use super::{
-    BootTime, Control, Decision, Phase, Plan, RESET_AFTER_MS, Waiting, decision, delay_ms,
 };
 
 pub(crate) fn poll(
@@ -228,7 +228,7 @@ fn advance(
                 Err(error) => return Err(io::Error::other(error)),
             };
             if started && instance.worker.is_none() {
-                worker.reserve_attempt(&store.get(&instance.id.to_string())?)?;
+                worker.reserve_attempt(&store.get(instance.id)?)?;
                 fault::point(root, "restart_committed", plan.start_request)?;
             }
         }

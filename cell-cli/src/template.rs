@@ -135,7 +135,7 @@ pub async fn execute(client: &Client, command: Commands) -> io::Result<()> {
 }
 
 fn path(target: &str) -> io::Result<String> {
-    cell::domain::validate_instance_selector(target)?;
+    cell::domain::SELECTOR.validate(target)?;
     Ok(format!("/v1/templates/{target}"))
 }
 

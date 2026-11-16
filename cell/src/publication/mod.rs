@@ -19,16 +19,14 @@ use wire::{Route, Snapshot};
 use crate::{
     autoscale::{Mode, SAMPLE_MAX_AGE_MS},
     cluster::{self, ingress::Client, proxy::routes},
-    domain::{DesiredState, Instance, InstanceId, ObservedState, ProcessIdentity, WorkloadId},
+    domain::{Instance, InstanceId, ProcessIdentity, PublishedPort, WorkloadId, restart::BootTime},
     fault,
     host::{
         self, IgnoreNotFound, StateLayout,
         internal::{Invocation, Task},
     },
     network::{Backends, Destination, Endpoint, Publications, Routing},
-    ports::PublishedPort,
     reason,
-    restart::BootTime,
     runtime::Channel,
     store::ControllerStore,
     supervisor::{self, SupervisorConfig},
@@ -266,7 +264,7 @@ impl Jobs {
             }
 
             let revision = store.workload_revision(workload.revision)?;
-            if revision.spec.publish.is_empty() {
+            if revision.spec.launch.published_ports.is_empty() {
                 continue;
             }
             if let Err(error) = self.one(store, &workload, &revision) {
@@ -325,7 +323,7 @@ impl Jobs {
         let config = Config {
             version: versions::STATE,
             workload: workload.id,
-            ports: revision.spec.publish.clone(),
+            ports: revision.spec.launch.published_ports.clone(),
             http: revision.spec.http.clone(),
         };
         match host::read_json::<Config>(&dir.join("config.json")) {
@@ -333,7 +331,7 @@ impl Jobs {
                 if old.version == versions::STATE
                     && old.workload == workload.id
                     && old.http == config.http
-                    && crate::workload::same_bindings(&old.ports, &config.ports) => {}
+                    && PublishedPort::same_bindings(&old.ports, &config.ports) => {}
             Ok(_) => {
                 return Err(io::Error::other(
                     "publisher bindings differ from their immutable declaration",
@@ -373,28 +371,18 @@ impl Jobs {
             .map(|replica| -> io::Result<_> {
                 Ok(store.creation(replica.run_request)?.and_then(|creation| {
                     let instance = creation.instance;
-                    let ready = matches!(
-                        instance.observed,
-                        ObservedState::Running {
-                            application_ready: true,
-                            ..
-                        }
-                    ) || (instance.spec.process.readiness.is_none()
-                        && matches!(instance.observed, ObservedState::Running { .. }));
-                    (instance.desired == DesiredState::Running && ready).then_some(
-                        PublicationTarget {
-                            revision: replica.revision,
-                            instance: instance.id,
-                            attempt: instance.attempt,
-                        },
-                    )
+                    instance.serves_traffic().then_some(PublicationTarget {
+                        revision: replica.revision,
+                        instance: instance.id,
+                        attempt: instance.attempt,
+                    })
                 }))
             })
             .collect::<Vec<_>>();
         let mut ready = Vec::new();
         for target in targets {
             if let Some(target) = target? {
-                let instance = store.get(&target.instance.to_string())?;
+                let instance = store.get(target.instance)?;
                 if let Some(node) = instance.worker {
                     let Some(ingress) = nodes
                         .iter()
@@ -595,7 +583,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         ));
     }
 
-    crate::ports::validate(&config.ports)?;
+    PublishedPort::validate_all(&config.ports)?;
     host::detach_supervisor_session()?;
     fault::point(&root, "publisher_claimed", id)?;
     let mut snapshot = Snapshot {

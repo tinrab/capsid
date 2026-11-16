@@ -6,10 +6,7 @@ use super::{
     AuthorityEpoch, StoreError, agent, execution, management, node, open_version, volumes,
     worker_authority,
 };
-use crate::{
-    domain::{AttemptId, WorkerRecord},
-    versions,
-};
+use crate::{domain::AttemptId, versions, worker::WorkerRecord};
 
 pub struct WorkerJournal {
     pub(crate) connection: Connection,

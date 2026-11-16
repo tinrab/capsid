@@ -19,9 +19,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    domain::AttemptId,
+    domain::{AttemptId, PublishedPort},
     network::{Endpoint, MAX_ROUTED_ATTEMPTS, Routing},
-    ports::PublishedPort,
     workload::{Http, HttpInspection},
 };
 

@@ -93,7 +93,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
             name: "stopped".to_owned(),
             image: id.clone(),
             argv: vec!["/app".to_owned()],
-            env: Default::default(),
+            environment: Default::default(),
             process: Default::default(),
             resources: Default::default(),
         },

@@ -87,8 +87,8 @@ def main():
         definition = root / "workers.toml"
         definition.write_text(
             f'name="workers"\nkind="service"\nimage="{registry.authority}/test/app:latest"\n'
-            'replicas=1\nentrypoint="/bin/sh"\ncommand=["-c","touch /tmp/ready; while :; do sleep 1; done"]\n'
-            'egress="none"\nrestart="never"\n[resources]\ncpu=1\nmemory="256MiB"\nwritable="64MiB"\n'
+            'replicas=1\nentrypoint="/bin/sh"\nargv=["-c","touch /tmp/ready; while :; do sleep 1; done"]\n'
+            'egress="none"\nrestart="never"\n[resources]\nvcpus=1\nmemory_mib=256\nwritable_mib=64\n'
             '[readiness]\nkind="file"\npath="/tmp/ready"\n[autoscale]\nmin_replicas=1\nmax_replicas=2\n'
             "scale_up_window_ms=1000\nscale_down_window_ms=4000\ncooldown_ms=1000\n"
             '[autoscale.source]\nkind="queue"\ncapacity_per_replica=1\nreport_ttl_ms=3000\nidle_timeout_ms=10000\n'
@@ -103,7 +103,7 @@ def main():
         coordinator.register()
         check(
             "queue policy starts an unpublished local worker",
-            not coordinator.inspect()["revision"]["spec"]["publish"],
+            not coordinator.inspect()["revision"]["spec"].get("published_ports"),
         )
         if args.faults:
             capacity.parent.mkdir(mode=0o700, exist_ok=True)

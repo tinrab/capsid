@@ -96,7 +96,7 @@ pub(crate) async fn run(command: Commands, client: Client) -> io::Result<ExitCod
 }
 
 pub(crate) fn volume_path(target: &str) -> io::Result<String> {
-    cell::volume::validate_selector(target)?;
+    cell::domain::SELECTOR.validate(target)?;
     Ok(format!("/v1/volumes/{target}"))
 }
 

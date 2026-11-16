@@ -3,16 +3,13 @@ use std::{error::Error, fs, num::NonZeroU64, path::Path, thread, time::Instant};
 use super::*;
 use crate::{
     cluster::Role,
-    domain::{
-        CleanupState, ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind,
-        RequestId, WorkerRecord,
-    },
+    domain::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
     host::StateLayout,
     runtime::Firecracker,
     store::ControllerStore,
     supervisor::RuntimeMode,
-    worker::{DriverPaths, Runtime},
+    worker::{CleanupState, DriverPaths, Runtime, WorkerRecord},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -41,7 +38,7 @@ fn stopped(
     journal.accept_controller_epoch(NonZeroU64::MIN)?;
     let mut source = ControllerStore::open(Path::new(":memory:"))?;
     let spec: InstanceSpec = serde_json::from_value(
-        serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/false"],"env":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
+        serde_json::json!({"name":"managed","image":"a".repeat(64),"argv":["/bin/false"],"environment":{},"resources":{"vcpus":1,"memory_mib":128,"writable_mib":32}}),
     )?;
     let parent = source
         .create_on(RequestId::new(), spec, Some(node))?

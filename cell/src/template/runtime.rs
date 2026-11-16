@@ -45,7 +45,7 @@ impl Jobs {
                 .handle
                 .join()
                 .map_err(|_| io::Error::other("template capture thread panicked"))?;
-            let current = store.template(&work.record.id.to_string())?;
+            let current = store.template(work.record.id)?;
             if current.state == State::Creating {
                 let mut next = current.clone();
                 match outcome {
@@ -85,7 +85,7 @@ impl Jobs {
                             .is_none_or(|last| last.elapsed() >= Duration::from_secs(1)) =>
                 {
                     self.last_start = Some(Instant::now());
-                    let instance = store.get(&record.instance.to_string())?;
+                    let instance = store.get(record.instance)?;
                     if instance.attempt != record.source_attempt
                         || !worker.instance_terminated(&instance)?
                     {
@@ -100,7 +100,7 @@ impl Jobs {
                     });
                 }
                 State::Deleting => {
-                    let inspection = store.inspect_template(&record.id.to_string())?;
+                    let inspection = store.inspect_template(record.id)?;
                     let mut next = record.clone();
                     if inspection.consumers.is_empty()
                         && inspection.workload_consumers.is_empty()

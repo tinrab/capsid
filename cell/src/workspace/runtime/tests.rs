@@ -2,10 +2,10 @@ use std::{error::Error, path::PathBuf};
 
 use super::*;
 use crate::{
-    domain::{Instance, InstanceSpec, RequestId, Runtime},
+    domain::{Instance, InstanceSpec, RequestId, Runtime, VolumeMount},
     host::StateLayout,
     runtime::Channel,
-    volume::{Filesystem, Mount, VolumeSpec, VolumeState},
+    volume::{Filesystem, VolumeSpec, VolumeState},
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -35,7 +35,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 name: "storage".into(),
                 image: "image".into(),
                 argv: vec!["/bin/cell-workspace".into()],
-                env: Default::default(),
+                environment: Default::default(),
                 process: Default::default(),
                 resources: Default::default(),
                 private_network: None,
@@ -44,7 +44,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 children: None,
                 restart: Default::default(),
                 auto_remove: false,
-                mounts: vec![Mount {
+                mounts: vec![VolumeMount {
                     volume: volume.id,
                     target: super::super::STORAGE_TARGET.into(),
                     read_only: false,

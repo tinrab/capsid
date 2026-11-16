@@ -70,7 +70,7 @@ def main():
     try:
         session.start()
         session.command(
-            "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4-quota"
+            "volume", "create", "data", "--size", "128MiB", "--filesystem", "ext4_quota"
         )
         session.command(
             "run",

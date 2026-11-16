@@ -1,10 +1,14 @@
 use std::num::NonZeroU16;
 
 use super::{Access, Fixture, Grant, RequestId, Result, StoreError, spec, workspace};
-use crate::{domain::ResourceLimits, job_group::Spec, workload::State};
+use crate::{
+    domain::{self, Resources},
+    job_group::Spec,
+    workload::State,
+};
 
-fn requested(access: Access) -> workspace::MountRequest {
-    workspace::MountRequest {
+fn requested(access: Access) -> domain::WorkspaceMountRequest {
+    domain::WorkspaceMountRequest {
         workspace: "shared".into(),
         target: "/workspaces/initial".into(),
         access,
@@ -36,7 +40,7 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
     selected.name = "conflicting-writer".into();
     selected.workspaces.insert(
         0,
-        workspace::Mount {
+        domain::WorkspaceMount {
             workspace: f.workspace.id,
             target: "/workspaces/reader".into(),
             access: Access::ReadOnly,
@@ -58,11 +62,14 @@ fn test_initial_writer_and_required_binding_commit_once_with_creation() -> Resul
 
 #[test]
 fn test_pending_run_pins_identity_and_cancelled_replay_cannot_retarget_name_reuse() -> Result {
-    use crate::domain::{PreparationId, RunSource, RunSpec, RunState};
+    use crate::{
+        domain::{PreparationId, RunSpec},
+        runs::{RunSource, RunState},
+    };
 
     let mut f = Fixture::create()?;
     let run: RunSpec = serde_json::from_value(serde_json::json!({
-        "name":"queued-reader", "image":"fixture:latest", "resources":ResourceLimits::default(),
+        "name":"queued-reader", "image":"fixture:latest", "resources":Resources::default(),
         "workspaces":[requested(Access::ReadOnly)], "egress":"none"
     }))?;
     let id = RequestId::new();
