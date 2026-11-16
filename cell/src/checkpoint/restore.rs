@@ -3,7 +3,6 @@ use std::{
     io::{self, Read as _, Write as _},
     os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _},
     path::Path,
-    thread,
     time::{Duration, Instant},
 };
 
@@ -16,6 +15,10 @@ use crate::{
     host,
     supervisor::{RuntimeMode, SupervisorConfig},
 };
+
+const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> io::Result<()> {
     let vm = crate::supervisor::runtime_dir(root, config);
@@ -157,18 +160,12 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
         .restore
         .as_ref()
         .ok_or_else(|| invalid("missing restore intent"))?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + LOAD_TIMEOUT;
     let api = vm.join("api.sock");
-    while !api.try_exists()? {
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "restored VMM API did not become available",
-            ));
-        }
-
-        thread::sleep(Duration::from_millis(20));
-    }
+    host::poll_until(LOAD_TIMEOUT, API_POLL_INTERVAL, || {
+        Ok(api.try_exists()?.then_some(()))
+    })?
+    .ok_or_else(|| host::timed_out("restored VMM API startup"))?;
 
     let file = |name: &str| {
         if config.mode == RuntimeMode::Jailed {
@@ -194,30 +191,27 @@ pub(crate) fn load(config: &SupervisorConfig, vm: &Path) -> io::Result<()> {
         "/vm",
         &serde_json::json!({"state":"Resumed"}),
     )?;
-    loop {
-        match capture::guest(
-            config,
-            vm,
-            Action::Bind {
-                checkpoint: restore.checkpoint.to_string(),
-                attempt: config.attempt.to_string(),
-            },
-        ) {
-            Ok(status)
-                if status.phase == Phase::Bound
+    host::poll_until(
+        deadline.saturating_duration_since(Instant::now()),
+        BIND_POLL_INTERVAL,
+        || {
+            Ok(capture::guest(
+                config,
+                vm,
+                Action::Bind {
+                    checkpoint: restore.checkpoint.to_string(),
+                    attempt: config.attempt.to_string(),
+                },
+            )
+            .ok()
+            .filter(|status| {
+                status.phase == Phase::Bound
                     && status.checkpoint == restore.checkpoint.to_string()
-                    && status.source_attempt == restore.source_attempt.to_string() =>
-            {
-                break;
-            }
-            _ if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                return Err(invalid(
-                    "restored guest did not bind to the accepted new attempt",
-                ));
-            }
-        }
-    }
+                    && status.source_attempt == restore.source_attempt.to_string()
+            }))
+        },
+    )?
+    .ok_or_else(|| invalid("restored guest did not bind to the accepted new attempt"))?;
 
     let status = capture::guest(
         config,

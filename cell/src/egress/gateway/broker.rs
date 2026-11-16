@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use zeroize::Zeroizing;
 
-use crate::{egress::access::BrokerRoute, error::Category, secrets::Value};
+use crate::{egress::access::BrokerRoute, error::Category, host, secrets::Value};
 
 pub(crate) fn connector() -> io::Result<TlsConnector> {
     let certificates = rustls_native_certs::load_native_certs();
@@ -41,18 +41,21 @@ pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<TlsStream<S>> {
     let name = ServerName::try_from(route.upstream.host.as_str().to_owned())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid broker TLS identity"))?;
-    tokio::time::timeout(Duration::from_secs(3), connector.connect(name, stream))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "broker TLS handshake timed out"))?
-        .map_err(|error| {
-            if Category::retained(&error).is_some() {
-                return error;
-            }
-            io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                "broker TLS verification failed",
-            )
-        })
+    host::with_deadline(
+        Duration::from_secs(3),
+        "broker TLS handshake",
+        connector.connect(name, stream),
+    )
+    .await?
+    .map_err(|error| {
+        if Category::retained(&error).is_some() {
+            return error;
+        }
+        io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "broker TLS verification failed",
+        )
+    })
 }
 
 pub(crate) fn inject(

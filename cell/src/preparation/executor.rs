@@ -38,6 +38,9 @@ use crate::{
 };
 
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
+const PREPARATION_TIMEOUT: Duration = Duration::from_secs(180);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -343,7 +346,7 @@ fn execute(
     };
     let mut capture = None;
     let mut selection = None;
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + PREPARATION_TIMEOUT;
     let execution = (|| -> io::Result<()> {
         snapshot.runtime = ProcessState::Running {
             process: host::process_identity(child.id())?,
@@ -366,10 +369,7 @@ fn execute(
             directory.join("serial.json"),
         ));
         selection = negotiate(root, directory, config, snapshot, &mut child, deadline)?;
-        wait(
-            &mut child,
-            deadline.saturating_duration_since(Instant::now()),
-        )
+        wait(&mut child, deadline, "image preparation")
     })();
     if child.try_wait()?.is_none() {
         child.kill()?;
@@ -616,7 +616,7 @@ fn negotiate(
         }
         match channel.connect(
             ports::BUILDER,
-            Duration::from_secs(2).min(deadline.saturating_duration_since(Instant::now())),
+            CONNECT_TIMEOUT.min(deadline.saturating_duration_since(Instant::now())),
         ) {
             Ok(stream) => break stream,
             Err(error)
@@ -629,7 +629,7 @@ fn negotiate(
                         | io::ErrorKind::BrokenPipe
                 ) =>
             {
-                thread::sleep(Duration::from_millis(20))
+                thread::sleep(POLL_INTERVAL)
             }
             Err(error) => return Err(error),
         }
@@ -664,7 +664,7 @@ fn negotiate(
                     && Instant::now() < deadline
                     && child.try_wait()?.is_none() =>
             {
-                thread::sleep(Duration::from_millis(20))
+                thread::sleep(POLL_INTERVAL)
             }
             Err(error) => return Err(error),
         }
@@ -708,19 +708,13 @@ fn negotiate(
     }))
 }
 
-fn wait(child: &mut Child, timeout: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "image preparation deadline expired",
-            ));
-        }
-
-        thread::sleep(Duration::from_millis(20));
-    }
-    Ok(())
+fn wait(child: &mut Child, deadline: Instant, what: &str) -> io::Result<()> {
+    host::poll_until(
+        deadline.saturating_duration_since(Instant::now()),
+        POLL_INTERVAL,
+        || Ok(child.try_wait()?.map(drop)),
+    )?
+    .ok_or_else(|| host::timed_out(what))
 }
 
 fn allocate(path: &Path, mib: u64) -> io::Result<File> {
@@ -813,18 +807,9 @@ fn format_disk(
         fault::checkpoint(root, "builder_formatter_recorded", config.attempt)?;
         wait(
             &mut child,
-            deadline.saturating_duration_since(Instant::now()),
+            deadline,
+            "builder scratch filesystem formatting",
         )
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::TimedOut {
-                io::Error::new(
-                    error.kind(),
-                    "builder scratch filesystem formatting deadline expired",
-                )
-            } else {
-                error
-            }
-        })
     })();
     if child.try_wait()?.is_none() {
         child.kill()?;

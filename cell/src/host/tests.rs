@@ -1,3 +1,5 @@
+use std::{fs::File, io};
+
 use cell_protocol::GuestResult;
 
 use super::*;

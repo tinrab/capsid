@@ -5,11 +5,12 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     thread,
+    time::Instant,
 };
 
 use super::{
-    AttemptId, CancellationToken, Coordinator, Duration, Instant, Intent, Result, Worker,
-    WorkerJournal, host, image, io, management, protocol,
+    AttemptId, CancellationToken, Coordinator, Duration, Intent, Result, Worker, WorkerJournal,
+    host, image, io, management, protocol,
 };
 use crate::{
     cluster::Role,

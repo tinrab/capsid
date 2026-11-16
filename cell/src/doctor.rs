@@ -9,14 +9,13 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::{image::FIRECRACKER_VERSION, runtime::docker};
+use crate::{host, image::FIRECRACKER_VERSION, runtime::docker};
 
 #[derive(Debug)]
 pub struct DoctorOptions {
@@ -225,6 +224,9 @@ fn executable(name: &str) -> Result<PathBuf, ProbeError> {
 
 // These fixed host utilities produce small outputs. Bound their execution time
 // so an unavailable system manager cannot hang the whole diagnostic command.
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(3);
+const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
     let mut child = Command::new(program)
         .args(args)
@@ -234,19 +236,15 @@ fn output(program: &Path, args: &[&str]) -> Result<String, ProbeError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(failed(program.display().to_string()))?;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(ProbeError::Unmet(format!(
-                    "{} timed out or failed to wait: {result:?}",
-                    program.display()
-                )));
-            }
+    let status = match host::poll_until(OUTPUT_TIMEOUT, OUTPUT_POLL_INTERVAL, || child.try_wait()) {
+        Ok(Some(status)) => status,
+        result => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ProbeError::Unmet(format!(
+                "{} timed out or failed to wait: {result:?}",
+                program.display()
+            )));
         }
     };
     if !status.success() {

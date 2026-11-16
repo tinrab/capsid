@@ -20,6 +20,9 @@ use crate::{
     supervisor::SupervisorConfig,
 };
 
+const MANAGEMENT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(35);
+const MANAGEMENT_ACCEPT_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Selection {
@@ -221,15 +224,12 @@ impl ApiState {
             .attachments
             .open(target, Operation::Control { request_id, action })
             .await?;
-        let result: cell_protocol::GuestResult =
-            tokio::time::timeout(Duration::from_secs(3), transport::result(&mut channel))
-                .await
-                .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "remote command response timed out; outcome may be uncertain",
-                    )
-                })??;
+        let result: cell_protocol::GuestResult = host::with_deadline(
+            Duration::from_secs(3),
+            "remote command response (its outcome may be uncertain)",
+            transport::result(&mut channel),
+        )
+        .await??;
         Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
     }
 }
@@ -286,11 +286,12 @@ pub(crate) fn delegated(value: transport::direct::Delegation) -> Response {
 
 pub(crate) async fn attached(channel: &mut transport::Channel) -> io::Result<()> {
     use cell_protocol::session::{Event, Rejection};
-    let event = tokio::time::timeout(Duration::from_secs(2), transport::read(channel))
-        .await
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "remote exec attachment timed out")
-        })??;
+    let event = host::with_deadline(
+        Duration::from_secs(2),
+        "remote exec attachment",
+        transport::read(channel),
+    )
+    .await??;
     match event {
         Event::Attached => Ok(()),
         Event::Rejected {
@@ -339,7 +340,12 @@ pub(crate) async fn copy(
             },
         )
         .await?;
-    let response: CopyResponse = tokio::time::timeout(Duration::from_secs(2), transport::read(&mut channel)).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "remote copy handshake timed out; retry the original request identity to inspect its outcome"))??;
+    let response: CopyResponse = host::with_deadline(
+        Duration::from_secs(2),
+        "remote copy handshake (retry the original request identity to inspect its outcome)",
+        transport::read(&mut channel),
+    )
+    .await??;
     match response {
         CopyResponse::Ready => {}
         CopyResponse::Complete { ref receipt } => {
@@ -357,14 +363,12 @@ pub(crate) async fn copy(
             channel.write_all(&bytes).await?;
             channel.shutdown().await?;
             let mut trailing = [0; 1];
-            let count = tokio::time::timeout(Duration::from_secs(2), channel.read(&mut trailing))
-                .await
-                .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "remote copy receipt acknowledgement timed out",
-                    )
-                })??;
+            let count = host::with_deadline(
+                Duration::from_secs(2),
+                "remote copy receipt acknowledgement",
+                channel.read(&mut trailing),
+            )
+            .await??;
             if count != 0 {
                 return Err(io::Error::other("unexpected bytes after remote copy receipt").into());
             }
@@ -458,29 +462,23 @@ pub(crate) fn managed_copy(
                 return;
             };
             let handshake = async {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
-                loop {
-                    let accepted: bool = serde_json::from_value(
-                        state
-                            .call(Action::RemoteManagementAccepted(target.attempt))
-                            .await
-                            .map_err(|error| io::Error::other(error.1))?
-                            .0,
-                    )
-                    .map_err(io::Error::other)?;
-                    if accepted {
-                        break;
-                    }
-
-                    if tokio::time::Instant::now() >= deadline {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "worker has not accepted management ownership",
-                        ));
-                    }
-
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
+                host::poll_until_async(
+                    MANAGEMENT_ACCEPT_TIMEOUT,
+                    MANAGEMENT_ACCEPT_INTERVAL,
+                    || async {
+                        let accepted: bool = serde_json::from_value(
+                            state
+                                .call(Action::RemoteManagementAccepted(target.attempt))
+                                .await
+                                .map_err(|error| io::Error::other(error.1))?
+                                .0,
+                        )
+                        .map_err(io::Error::other)?;
+                        Ok(accepted.then_some(()))
+                    },
+                )
+                .await?
+                .ok_or_else(|| host::timed_out("worker acceptance of management ownership"))?;
 
                 let mut channel = state
                     .cluster
@@ -493,17 +491,12 @@ pub(crate) fn managed_copy(
                         },
                     )
                     .await?;
-                let response: cell_protocol::copy::Response = tokio::time::timeout(
+                let response: cell_protocol::copy::Response = host::with_deadline(
                     cell_protocol::copy::DEADLINE,
+                    "management asset or guest startup",
                     transport::read(&mut channel),
                 )
-                .await
-                .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "management assets or guest startup remain pending",
-                    )
-                })??;
+                .await??;
                 match response {
                     cell_protocol::copy::Response::Ready => Ok(channel),
                     cell_protocol::copy::Response::Rejected { message }

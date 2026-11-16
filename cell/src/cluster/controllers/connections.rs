@@ -21,6 +21,7 @@ use super::{BODY_LIMIT, credentials, peer_info};
 use crate::{
     cluster::{Identity, pki, transport},
     error::BoundaryError,
+    host,
 };
 
 type Sender = SendRequest<Full<Bytes>>;
@@ -52,11 +53,12 @@ pub(crate) async fn request(
         return finish(key, result);
     }
 
-    let sender = tokio::time::timeout(transport::REQUEST_TIMEOUT, open(root, identity, address))
-        .await
-        .map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "controller connection timed out")
-        })??;
+    let sender = host::with_deadline(
+        transport::REQUEST_TIMEOUT,
+        "controller connection",
+        open(root, identity, address),
+    )
+    .await??;
     let result = exchange(sender, path, body).await?;
     finish(key, result)
 }
@@ -94,7 +96,7 @@ async fn exchange(
     path: &'static str,
     body: Bytes,
 ) -> io::Result<(Sender, StatusCode, Bytes)> {
-    tokio::time::timeout(transport::REQUEST_TIMEOUT, async {
+    host::with_deadline(transport::REQUEST_TIMEOUT, "controller request", async {
         sender.ready().await.map_err(io::Error::other)?;
         let request = Request::builder()
             .method(Method::POST)
@@ -115,8 +117,7 @@ async fn exchange(
             .to_bytes();
         Ok((sender, status, bytes))
     })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "controller request timed out"))?
+    .await?
 }
 
 #[cfg(test)]

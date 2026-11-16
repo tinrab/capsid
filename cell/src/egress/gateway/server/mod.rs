@@ -41,6 +41,7 @@ use crate::{
         resolver::Resolver,
     },
     error::BoundaryError,
+    host,
 };
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -92,14 +93,12 @@ async fn cleanup<A: Authority>(authority: &A, pending: &Pending) -> io::Result<(
             target: pending.target.clone(),
         }
     };
-    let response = tokio::time::timeout(super::AUTHORITY_TIMEOUT, authority.request(action))
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "gateway cleanup authority unavailable",
-            )
-        })??;
+    let response = host::with_deadline(
+        super::AUTHORITY_TIMEOUT,
+        "gateway cleanup authority",
+        authority.request(action),
+    )
+    .await??;
     if !matches!(response.response.reply, Reply::Reservation(ref reservation)
         if reservation.id == pending.id && reservation.target == pending.target
             && matches!(reservation.state, OperationState::Closed { .. }))
@@ -435,14 +434,12 @@ impl<A: Authority> Owner<A> {
         }));
         let credential = if prepared.broker.is_some() {
             Some(
-                tokio::time::timeout(super::AUTHORITY_TIMEOUT, self.authority.credential(id))
-                    .await
-                    .map_err(|_| {
-                        io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "broker credential authority timed out",
-                        )
-                    })??,
+                host::with_deadline(
+                    super::AUTHORITY_TIMEOUT,
+                    "broker credential authority",
+                    self.authority.credential(id),
+                )
+                .await??,
             )
         } else {
             None
@@ -653,8 +650,8 @@ async fn relay<S: AsyncRead + AsyncWrite + Unpin, T: AsyncRead + AsyncWrite + Un
     };
     tokio::pin!(outbound, inbound);
     tokio::select! {
-        result = &mut outbound => { result?; tokio::time::timeout(Duration::from_secs(1), &mut inbound).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tunnel drain deadline expired"))??; },
-        result = &mut inbound => { result?; tokio::time::timeout(Duration::from_secs(1), &mut outbound).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tunnel drain deadline expired"))??; },
+        result = &mut outbound => { result?; host::with_deadline(Duration::from_secs(1), "tunnel drain", &mut inbound).await??; },
+        result = &mut inbound => { result?; host::with_deadline(Duration::from_secs(1), "tunnel drain", &mut outbound).await??; },
     }
     Ok(())
 }

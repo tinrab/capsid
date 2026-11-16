@@ -18,7 +18,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::Arc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ipnet::Ipv4Net;
@@ -38,6 +38,14 @@ const BLOCKED: &str = include_str!("../../../../network/blocked4.nft");
 const INSTANCE_POLICY: &str = include_str!("../../../../network/egress.nft");
 const SLOTS: u16 = 16384;
 const MAX_OUTPUT: u64 = 512 * 1024;
+const HELPER_STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
+const PROXY_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const PROXY_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const TERMINATION_TIMEOUT: Duration = Duration::from_secs(2);
+const HELPER_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const CONNECT_PROBE_TIMEOUT: Duration = Duration::from_millis(20);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 pub fn preflight() -> io::Result<()> {
     preflight_mode(true)
@@ -745,20 +753,7 @@ impl NetworkLease {
         }
 
         self.dns = Some(dns);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while TcpStream::connect_timeout(
-            &"172.30.0.1:53".parse().map_err(io::Error::other)?,
-            Duration::from_millis(20),
-        )
-        .is_err()
-        {
-            self.check()?;
-            if Instant::now() >= deadline {
-                return Err(io::Error::other("DNS startup deadline expired"));
-            }
-
-            thread::sleep(Duration::from_millis(10));
-        }
+        self.await_listener("172.30.0.1:53", HELPER_STARTUP_TIMEOUT, "DNS startup")?;
 
         self.checkpoint("network_dns_ready")?;
         if self.lease.private_context.is_some() {
@@ -791,20 +786,11 @@ impl NetworkLease {
             self.lease.gateway = Some(host::process_identity(child.id())?);
             self.gateway = Some(child);
             host::atomic_json(&self.directory.join("network.json"), &self.lease)?;
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while TcpStream::connect_timeout(
-                &"172.30.0.1:1054".parse().map_err(io::Error::other)?,
-                Duration::from_millis(20),
-            )
-            .is_err()
-            {
-                self.check()?;
-                if Instant::now() >= deadline {
-                    return Err(io::Error::other("private gateway startup deadline expired"));
-                }
-
-                thread::sleep(Duration::from_millis(10));
-            }
+            self.await_listener(
+                "172.30.0.1:1054",
+                HELPER_STARTUP_TIMEOUT,
+                "private gateway startup",
+            )?;
 
             self.checkpoint("network_gateway_ready")?;
         }
@@ -849,25 +835,25 @@ impl NetworkLease {
             self.directory.join("proxy-log.json"),
         ));
         host::atomic_json(&self.directory.join("network.json"), &self.lease)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while TcpStream::connect_timeout(
-            &super::gateway::PROXY_ADDRESS
-                .parse()
-                .map_err(io::Error::other)?,
-            Duration::from_millis(20),
-        )
-        .is_err()
-        {
-            self.check()?;
-            if Instant::now() >= deadline {
-                return Err(io::Error::other(
-                    "restricted proxy startup deadline expired",
-                ));
+        self.await_listener(
+            super::gateway::PROXY_ADDRESS,
+            PROXY_STARTUP_TIMEOUT,
+            "restricted proxy startup",
+        )?;
+        self.checkpoint("network_proxy_ready")
+    }
+
+    fn await_listener(&mut self, address: &str, timeout: Duration, what: &str) -> io::Result<()> {
+        let address = address.parse().map_err(io::Error::other)?;
+        host::poll_until(timeout, HELPER_POLL_INTERVAL, || {
+            if TcpStream::connect_timeout(&address, CONNECT_PROBE_TIMEOUT).is_ok() {
+                return Ok(Some(()));
             }
 
-            thread::sleep(Duration::from_millis(10));
-        }
-        self.checkpoint("network_proxy_ready")
+            self.check()?;
+            Ok(None)
+        })?
+        .ok_or_else(|| host::timed_out(what))
     }
 
     pub fn vmm_started(&mut self) {
@@ -912,28 +898,19 @@ impl NetworkLease {
 
         if let Some(child) = &mut self.proxy {
             host::atomic_json(&self.directory.join("proxy-stop.json"), &true)?;
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                if let Some(status) = child.try_wait()? {
-                    child.wait()?;
-                    if !status.success() {
-                        return Err(io::Error::other(
-                            "restricted proxy cleanup remains uncertain",
-                        ));
-                    }
-
-                    break;
-                }
-
-                if Instant::now() >= deadline {
-                    child.kill()?;
-                    child.wait()?;
-                    return Err(io::Error::other(
-                        "restricted proxy cleanup deadline expired",
-                    ));
-                }
-
-                thread::sleep(Duration::from_millis(10));
+            let Some(status) = host::poll_until(PROXY_STOP_TIMEOUT, HELPER_POLL_INTERVAL, || {
+                child.try_wait()
+            })?
+            else {
+                child.kill()?;
+                child.wait()?;
+                return Err(host::timed_out("restricted proxy cleanup"));
+            };
+            child.wait()?;
+            if !status.success() {
+                return Err(io::Error::other(
+                    "restricted proxy cleanup remains uncertain",
+                ));
             }
 
             self.proxy.take();
@@ -1038,44 +1015,26 @@ pub fn cleanup(directory: &Path, attempt: AttemptId) -> io::Result<()> {
 
     if let Some(proxy) = &lease.proxy {
         host::terminate_process(proxy)?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while host::process_is_live(proxy)? {
-            if Instant::now() >= deadline {
-                return Err(io::Error::other(
-                    "restricted proxy termination remains uncertain",
-                ));
-            }
-
-            thread::sleep(Duration::from_millis(10));
-        }
+        await_termination(proxy, "restricted proxy termination remains uncertain")?;
     }
 
     if let Some(gateway) = &lease.gateway {
         host::terminate_process(gateway)?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while host::process_is_live(gateway)? {
-            if Instant::now() >= deadline {
-                return Err(io::Error::other(
-                    "private gateway termination remains uncertain",
-                ));
-            }
-
-            thread::sleep(Duration::from_millis(10));
-        }
+        await_termination(gateway, "private gateway termination remains uncertain")?;
     }
 
     if let Some(dns) = &lease.dns {
         host::terminate_process(dns)?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while host::process_is_live(dns)? {
-            if Instant::now() >= deadline {
-                return Err(io::Error::other("DNS termination remains uncertain"));
-            }
-
-            thread::sleep(Duration::from_millis(10));
-        }
+        await_termination(dns, "DNS termination remains uncertain")?;
     }
     cleanup_lease(&lease, None)
+}
+
+fn await_termination(process: &ProcessIdentity, uncertain: &str) -> io::Result<()> {
+    host::poll_until(TERMINATION_TIMEOUT, HELPER_POLL_INTERVAL, || {
+        Ok((!host::process_is_live(process)?).then_some(()))
+    })?
+    .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, uncertain.to_owned()))
 }
 
 fn cleanup_lease(lease: &Lease, checkpoint_directory: Option<&Path>) -> io::Result<()> {
@@ -1437,21 +1396,12 @@ fn command(prefix: &[String], args: &[&str], input: Option<&str>) -> io::Result<
         })
         .stderr(stderr.try_clone()?)
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-
-        if Instant::now() >= deadline {
-            child.kill()?;
-            child.wait()?;
-            return Err(io::Error::other(format!(
-                "network command {name} timed out"
-            )));
-        }
-
-        thread::sleep(Duration::from_millis(5));
+    let Some(status) =
+        host::poll_until(COMMAND_TIMEOUT, COMMAND_POLL_INTERVAL, || child.try_wait())?
+    else {
+        child.kill()?;
+        child.wait()?;
+        return Err(host::timed_out(&format!("network command {name}")));
     };
     stdout.seek(SeekFrom::Start(0))?;
     stderr.seek(SeekFrom::Start(0))?;

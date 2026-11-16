@@ -4,8 +4,7 @@ use std::{
     io,
     path::Path,
     sync::{Arc, Weak, mpsc},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tokio_util::sync::CancellationToken;
@@ -20,6 +19,10 @@ use crate::{
     supervisor::ManagementRuntime,
     worker::Worker,
 };
+
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) struct Message {
     id: AttemptId,
@@ -145,31 +148,22 @@ impl management::transfer::Control for Session {
 
 impl Session {
     pub(crate) fn ready(&self) -> io::Result<Channel> {
-        let deadline = Instant::now() + Duration::from_secs(35);
-        loop {
+        host::poll_until(STARTUP_TIMEOUT, POLL_INTERVAL, || {
             if self.cancel.is_cancelled() {
                 return Err(io::ErrorKind::ConnectionAborted.into());
             }
 
             match self.handle.call(self.id, Operation::Status)?.guest {
-                management::State::Ready { channel, .. } => return Ok(channel),
+                management::State::Ready { channel, .. } => Ok(Some(channel)),
                 management::State::Terminated { error } => {
-                    return Err(io::Error::other(error.unwrap_or_else(|| {
+                    Err(io::Error::other(error.unwrap_or_else(|| {
                         "management guest terminated before transfer".into()
-                    })));
+                    })))
                 }
-                management::State::Pending => {}
+                management::State::Pending => Ok(None),
             }
-
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "worker management startup timed out",
-                ));
-            }
-
-            thread::sleep(Duration::from_millis(50));
-        }
+        })?
+        .ok_or_else(|| host::timed_out("worker management startup"))
     }
 
     pub(crate) fn finish(&self, receipt: Option<&cell_protocol::copy::Receipt>) -> io::Result<()> {
@@ -179,26 +173,19 @@ impl Session {
                 receipt: receipt.cloned(),
             },
         )?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
             let status = self.handle.call(self.id, Operation::Status)?;
             match status.guest {
                 management::State::Terminated { error: Some(error) } => {
-                    return Err(io::Error::other(error));
+                    Err(io::Error::other(error))
                 }
-                management::State::Terminated { error: None } if status.confirmed => return Ok(()),
-                _ => {}
+                management::State::Terminated { error: None } if status.confirmed => Ok(Some(())),
+                _ => Ok(None),
             }
-
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "worker management termination and controller acknowledgement remain pending",
-                ));
-            }
-
-            thread::sleep(Duration::from_millis(50));
-        }
+        })?
+        .ok_or_else(|| {
+            host::timed_out("worker management termination and controller acknowledgement")
+        })
     }
 }
 
@@ -219,27 +206,25 @@ impl Coordinator {
                 .extend(intents.iter().map(|intent| intent.id));
         }
 
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        let stopped = host::poll_until(STOP_TIMEOUT, POLL_INTERVAL, || {
             if let Err(error) = self.poll(worker, journal) {
                 eprintln!("worker management shutdown: {error}");
             }
 
-            if self.jobs.ids().iter().all(|id| {
-                matches!(
-                    self.jobs.state(*id),
-                    Ok(management::State::Terminated { .. })
-                )
-            }) {
-                break;
-            }
-
-            if Instant::now() >= deadline {
-                eprintln!("worker management shutdown retains pending recovery ownership");
-                break;
-            }
-
-            thread::sleep(Duration::from_millis(50));
+            Ok(self
+                .jobs
+                .ids()
+                .iter()
+                .all(|id| {
+                    matches!(
+                        self.jobs.state(*id),
+                        Ok(management::State::Terminated { .. })
+                    )
+                })
+                .then_some(()))
+        });
+        if !matches!(stopped, Ok(Some(()))) {
+            eprintln!("worker management shutdown retains pending recovery ownership");
         }
     }
 

@@ -25,7 +25,7 @@ use crate::{
     autoscale::queue::Report,
     cluster::attachments::Operation,
     domain::{AttemptId, JobRunId, OperationId, OperationKind, RequestId},
-    image,
+    host, image,
     job::RetryRequest,
     network::MAX_ROUTED_ATTEMPTS,
     retention::HISTORY_CAPACITY,
@@ -864,14 +864,12 @@ pub(crate) async fn logs(
                     },
                 )
                 .await?;
-            let result: cell_protocol::GuestResult = tokio::time::timeout(
+            let result: cell_protocol::GuestResult = host::with_deadline(
                 Duration::from_secs(3),
+                "remote log response",
                 crate::cluster::attachments::result(&mut channel),
             )
-            .await
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::TimedOut, "remote log response timed out")
-            })??;
+            .await??;
             Ok(Json(serde_json::to_value(result).map_err(io::Error::other)?).into_response())
         }
         Selection::Local { attempt, .. } => {

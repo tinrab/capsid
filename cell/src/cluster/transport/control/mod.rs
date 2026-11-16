@@ -112,9 +112,7 @@ where
                 Ok(true) => transfer.await,
                 result => {
                     finished.cancel();
-                    let drained = tokio::time::timeout(DRAIN_TIMEOUT, transfer).await.map_err(|_| {
-                        io::Error::new(io::ErrorKind::TimedOut, "management response drain timed out")
-                    })?;
+                    let drained = host::with_deadline(DRAIN_TIMEOUT, "management response drain", transfer).await?;
                     result.map(|_| ()).and(drained)
                 }
             }

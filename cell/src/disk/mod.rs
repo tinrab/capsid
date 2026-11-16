@@ -6,7 +6,6 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -17,6 +16,9 @@ use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
     fault, host, recovery, supervisor, versions,
 };
+
+const FORMAT_TIMEOUT: Duration = Duration::from_secs(60);
+const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
@@ -480,7 +482,7 @@ impl DiskClaims {
             ));
         }
 
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + FORMAT_TIMEOUT;
         self.save(GroupPhase::FormattingStarting)?;
         let mut child = match command.stdin(Stdio::piped()).spawn() {
             Ok(child) => child,
@@ -513,27 +515,24 @@ impl DiskClaims {
                 .join("attempts")
                 .join(self.record.owner.attempt.to_string())
                 .join("stop.json");
-            loop {
-                if Instant::now() >= deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "private disk formatting deadline expired",
-                    ));
-                }
+            host::poll_until(
+                deadline.saturating_duration_since(Instant::now()),
+                FORMAT_POLL_INTERVAL,
+                || {
+                    if child.try_wait()?.is_some() {
+                        return Ok(Some(()));
+                    }
 
-                if child.try_wait()?.is_some() {
-                    return Ok(());
-                }
-
-                if stop.try_exists()? {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "private disk formatting cancelled by stop request",
-                    ));
-                }
-
-                thread::sleep(Duration::from_millis(20));
-            }
+                    if stop.try_exists()? {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "private disk formatting cancelled by stop request",
+                        ));
+                    }
+                    Ok(None)
+                },
+            )?
+            .ok_or_else(|| host::timed_out("private disk formatting"))
         })();
         if child.try_wait()?.is_none() {
             child.kill()?;

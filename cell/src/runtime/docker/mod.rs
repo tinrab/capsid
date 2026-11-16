@@ -7,7 +7,7 @@ use std::{
     os::unix::fs::FileTypeExt,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use bollard::{
@@ -642,21 +642,8 @@ impl Container {
     }
 
     pub(crate) fn wait(&mut self) -> io::Result<Exit> {
-        let deadline = Instant::now() + Duration::from_secs(TIMEOUT_SECS);
-        loop {
-            if let Some(exit) = self.try_wait()? {
-                return Ok(exit);
-            }
-
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "container did not exit",
-                ));
-            }
-
-            thread::sleep(POLL);
-        }
+        host::poll_until(Duration::from_secs(TIMEOUT_SECS), POLL, || self.try_wait())?
+            .ok_or_else(|| host::timed_out("container exit"))
     }
 }
 

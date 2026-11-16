@@ -555,12 +555,12 @@ where
             .push(super::attachments::direct::ALPN.to_vec());
     }
 
-    let stream = tokio::time::timeout(
+    let stream = host::with_deadline(
         forwarding::CONNECT_TIMEOUT,
+        "ingress TLS accept",
         TlsAcceptor::from(Arc::new(config)).accept(socket),
     )
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     if stream.get_ref().1.alpn_protocol() == Some(super::private_services::ALPN) {
         if let Some(origin) = &origin {
             let certificate = stream
@@ -797,7 +797,7 @@ impl Remote {
                 if stream.get_ref().1.alpn_protocol()!=Some(ALPN) {return Err(io::Error::other("worker ingress ALPN mismatch"));}
                 Ok::<_,io::Error>(stream)
             };
-            let result=tokio::time::timeout(forwarding::CONNECT_TIMEOUT,result).await.map_err(io::Error::other).and_then(|result|result);
+            let result=host::with_deadline(forwarding::CONNECT_TIMEOUT, "worker ingress connection", result).await.and_then(|result|result);
             match result {
                 Ok(mut stream)=>{
                     let Ok(mut bridge)=tokio::net::UnixStream::from_std(bridge) else {return;};

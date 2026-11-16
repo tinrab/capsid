@@ -5,7 +5,7 @@ use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    thread::{self, Builder},
+    thread::Builder,
     time::{Duration, Instant},
 };
 
@@ -62,6 +62,8 @@ impl Catalogue for WorkerJournal {
 // A provisioning worker and its formatter can coexist. Bound both processes
 // and reserve their combined address-space budget alongside applications.
 const PROCESS_MEMORY_MIB: u64 = 256;
+const FORMAT_TIMEOUT: Duration = Duration::from_secs(180);
+const FORMAT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 pub(crate) const RESERVATION_MIB: u64 = 2 * PROCESS_MEMORY_MIB;
 
 #[derive(Serialize, Deserialize)]
@@ -511,22 +513,13 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                     }
                     Ok(tail)
                 })?;
-            let deadline = Instant::now() + Duration::from_secs(180);
-            let status = loop {
-                if let Some(status) = formatter.try_wait()? {
-                    break status;
-                }
-
-                if Instant::now() >= deadline {
-                    formatter.kill()?;
-                    formatter.wait()?;
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "volume formatting deadline expired",
-                    ));
-                }
-
-                thread::sleep(Duration::from_millis(20));
+            let Some(status) = host::poll_until(FORMAT_TIMEOUT, FORMAT_POLL_INTERVAL, || {
+                formatter.try_wait()
+            })?
+            else {
+                formatter.kill()?;
+                formatter.wait()?;
+                return Err(host::timed_out("volume formatting"));
             };
             let diagnostic = reader
                 .join()

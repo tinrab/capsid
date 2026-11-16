@@ -13,6 +13,7 @@ use super::{Action, Grant, Reply, Request, Ticket, read};
 use crate::{
     client::Stream,
     cluster::{self, transport, worker::load_membership},
+    host,
     worker::ManagementHandle,
 };
 
@@ -100,12 +101,13 @@ where
     }
 
     let descriptor = Arc::new(stream.get_ref().0.as_fd().try_clone_to_owned()?);
-    let ticket: Ticket = tokio::time::timeout(Duration::from_secs(3), read(&mut stream))
-        .await
-        .map_err(io::Error::other)?
-        .map_err(|error| {
-            io::Error::new(error.kind(), format!("reading attachment ticket: {error}"))
-        })?;
+    let ticket: Ticket = host::with_deadline(
+        Duration::from_secs(3),
+        "attachment ticket",
+        read(&mut stream),
+    )
+    .await?
+    .map_err(|error| io::Error::new(error.kind(), format!("reading attachment ticket: {error}")))?;
     if grant != Grant::create(member.cluster.id, &ticket, grant.proxy)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

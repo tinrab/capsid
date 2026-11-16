@@ -218,7 +218,7 @@ impl Service {
         tasks.spawn(async move {
             let _permit=permit;
             let transfer=async {
-                let upgraded=tokio::time::timeout(Duration::from_secs(5),upgrade).await.map_err(io::Error::other)?.map_err(io::Error::other)?;
+                let upgraded=host::with_deadline(Duration::from_secs(5), "peer upgrade", upgrade).await?.map_err(io::Error::other)?;
                 let mut local=TokioIo::new(upgraded);
                 tokio::io::copy_bidirectional(&mut local,&mut remote).await.map(|_|())
             };

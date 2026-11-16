@@ -33,6 +33,7 @@ use cell_image::MAX_SOURCE_BYTES;
 use crate::{
     domain::{InstanceId, RequestId, TransferId},
     error::BoundaryError,
+    host,
     image::{self, PreparedImage},
 };
 
@@ -158,102 +159,102 @@ impl Client {
 
     async fn attach_stream(&self, path: &str, kind: Upgrade) -> io::Result<Attachment> {
         let protocol = kind.protocol();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let stream = self.connect().await?;
-                let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-                    .await
-                    .map_err(io::Error::other)?;
-                tokio::spawn(async move {
-                    let _ = connection.with_upgrades().await;
-                });
-                let request = Request::builder()
-                    .method(Method::GET)
-                    .uri(path)
-                    .header("Host", "cell")
-                    .header(crate::api::VERSION_HEADER, crate::api::VERSION)
-                    .header("Connection", "upgrade")
-                    .header("Upgrade", protocol)
-                    .header(crate::cluster::attachments::direct::HEADER, "1")
-                    .body(Full::new(Bytes::new()))
-                    .map_err(io::Error::other)?;
-                let mut response = sender
-                    .send_request(request)
-                    .await
-                    .map_err(io::Error::other)?;
-                if response
-                    .headers()
-                    .get(crate::cluster::attachments::direct::HEADER)
-                    .is_some_and(|v| v == "1")
-                {
-                    if response.status() != axum::http::StatusCode::ACCEPTED {
-                        return Err(io::Error::other(
-                            "unsupported delegated attachment response",
-                        ));
+        host::with_deadline(
+            Duration::from_secs(5),
+            "attachment handshake (the command was not rerun)",
+            async {
+                loop {
+                    let stream = self.connect().await?;
+                    let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
+                        .await
+                        .map_err(io::Error::other)?;
+                    tokio::spawn(async move {
+                        let _ = connection.with_upgrades().await;
+                    });
+                    let request = Request::builder()
+                        .method(Method::GET)
+                        .uri(path)
+                        .header("Host", "cell")
+                        .header(crate::api::VERSION_HEADER, crate::api::VERSION)
+                        .header("Connection", "upgrade")
+                        .header("Upgrade", protocol)
+                        .header(crate::cluster::attachments::direct::HEADER, "1")
+                        .body(Full::new(Bytes::new()))
+                        .map_err(io::Error::other)?;
+                    let mut response = sender
+                        .send_request(request)
+                        .await
+                        .map_err(io::Error::other)?;
+                    if response
+                        .headers()
+                        .get(crate::cluster::attachments::direct::HEADER)
+                        .is_some_and(|v| v == "1")
+                    {
+                        if response.status() != axum::http::StatusCode::ACCEPTED {
+                            return Err(io::Error::other(
+                                "unsupported delegated attachment response",
+                            ));
+                        }
+
+                        let bytes = Limited::new(response.into_body(), 64 * 1024)
+                            .collect()
+                            .await
+                            .map_err(io::Error::other)?
+                            .to_bytes();
+                        let result = match kind {
+                            Upgrade::Exec => direct::attach(self, &bytes).await,
+                            Upgrade::Tcp { instance, port } => {
+                                direct::tcp(self, &bytes, instance, port).await
+                            }
+                        };
+                        match result {
+                            Err(error)
+                                if matches!(kind, Upgrade::Exec)
+                                    && error.kind() == io::ErrorKind::AlreadyExists =>
+                            {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                continue;
+                            }
+                            result => return result,
+                        }
                     }
 
-                    let bytes = Limited::new(response.into_body(), 64 * 1024)
-                        .collect()
-                        .await
-                        .map_err(io::Error::other)?
-                        .to_bytes();
-                    let result = match kind {
-                        Upgrade::Exec => direct::attach(self, &bytes).await,
-                        Upgrade::Tcp { instance, port } => {
-                            direct::tcp(self, &bytes, instance, port).await
-                        }
-                    };
-                    match result {
-                        Err(error)
-                            if matches!(kind, Upgrade::Exec)
-                                && error.kind() == io::ErrorKind::AlreadyExists =>
+                    if response.status() != axum::http::StatusCode::SWITCHING_PROTOCOLS {
+                        let status = response.status();
+                        let body = Limited::new(response.into_body(), 64 * 1024)
+                            .collect()
+                            .await
+                            .map_err(io::Error::other)?
+                            .to_bytes();
+                        // A disconnect can take a few scheduler ticks to release its
+                        // input lease. Only attachment is retried, never creation.
+                        if matches!(kind, Upgrade::Exec)
+                            && status == axum::http::StatusCode::CONFLICT
                         {
                             tokio::time::sleep(Duration::from_millis(50)).await;
                             continue;
                         }
-                        result => return result,
+                        return Err(BoundaryError::response(status.as_u16(), &body));
                     }
-                }
 
-                if response.status() != axum::http::StatusCode::SWITCHING_PROTOCOLS {
-                    let status = response.status();
-                    let body = Limited::new(response.into_body(), 64 * 1024)
-                        .collect()
-                        .await
-                        .map_err(io::Error::other)?
-                        .to_bytes();
-                    // A disconnect can take a few scheduler ticks to release its
-                    // input lease. Only attachment is retried, never creation.
-                    if matches!(kind, Upgrade::Exec) && status == axum::http::StatusCode::CONFLICT {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
+                    if response
+                        .headers()
+                        .get("upgrade")
+                        .is_none_or(|value| value != protocol)
+                    {
+                        return Err(io::Error::other(
+                            "daemon selected an unsupported streaming protocol",
+                        ));
                     }
-                    return Err(BoundaryError::response(status.as_u16(), &body));
+                    return Ok(Box::new(TokioIo::new(
+                        hyper::upgrade::on(&mut response)
+                            .await
+                            .map_err(io::Error::other)?,
+                    )) as Attachment);
                 }
-
-                if response
-                    .headers()
-                    .get("upgrade")
-                    .is_none_or(|value| value != protocol)
-                {
-                    return Err(io::Error::other(
-                        "daemon selected an unsupported streaming protocol",
-                    ));
-                }
-                return Ok(Box::new(TokioIo::new(
-                    hyper::upgrade::on(&mut response)
-                        .await
-                        .map_err(io::Error::other)?,
-                )) as Attachment);
-            }
-        })
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "attachment handshake timed out; command was not rerun",
-            )
-        })?
+            },
+        )
+        .await?
     }
 
     pub async fn upload_image(&self, path: &Path) -> io::Result<cell_protocol::ContentDigest> {
@@ -352,73 +353,71 @@ impl Client {
         let image_transfer = method == Method::PUT && path.starts_with("/v1/artifacts/")
             || method == Method::POST && path.starts_with("/v1/images/");
         let deadline = Duration::from_secs(if image_transfer { 120 } else { 30 });
-        tokio::time::timeout(deadline, async {
-            let stream = self.connect().await?;
-            let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-                .await
-                .map_err(io::Error::other)?;
-            let operation = async {
-                let mut request = Request::builder()
-                    .method(method)
-                    .uri(path)
-                    .header("Host", "cell")
-                    .header(crate::api::VERSION_HEADER, crate::api::VERSION)
-                    .header("X-Cell-Transfer", self.transfer.to_string())
-                    .header(crate::cluster::attachments::direct::HEADER, "1")
-                    .header("Content-Type", "application/json")
-                    .header("Content-Length", length);
-                request
-                    .headers_mut()
-                    .ok_or_else(|| io::Error::other("invalid request headers"))?
-                    .extend(headers);
-                let request = request.body(body).map_err(io::Error::other)?;
-                let response = sender
-                    .send_request(request)
+        host::with_deadline(
+            deadline,
+            "daemon response (the mutation outcome may be uncertain)",
+            async {
+                let stream = self.connect().await?;
+                let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
                     .await
                     .map_err(io::Error::other)?;
-                drop(sender);
-                let status = response.status();
-                if let Some(leader) = response
-                    .headers()
-                    .get(crate::api::FOLLOWER_HEADER)
-                    .and_then(|value| value.to_str().ok())
-                {
-                    self.leader.set(leader.to_owned());
-                }
-
-                let delegated = response
-                    .headers()
-                    .get(crate::cluster::attachments::direct::HEADER)
-                    .is_some_and(|v| v == "1");
-                let bytes = Limited::new(response.into_body(), 8 * 1024 * 1024)
-                    .collect()
-                    .await
-                    .map_err(io::Error::other)?
-                    .to_bytes();
-                if !status.is_success() {
-                    return Err(BoundaryError::response(status.as_u16(), &bytes));
-                }
-
-                if delegated {
-                    if status != axum::http::StatusCode::ACCEPTED {
-                        return Err(io::Error::other("invalid delegated control status"));
+                let operation = async {
+                    let mut request = Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("Host", "cell")
+                        .header(crate::api::VERSION_HEADER, crate::api::VERSION)
+                        .header("X-Cell-Transfer", self.transfer.to_string())
+                        .header(crate::cluster::attachments::direct::HEADER, "1")
+                        .header("Content-Type", "application/json")
+                        .header("Content-Length", length);
+                    request
+                        .headers_mut()
+                        .ok_or_else(|| io::Error::other("invalid request headers"))?
+                        .extend(headers);
+                    let request = request.body(body).map_err(io::Error::other)?;
+                    let response = sender
+                        .send_request(request)
+                        .await
+                        .map_err(io::Error::other)?;
+                    drop(sender);
+                    let status = response.status();
+                    if let Some(leader) = response
+                        .headers()
+                        .get(crate::api::FOLLOWER_HEADER)
+                        .and_then(|value| value.to_str().ok())
+                    {
+                        self.leader.set(leader.to_owned());
                     }
-                    return direct::control(self, &bytes).await;
-                }
-                Ok(bytes.to_vec())
-            };
-            // Poll the driver inside this request's timeout. Cancellation drops
-            // its socket and buffers rather than leaving an independent task.
-            let (_, result) = tokio::join!(connection, operation);
-            result
-        })
-        .await
-        .map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "daemon response timed out; mutation outcome may be uncertain",
-            )
-        })?
+
+                    let delegated = response
+                        .headers()
+                        .get(crate::cluster::attachments::direct::HEADER)
+                        .is_some_and(|v| v == "1");
+                    let bytes = Limited::new(response.into_body(), 8 * 1024 * 1024)
+                        .collect()
+                        .await
+                        .map_err(io::Error::other)?
+                        .to_bytes();
+                    if !status.is_success() {
+                        return Err(BoundaryError::response(status.as_u16(), &bytes));
+                    }
+
+                    if delegated {
+                        if status != axum::http::StatusCode::ACCEPTED {
+                            return Err(io::Error::other("invalid delegated control status"));
+                        }
+                        return direct::control(self, &bytes).await;
+                    }
+                    Ok(bytes.to_vec())
+                };
+                // Poll the driver inside this request's timeout. Cancellation drops
+                // its socket and buffers rather than leaving an independent task.
+                let (_, result) = tokio::join!(connection, operation);
+                result
+            },
+        )
+        .await?
     }
 
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> io::Result<T> {

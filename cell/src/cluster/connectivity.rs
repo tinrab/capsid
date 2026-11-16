@@ -6,6 +6,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::Endpoint;
 
+use crate::host;
+
 pub(crate) fn configure_socket(socket: &tokio::net::TcpStream) -> io::Result<()> {
     let options = socket2::SockRef::from(socket);
     options.set_tcp_nodelay(true)?;
@@ -92,8 +94,7 @@ where
             // Drain the final response without waiting for input from a peer
             // whose operation has ended. A non-reading peer has a finite lease.
             finished.cancel();
-            let drained = tokio::time::timeout(DRAIN_TIMEOUT, transfer).await
-                .map_err(|_|io::Error::new(io::ErrorKind::TimedOut,"outbound response drain timed out"))?;
+            let drained = host::with_deadline(DRAIN_TIMEOUT, "outbound response drain", transfer).await?;
             result.and(drained)
         },
         result = &mut transfer => serving.await.and(result),

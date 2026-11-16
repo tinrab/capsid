@@ -435,12 +435,11 @@ impl Broker {
                         "remote attachment capacity is unavailable; the operation was not started",
                     ));
                 }
-                tokio::time::timeout(PREPARE_TTL, receive).await.map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "remote attachment timed out; command outcome may be uncertain; retry only with the same attempt and request ID",
-                    )
-                })?
+                host::with_deadline(
+                    PREPARE_TTL,
+                    "remote attachment (the command outcome may be uncertain; retry only with the same attempt and request ID)",
+                    receive,
+                ).await?
             }
         }
         .map_err(|_| {

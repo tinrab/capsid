@@ -23,6 +23,15 @@ use crate::{
     versions,
 };
 
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+const STOP_GRACE: Duration = Duration::from_secs(2);
+const TERMINAL_GRACE: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+const LOG_CATCH_UP: Duration = Duration::from_millis(200);
+const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+const MAX_MANAGEMENT_LIFETIME_MS: u64 = 300_000;
+
 pub(crate) fn supervise_files(
     child: &mut Process,
     config: &SupervisorConfig,
@@ -35,9 +44,13 @@ pub(crate) fn supervise_files(
     };
     let status = directory.join("status.json");
     host::atomic_json(&status, snapshot)?;
-    let startup_deadline = Instant::now() + Duration::from_secs(30);
+    let startup_deadline = Instant::now() + STARTUP_TIMEOUT;
     let expiry = Instant::now()
-        + Duration::from_millis(expires_ms.saturating_sub(host::unix_millis()?).min(300_000));
+        + Duration::from_millis(
+            expires_ms
+                .saturating_sub(host::unix_millis()?)
+                .min(MAX_MANAGEMENT_LIFETIME_MS),
+        );
     let channel = Channel::of(state_root(directory)?, config);
     let mut ready = false;
     let mut stopping = None;
@@ -61,7 +74,7 @@ pub(crate) fn supervise_files(
                 "management-stop",
                 GuestAction::Stop { grace_ms: 0 },
             );
-            stopping = Some(Instant::now() + Duration::from_secs(2));
+            stopping = Some(Instant::now() + STOP_GRACE);
         }
 
         if stopping.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -113,7 +126,7 @@ pub(crate) fn supervise_files(
             snapshot.observed = ObservedState::Stopped { outcome: None };
         }
 
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -151,7 +164,7 @@ pub(crate) fn supervise(
     publish_observation(&status_path, snapshot, publications)?;
     let mut persisted_snapshot = snapshot.clone();
     let mut persisted_log_end = None;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
     let mut stop_deadline = None;
     let mut stop_sent = false;
     let mut application_attempted = config.restore.is_some();
@@ -333,8 +346,8 @@ pub(crate) fn supervise(
         let request = |id, action| {
             let timeout = lifecycle_limit
                 .map(|limit| limit.saturating_duration_since(Instant::now()))
-                .unwrap_or(Duration::from_secs(2))
-                .min(Duration::from_secs(2));
+                .unwrap_or(REQUEST_TIMEOUT)
+                .min(REQUEST_TIMEOUT);
             channel.request_timeout(config.attempt, id, action, timeout)
         };
         if stop_deadline.is_some() && !stop_sent {
@@ -400,7 +413,7 @@ pub(crate) fn supervise(
                     snapshot.observed = ObservedState::Stopped {
                         outcome: Some(outcome),
                     };
-                    terminal_deadline.get_or_insert(Instant::now() + Duration::from_secs(5));
+                    terminal_deadline.get_or_insert(Instant::now() + TERMINAL_GRACE);
                 }
                 GuestState::LaunchFailed { message } => {
                     child.kill()?;
@@ -495,7 +508,7 @@ pub(crate) fn supervise(
                 launch_environment.take();
             }
 
-            let log_deadline = Instant::now() + Duration::from_millis(200);
+            let log_deadline = Instant::now() + LOG_CATCH_UP;
             let mut logs_caught_up = false;
             for _ in 0..32 {
                 if Instant::now() >= log_deadline
@@ -574,7 +587,7 @@ pub(crate) fn supervise(
             return Ok(());
         }
 
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -598,7 +611,7 @@ pub(crate) fn capture(
         let mut last_flush = Instant::now();
         let mut dirty = false;
         loop {
-            match receiver.recv_timeout(Duration::from_millis(200)) {
+            match receiver.recv_timeout(LOG_FLUSH_INTERVAL) {
                 Ok(bytes) => {
                     log.append(log.end, &bytes)?;
                     dirty = true;
@@ -606,7 +619,7 @@ pub(crate) fn capture(
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if dirty && last_flush.elapsed() >= Duration::from_millis(200) {
+            if dirty && last_flush.elapsed() >= LOG_FLUSH_INTERVAL {
                 host::atomic_json(&path, &log)?;
                 last_flush = Instant::now();
                 dirty = false;

@@ -29,7 +29,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{AGENT, Client, Docker, POLL, call, inspect};
-use crate::supervisor::private_directory;
+use crate::{host, supervisor::private_directory};
 
 const IMAGE: &str = "cell-probe:1";
 const LABEL: &str = "cell.probe";
@@ -202,17 +202,18 @@ async fn exchange(
         ));
     }
 
-    while inspect(client, name)
-        .await?
-        .is_some_and(|state| state.running)
-    {
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("the probe container did not exit"));
-        }
-
-        time::sleep(POLL).await;
-    }
-    Ok(())
+    host::poll_until_async(
+        deadline.saturating_duration_since(Instant::now()),
+        POLL,
+        || async {
+            Ok(inspect(client, name)
+                .await?
+                .is_none_or(|state| !state.running)
+                .then_some(()))
+        },
+    )
+    .await?
+    .ok_or_else(|| io::Error::other("the probe container did not exit"))
 }
 
 async fn output(client: &Client, name: &str) -> String {

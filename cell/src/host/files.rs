@@ -1,0 +1,88 @@
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+
+use serde::{Serialize, de::DeserializeOwned};
+use uuid::Uuid;
+
+const MAX_STATE_FILE_BYTES: u64 = 512 * 1024;
+
+pub trait IgnoreNotFound<T> {
+    fn ignore_not_found(self) -> io::Result<Option<T>>;
+}
+
+impl<T> IgnoreNotFound<T> for io::Result<T> {
+    fn ignore_not_found(self) -> io::Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub fn sync_directory(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+pub fn sync_parent(path: &Path) -> io::Result<()> {
+    sync_directory(parent(path)?)
+}
+
+pub fn rename_durable(source: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(source, target)?;
+    let target_parent = parent(target)?;
+    sync_directory(target_parent)?;
+    let source_parent = parent(source)?;
+    if source_parent != target_parent {
+        sync_directory(source_parent)?;
+    }
+    Ok(())
+}
+
+pub fn atomic_write(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let parent = parent(path)?;
+    let temporary = parent.join(format!(".{}.tmp", Uuid::new_v4()));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        write(&mut file)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path)?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+pub fn atomic_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    atomic_write(path, |file| {
+        serde_json::to_writer(&mut *file, value).map_err(io::Error::other)?;
+        file.write_all(b"\n")
+    })
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    let bytes = cell_protocol::read_bounded(File::open(path)?, MAX_STATE_FILE_BYTES)?;
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
+}
+
+pub fn read_json_optional<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    read_json(path).ignore_not_found()
+}
+
+fn parent(path: &Path) -> io::Result<&Path> {
+    path.parent()
+        .ok_or_else(|| io::Error::other(format!("{} has no parent directory", path.display())))
+}

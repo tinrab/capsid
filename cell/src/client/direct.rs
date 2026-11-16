@@ -12,6 +12,7 @@ use crate::{
     },
     domain::{InstanceId, NodeId},
     error::BoundaryError,
+    host,
     node::Destination,
 };
 
@@ -135,9 +136,12 @@ pub(crate) async fn copy(
             )
             .await?;
             let mut trailing = [0; 1];
-            if tokio::time::timeout(Duration::from_secs(2), stream.read(&mut trailing))
-                .await
-                .map_err(io::Error::other)??
+            if host::with_deadline(
+                Duration::from_secs(2),
+                "remote copy receipt acknowledgement",
+                stream.read(&mut trailing),
+            )
+            .await??
                 != 0
             {
                 return Err(io::Error::other(
@@ -176,7 +180,7 @@ async fn peer_data(
     use axum::http::{Request, StatusCode};
     use http_body_util::{BodyExt as _, Full, Limited};
     use hyper_util::rt::TokioIo;
-    tokio::time::timeout(Duration::from_secs(5), async {
+    host::with_deadline(Duration::from_secs(5), "peer data connection", async {
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(TokioIo::new(client.connect().await?))
                 .await
@@ -223,6 +227,5 @@ async fn peer_data(
         let ((), stream) = tokio::try_join!(driving, exchange)?;
         Ok(stream)
     })
-    .await
-    .map_err(io::Error::other)?
+    .await?
 }

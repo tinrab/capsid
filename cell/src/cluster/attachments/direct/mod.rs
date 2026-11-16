@@ -15,6 +15,7 @@ use crate::{
     client::Attachment,
     cluster::{self, Info, pki, proxy::relay::Plan, sessions::Session},
     domain::{AttemptId, ClusterId, InstanceId, NodeId},
+    host,
     node::Destination,
     versions,
 };
@@ -457,12 +458,12 @@ pub(crate) async fn connect(
     let name =
         rustls::pki_types::ServerName::try_from(pki::worker_name(delegation.ticket.target.node))
             .map_err(io::Error::other)?;
-    let mut stream = tokio::time::timeout(
+    let mut stream = host::with_deadline(
         Duration::from_secs(3),
+        "worker attachment TLS handshake",
         tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, socket),
     )
-    .await
-    .map_err(io::Error::other)??;
+    .await??;
     if stream.get_ref().1.alpn_protocol() != Some(ALPN) {
         return Err(io::Error::other(
             "worker selected an unsupported attachment protocol",
