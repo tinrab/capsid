@@ -21,6 +21,7 @@ use super::data::Source;
 use crate::{
     cluster::sessions::Session,
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity},
+    host,
     supervisor::RuntimeMode,
 };
 
@@ -99,7 +100,7 @@ impl Service {
                     };
                     let path = channel.listener(cell_protocol::ports::WORKSPACE_CLIENT);
                     let uid = if mode == RuntimeMode::Jailed {
-                        65534
+                        host::NOBODY
                     } else {
                         rustix::process::geteuid().as_raw()
                     };
@@ -217,7 +218,7 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
     let peer = guest.peer_cred()?;
     if peer.uid() != context.uid
         || peer.pid().and_then(|pid| u32::try_from(pid).ok()) != Some(context.process.pid)
-        || !crate::host::process_is_live(&context.process)?
+        || !host::process_is_live(&context.process)?
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

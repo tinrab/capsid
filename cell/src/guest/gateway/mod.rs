@@ -2,7 +2,6 @@ mod routes;
 
 use std::{
     collections::BTreeMap,
-    convert::Infallible,
     fs, io,
     os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _, chown},
     path::{Path, PathBuf},
@@ -10,13 +9,12 @@ use std::{
     time::Duration,
 };
 
-use axum::http::{HeaderValue, Response, StatusCode};
 use cell_protocol::ports;
-use http_body_util::Full;
-use hyper::{body::Bytes, server::conn::http1, service::service_fn};
-use hyper_util::rt::{TokioIo, TokioTimer};
-use routes::route;
-use serde_json::Value;
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use tokio::{
     net::{UnixListener, UnixStream},
     sync::{Semaphore, watch},
@@ -143,7 +141,7 @@ impl Service {
                     };
                     let path = channel.listener(ports::GUEST_API);
                     let uid = if mode == RuntimeMode::Jailed {
-                        65534
+                        host::NOBODY
                     } else {
                         rustix::process::geteuid().as_raw()
                     };
@@ -277,31 +275,10 @@ async fn serve(context: Arc<Context>, stream: UnixStream) -> Result<()> {
         .max_buf_size(MAX_ENTRY_BYTES + 16 * 1024)
         .serve_connection(
             TokioIo::new(stream),
-            service_fn(move |request| {
-                let context = Arc::clone(&context);
-                async move { Ok::<_, Infallible>(respond(route(&context, request).await)) }
-            }),
+            TowerToHyperService::new(routes::router(context)),
         )
         .await
         .map_err(|error| Error::internal("guest gateway connection failed").with_source(error))
-}
-
-fn respond(result: Result<Value>) -> Response<Full<Bytes>> {
-    let (status, body) = match result {
-        Ok(value) => (StatusCode::OK, value),
-        Err(error) => {
-            let status = StatusCode::from_u16(error.category().status())
-                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            let body = serde_json::to_value(&error).unwrap_or(Value::Null);
-            (status, body)
-        }
-    };
-    let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
-    *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert("content-type", HeaderValue::from_static("application/json"));
-    response
 }
 
 async fn authority(context: &Context, operation: GuestOperation) -> Result<GuestReply> {

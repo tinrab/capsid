@@ -38,7 +38,7 @@ tokio = { workspace = true, features = [
 url.workspace = true
 axum.workspace = true
 hyper = { workspace = true, features = ["client", "server", "http1"] }
-hyper-util = { workspace = true, features = ["tokio"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
 http-body-util.workspace = true
 tokio-util = { workspace = true, features = ["io", "io-util", "rt", "compat"] }
 futures-util.workspace = true
