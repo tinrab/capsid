@@ -56,6 +56,10 @@ pub fn validate_process_input(
     Ok(())
 }
 
+fn exclusive_storage(volumes: usize, mut workspaces: impl Iterator<Item = Access>) -> bool {
+    volumes > 0 || workspaces.any(|access| access == Access::ReadWrite)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChildBudget {
@@ -262,11 +266,10 @@ impl Launch {
     }
 
     pub(crate) fn has_exclusive_storage(&self) -> bool {
-        !self.mounts.is_empty()
-            || self
-                .workspaces
-                .iter()
-                .any(|mount| mount.access == Access::ReadWrite)
+        exclusive_storage(
+            self.mounts.len(),
+            self.workspaces.iter().map(|mount| mount.access),
+        )
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -410,11 +413,10 @@ impl InstanceSpec {
     }
 
     pub(crate) fn has_exclusive_storage(&self) -> bool {
-        !self.mounts.is_empty()
-            || self
-                .workspaces
-                .iter()
-                .any(|mount| mount.access == Access::ReadWrite)
+        exclusive_storage(
+            self.mounts.len(),
+            self.workspaces.iter().map(|mount| mount.access),
+        )
     }
 
     pub(crate) fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {

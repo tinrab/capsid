@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{ControllerStore, Resource, Selector, StoreError, find_instance, workloads};
 use crate::{
-    domain::{DesiredState, InstanceId, ObservedState, RequestId, TemplateId},
+    domain::{
+        DesiredState, InstanceId, ObservedState, RequestId, RevisionId, TemplateId, WorkloadId,
+    },
     runs::RunSource,
     template::{
         CreateRequest, Defaults, Inspection, MAX_REQUESTS, MAX_TEMPLATES, Record, RevisionConsumer,
@@ -133,12 +135,8 @@ fn consumers(connection: &Connection, template: TemplateId) -> Result<Vec<Reques
         AND json_extract(i.record,'$.observed.kind') <> 'removed')) ORDER BY
         r.request",
         )?
-        .query_map([template.to_string()], |row| row.get::<_, String>(0))?
-        .map(|row| {
-            row?.parse().map_err(|_| {
-                StoreError::Conflict("invalid retained template consumer identity".into())
-            })
-        })
+        .query_map([template], |row| row.get::<_, RequestId>(0))?
+        .map(|row| Ok(row?))
         .collect()
 }
 
@@ -155,8 +153,8 @@ fn revision_consumers(
         i.creation_request=l.request WHERE l.revision=r.id AND
         json_extract(i.record,'$.observed.kind')<>'removed')) ORDER BY r.id",
         )?
-        .query_map([template.to_string()], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        .query_map([template], |row| {
+            Ok((row.get::<_, RevisionId>(0)?, row.get::<_, WorkloadId>(1)?))
         })?
         .map(|row| {
             let (revision, workload) = row?;
@@ -166,20 +164,11 @@ fn revision_consumers(
                 i.creation_request=l.request WHERE l.revision=?1 AND
                 json_extract(i.record,'$.observed.kind')<>'removed' ORDER BY i.id",
                 )?
-                .query_map([&revision], |row| row.get::<_, String>(0))?
-                .map(|row| {
-                    row?.parse().map_err(|_| {
-                        StoreError::Conflict("invalid retained template instance identity".into())
-                    })
-                })
+                .query_map([revision], |row| row.get::<_, InstanceId>(0))?
                 .collect::<Result<_, _>>()?;
             Ok(RevisionConsumer {
-                workload: workload.parse().map_err(|_| {
-                    StoreError::Conflict("invalid template workload identity".into())
-                })?,
-                revision: revision.parse().map_err(|_| {
-                    StoreError::Conflict("invalid template revision identity".into())
-                })?,
+                workload,
+                revision,
                 instances,
             })
         })
@@ -468,14 +457,11 @@ impl ControllerStore {
         instance: InstanceId,
     ) -> Result<Option<TemplateId>, StoreError> {
         let instance = find_instance(&self.connection, instance)?;
-        let request: String = self.connection.query_row(
+        let request: RequestId = self.connection.query_row(
             "SELECT creation_request FROM instances WHERE id=?1",
             [instance.id],
             |row| row.get(0),
         )?;
-        let request = request.parse().map_err(|_| {
-            StoreError::Conflict("invalid template instance creation identity".into())
-        })?;
         if let Some(intent) = super::find_intent(&self.connection, request)? {
             return Ok(match intent.source {
                 RunSource::Template { template, .. } => Some(template),
@@ -483,7 +469,7 @@ impl ControllerStore {
             });
         }
 
-        let revision: Option<String> = self
+        let revision: Option<RevisionId> = self
             .connection
             .query_row(
                 "SELECT revision FROM workload_launches WHERE request=?1",
@@ -494,9 +480,7 @@ impl ControllerStore {
         let Some(revision) = revision else {
             return Ok(None);
         };
-        let source = self.revision_source(revision.parse().map_err(|_| {
-            StoreError::Conflict("invalid template workload revision identity".into())
-        })?)?;
+        let source = self.revision_source(revision)?;
         Ok(match source.state {
             AcquisitionState::Ready { template, .. } => template,
             _ => None,
