@@ -1,17 +1,28 @@
 use std::{
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::Path,
 };
 
-use cell::host::StateLayout;
+use cell::host::{
+    StateLayout,
+    internal::{self, Invocation, Task},
+};
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
-        ["network-dns", "--state-dir", root, "--attempt", attempt] => {
-            cell::egress::run_dns(Path::new(root), attempt.parse().map_err(io::Error::other)?)
+        [subcommand, helper @ ..] if *subcommand == internal::SUBCOMMAND => {
+            let invocation =
+                Invocation::parse(helper.iter().map(OsString::from)).map_err(io::Error::other)?;
+            match invocation.task {
+                Task::NetworkDns { attempt } => {
+                    cell::egress::run_dns(&invocation.state_dir, attempt)
+                }
+                _ => Err(io::Error::other("unknown helper")),
+            }
         }
         ["hold", root, attempt] => {
             let attempt = attempt.parse().map_err(io::Error::other)?;

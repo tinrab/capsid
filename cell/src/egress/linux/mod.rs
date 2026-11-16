@@ -1,39 +1,13 @@
 pub(crate) mod protection;
 
-use std::{
-    collections::BTreeSet,
-    fs::{self, File},
-    io::{self, Read, Seek, SeekFrom, Write},
-    net::{Ipv4Addr, TcpStream},
-    os::{
-        fd::AsRawFd,
-        linux::net::SocketAddrExt,
-        unix::{
-            fs::MetadataExt,
-            net::{SocketAddr, UnixListener},
-            process::CommandExt,
-        },
-    },
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::Arc,
-    thread,
-    time::Duration,
-};
+use std::{collections::BTreeSet, fs::{self, File}, io::{self, Read, Seek, SeekFrom, Write}, net::{Ipv4Addr, TcpStream}, os::{fd::AsRawFd, linux::net::SocketAddrExt, unix::{fs::MetadataExt, net::{SocketAddr, UnixListener}, process::CommandExt}}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::Arc, thread, time::Duration};
 
 use ipnet::Ipv4Net;
 use nix::sched::{CloneFlags, setns, unshare};
 use serde::{Deserialize, Serialize};
 
 use super::Budget;
-use crate::{
-    domain::{AttemptId, ProcessIdentity, RequestId},
-    fault, host,
-    host::{AttemptDir, StateLayout},
-    logs::RetainedLog,
-    private_network::Context,
-    versions,
-};
+use crate::{domain::{AttemptId, ProcessIdentity, RequestId}, fault, host, host::{internal::{Invocation, Task}, AttemptDir, StateLayout}, logs::RetainedLog, private_network::Context, versions};
 
 const BLOCKED: &str = include_str!("../../../../network/blocked4.nft");
 const INSTANCE_POLICY: &str = include_str!("../../../../network/egress.nft");
@@ -722,17 +696,8 @@ impl NetworkLease {
         command(&[], &["nft", "-f", "-"], Some(&policy))?;
         self.checkpoint("network_instance_policy")?;
         command(&[], &["ip", "link", "set", "guest0", "up"], None)?;
-        let mut dns = Command::new(std::env::current_exe()?)
-            .args(["internal", "network-dns"])
-            .arg("--state-dir")
-            .arg(
-                self.directory
-                    .parent()
-                    .and_then(Path::parent)
-                    .ok_or_else(|| io::Error::other("invalid attempt path"))?,
-            )
-            .arg("--attempt")
-            .arg(self.lease.attempt.to_string())
+        let mut dns = self
+            .helper(|attempt| Task::NetworkDns { attempt })?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -758,17 +723,8 @@ impl NetworkLease {
 
         self.checkpoint("network_dns_ready")?;
         if self.lease.private_context.is_some() {
-            let mut child = Command::new(std::env::current_exe()?)
-                .args(["internal", "network-gateway"])
-                .arg("--state-dir")
-                .arg(
-                    self.directory
-                        .parent()
-                        .and_then(Path::parent)
-                        .ok_or_else(|| io::Error::other("invalid attempt path"))?,
-                )
-                .arg("--attempt")
-                .arg(self.lease.attempt.to_string())
+            let mut child = self
+                .helper(|attempt| Task::NetworkGateway { attempt })?
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -803,17 +759,8 @@ impl NetworkLease {
     }
 
     fn start_proxy(&mut self) -> io::Result<()> {
-        let root = self
-            .directory
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("invalid attempt path"))?;
-        let child = Command::new(std::env::current_exe()?)
-            .args(["internal", "network-proxy"])
-            .arg("--state-dir")
-            .arg(root)
-            .arg("--attempt")
-            .arg(self.lease.attempt.to_string())
+        let child = self
+            .helper(|attempt| Task::NetworkProxy { attempt })?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -842,6 +789,15 @@ impl NetworkLease {
             "restricted proxy startup",
         )?;
         self.checkpoint("network_proxy_ready")
+    }
+
+    fn helper(&self, task: impl FnOnce(AttemptId) -> Task) -> io::Result<Command> {
+        let root = self
+            .directory
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("invalid attempt path"))?;
+        Ok(Invocation::new(root, task(self.lease.attempt)).command(std::env::current_exe()?))
     }
 
     fn await_listener(&mut self, address: &str, timeout: Duration, what: &str) -> io::Result<()> {

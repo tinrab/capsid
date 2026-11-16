@@ -16,6 +16,7 @@ use crate::{
     disk::{Disk, DiskClaims, DiskLease},
     domain::{AttemptId, ObservedState, ProcessIdentity, Runtime, VolumeId},
     fault, host,
+    host::internal::{Invocation, Task},
     runtime::{Docker, docker},
     store::{ControllerStore, WorkerJournal},
     supervisor::RuntimeMode,
@@ -342,16 +343,13 @@ impl Jobs {
                         }
 
                         self.launches.insert(volume.id, Instant::now());
-                        let child = Command::new(&self.cell)
-                            .args(["internal", "prepare-volume"])
-                            .arg("--state-dir")
-                            .arg(&self.root)
-                            .arg("--id")
-                            .arg(volume.id.to_string())
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()?;
+                        let child =
+                            Invocation::new(&self.root, Task::PrepareVolume { id: volume.id })
+                                .command(&self.cell)
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()?;
                         self.children.push(child);
                     }
                 }

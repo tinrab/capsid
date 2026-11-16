@@ -1,31 +1,7 @@
-use std::{
-    fs::{self, File},
-    io::{self, Write},
-    net::Shutdown,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
-};
+use std::{fs::{self, File}, io::{self, Write}, net::Shutdown, os::{fd::OwnedFd, unix::net::UnixStream}, process::{Command, Stdio}, time::{Duration, Instant}};
 
 use super::Worker;
-use crate::{
-    domain::{
-        self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime,
-    },
-    egress::{
-        self, EgressPolicy,
-        gateway::{self, Proxied},
-    },
-    fault, host,
-    host::StateLayout,
-    image, ports,
-    private_network::{GatewayKind, Network},
-    runtime::{Channel, docker},
-    secrets::{self, LaunchEnvironment},
-    supervisor::{self, RuntimeMode, SupervisorConfig},
-    volume_jobs,
-    worker::IntentStore,
-};
+use crate::{domain::{self, AttemptId, DesiredState, Instance, InstanceId, InstanceSpec, Isolation, Runtime}, egress::{self, EgressPolicy, gateway::{self, Proxied}}, fault, host, host::{StateLayout, internal::{Invocation, Task}}, image, ports, private_network::{GatewayKind, Network}, runtime::{Channel, docker}, secrets::{self, LaunchEnvironment}, supervisor::{self, RuntimeMode, SupervisorConfig}, volume_jobs, worker::IntentStore};
 
 impl Worker {
     pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> io::Result<()> {
@@ -349,11 +325,7 @@ impl Worker {
         }
 
         command
-            .args(["internal", "supervise"])
-            .arg("--state-dir")
-            .arg(&self.root)
-            .arg("--attempt")
-            .arg(attempt.to_string())
+            .args(Invocation::new(&self.root, Task::Supervise { attempt }).args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

@@ -35,6 +35,7 @@ use crate::{
     admission::Reservations,
     domain::{AttemptId, CleanupState, PreparationId, RequestId, Runtime},
     host,
+    host::internal::{Invocation, Task},
     pruning::Roots,
     pull, store,
     supervisor::{self, ProcessState, RuntimeMode},
@@ -924,11 +925,7 @@ impl ImageJobs {
             Command::new(&self.paths.cell)
         };
         command
-            .args(["internal", "prepare-image"])
-            .arg("--state-dir")
-            .arg(&self.root)
-            .arg("--id")
-            .arg(job.id.to_string())
+            .args(Invocation::new(&self.root, Task::PrepareImage { id: job.id }).args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());

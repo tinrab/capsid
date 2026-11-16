@@ -86,7 +86,7 @@ fn main() -> ExitCode {
                     Ok(ExitCode::SUCCESS)
                 }
             }
-            Commands::Internal { command } => internal::run(command),
+            Commands::Internal { args } => internal::run(args),
             Commands::Doctor {
                 storage_path,
                 docker_socket,

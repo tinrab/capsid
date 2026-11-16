@@ -1,28 +1,11 @@
-use std::{
-    collections::BTreeSet,
-    env,
-    fs::{self, OpenOptions},
-    io::{self, Read, Write},
-    path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
-};
+use std::{collections::BTreeSet, env, fs::{self, OpenOptions}, io::{self, Read, Write}, path::Path, process::Stdio, thread, time::Duration};
 
 use cell_protocol::image::{FailureCategory, ImageFailure};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitOptions};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    PreparationId,
-    executor::{self, Config, FormatterState, Snapshot},
-};
-use crate::{
-    domain::{AttemptId, ProcessIdentity},
-    host::{self, IgnoreNotFound},
-    recovery,
-    supervisor::{ProcessState, RuntimeMode},
-};
+use super::{PreparationId, executor::{self, Config, FormatterState, Snapshot}};
+use crate::{domain::{AttemptId, ProcessIdentity}, host::{self, internal::{Invocation, Task}, IgnoreNotFound}, recovery, supervisor::{ProcessState, RuntimeMode}};
 
 const PIPELINE_SECONDS: u64 = 300;
 
@@ -126,20 +109,18 @@ pub fn run(root: &Path, id: PreparationId) -> io::Result<()> {
     };
     let path = directory.join("guard.json");
     host::atomic_json(&path, &record)?;
-    let child = Command::new(env::current_exe()?)
-        .args(["internal", "prepare-image-worker"])
-        .arg("--state-dir")
-        .arg(root)
-        .arg("--id")
-        .arg(id.to_string())
-        .arg("--owner-pid")
-        .arg(record.owner.pid.to_string())
-        .arg("--owner-start-ticks")
-        .arg(record.owner.start_ticks.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let child = Invocation::new(
+        root,
+        Task::PrepareImageWorker {
+            id,
+            owner: record.owner.clone(),
+        },
+    )
+    .command(env::current_exe()?)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn();
     let mut child = match child {
         Ok(child) => child,
         Err(error) => {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use cell::{
-    domain::{AttemptId, PreparationId, PullPolicy, RequestId},
+    domain::{AttemptId, PullPolicy, RequestId},
     preparation,
 };
 use clap::{Parser, Subcommand};
@@ -419,10 +419,10 @@ pub(crate) enum Commands {
         protocol: u32,
     },
 
-    #[command(hide = true)]
+    #[command(name = cell::host::internal::SUBCOMMAND, hide = true)]
     Internal {
-        #[command(subcommand)]
-        command: InternalCommands,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
     },
 }
 
@@ -767,80 +767,4 @@ pub(crate) struct RunArgs {
     pub(crate) isolation: cell::domain::Isolation,
     #[arg(last = true)]
     pub(crate) argv: Vec<String>,
-}
-
-#[derive(Subcommand)]
-pub(crate) enum InternalCommands {
-    PrepareImage {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        id: PreparationId,
-    },
-    PrepareImageWorker {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        id: PreparationId,
-        #[arg(long)]
-        owner_pid: u32,
-        #[arg(long)]
-        owner_start_ticks: u64,
-    },
-    FormatPrivateDisk {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        instance: cell::domain::InstanceId,
-        #[arg(long)]
-        attempt: AttemptId,
-        #[arg(long)]
-        staging: cell::domain::DiskStagingId,
-        #[arg(long)]
-        owner_pid: u32,
-        #[arg(long)]
-        owner_start_ticks: u64,
-    },
-    PrepareVolume {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        id: cell::domain::VolumeId,
-    },
-    PublishService {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        workload: cell::domain::WorkloadId,
-    },
-    Supervise {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    KillVmm {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    NetworkGateway {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    NetworkProxy {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
-    NetworkDns {
-        #[arg(long)]
-        state_dir: PathBuf,
-        #[arg(long)]
-        attempt: AttemptId,
-    },
 }

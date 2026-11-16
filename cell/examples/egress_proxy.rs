@@ -13,7 +13,10 @@ use cell::{
         gateway::{self, Authority, Authorized},
         grants::{Action, Grant, Handle, Issue, OperationFilter, Reply, Reservation, Scope},
     },
-    host::StateLayout,
+    host::{
+        StateLayout,
+        internal::{self, Invocation, Task},
+    },
     store::ControllerStore,
 };
 use serde::Deserialize;
@@ -79,18 +82,14 @@ fn run_network(path: &std::ffi::OsStr) -> io::Result<()> {
 fn main() -> io::Result<()> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     match arguments.as_slice() {
-        [command, flag, root, attempt_flag, attempt]
-            if flag == "--state-dir" && attempt_flag == "--attempt" =>
-        {
-            let attempt = attempt
-                .to_str()
-                .ok_or_else(|| io::Error::other("invalid attempt"))?
-                .parse()
-                .map_err(io::Error::other)?;
-            match command.to_str() {
-                Some("network-dns") => cell::egress::run_dns(std::path::Path::new(root), attempt),
-                Some("network-proxy") => {
-                    cell::egress::run_proxy(std::path::Path::new(root), attempt)
+        [subcommand, helper @ ..] if subcommand == internal::SUBCOMMAND => {
+            let invocation = Invocation::parse(helper.iter().cloned()).map_err(io::Error::other)?;
+            match invocation.task {
+                Task::NetworkDns { attempt } => {
+                    cell::egress::run_dns(&invocation.state_dir, attempt)
+                }
+                Task::NetworkProxy { attempt } => {
+                    cell::egress::run_proxy(&invocation.state_dir, attempt)
                 }
                 _ => Err(io::Error::other("unknown helper")),
             }

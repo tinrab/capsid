@@ -1,26 +1,10 @@
-use std::{
-    fs::{self, File, OpenOptions},
-    io,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-    process::{self, Command},
-};
+use std::{fs::{self, File, OpenOptions}, io, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{self, Command}};
 
 use cell_protocol::boot::Platform;
 use rustix::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    disk::DiskClaims,
-    domain::DiskStagingId,
-    egress::EgressPolicy,
-    host::{self, StateLayout},
-    image::PreparedImage,
-    runtime,
-    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
-    template::files,
-    volume_jobs,
-};
+use crate::{disk::DiskClaims, domain::DiskStagingId, egress::EgressPolicy, host::{self, internal::{Invocation, Task}, StateLayout}, image::PreparedImage, runtime, supervisor::{Purpose, RuntimeMode, SupervisorConfig}, template::files, volume_jobs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,21 +137,16 @@ pub(crate) fn prepare(
         file.sync_all()?;
         let owner = host::process_identity(process::id())?;
         // Preserve the exact executable inode even during a developer rebuild.
-        let mut command = Command::new("/proc/self/exe");
-        command
-            .args(["internal", "format-private-disk"])
-            .arg("--state-dir")
-            .arg(state)
-            .arg("--attempt")
-            .arg(config.attempt.to_string())
-            .arg("--instance")
-            .arg(config.instance.to_string())
-            .arg("--staging")
-            .arg(staging_id.to_string())
-            .arg("--owner-pid")
-            .arg(owner.pid.to_string())
-            .arg("--owner-start-ticks")
-            .arg(owner.start_ticks.to_string());
+        let mut command = Invocation::new(
+            state,
+            Task::FormatPrivateDisk {
+                instance: config.instance,
+                attempt: config.attempt,
+                staging: staging_id,
+                owner,
+            },
+        )
+        .command("/proc/self/exe");
         claims.format(state, &mut command)?;
         rustix::fs::fallocate(
             &file,
