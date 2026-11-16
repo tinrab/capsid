@@ -13,6 +13,10 @@ use rustix::fs::{Mode, OFlags};
 
 use crate::platform;
 
+const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(2);
+
+const UNMOUNT_RETRY: Duration = Duration::from_millis(20);
+
 pub(crate) struct Mounted {
     pub bindings: Vec<Mount>,
     roots: Vec<fs::File>,
@@ -92,12 +96,12 @@ impl Mounted {
         while let Some(root) = self.roots.pop() {
             let target = fs::read_link(format!("/proc/self/fd/{}", root.as_raw_fd()))?;
             drop(root);
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + UNMOUNT_TIMEOUT;
             loop {
                 match umount2(&target, MntFlags::empty()) {
                     Ok(()) => break,
                     Err(nix::errno::Errno::EBUSY) if Instant::now() < deadline => {
-                        thread::sleep(Duration::from_millis(20))
+                        thread::sleep(UNMOUNT_RETRY)
                     }
                     Err(error) => {
                         return Err(Error::Failed(format!(

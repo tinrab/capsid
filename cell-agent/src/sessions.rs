@@ -33,6 +33,10 @@ use rustix::{
 
 use crate::{platform, process::LaunchContext};
 
+const INITIAL_ATTACHMENT: Duration = Duration::from_secs(30);
+
+const ATTACHMENT_POLL: Duration = Duration::from_millis(10);
+
 pub(crate) type Registry = Arc<Mutex<BTreeMap<String, Arc<Mutex<State>>>>>;
 
 struct Chunk {
@@ -404,7 +408,7 @@ pub(crate) fn spawn(
         state: Arc::new(Mutex::new(State {
             options,
             attached: false,
-            initial_attachment_deadline: Some(Instant::now() + Duration::from_secs(30)),
+            initial_attachment_deadline: Some(Instant::now() + INITIAL_ATTACHMENT),
             sent: 0,
             output: VecDeque::new(),
             retained: 0,
@@ -575,7 +579,7 @@ fn attach(
             }
         }
         if !progress {
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(ATTACHMENT_POLL);
         }
     }
     Ok(())

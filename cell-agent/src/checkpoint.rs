@@ -15,6 +15,10 @@ use nix::{
 
 use crate::agent::{Agent, MainProcess};
 
+const QUIESCE_TIMEOUT: Duration = Duration::from_secs(2);
+
+const QUIESCE_POLL: Duration = Duration::from_millis(5);
+
 pub(crate) struct Barrier {
     status: Status,
     stopped: Vec<(i32, u64)>,
@@ -55,7 +59,7 @@ impl Barrier {
             return Err(Error::Rejected("checkpoint barrier requires guest PID 1"));
         }
 
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + QUIESCE_TIMEOUT;
         loop {
             let mut moving = false;
             for entry in fs::read_dir("/proc")? {
@@ -105,7 +109,7 @@ impl Barrier {
                 return Err(Error::TimedOut("guest process quiescence"));
             }
 
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(QUIESCE_POLL);
         }
     }
 

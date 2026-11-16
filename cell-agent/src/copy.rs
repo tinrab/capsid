@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::platform;
 
+const WIRE_POLL: Duration = Duration::from_millis(100);
+
+const REJECTION_DRAIN: Duration = Duration::from_secs(2);
+
 const MAX_REQUEST_ID_BYTES: usize = 128;
 
 #[derive(Serialize, Deserialize)]
@@ -232,7 +236,7 @@ impl Wire {
         if remaining.is_zero() || self.stop.load(Ordering::Acquire) {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        Ok(remaining.min(Duration::from_millis(100)))
+        Ok(remaining.min(WIRE_POLL))
     }
 }
 
@@ -296,7 +300,7 @@ fn reject(wire: &mut Wire, response: &Response) -> Result<()> {
     respond(wire, response)?;
     // Keep the final diagnostic readable while an uploader stops its producer.
     // Drain only transport bytes; malformed or incomplete payloads stay private.
-    wire.deadline = wire.deadline.min(Instant::now() + Duration::from_secs(2));
+    wire.deadline = wire.deadline.min(Instant::now() + REJECTION_DRAIN);
     let mut discard = [0; 4096];
     while let Ok(count) = wire.read(&mut discard) {
         if count == 0 {
