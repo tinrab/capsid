@@ -1,10 +1,11 @@
 use std::{io, path::Path};
 
 use super::{
-    Inspection, Lifecycle, Replica, RetirementPhase, Revision, State, Workload, infrastructure,
+    Inspection, Lifecycle, Replica, ReplicaInspection, RetirementPhase, Revision, State, Workload,
+    infrastructure,
 };
 use crate::{
-    autoscale::{ExecutionLifecycle, Source},
+    autoscale::{self, Control, ExecutionLifecycle, Source},
     cluster,
     controller::Context,
     domain::{RequestId, WorkloadId},
@@ -22,45 +23,7 @@ pub(crate) fn inspect(
     let replicas = workload
         .replicas
         .iter()
-        .map(|replica| {
-            let instance = store
-                .get_creation(replica.run_request)?
-                .map(|creation| creation.instance);
-            let candidate = replica
-                .rollout
-                .as_ref()
-                .map(|rollout| {
-                    store
-                        .get_creation(rollout.selection.run_request)
-                        .map(|creation| creation.map(|value| value.instance))
-                })
-                .transpose()?
-                .flatten();
-            let selected_revision = replica
-                .rollout
-                .as_ref()
-                .filter(|rollout| !rollout.phase.terminal())
-                .map_or(replica.revision, |rollout| rollout.selection.revision);
-            let acquisition = if candidate.is_none()
-                && replica
-                    .rollout
-                    .as_ref()
-                    .is_some_and(|rollout| !rollout.phase.terminal())
-                || instance.is_none()
-            {
-                let source = store.find_revision_source(selected_revision)?;
-                (source.state != super::AcquisitionState::Deferred).then_some(source)
-            } else {
-                None
-            };
-            Ok::<_, StoreError>(super::ReplicaInspection {
-                replica: replica.clone(),
-                source: store.find_revision_source(replica.revision)?,
-                instance,
-                candidate,
-                acquisition,
-            })
-        })
+        .map(|replica| inspect_replica(store, replica))
         .collect::<Result<Vec<_>, _>>()?;
     let (instance, candidate, acquisition) = match replicas.as_slice() {
         [replica] => (
@@ -80,37 +43,7 @@ pub(crate) fn inspect(
     };
     let autoscale = store
         .get_autoscale(workload.id)?
-        .map(|control| {
-            let queue = if matches!(control.policy.source, Source::Queue { .. }) {
-                Some(store.autoscale_queue(workload.id)?)
-            } else {
-                None
-            };
-            let lifecycle = queue
-                .as_ref()
-                .map(|queue| {
-                    Ok::<_, StoreError>(ExecutionLifecycle::observe(
-                        &control,
-                        queue,
-                        &workload,
-                        &store.list_workload_instances(workload.id)?,
-                    ))
-                })
-                .transpose()?;
-            let http_lifecycle = if matches!(control.policy.source, Source::Http { .. }) {
-                Some(ExecutionLifecycle::execution(
-                    &control,
-                    &workload,
-                    &store.list_workload_instances(workload.id)?,
-                ))
-            } else {
-                None
-            };
-            let mut inspection =
-                crate::autoscale::Inspection::new(control, queue, &host::boot_time()?, lifecycle);
-            inspection.http_lifecycle = http_lifecycle;
-            Ok::<_, Error>(inspection)
-        })
+        .map(|control| inspect_autoscale(store, &workload, control))
         .transpose()?;
     Ok(Inspection {
         autoscale,
@@ -129,6 +62,84 @@ pub(crate) fn inspect(
         instance,
         publication,
     })
+}
+
+fn inspect_replica(
+    store: &ControllerStore,
+    replica: &Replica,
+) -> Result<ReplicaInspection, StoreError> {
+    let instance = store
+        .get_creation(replica.run_request)?
+        .map(|creation| creation.instance);
+    let candidate = replica
+        .rollout
+        .as_ref()
+        .map(|rollout| {
+            store
+                .get_creation(rollout.selection.run_request)
+                .map(|creation| creation.map(|value| value.instance))
+        })
+        .transpose()?
+        .flatten();
+    let selected_revision = replica
+        .rollout
+        .as_ref()
+        .filter(|rollout| !rollout.phase.terminal())
+        .map_or(replica.revision, |rollout| rollout.selection.revision);
+    let acquisition = if candidate.is_none()
+        && replica
+            .rollout
+            .as_ref()
+            .is_some_and(|rollout| !rollout.phase.terminal())
+        || instance.is_none()
+    {
+        let source = store.find_revision_source(selected_revision)?;
+        (source.state != super::AcquisitionState::Deferred).then_some(source)
+    } else {
+        None
+    };
+    Ok(ReplicaInspection {
+        replica: replica.clone(),
+        source: store.find_revision_source(replica.revision)?,
+        instance,
+        candidate,
+        acquisition,
+    })
+}
+
+fn inspect_autoscale(
+    store: &ControllerStore,
+    workload: &Workload,
+    control: Control,
+) -> Result<autoscale::Inspection> {
+    let queue = if matches!(control.policy.source, Source::Queue { .. }) {
+        Some(store.autoscale_queue(workload.id)?)
+    } else {
+        None
+    };
+    let lifecycle = queue
+        .as_ref()
+        .map(|queue| {
+            Ok::<_, StoreError>(ExecutionLifecycle::observe(
+                &control,
+                queue,
+                workload,
+                &store.list_workload_instances(workload.id)?,
+            ))
+        })
+        .transpose()?;
+    let http_lifecycle = if matches!(control.policy.source, Source::Http { .. }) {
+        Some(ExecutionLifecycle::execution(
+            &control,
+            workload,
+            &store.list_workload_instances(workload.id)?,
+        ))
+    } else {
+        None
+    };
+    let mut inspection = autoscale::Inspection::new(control, queue, &host::boot_time()?, lifecycle);
+    inspection.http_lifecycle = http_lifecycle;
+    Ok(inspection)
 }
 
 pub(crate) fn poll(context: &mut Context<'_>, management: &management::Controller) -> Result<()> {

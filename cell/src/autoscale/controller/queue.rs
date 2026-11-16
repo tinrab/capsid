@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use super::{Control, Demand, Direction, Progress, Source, ready_targets, step};
 use crate::{
-    autoscale::queue::Phase,
+    autoscale::queue::{Observation, Phase, Retirement},
     domain::restart::BootTime,
     error::{Error, Result},
     store::ControllerStore,
@@ -57,27 +57,7 @@ pub(crate) fn observe(
         ));
     }
 
-    let changed = control.demand.as_ref().is_none_or(|old| match old {
-        Demand::Queue(old) => {
-            old.report.authority != sample.report.authority
-                || old.report.workers.len() != sample.report.workers.len()
-                || !old.report.workers.iter().all(|old_worker| {
-                    sample
-                        .report
-                        .workers
-                        .iter()
-                        .any(|worker| worker.target == old_worker.target)
-                })
-                || old.received_at.boot_id != sample.received_at.boot_id
-                || sample
-                    .received_at
-                    .millis
-                    .saturating_sub(old.received_at.millis)
-                    > report_ttl_ms
-        }
-        Demand::Connections(_) | Demand::Http(_) => true,
-    });
-    if changed {
+    if demand_changed(control.demand.as_ref(), sample, report_ttl_ms) {
         control.window = None;
     }
 
@@ -94,35 +74,7 @@ pub(crate) fn observe(
         .as_ref()
         .filter(|operation| !operation.phase.terminal())
     {
-        match operation.phase {
-            Phase::Idle if desired < workload.desired_replicas => {
-                let idle = sample
-                    .report
-                    .workers
-                    .iter()
-                    .any(|worker| worker.target == operation.target && worker.active == 0);
-                if idle {
-                    return Ok(Some(workload.desired_replicas - 1));
-                }
-                return Err(Error::internal(
-                    "waiting for a fresh report confirming the acknowledged worker holds no tasks",
-                ));
-            }
-            Phase::Quiescing { .. } | Phase::Idle if desired >= workload.desired_replicas => {
-                store
-                    .cancel_queue_retirement(workload.id, "demand no longer permits retirement")?;
-            }
-            _ => {}
-        }
-
-        control.window = None;
-        return Err(Error::internal(match operation.phase {
-            Phase::Cancelling { .. } => {
-                "waiting for retirement cancellation acknowledgement; worker preserved"
-            }
-            Phase::Retiring { .. } => "waiting for acknowledged idle worker termination",
-            _ => "waiting for selected worker to stop claiming tasks and acknowledge idle",
-        }));
+        return continue_retirement(store, workload, control, sample, operation, desired);
     }
 
     let direction = match desired.cmp(&workload.desired_replicas) {
@@ -130,22 +82,7 @@ pub(crate) fn observe(
         Ordering::Less => Direction::Down,
         Ordering::Equal => {
             control.window = None;
-            let required = sample
-                .report
-                .queued
-                .saturating_add(sample.report.active)
-                .div_ceil(u64::from(capacity_per_replica));
-            control.progress = if required > u64::from(control.policy.max_replicas) {
-                Progress::AtLimit {
-                    direction: Direction::Up,
-                }
-            } else if required < u64::from(control.policy.min_replicas) {
-                Progress::AtLimit {
-                    direction: Direction::Down,
-                }
-            } else {
-                Progress::Balanced
-            };
+            control.progress = balanced(control, sample, capacity_per_replica);
             return Ok(None);
         }
     };
@@ -171,6 +108,88 @@ pub(crate) fn observe(
         return Ok(None);
     }
     Ok(target)
+}
+
+fn demand_changed(old: Option<&Demand>, sample: &Observation, report_ttl_ms: u64) -> bool {
+    let Some(old) = old else {
+        return true;
+    };
+    let Demand::Queue(old) = old else {
+        return true;
+    };
+    old.report.authority != sample.report.authority
+        || old.report.workers.len() != sample.report.workers.len()
+        || !old.report.workers.iter().all(|old_worker| {
+            sample
+                .report
+                .workers
+                .iter()
+                .any(|worker| worker.target == old_worker.target)
+        })
+        || old.received_at.boot_id != sample.received_at.boot_id
+        || sample
+            .received_at
+            .millis
+            .saturating_sub(old.received_at.millis)
+            > report_ttl_ms
+}
+
+fn balanced(control: &Control, sample: &Observation, capacity_per_replica: u32) -> Progress {
+    let required = sample
+        .report
+        .queued
+        .saturating_add(sample.report.active)
+        .div_ceil(u64::from(capacity_per_replica));
+    if required > u64::from(control.policy.max_replicas) {
+        Progress::AtLimit {
+            direction: Direction::Up,
+        }
+    } else if required < u64::from(control.policy.min_replicas) {
+        Progress::AtLimit {
+            direction: Direction::Down,
+        }
+    } else {
+        Progress::Balanced
+    }
+}
+
+// An unfinished retirement holds scaling until it completes or is cancelled.
+fn continue_retirement(
+    store: &mut ControllerStore,
+    workload: &Workload,
+    control: &mut Control,
+    sample: &Observation,
+    operation: &Retirement,
+    desired: u16,
+) -> Result<Option<u16>> {
+    match operation.phase {
+        Phase::Idle if desired < workload.desired_replicas => {
+            let idle = sample
+                .report
+                .workers
+                .iter()
+                .any(|worker| worker.target == operation.target && worker.active == 0);
+            if idle {
+                return Ok(Some(workload.desired_replicas - 1));
+            }
+            return Err(Error::internal(
+                "waiting for a fresh report confirming the acknowledged worker holds no tasks",
+            ));
+        }
+        Phase::Quiescing { .. } | Phase::Idle if desired >= workload.desired_replicas => {
+            store.cancel_queue_retirement(workload.id, "demand no longer permits retirement")?;
+        }
+        _ => {}
+    }
+
+    control.window = None;
+    Err(Error::internal(match operation.phase {
+        Phase::Cancelling { .. } => {
+            "waiting for retirement cancellation acknowledgement; worker preserved"
+        }
+        Phase::Retiring { .. } => "waiting for acknowledged idle worker termination",
+        _ => "waiting for selected worker to stop claiming tasks and acknowledge idle",
+    }))
 }
 
 fn desired(queued: u64, active: u64, capacity: u32, minimum: u16, maximum: u16) -> u16 {
