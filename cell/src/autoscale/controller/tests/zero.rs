@@ -1,9 +1,9 @@
 use std::{path::Path, slice};
 
-use super::Controller;
 use crate::{
     autoscale::{
         Action, ExecutionLifecycle, Mutation,
+        controller::Controller,
         queue::{
             Activity, Authority, Mutation as QueueMutation, Operation, Phase, Report, Retirement,
         },

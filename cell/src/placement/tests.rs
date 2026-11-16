@@ -1,4 +1,4 @@
-use std::{error::Error, fs, num::NonZeroU64, path::Path, slice};
+use std::{fs, num::NonZeroU64, path::Path, slice};
 
 use super::*;
 use crate::{
@@ -633,7 +633,7 @@ fn candidate(cpu: usize) -> Candidate {
     }
 }
 
-fn input(name: &str) -> std::result::Result<(NamedCreation, InstanceSpec), Box<dyn Error>> {
+fn input(name: &str) -> Result<(NamedCreation, InstanceSpec)> {
     let spec: InstanceSpec = crate::testing::small_spec(name);
     let run: RunSpec = serde_json::from_value(
         serde_json::json!({"name":name,"image":"test","resources":spec.resources}),
@@ -818,9 +818,7 @@ fn test_labels_capabilities_and_each_resource_bound_filter_candidates() -> Resul
 
 #[test]
 fn test_blocked_placement_separates_capacity_waits_from_missing_capabilities() -> Result {
-    let blocked = |requested: &InstanceSpec,
-                   workers: &[Candidate]|
-     -> std::result::Result<&'static str, Box<dyn Error>> {
+    let blocked = |requested: &InstanceSpec, workers: &[Candidate]| -> Result<&'static str> {
         let mut store = ControllerStore::open(Path::new(":memory:"))?;
         let (mut run, _) = input("blocked")?;
         run.run.launch.egress = requested.egress;

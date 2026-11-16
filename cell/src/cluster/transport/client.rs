@@ -239,3 +239,39 @@ async fn request_once(
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use hyper::http::HeaderValue;
+
+    use super::*;
+
+    #[test]
+    fn test_a_redirect_names_its_leader_only_when_the_address_is_usable() {
+        let redirect = Error::not_leader(Some("10.0.0.10:7000".into()));
+        assert!(not_executed(&redirect));
+        assert_eq!(
+            leader_hint(&redirect).map(SocketAddr::from),
+            Some(SocketAddr::from(([10, 0, 0, 10], 7000)))
+        );
+        assert!(leader_hint(&Error::not_leader(None)).is_none());
+        assert!(leader_hint(&Error::not_leader(Some("not an address".into()))).is_none());
+    }
+
+    #[test]
+    fn test_only_refused_connections_and_redirects_are_safe_to_retry() {
+        let refused = Error::from(io::Error::from(io::ErrorKind::ConnectionRefused));
+        assert!(not_executed(&refused));
+        let reset = Error::from(io::Error::from(io::ErrorKind::ConnectionReset));
+        assert!(!not_executed(&reset));
+        assert!(!not_executed(&Error::busy("controller is busy")));
+    }
+
+    #[test]
+    fn test_a_header_must_be_visible_text() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-cell", HeaderValue::from_static("leader"));
+        assert_eq!(header(&headers, "x-cell"), Some("leader"));
+        assert_eq!(header(&headers, "x-other"), None);
+    }
+}

@@ -656,10 +656,10 @@ pub(crate) mod updates;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_template_services_accept_local_autoscaling_and_reject_remote_placement()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_template_services_accept_local_autoscaling_and_reject_remote_placement() -> Result {
         let mut spec: Spec = serde_json::from_value(serde_json::json!({
             "name":"workers", "kind":"service", "template":"python", "egress":"none",
             "readiness":{"kind":"file", "path":"/tmp/ready"},

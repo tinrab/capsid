@@ -1,9 +1,12 @@
+mod zero;
+
 use super::*;
 use crate::{
     autoscale::Policy,
     domain::{ProcessIdentity, WorkloadId},
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
 };
 
 fn time(millis: u64) -> BootTime {
@@ -117,7 +120,7 @@ fn test_route_owner_change_and_sample_gap_reset_observation_window() {
 
 #[test]
 fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_worker_window()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result {
     use crate::{
         autoscale::queue::{Activity, Mutation, Operation, Phase, Report},
         domain::{InstanceSpec, NamedCreation, RequestId},
@@ -170,10 +173,7 @@ fn test_queue_requires_complete_fresh_reports_after_restart_and_keeps_unordered_
             active: 0,
         });
     }
-    let observe = |runtime: &Controller,
-                   store: &mut ControllerStore,
-                   millis|
-     -> Result<(), Box<dyn std::error::Error>> {
+    let observe = |runtime: &Controller, store: &mut ControllerStore, millis| -> Result {
         let control = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
         runtime.scale(root.path(), store, control, &time(millis))?;
         Ok(())

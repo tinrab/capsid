@@ -15,13 +15,13 @@ impl Spec {
 
 #[cfg(test)]
 mod tests {
-    use std::{error::Error as StdError, fs};
+    use std::fs;
 
     use super::*;
-    use crate::workload::Kind;
+    use crate::{testing::Result, workload::Kind};
 
     #[test]
-    fn test_example_definitions_parse_and_validate() -> Result<(), Box<dyn StdError>> {
+    fn test_example_definitions_parse_and_validate() -> Result {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
         let mut checked = 0;
         for directory in fs::read_dir(examples)? {
@@ -41,8 +41,8 @@ mod tests {
     }
 
     #[test]
-    fn test_replica_counts_are_outside_template_equality_and_flat_parsing_remains_strict()
-    -> Result<(), Box<dyn StdError>> {
+    fn test_replica_counts_are_outside_template_equality_and_flat_parsing_remains_strict() -> Result
+    {
         let first: Spec =
             serde_json::from_str(r#"{"name":"web","kind":"service","image":"app","replicas":3}"#)?;
         let second: Spec = toml::from_str("name='web'\nkind='service'\nimage='app'\nreplicas=0")?;
@@ -70,8 +70,7 @@ mod tests {
     }
 
     #[test]
-    fn test_definitions_normalize_defaults_quantities_and_port_spellings()
-    -> Result<(), Box<dyn StdError>> {
+    fn test_definitions_normalize_defaults_quantities_and_port_spellings() -> Result {
         let first: Spec = toml::from_str(
             "name='web'\nkind='service'\nimage='hello'\npublished_ports=['8080:80']\n[resources]\nmemory_mib=1024",
         )?;
@@ -83,8 +82,8 @@ mod tests {
     }
 
     #[test]
-    fn test_unsupported_fields_policies_kinds_and_resource_values_fail_before_submission()
-    -> Result<(), Box<dyn StdError>> {
+    fn test_unsupported_fields_policies_kinds_and_resource_values_fail_before_submission() -> Result
+    {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("workload.toml");
         for suffix in [

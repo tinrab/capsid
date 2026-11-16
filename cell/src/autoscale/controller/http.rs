@@ -121,13 +121,14 @@ mod tests {
         autoscale::controller::Controller,
         domain::RequestId,
         host::{self, StateLayout},
+        testing::Result,
         versions,
         workload::Spec,
     };
 
     #[test]
     fn test_http_activation_requires_current_fresh_policy_samples_and_reuses_pending_launch()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> Result {
         let root = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let spec: Spec = serde_json::from_value(
@@ -197,10 +198,7 @@ mod tests {
         Ok(())
     }
 
-    fn store_policy(
-        store: &ControllerStore,
-        id: crate::domain::WorkloadId,
-    ) -> Result<Control, Box<dyn std::error::Error>> {
+    fn store_policy(store: &ControllerStore, id: crate::domain::WorkloadId) -> Result<Control> {
         store
             .get_autoscale(id)?
             .ok_or_else(|| "missing policy".into())

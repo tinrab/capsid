@@ -1,14 +1,13 @@
-use std::{collections::BTreeSet, error::Error as StdError, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 
 use cell_p2p::{Config, Identity, Limits, Multiaddr, Peer, PeerId};
 
 use super::*;
-
-type TestResult = std::result::Result<(), Box<dyn StdError>>;
+use crate::testing::Result;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-fn config(peers: Vec<Peer>) -> std::result::Result<Config, Box<dyn StdError>> {
+fn config(peers: Vec<Peer>) -> Result<Config> {
     Ok(Config {
         network: "demo".into(),
         listen: vec!["/ip4/127.0.0.1/tcp/0".parse()?],
@@ -35,7 +34,7 @@ fn peer(id: PeerId, addresses: Vec<Multiaddr>) -> Peer {
     }
 }
 
-async fn listening(runtime: &Runtime) -> std::result::Result<Multiaddr, Box<dyn StdError>> {
+async fn listening(runtime: &Runtime) -> Result<Multiaddr> {
     let status = tokio::time::timeout(WAIT, async {
         loop {
             let status = runtime.handle().status();
@@ -49,7 +48,7 @@ async fn listening(runtime: &Runtime) -> std::result::Result<Multiaddr, Box<dyn 
     Ok(format!("{}/p2p/{}", status.listen[0], status.peer).parse()?)
 }
 
-async fn until(mut condition: impl FnMut() -> bool) -> TestResult {
+async fn until(mut condition: impl FnMut() -> bool) -> Result {
     tokio::time::timeout(WAIT, async {
         while !condition() {
             tokio::task::yield_now().await;
@@ -67,7 +66,7 @@ fn echo() -> Demo {
 }
 
 #[tokio::test]
-async fn test_runtime_failure_closes_the_private_api() -> TestResult {
+async fn test_runtime_failure_closes_the_private_api() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("peer");
     let identity = Identity::create(&directory)?;
@@ -87,7 +86,7 @@ async fn test_runtime_failure_closes_the_private_api() -> TestResult {
 }
 
 #[tokio::test]
-async fn test_a_single_handler_slot_is_reused_after_truncated_frames() -> TestResult {
+async fn test_a_single_handler_slot_is_reused_after_truncated_frames() -> Result {
     let temporary = tempfile::tempdir()?;
     let directory = temporary.path().join("b");
     let a = Identity::create(&temporary.path().join("a"))?;

@@ -140,11 +140,10 @@ pub(crate) mod controller;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Category;
+    use crate::{error::Category, testing::Result};
 
     #[test]
-    fn test_concurrency_limit_is_reported_as_invalid_input()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_concurrency_limit_is_reported_as_invalid_input() -> Result {
         let mut spec = Spec {
             name: "batch".into(),
             concurrency: MAX_CONCURRENCY.try_into()?,

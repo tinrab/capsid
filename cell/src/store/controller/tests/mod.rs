@@ -1,8 +1,6 @@
 mod remote_history;
 mod run_intent;
 
-use std::error::Error;
-
 use super::*;
 use crate::{
     domain::{
@@ -19,8 +17,7 @@ use crate::{
 };
 
 #[test]
-fn test_volume_location_binds_replays_and_partitions_provisioning_capacity()
--> Result<(), Box<dyn Error>> {
+fn test_volume_location_binds_replays_and_partitions_provisioning_capacity() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -96,7 +93,7 @@ fn test_volume_location_binds_replays_and_partitions_provisioning_capacity()
 }
 
 #[test]
-fn test_mounted_volume_location_must_match_execution_target() -> Result<(), Box<dyn Error>> {
+fn test_mounted_volume_location_must_match_execution_target() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let node = NodeId::new();
@@ -143,8 +140,8 @@ fn test_mounted_volume_location_must_match_execution_target() -> Result<(), Box<
 }
 
 #[test]
-fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity()
--> Result<(), Box<dyn Error>> {
+fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at_capacity() -> Result
+{
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -190,11 +187,10 @@ fn test_upload_bindings_survive_removal_and_reopen_and_keep_existing_receipts_at
     Ok(())
 }
 
-use crate::testing::spec;
+use crate::testing::{Result, spec};
 
 #[test]
-fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
--> Result<(), Box<dyn Error>> {
+fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec("known-exit")))?
@@ -225,8 +221,7 @@ fn test_known_exit_cannot_be_replaced_by_a_weaker_or_conflicting_observation()
 }
 
 #[test]
-fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
--> Result<(), Box<dyn Error>> {
+fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let instance = store
         .create_instance(NewInstance::new(RequestId::new(), spec("known-failure")))?
@@ -247,8 +242,7 @@ fn test_known_startup_failure_keeps_its_diagnostic_during_termination_recovery()
 }
 
 #[test]
-fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting()
--> Result<(), Box<dyn Error>> {
+fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -321,8 +315,7 @@ fn test_automatic_completion_survives_reopen_and_name_reuse_without_reexecuting(
 }
 
 #[test]
-fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails()
--> Result<(), Box<dyn Error>> {
+fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut input = spec("atomic");
     input.auto_remove = true;
@@ -372,8 +365,8 @@ fn test_receipt_and_removal_intent_roll_back_together_when_the_transaction_fails
 }
 
 #[test]
-fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbids_start()
--> Result<(), Box<dyn Error>> {
+fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbids_start() -> Result
+{
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut input = spec("unknown");
     input.auto_remove = true;
@@ -430,8 +423,7 @@ fn test_unknown_or_active_attempts_cannot_complete_and_auto_remove_policy_forbid
 }
 
 #[test]
-fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
--> Result<(), Box<dyn Error>> {
+fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut first = None;
     let mut app = RetainedLog::default();
@@ -484,7 +476,7 @@ fn test_bounded_completion_eviction_preserves_offsets_and_actual_outcomes()
     Ok(())
 }
 
-fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
+fn named(name: &str) -> Result<NamedCreation> {
     Ok(NamedCreation {
         run: RunSpec {
             name: name.to_owned(),
@@ -496,8 +488,7 @@ fn named(name: &str) -> Result<NamedCreation, Box<dyn Error>> {
 }
 
 #[test]
-fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal()
--> Result<(), Box<dyn Error>> {
+fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal() -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -554,8 +545,7 @@ fn test_named_creation_pins_resolution_and_input_after_reopen_and_removal()
 }
 
 #[test]
-fn test_creation_retry_survives_database_reopen_without_allocating_another_attempt()
--> Result<(), Box<dyn Error>> {
+fn test_creation_retry_survives_database_reopen_without_allocating_another_attempt() -> Result {
     let dir = tempfile::tempdir()?;
     let path = dir.path().controller_db();
     let request = RequestId::new();
@@ -584,8 +574,8 @@ fn test_creation_retry_survives_database_reopen_without_allocating_another_attem
 }
 
 #[test]
-fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reuse()
--> Result<(), Box<dyn Error>> {
+fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_name_reuse() -> Result
+{
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let spec = VolumeSpec {
@@ -660,8 +650,7 @@ fn test_volume_requests_retain_identity_through_capacity_limits_deletion_and_nam
 }
 
 #[test]
-fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references()
--> Result<(), Box<dyn Error>> {
+fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_references() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -730,8 +719,7 @@ fn test_pending_runs_pin_volume_ids_and_stopped_instances_keep_deletion_referenc
 }
 
 #[test]
-fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt()
--> Result<(), Box<dyn Error>> {
+fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -818,8 +806,7 @@ fn test_start_archives_outcomes_and_retry_never_changes_a_later_attempt()
 }
 
 #[test]
-fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution()
--> Result<(), Box<dyn Error>> {
+fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_execution() -> Result {
     let dir = tempfile::tempdir()?;
     let path = dir.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -866,8 +853,7 @@ fn test_stop_intent_survives_reopen_and_stale_observations_cannot_resurrect_exec
 }
 
 #[test]
-fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result<(), Box<dyn Error>>
-{
+fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Result {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().controller_db())?;
     let request = RequestId::new();
@@ -900,7 +886,7 @@ fn test_removal_preserves_request_tombstone_while_allowing_name_reuse() -> Resul
 }
 
 #[test]
-fn test_worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box<dyn Error>> {
+fn test_worker_journal_is_independent_of_controller_lifetime() -> Result {
     let dir = tempfile::tempdir()?;
     let record = WorkerRecord {
         instance: InstanceId::new(),
@@ -924,8 +910,7 @@ fn test_worker_journal_is_independent_of_controller_lifetime() -> Result<(), Box
 }
 
 #[test]
-fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending()
--> Result<(), Box<dyn Error>> {
+fn test_repeated_stop_requests_all_complete_and_do_not_leave_creation_pending() -> Result {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().controller_db())?;
     let creation = store.create_instance(NewInstance::new(RequestId::new(), spec("hello")))?;

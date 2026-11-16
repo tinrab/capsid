@@ -1,4 +1,4 @@
-use std::{error::Error, fs};
+use std::fs;
 
 use super::*;
 use crate::{
@@ -175,7 +175,7 @@ fn bound_workload(
     store: &mut ControllerStore,
     node: NodeId,
     kind: &str,
-) -> std::result::Result<(Workload, Instance), Box<dyn Error>> {
+) -> Result<(Workload, Instance)> {
     let spec: Spec = serde_json::from_value(
         serde_json::json!({"name":"service","kind":kind,"image":"hello","egress":"none","placement":{"mode":"cluster"}}),
     )?;

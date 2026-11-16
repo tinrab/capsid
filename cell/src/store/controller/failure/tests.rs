@@ -1,4 +1,4 @@
-use std::{error::Error, fs, slice};
+use std::{fs, slice};
 
 use super::*;
 use crate::{
@@ -48,11 +48,7 @@ fn test_loss_requires_continuous_grace_and_a_new_controller_or_boot_restarts_sus
     Ok(())
 }
 
-fn bind(
-    store: &mut ControllerStore,
-    workload: &Workload,
-    node: NodeId,
-) -> std::result::Result<Vec<Instance>, Box<dyn Error>> {
+fn bind(store: &mut ControllerStore, workload: &Workload, node: NodeId) -> Result<Vec<Instance>> {
     let revision = store.find_workload_revision(workload.revision)?;
     let mut instances = Vec::new();
     for replica in workload

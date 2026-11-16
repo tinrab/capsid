@@ -4,6 +4,7 @@ use crate::{
     host::StateLayout,
     runtime::RuntimeMode,
     template::{CreateRequest, Manifest, State},
+    testing::Result,
     versions,
     worker::admission::Reservations,
 };
@@ -19,8 +20,7 @@ fn prepared_metadata(root: &Path, image: &str) -> std::io::Result<()> {
 }
 
 #[test]
-fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation() -> Result {
     for (cached, target) in [
         (true, None),
         (false, None),
@@ -177,8 +177,7 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
 }
 
 #[test]
-fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_template_capacity_wait_survives_restart_without_allocating_attempts() -> Result {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("node");
     let paths = crate::testing::driver_paths();

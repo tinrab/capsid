@@ -357,3 +357,72 @@ pub struct Counts {
 
     pub waiters: u32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Result;
+
+    fn spec() -> Spec {
+        Spec {
+            name: "builders".into(),
+            template: "base".into(),
+            ready: 1,
+            max_total: total_default(),
+            lease_ms: lease_default(),
+            max_lease_ms: maximum_default(),
+            ready_timeout_ms: readiness_default(),
+            resources: Resources::default(),
+            egress: EgressPolicy::default(),
+            argv: Vec::new(),
+            environment: BTreeMap::new(),
+            readiness: None,
+        }
+    }
+
+    #[test]
+    fn test_defaults_form_a_valid_pool() {
+        assert!(spec().validate().is_ok());
+    }
+
+    #[test]
+    fn test_member_and_lease_bounds_are_enforced() {
+        let cases: [fn(&mut Spec); 6] = [
+            |spec| spec.max_total = 0,
+            |spec| spec.max_total = MAX_MEMBERS + 1,
+            |spec| spec.ready = spec.max_total + 1,
+            |spec| spec.lease_ms = 0,
+            |spec| spec.lease_ms = spec.max_lease_ms + 1,
+            |spec| spec.ready_timeout_ms = 99,
+        ];
+        for change in cases {
+            let mut spec = spec();
+            change(&mut spec);
+            assert!(spec.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn test_a_pool_runs_its_template_without_pulling() {
+        let run = spec().run();
+        assert_eq!(run.name, "builders");
+        assert!(!run.auto_remove);
+        assert_eq!(run.launch.pull_policy, PullPolicy::Never);
+        assert_eq!(run.launch.source, Source::Template("base".into()));
+    }
+
+    #[test]
+    fn test_a_definition_reads_from_toml_with_defaults() -> Result {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("pool.toml");
+        std::fs::write(&path, "name = \"builders\"\ntemplate = \"base\"\n")?;
+        let read = Spec::read(&path)?;
+        assert_eq!(read, spec());
+        std::fs::write(
+            &path,
+            "name = \"builders\"\ntemplate = \"base\"\nmax_total = 0\n",
+        )?;
+        assert!(Spec::read(&path).is_err());
+        Ok(())
+    }
+}

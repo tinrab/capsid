@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, error::Error, fs, slice};
+use std::{collections::BTreeSet, fs, slice};
 
 use super::*;
 use crate::{
@@ -21,7 +21,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().controller_db())?;
         let mut worker = WorkerJournal::open(&root.path().worker_db())?;
@@ -125,7 +125,7 @@ impl Fixture {
         }
     }
 
-    fn deliver(&mut self) -> std::result::Result<Command, Box<dyn Error>> {
+    fn deliver(&mut self) -> Result<Command> {
         let command = self
             .source
             .worker_command(
@@ -155,9 +155,7 @@ impl Fixture {
         Ok(())
     }
 
-    fn grant(
-        &mut self,
-    ) -> std::result::Result<(protocol::Request, ManagementLease), Box<dyn Error>> {
+    fn grant(&mut self) -> Result<(protocol::Request, ManagementLease)> {
         let request = self.request();
         let lease = self.source.begin_management(&request, &self.report)?;
         self.deliver()?;

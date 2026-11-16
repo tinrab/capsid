@@ -253,8 +253,6 @@ fn converged(inspection: &Inspection) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error as StdError;
-
     use cell::{
         domain::{AttemptId, RequestId},
         host::StateLayout,
@@ -262,12 +260,10 @@ mod tests {
     };
 
     use super::*;
-
-    type TestResult = std::result::Result<(), Box<dyn StdError>>;
+    use crate::testing::Result;
 
     #[test]
-    fn test_pending_placement_identifies_the_original_run_and_tracks_changed_blockers() -> TestResult
-    {
+    fn test_pending_placement_identifies_the_original_run_and_tracks_changed_blockers() -> Result {
         let root = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let mut workload = store.deploy_workload(

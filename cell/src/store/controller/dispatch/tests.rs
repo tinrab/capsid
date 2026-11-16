@@ -1,4 +1,4 @@
-use std::{error::Error, fs, path::Path};
+use std::{fs, path::Path};
 
 use super::*;
 use crate::{
@@ -162,7 +162,7 @@ fn observation(
     sequence: u64,
     state: ObservedState,
     cleanup: CleanupState,
-) -> std::result::Result<Observation, Box<dyn Error>> {
+) -> Result<Observation> {
     let mut instance = command.instance.clone();
     instance.observed = state.clone();
     let ownership = Some(WorkerRecord {

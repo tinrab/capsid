@@ -1,5 +1,4 @@
 use std::{
-    error::Error,
     fs,
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
@@ -9,8 +8,8 @@ use std::{
 };
 
 use super::{
-    AttemptId, CancellationToken, Coordinator, Duration, Intent, Result, Worker, WorkerJournal,
-    host, image, io, management, protocol,
+    AttemptId, CancellationToken, Coordinator, Duration, Intent, Worker, WorkerJournal, host,
+    image, io, management, protocol,
 };
 use crate::{
     cluster::Role,
@@ -25,6 +24,7 @@ use crate::{
     runtime::{Channel, Firecracker, RuntimeMode},
     store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
+    testing::Result,
     versions,
     worker::{CleanupState, DriverPaths, Runtime, WorkerConfig},
 };
@@ -37,11 +37,7 @@ struct Owned {
 }
 
 impl Owned {
-    fn record(
-        &mut self,
-        worker: &Path,
-        id: AttemptId,
-    ) -> std::result::Result<Snapshot, Box<dyn Error>> {
+    fn record(&mut self, worker: &Path, id: AttemptId) -> Result<Snapshot> {
         let snapshot: Snapshot = host::read_json(&worker.attempt(id).status())?;
         self.processes.push(snapshot.supervisor.clone());
         if let ProcessState::Running { process } = &snapshot.runtime {
@@ -144,7 +140,7 @@ fn sync(
     Err("command/observation synchronization did not converge".into())
 }
 
-fn install(root: &Path, prepared: &PreparedImage) -> std::result::Result<String, Box<dyn Error>> {
+fn install(root: &Path, prepared: &PreparedImage) -> Result<String> {
     let manifest = prepared.transfer_manifest()?;
     let id = image::content_id(&manifest);
     let directory = root.join("images").join(&id);
@@ -159,11 +155,7 @@ fn install(root: &Path, prepared: &PreparedImage) -> std::result::Result<String,
     Ok(id)
 }
 
-fn variant(
-    root: &Path,
-    original: &PreparedImage,
-    assets: &Path,
-) -> std::result::Result<String, Box<dyn Error>> {
+fn variant(root: &Path, original: &PreparedImage, assets: &Path) -> Result<String> {
     let bundle: serde_json::Value = host::read_json(assets)?;
     let mut manifest: serde_json::Value = serde_json::from_slice(&original.transfer_manifest()?)?;
     let directory = root.join("variant-input");
@@ -210,7 +202,7 @@ fn begin(
     runtime: &Runtime,
     image: &str,
     action: cell_protocol::copy::Action,
-) -> std::result::Result<Intent, Box<dyn Error>> {
+) -> Result<Intent> {
     let parent = source.find_instance("managed")?;
     let mut report = runtime.inspect()?;
     // This fixture drives the unfinished source adapter through the internal API.

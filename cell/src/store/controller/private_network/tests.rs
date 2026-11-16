@@ -5,11 +5,11 @@ use crate::{
     domain::{self, InstanceSpec, NamedCreation, OperationKind, Runtime, StartupStage},
     host::StateLayout,
     store::NewInstance,
+    testing::Result,
 };
 
 #[test]
-fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve() -> Result {
     use crate::workload::{AcquisitionState, Spec, State, UpdatePhase};
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
@@ -20,7 +20,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
     let bind = |store: &mut ControllerStore,
                 revision: domain::RevisionId,
                 request: RequestId|
-     -> Result<Instance, Box<dyn std::error::Error>> {
+     -> Result<Instance> {
         let revision = store.find_workload_revision(revision)?;
         let mut run = revision.spec.run(revision.id);
         run.name = format!("wl-{request}");
@@ -118,8 +118,7 @@ fn test_rollout_candidates_can_call_but_only_promoted_replicas_can_serve()
 }
 
 #[test]
-fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_remote_routes_bind_source_worker_service_and_current_destination_attempt() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let source_node = NodeId::new();
@@ -208,8 +207,7 @@ fn spec() -> Result<NetworkSpec, std::io::Error> {
 }
 
 #[test]
-fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_authorization_checks_the_current_caller_network_port_and_ready_target() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let mut definition = spec()?;
     definition.services.push("db:5433".parse()?);
@@ -351,8 +349,7 @@ fn test_authorization_checks_the_current_caller_network_port_and_ready_target()
 }
 
 #[test]
-fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_references() -> Result {
     let mut store = ControllerStore::open(Path::new(":memory:"))?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;
     let mut workload: crate::workload::Spec = serde_json::from_value(serde_json::json!({
@@ -393,8 +390,7 @@ fn test_workload_declarations_pin_networks_before_launch_and_reject_unknown_refe
 }
 
 #[test]
-fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses() -> Result {
     let dir = tempfile::tempdir()?;
     let path = dir.path().controller_db();
     let create = RequestId::new();
@@ -434,7 +430,7 @@ fn test_catalogue_reopens_and_replays_without_reusing_names_or_addresses()
 
 #[test]
 fn test_invalid_attachments_do_not_reserve_instances_and_retained_attachments_block_removal()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result {
     let dir = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&dir.path().controller_db())?;
     let network = store.create_private_network(RequestId::new(), spec()?)?;

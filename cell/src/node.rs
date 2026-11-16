@@ -205,3 +205,63 @@ pub struct Capacity {
     #[serde(default)]
     pub gpus: usize,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_a_tcp_destination_needs_a_unicast_address_and_port() -> Result {
+        let valid = NodeAddress::Tcp {
+            endpoint: "192.0.2.10:7000".parse()?,
+        };
+        assert!(valid.validate().is_ok());
+        for endpoint in ["192.0.2.10:0", "0.0.0.0:7000", "224.0.0.1:7000"] {
+            let address = NodeAddress::Tcp {
+                endpoint: endpoint.parse()?,
+            };
+            assert!(address.validate().is_err(), "{endpoint}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_ingress_reports_its_destination_and_availability() -> Result {
+        let endpoint: SocketAddr = "192.0.2.10:7000".parse()?;
+        let direct = Ingress::Direct {
+            version: 3,
+            endpoint,
+        };
+        assert_eq!(direct.destination(), NodeAddress::Tcp { endpoint });
+        assert_eq!(direct.endpoint(), Some(endpoint));
+        assert_eq!(direct.version(), 3);
+        assert!(direct.available());
+
+        let peer = cell_p2p::PeerId::random();
+        let relayed = Ingress::Libp2p {
+            version: 4,
+            peer,
+            connected: false,
+        };
+        assert_eq!(relayed.destination(), NodeAddress::Libp2p { peer });
+        assert_eq!(relayed.endpoint(), None);
+        assert!(!relayed.available());
+        Ok(())
+    }
+
+    #[test]
+    fn test_labels_are_bounded_and_printable() {
+        let label = |key: &str, value: &str| BTreeMap::from([(key.to_owned(), value.to_owned())]);
+        assert!(validate_labels(&label("zone/a", "west-1")).is_ok());
+        assert!(validate_labels(&label("", "west")).is_err());
+        assert!(validate_labels(&label("zone", "")).is_err());
+        assert!(validate_labels(&label("zone a", "west")).is_err());
+        assert!(validate_labels(&label("zone", "we\nst")).is_err());
+        assert!(validate_labels(&label(&"k".repeat(64), "west")).is_err());
+        let many = (0..33)
+            .map(|index| (format!("key{index}"), "value".to_owned()))
+            .collect();
+        assert!(validate_labels(&many).is_err());
+    }
+}

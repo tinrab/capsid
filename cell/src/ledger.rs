@@ -337,3 +337,97 @@ pub enum LedgerReply {
 
     Lease(Option<Lease>),
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::testing::Result;
+
+    #[test]
+    fn test_limits_and_names_are_bounded() {
+        assert!(
+            Spec {
+                name: "orders".into(),
+                limits: Limits::default(),
+            }
+            .validate()
+            .is_ok()
+        );
+        for limits in [
+            Limits {
+                entries: 0,
+                ..Limits::default()
+            },
+            Limits {
+                bytes: MAX_ENTRY_BYTES as u64 - 1,
+                ..Limits::default()
+            },
+        ] {
+            let spec = Spec {
+                name: "orders".into(),
+                limits,
+            };
+            assert!(spec.validate().is_err());
+        }
+        let spec = Spec {
+            name: "Not A Name".into(),
+            limits: Limits::default(),
+        };
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn test_entries_and_snapshots_reject_oversized_data() -> Result {
+        let mut append = AppendRequest {
+            request_id: RequestId::new(),
+            data: json!({"item": 1}),
+            expected_next: None,
+            lease: None,
+        };
+        assert_eq!(append.encoded()?, br#"{"item":1}"#);
+        append.data = json!("x".repeat(MAX_ENTRY_BYTES));
+        assert!(append.encoded().is_err());
+
+        let snapshot = SnapshotRequest {
+            request_id: RequestId::new(),
+            index: 1,
+            data: json!("x".repeat(MAX_SNAPSHOT_BYTES)),
+            lease: None,
+        };
+        assert!(snapshot.encoded().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_commit_wakes_its_ledger_and_the_shared_watch_only() {
+        let commits = Commits::default();
+        let first = LedgerId::new();
+        let mut any = commits.any();
+        let mut watched = commits.ledger(first);
+        let mut other = commits.ledger(LedgerId::new());
+        commits.committed(first);
+        assert!(any.has_changed().unwrap_or(false));
+        assert!(watched.has_changed().unwrap_or(false));
+        assert!(!other.has_changed().unwrap_or(true));
+        assert_eq!(*watched.borrow_and_update(), 1);
+        assert_eq!(*any.borrow_and_update(), 1);
+        assert_eq!(*other.borrow_and_update(), 0);
+    }
+
+    #[test]
+    fn test_entries_count_the_retained_window() {
+        let ledger = Ledger {
+            id: LedgerId::new(),
+            name: "orders".into(),
+            limits: Limits::default(),
+            first: 5,
+            next: 12,
+            bytes: 0,
+            state: State::Active,
+            lease: None,
+        };
+        assert_eq!(ledger.entries(), 7);
+    }
+}

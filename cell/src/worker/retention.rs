@@ -150,12 +150,13 @@ mod tests {
         runtime::Firecracker,
         store::NewInstance,
         supervisor,
+        testing::Result,
         worker::{DriverPaths, RuntimeMode, WorkerConfig},
     };
 
     #[test]
     fn test_collection_requires_journal_proof_and_actual_process_death_and_preserves_current_files()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> Result {
         let directory = tempfile::tempdir()?;
         let state = directory.path().join("state");
         host::private_directory(&state)?;

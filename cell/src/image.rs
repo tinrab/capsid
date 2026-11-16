@@ -766,8 +766,9 @@ pub fn checksum(path: &Path) -> Result<String, ImageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
-    fn fixture(root: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    fn fixture(root: &Path) -> Result<PathBuf> {
         let path = root.join("data");
         fs::write(&path, b"trusted test fixture")?;
         let sha256 = checksum(&path)?;
@@ -794,8 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transport_objects_keep_sha256_identities_and_deduplicate_shared_content()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_transport_objects_keep_sha256_identities_and_deduplicate_shared_content() -> Result {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         let prepared = PreparedImage::load(&path)?;
@@ -810,8 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn test_container_manifests_transfer_only_their_archive_and_name_their_runtime()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_container_manifests_transfer_only_their_archive_and_name_their_runtime() -> Result {
         let manifest: ContentDigest = format!("sha256:{}", "a".repeat(64)).parse()?;
         let bytes = container_manifest(
             &manifest,
@@ -836,8 +835,8 @@ mod tests {
     }
 
     #[test]
-    fn test_manifest_check_does_not_open_artifacts_but_full_loading_still_requires_them()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_manifest_check_does_not_open_artifacts_but_full_loading_still_requires_them() -> Result
+    {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         fs::remove_file(root.path().join("data"))?;
@@ -850,8 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn test_management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_management_admission_reads_metadata_and_boot_still_rejects_corrupt_bytes() -> Result {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         let image = PreparedImage::load(&path)?;
@@ -874,8 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn test_management_metadata_refuses_artifact_symlinks_outside_its_cached_directory()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_management_metadata_refuses_artifact_symlinks_outside_its_cached_directory() -> Result {
         let root = tempfile::tempdir()?;
         let outside = tempfile::tempdir()?;
         let path = fixture(root.path())?;
@@ -894,8 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn test_management_metadata_rejects_paths_outside_the_named_content_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_management_metadata_rejects_paths_outside_the_named_content_identity() -> Result {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         let image = PreparedImage::load(&path)?;
@@ -911,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn test_modified_artifact_is_rejected_before_use() -> Result<(), Box<dyn std::error::Error>> {
+    fn test_modified_artifact_is_rejected_before_use() -> Result {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         PreparedImage::load(&path)?;
@@ -923,8 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn test_path_traversal_is_rejected_even_for_an_existing_file()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_path_traversal_is_rejected_even_for_an_existing_file() -> Result {
         let root = tempfile::tempdir()?;
         let path = fixture(root.path())?;
         let mut manifest: Manifest = serde_json::from_slice(&fs::read(&path)?)?;

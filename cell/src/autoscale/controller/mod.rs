@@ -17,9 +17,6 @@ use crate::{
     workload::{PublicationTarget, State, Workload},
 };
 
-#[cfg(test)]
-mod zero;
-
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) struct Controller {

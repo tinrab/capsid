@@ -3,6 +3,7 @@ use crate::{
     autoscale::{ConnectionDemand, Demand},
     domain::ProcessIdentity,
     host::StateLayout,
+    testing::Result,
     workload::{Spec, State},
 };
 
@@ -31,8 +32,7 @@ fn demand() -> Demand {
 }
 
 #[test]
-fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fenced()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fenced() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -82,8 +82,7 @@ fn test_manual_scale_replay_cannot_pause_resumed_policy_and_stale_proposal_is_fe
 }
 
 #[test]
-fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let original = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -121,8 +120,7 @@ fn test_automatic_decision_and_deployment_reapply_preserve_count_and_revision()
 }
 
 #[test]
-fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let original = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -168,8 +166,7 @@ fn test_manual_zero_policy_replacement_and_disable_preserve_operator_ownership()
 }
 
 #[test]
-fn test_policy_receipts_keep_original_target_after_name_reuse()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_policy_receipts_keep_original_target_after_name_reuse() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let original = store.deploy_workload(RequestId::new(), spec()?)?;

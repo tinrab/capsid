@@ -6,6 +6,7 @@ use crate::{
     },
     host::StateLayout,
     runs::{RunSource, RunStage, RunState},
+    testing::Result,
 };
 
 fn input(name: &str) -> RunSpec {
@@ -53,8 +54,8 @@ fn named(run: &RunSpec) -> Result<NamedCreation, std::io::Error> {
 }
 
 #[test]
-fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_capacity()
--> Result<(), Box<dyn Error>> {
+fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_capacity() -> Result
+{
     let temporary = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&temporary.path().controller_db())?;
     let first = RequestId::new();
@@ -79,8 +80,7 @@ fn test_full_pending_queue_rejects_without_binding_id_and_cancellation_releases_
 }
 
 #[test]
-fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
--> Result<(), Box<dyn Error>> {
+fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically() -> Result {
     let temporary = tempfile::tempdir()?;
     let path = temporary.path().controller_db();
     let request = RequestId::new();
@@ -148,8 +148,7 @@ fn test_pending_run_reserves_name_and_request_then_commits_creation_atomically()
 }
 
 #[test]
-fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<(), Box<dyn Error>>
-{
+fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result {
     let temporary = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&temporary.path().controller_db())?;
     let request = RequestId::new();
@@ -180,8 +179,7 @@ fn test_cancellation_is_terminal_and_releases_only_the_waiting_name() -> Result<
 }
 
 #[test]
-fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name()
--> Result<(), Box<dyn Error>> {
+fn test_failed_run_retries_keep_failure_while_a_new_request_can_reuse_name() -> Result {
     let temporary = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&temporary.path().controller_db())?;
     let request = RequestId::new();

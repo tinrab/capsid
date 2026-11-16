@@ -101,10 +101,10 @@ impl Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_http_zero_policy_requires_local_http_publications_and_valid_limits()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_http_zero_policy_requires_local_http_publications_and_valid_limits() -> Result {
         let value = serde_json::json!({"name":"api","kind":"service","image":"fixture","replicas":0,
             "http":{},"published_ports":["8080:80"],"egress":"none",
             "autoscale":{"min_replicas":0,"source":{"kind":"http","concurrency_per_replica":1}}});

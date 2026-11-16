@@ -1,4 +1,4 @@
-use std::{error::Error, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use serde_json::json;
 
@@ -237,7 +237,7 @@ fn bind(
     store: &mut ControllerStore,
     child: &Workload,
     children: Option<ChildBudget>,
-) -> std::result::Result<Instance, Box<dyn Error>> {
+) -> Result<Instance> {
     let revision = store.find_workload_revision(child.revision)?;
     let request = child.replicas[0].run_request;
     let mut run = revision.spec.run(revision.id);

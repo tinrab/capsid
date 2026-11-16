@@ -4,11 +4,11 @@ use crate::{
     host::StateLayout,
     restart::Origin,
     store::{NewInstance, controller::request_in_transaction},
+    testing::Result,
 };
 
 #[test]
-fn test_collection_batches_rotate_between_owners_with_large_histories()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_collection_batches_rotate_between_owners_with_large_histories() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     for name in ["one", "two"] {
@@ -46,7 +46,7 @@ fn test_collection_batches_rotate_between_owners_with_large_histories()
 
 #[test]
 fn test_collection_bounds_history_and_internal_receipts_without_forgetting_operator_replay()
--> Result<(), Box<dyn std::error::Error>> {
+-> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -144,7 +144,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
 }
 
 #[test]
-fn test_current_attempt_lookup_uses_an_index() -> Result<(), Box<dyn std::error::Error>> {
+fn test_current_attempt_lookup_uses_an_index() -> Result {
     let store = ControllerStore::open(std::path::Path::new(":memory:"))?;
     let mut query = store
         .connection

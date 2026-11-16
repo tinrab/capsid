@@ -415,3 +415,61 @@ where
     }
     Ok(stream)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing;
+
+    const NOW: i64 = 1_700_000_000;
+
+    fn identity() -> testing::Result<Identity> {
+        let endpoint = Endpoint::try_from("10.0.0.10:7000".parse::<std::net::SocketAddr>()?)?;
+        Ok(bootstrap(NodeId::new(), endpoint, NOW)?)
+    }
+
+    #[test]
+    fn test_a_signed_worker_certificate_serves_only_its_own_name() -> testing::Result {
+        let identity = identity()?;
+        let node = NodeId::new();
+        let key = KeyPair::generate()?;
+        let certificate = sign(&identity, node, Role::Worker, &csr(&key)?, NOW)?;
+        assert_eq!(certificate.member.node, node);
+        assert_eq!(certificate.member.cluster, identity.info.id);
+        assert_eq!(certificate.member.expires_at, NOW + CERT_SECONDS);
+        assert!(serves_worker_name(&certificate.certificate, node)?);
+        assert!(!serves_worker_name(
+            &certificate.certificate,
+            NodeId::new()
+        )?);
+        let proxy = sign(&identity, node, Role::Proxy, &csr(&key)?, NOW)?;
+        assert!(!serves_worker_name(&proxy.certificate, node)?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_malformed_signing_request_is_rejected() -> testing::Result {
+        let identity = identity()?;
+        let error = sign(&identity, NodeId::new(), Role::Worker, b"not a csr", NOW);
+        assert!(matches!(error, Err(Error::Request)));
+        Ok(())
+    }
+
+    #[test]
+    fn test_a_grant_round_trips_its_scope_and_fields() -> testing::Result {
+        let identity = identity()?;
+        let node = NodeId::new();
+        let uri = grant_uri(identity.info.id, "enroll", &[&node, &"worker"]);
+        let issued = issue_grant(&identity, uri, NOW, NOW + 60)?;
+        let der = certificates(&issued.certificate)?;
+        let grant = Grant::read(der[0].as_ref())?;
+        assert_eq!(grant.expires_at, NOW + 60);
+        let (cluster, fields) = grant.fields("enroll")?;
+        assert_eq!(cluster, identity.info.id);
+        assert_eq!(field::<NodeId>(fields[0])?, node);
+        assert_eq!(fields[1], "worker");
+        assert!(grant.fields("renew").is_err());
+        assert!(field::<NodeId>("not-an-id").is_err());
+        Ok(())
+    }
+}

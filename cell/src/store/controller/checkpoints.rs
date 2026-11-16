@@ -605,6 +605,7 @@ mod tests {
         domain::{Instance, InstanceSpec, Runtime, restart::Policy},
         host::StateLayout,
         store::NewInstance,
+        testing::Result,
     };
 
     fn running(store: &mut ControllerStore, name: &str) -> Result<Instance, StoreError> {
@@ -661,8 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_checkpoint_receipts_survive_restart_and_deleted_name_reuse() -> Result {
         let root = tempfile::tempdir()?;
         let path = root.path().controller_db();
         let mut store = ControllerStore::open(&path)?;
@@ -713,8 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_restore_replay_allocates_once_and_failure_suppresses_cold_retry() -> Result {
         let root = tempfile::tempdir()?;
         let mut store = ControllerStore::open(&root.path().controller_db())?;
         let instance = running(&mut store, "session")?;

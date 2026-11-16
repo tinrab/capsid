@@ -1,4 +1,4 @@
-use std::{error::Error, fs};
+use std::fs;
 
 use super::*;
 use crate::{
@@ -83,7 +83,7 @@ fn test_pending_diagnostics_survive_worker_reopen_and_only_changes_advance_obser
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         fs::create_dir(root.path().join("worker"))?;
         let mut source = ControllerStore::open(&root.path().join("source.db"))?;

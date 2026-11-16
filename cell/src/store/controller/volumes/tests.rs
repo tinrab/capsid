@@ -1,4 +1,4 @@
-use std::{error::Error, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use super::*;
 use crate::{
@@ -20,7 +20,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn create() -> std::result::Result<Self, Box<dyn Error>> {
+    fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut source = ControllerStore::open(&root.path().controller_db())?;
         let mut worker = WorkerJournal::open(&root.path().worker_db())?;

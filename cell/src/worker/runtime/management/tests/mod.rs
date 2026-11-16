@@ -1,4 +1,4 @@
-use std::{error::Error, fs, num::NonZeroU64, path::Path, thread, time::Instant};
+use std::{fs, num::NonZeroU64, path::Path, thread, time::Instant};
 
 use super::*;
 use crate::{
@@ -16,10 +16,7 @@ fn paths() -> DriverPaths {
     crate::testing::driver_paths()
 }
 
-fn stopped(
-    root: &Path,
-    paths: DriverPaths,
-) -> std::result::Result<(Worker, WorkerJournal, Delivery), Box<dyn Error>> {
+fn stopped(root: &Path, paths: DriverPaths) -> Result<(Worker, WorkerJournal, Delivery)> {
     let mut worker = Worker::open(WorkerConfig::new(
         root.into(),
         RuntimeMode::DiagnosticUnjailed,
@@ -66,10 +63,7 @@ fn stopped(
     Ok((worker, journal, delivery))
 }
 
-fn grant(
-    journal: &mut WorkerJournal,
-    delivery: &mut Delivery,
-) -> std::result::Result<Intent, Box<dyn Error>> {
+fn grant(journal: &mut WorkerJournal, delivery: &mut Delivery) -> Result<Intent> {
     let now = host::unix_millis()?;
     let action = cell_protocol::copy::Action::Download {
         path: b"/tmp/result".to_vec(),

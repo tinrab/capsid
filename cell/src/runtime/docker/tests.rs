@@ -1,4 +1,4 @@
-use std::{error::Error, path::Path};
+use std::path::Path;
 
 use bollard::models::MountType;
 
@@ -7,6 +7,7 @@ use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime},
     error::Category,
     runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
+    testing::Result,
 };
 
 fn instance_spec() -> InstanceSpec {
@@ -57,8 +58,7 @@ fn launch<'a>(
 }
 
 #[test]
-fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts()
--> Result<(), Box<dyn Error>> {
+fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_mounts() -> Result {
     let docker = Docker {
         socket: "/run/docker.sock".into(),
         agent: "/assets/cell-agent".into(),
@@ -129,8 +129,7 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
 }
 
 #[test]
-fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
--> Result<(), Box<dyn Error>> {
+fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one() -> Result {
     let mut docker = Docker {
         socket: "/run/docker.sock".into(),
         agent: "/assets/cell-agent".into(),

@@ -26,6 +26,8 @@ mod service;
 mod session;
 mod ssh;
 mod template;
+#[cfg(test)]
+mod testing;
 mod version;
 mod volumes;
 mod wait;

@@ -113,6 +113,7 @@ impl PublishedPort {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_cli_defaults_to_loopback_and_requires_explicit_external_address() -> Result<()> {
@@ -141,8 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn test_wildcard_overlap_is_rejected_before_reserving_sockets()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_wildcard_overlap_is_rejected_before_reserving_sockets() -> Result {
         let wildcard = "0.0.0.0:8080:80".parse()?;
         let local = "127.0.0.1:8080:81".parse()?;
         assert!(PublishedPort::validate_all(&[wildcard, local]).is_err());

@@ -99,6 +99,7 @@ impl Conversion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
     fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result<()> {
@@ -131,8 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cached_prepared_manifest_bytes_must_match_their_content_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_cached_prepared_manifest_bytes_must_match_their_content_identity() -> Result {
         use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt};
         let root = tempfile::tempdir()?;
         for name in ["artifacts", "images"] {

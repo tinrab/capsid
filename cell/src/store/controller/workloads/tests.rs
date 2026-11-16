@@ -1,5 +1,3 @@
-use std::error::Error;
-
 use serde_json::{Value, json};
 
 use super::{rollout::insert_launch, scaling::desired, *};
@@ -12,12 +10,12 @@ use crate::{
     ledger::{Limits, Query, Writer},
     runs::{RunSource, RunStage, RunState},
     store::{NewInstance, controller::ledgers::record_event},
+    testing::Result,
     workload::{AcquisitionState, MAX_WORKLOADS, Placement, Selection, UpdatePhase},
 };
 
 #[test]
-fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance()
--> Result<(), Box<dyn Error>> {
+fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let local = store.create_volume(
@@ -71,8 +69,7 @@ fn test_declaration_mounts_match_local_or_cluster_storage_before_acceptance()
 }
 
 #[test]
-fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch()
--> Result<(), Box<dyn Error>> {
+fn test_replica_updates_preserve_siblings_and_removal_cancels_every_pending_launch() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -171,7 +168,7 @@ fn launch(store: &ControllerStore, revision: RevisionId) -> Result<RequestId, St
         .map_err(|error| StoreError::Conflict(format!("invalid launch: {error}")))
 }
 
-fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Box<dyn Error>> {
+fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance> {
     let request = launch(store, revision.id)?;
     let mut run = revision.spec.run(revision.id);
     run.name = format!("wl-{request}");
@@ -203,8 +200,7 @@ fn bind(store: &mut ControllerStore, revision: &Revision) -> Result<Instance, Bo
 }
 
 #[test]
-fn test_operator_removal_without_a_serialized_source_preserves_its_operation_source()
--> Result<(), Box<dyn Error>> {
+fn test_operator_removal_without_a_serialized_source_preserves_its_operation_source() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -233,8 +229,7 @@ fn test_operator_removal_without_a_serialized_source_preserves_its_operation_sou
 }
 
 #[test]
-fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
--> Result<(), Box<dyn Error>> {
+fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -263,8 +258,7 @@ fn test_manual_stop_and_rollout_stop_remain_distinct_without_automatic_restart()
 }
 
 #[test]
-fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop()
--> Result<(), Box<dyn Error>> {
+fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -331,8 +325,7 @@ fn test_abort_after_promotion_restores_previous_selection_before_candidate_stop(
 }
 
 #[test]
-fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch()
--> Result<(), Box<dyn Error>> {
+fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_launch() -> Result {
     let root = tempfile::tempdir()?;
     let path = root.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -383,7 +376,7 @@ fn test_concurrent_update_receipts_share_one_candidate_and_preserve_the_serving_
 
 #[test]
 fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_roll_again()
--> Result<(), Box<dyn Error>> {
+-> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -434,8 +427,7 @@ fn test_rollback_reuses_definition_but_allocates_a_new_launch_and_replay_cannot_
 }
 
 #[test]
-fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it()
--> Result<(), Box<dyn Error>> {
+fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create_it() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let first = store.deploy_workload(RequestId::new(), spec()?)?;
@@ -491,8 +483,7 @@ fn test_removal_cancels_candidate_acquisition_before_a_paused_rollout_can_create
 }
 
 #[test]
-fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Result<(), Box<dyn Error>>
-{
+fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec()?;
@@ -537,8 +528,7 @@ fn test_publisher_ownership_and_memory_survive_deleting_until_removed() -> Resul
 }
 
 #[test]
-fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision()
--> Result<(), Box<dyn Error>> {
+fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision() -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
     let id = RequestId::new();
@@ -560,8 +550,7 @@ fn test_equivalent_reapply_and_lost_response_survive_reopen_without_new_revision
 }
 
 #[test]
-fn test_changed_input_and_action_conflicts_preserve_the_original_definition()
--> Result<(), Box<dyn Error>> {
+fn test_changed_input_and_action_conflicts_preserve_the_original_definition() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let id = RequestId::new();
@@ -585,8 +574,7 @@ fn test_changed_input_and_action_conflicts_preserve_the_original_definition()
 }
 
 #[test]
-fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name()
--> Result<(), Box<dyn Error>> {
+fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     let deploy = RequestId::new();
@@ -609,8 +597,7 @@ fn test_removal_retries_cannot_delete_a_later_workload_reusing_the_name()
 }
 
 #[test]
-fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests()
--> Result<(), Box<dyn Error>> {
+fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requests() -> Result {
     let directory = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&directory.path().controller_db())?;
     for index in 0..MAX_WORKLOADS {
@@ -642,8 +629,7 @@ fn test_admission_limit_counts_live_declarations_and_does_not_bind_rejected_requ
 }
 
 #[test]
-fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation()
--> Result<(), Box<dyn Error>> {
+fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconciliation() -> Result {
     let directory = tempfile::tempdir()?;
     let path = directory.path().controller_db();
     let mut store = ControllerStore::open(&path)?;
@@ -668,8 +654,7 @@ fn test_removal_cancels_pending_acquisition_in_the_same_commit_before_reconcilia
 }
 
 #[test]
-fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Result<(), Box<dyn Error>>
-{
+fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let mut definition = spec()?;
@@ -708,8 +693,7 @@ fn test_events_record_replacements_and_removal_in_the_workload_ledger() -> Resul
 }
 
 #[test]
-fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing()
--> Result<(), Box<dyn Error>> {
+fn test_a_full_events_ledger_drops_its_oldest_entries_instead_of_failing() -> Result {
     let root = tempfile::tempdir()?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
     let ledger = store.create_ledger(

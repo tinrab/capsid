@@ -368,11 +368,10 @@ pub struct Mutation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Category;
+    use crate::{error::Category, testing::Result};
 
     #[test]
-    fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_queue_zero_is_opt_in_and_connection_policies_keep_a_positive_minimum() -> Result {
         assert_eq!(Policy::default().min_replicas, 1);
         for source in ["image", "template"] {
             let mut value = serde_json::json!({
@@ -395,8 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn test_policy_rejects_invalid_bounds_timing_and_unsupported_services()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_policy_rejects_invalid_bounds_timing_and_unsupported_services() -> Result {
         let spec: crate::workload::Spec = serde_json::from_value(
             serde_json::json!({"name":"web","kind":"service","image":"fixture","egress":"none","published_ports":["8080:80"],"autoscale":{}}),
         )?;
@@ -432,8 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn test_queue_policy_validates_capacity_deadlines_and_unpublished_workers()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_queue_policy_validates_capacity_deadlines_and_unpublished_workers() -> Result {
         let mut value = serde_json::json!({"name":"workers","kind":"service","image":"fixture","egress":"none","autoscale":{"source":{"kind":"queue","capacity_per_replica":1,"report_ttl_ms":5000,"idle_timeout_ms":10000}}});
         let spec: crate::workload::Spec = serde_json::from_value(value.clone())?;
         spec.validate()?;

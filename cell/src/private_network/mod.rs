@@ -248,10 +248,10 @@ pub struct Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_combined_port_limit_is_checked_before_image_acquisition()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_combined_port_limit_is_checked_before_image_acquisition() -> Result {
         let mut run: crate::domain::RunSpec = serde_json::from_value(serde_json::json!({
             "name":"ports", "image":"hello", "resources":crate::domain::Resources::default(),
             "private_network":{"network":NetworkId::new(), "provide":["db:5432"]}
@@ -274,8 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn test_rejects_ambiguous_names_ports_and_duplicates() -> Result {
         for bad in [
             "",
             "DB",
@@ -307,8 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn test_membership_does_not_imply_access_and_network_identity_is_fixed()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_membership_does_not_imply_access_and_network_identity_is_fixed() -> Result {
         let id = NetworkId::new();
         let service = Service {
             id: ServiceId::new(),

@@ -13,6 +13,7 @@ use crate::{
     runtime::{Firecracker, Purpose, RuntimeConfig, RuntimeMode},
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
+    testing::Result,
 };
 
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
@@ -24,10 +25,7 @@ fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
     Ok((root, cache))
 }
 
-fn image(
-    root: &Path,
-    cache: &ArtifactCache,
-) -> Result<(String, ObjectSpec), Box<dyn std::error::Error>> {
+fn image(root: &Path, cache: &ArtifactCache) -> Result<(String, ObjectSpec)> {
     let object = ObjectSpec {
         digest: ContentDigest::read(b"fake disk bytes".as_slice())?,
         bytes: 15,
@@ -53,18 +51,17 @@ fn image(
 }
 
 fn catalog(root: &Path) -> Result<Images> {
-    Images::open(
+    Ok(Images::open(
         root.to_owned(),
         None,
         RuntimeMode::DiagnosticUnjailed,
         crate::testing::driver_paths(),
         crate::preparation::BuilderConcurrency::default(),
-    )
+    )?)
 }
 
 #[test]
-fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
     let mut store = ControllerStore::open(&root.path().controller_db())?;
@@ -182,8 +179,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
 }
 
 #[test]
-fn test_live_transfer_and_conversion_owners_prevent_collection()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_live_transfer_and_conversion_owners_prevent_collection() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
     let key = crate::preparation::ConversionKey::create(
@@ -279,8 +275,7 @@ fn test_live_transfer_and_conversion_owners_prevent_collection()
 }
 
 #[test]
-fn test_restart_resumes_partial_deletion_without_collecting_new_references()
--> Result<(), Box<dyn std::error::Error>> {
+fn test_restart_resumes_partial_deletion_without_collecting_new_references() -> Result {
     let (root, cache) = setup()?;
     let (id, object) = image(root.path(), &cache)?;
     let store = ControllerStore::open(&root.path().controller_db())?;

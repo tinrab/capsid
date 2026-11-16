@@ -998,10 +998,10 @@ fn check_name_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Result;
 
     #[test]
-    fn test_import_retries_and_shared_aliases_keep_one_durable_preparation()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn test_import_retries_and_shared_aliases_keep_one_durable_preparation() -> Result {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("owned");
         host::private_directory(&root)?;
