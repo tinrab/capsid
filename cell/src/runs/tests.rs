@@ -7,7 +7,7 @@ use crate::{
     supervisor::RuntimeMode,
     template::{CreateRequest, Manifest, State},
     versions,
-    worker::DriverPaths,
+    worker::{DriverPaths, WorkerConfig},
 };
 
 fn prepared_metadata(root: &Path, image: &str) -> io::Result<()> {
@@ -40,11 +40,11 @@ fn test_image_runs_wait_before_creation_keep_their_source_and_allow_cancellation
             }),
             docker: None,
         };
-        let mut worker = Worker::open(
+        let mut worker = Worker::open(WorkerConfig::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,
             paths.clone(),
-        )?;
+        ))?;
         let images = ImageJobs::open(
             root.to_owned(),
             None,
@@ -190,11 +190,11 @@ fn test_template_capacity_wait_survives_restart_without_allocating_attempts()
         }),
         docker: None,
     };
-    let mut worker = Worker::open(
+    let mut worker = Worker::open(WorkerConfig::new(
         root.as_path().to_owned(),
         RuntimeMode::DiagnosticUnjailed,
         paths.clone(),
-    )?;
+    ))?;
     let images = ImageJobs::open(
         root.as_path().to_owned(),
         None,

@@ -43,7 +43,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         }
         Action::NetworkCreate(request) => {
             let network = store.create_private_network(request.request_id, request.spec)?;
-            worker.configure_private_networks(store.list_private_networks()?);
+            worker.update_private_networks(store.list_private_networks()?);
             encode(network)
         }
         Action::Networks => encode(store.list_private_networks()?),
@@ -51,7 +51,7 @@ pub(crate) fn dispatch(action: Action, owners: Owners<'_>) -> Result<Value, Erro
         Action::NetworkStatus(target) => encode(store.inspect_private_network(&target)?),
         Action::NetworkRemove(target, request) => {
             let network = store.remove_private_network(&target, request)?;
-            worker.configure_private_networks(store.list_private_networks()?);
+            worker.update_private_networks(store.list_private_networks()?);
             encode(network)
         }
         _ => unreachable!("action routed to the wrong resource handler"),

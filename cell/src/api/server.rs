@@ -45,6 +45,7 @@ use crate::{
     host::StateLayout,
     management::Recovery,
     preparation::ImageJobs,
+    private_network::GatewayKind,
     pruning::Pruner,
     pull::PullJobs,
     recovery,
@@ -53,7 +54,7 @@ use crate::{
     store::{ControllerStore, Leadership},
     supervisor::RuntimeMode,
     template,
-    worker::{DriverPaths, Worker},
+    worker::{DriverPaths, PrivateGateway, Worker, WorkerConfig},
 };
 
 pub async fn serve(
@@ -97,30 +98,35 @@ pub async fn serve(
         Some(key) => store.check_secret_key(key)?,
         None => true,
     };
-    let mut worker = Worker::open(root.clone(), mode, paths.clone())?;
     let workspace_gateway = crate::workspace::gateway::Service::start(
         root.clone(),
         mode,
         crate::workspace::gateway::Endpoint::Local(socket.clone()),
     );
-    worker.configure_workspace_gateway(workspace_gateway.handle());
     let guest_gateway = crate::guest::gateway::Service::start(
         root.clone(),
         mode,
         crate::guest::gateway::Endpoint::Local(socket.clone()),
     );
-    worker.configure_guest_gateway(guest_gateway.handle());
+    let mut worker = Worker::open(WorkerConfig {
+        network: options.network,
+        workspace_gateway: Some(workspace_gateway.handle()),
+        guest_gateway: Some(guest_gateway.handle()),
+        private_gateway: Some(PrivateGateway {
+            kind: GatewayKind::ControllerApi,
+            socket: if socket.is_absolute() {
+                socket.clone()
+            } else {
+                env::current_dir()?.join(&socket)
+            },
+        }),
+        private_networks: store.list_private_networks()?,
+        secret_key: secret_key.clone(),
+        ..WorkerConfig::new(root.clone(), mode, paths.clone())
+    })?;
     worker.bind_controller(&store)?;
-    worker.configure_private_networks(store.list_private_networks()?);
-    worker.configure_private_api(if socket.is_absolute() {
-        socket.clone()
-    } else {
-        env::current_dir()?.join(&socket)
-    });
-    worker.configure_secret_key(secret_key.clone());
     let cluster = Arc::new(Service::default());
     recovery::check_worker_history(&root)?;
-    worker.configure_network(options.network)?;
     let cache = ArtifactCache::configure(&root, options.cache_limit_bytes)?;
     let mut images = ImageJobs::open(
         root.clone(),

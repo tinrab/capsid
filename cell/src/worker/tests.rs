@@ -18,7 +18,7 @@ use crate::{
     supervisor,
     supervisor::{ProcessState, Snapshot},
     versions,
-    worker::{CleanupState, WorkerRecord},
+    worker::{CleanupState, WorkerConfig, WorkerRecord},
 };
 
 #[test]
@@ -245,7 +245,11 @@ fn test_unadmitted_local_intents_do_not_block_each_other_and_claims_survive_reop
     let paths = worker.paths.clone();
     let state = worker.root.clone();
     drop(worker);
-    let worker = Worker::open(state, RuntimeMode::DiagnosticUnjailed, paths)?;
+    let worker = Worker::open(WorkerConfig::new(
+        state,
+        RuntimeMode::DiagnosticUnjailed,
+        paths,
+    ))?;
     assert_eq!(
         worker.reservations(&queued, None)?.memory_mib,
         admission::reserved_memory_mib(&first.spec)?
@@ -484,7 +488,11 @@ fn test_peer_profile_admission_is_atomic_with_local_promises_and_survives_reopen
     let root = worker.root.clone();
     let paths = worker.paths.clone();
     drop(worker);
-    let reopened = Worker::open(root, RuntimeMode::DiagnosticUnjailed, paths)?;
+    let reopened = Worker::open(WorkerConfig::new(
+        root,
+        RuntimeMode::DiagnosticUnjailed,
+        paths,
+    ))?;
     assert_eq!(reopened.inspect_node()?.peer_network, Some(expected));
     assert_eq!(
         reopened
@@ -652,7 +660,7 @@ fn uncreated_attempt(
 ) -> Result<(tempfile::TempDir, Worker, Instance, Snapshot), Box<dyn Error>> {
     let temporary = tempfile::tempdir()?;
     let root = temporary.path().join("owned");
-    let worker = Worker::open(
+    let worker = Worker::open(WorkerConfig::new(
         root.clone(),
         RuntimeMode::DiagnosticUnjailed,
         DriverPaths {
@@ -663,7 +671,7 @@ fn uncreated_attempt(
             }),
             docker: None,
         },
-    )?;
+    ))?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(
@@ -1055,7 +1063,11 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         }),
         docker: None,
     };
-    let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
+    let mut worker = Worker::open(WorkerConfig::new(
+        root.clone(),
+        RuntimeMode::DiagnosticUnjailed,
+        paths(),
+    ))?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let instance = store
         .create_instance(NewInstance::new(
@@ -1113,7 +1125,11 @@ fn test_interrupted_cleanup_uses_durable_proof_after_supervisor_metadata_is_gone
         cleanup: CleanupState::TerminationConfirmed,
     })?;
     drop(worker);
-    let mut reopened = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths())?;
+    let mut reopened = Worker::open(WorkerConfig::new(
+        root.clone(),
+        RuntimeMode::DiagnosticUnjailed,
+        paths(),
+    ))?;
     reopened.reconcile(&mut store)?;
     assert!(store.list_instances()?.is_empty());
     assert!(!directory.exists());
@@ -1139,7 +1155,11 @@ fn test_workload_completion_cannot_hide_previous_attempts_from_removal_and_resta
         }),
         docker: None,
     };
-    let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?;
+    let mut worker = Worker::open(WorkerConfig::new(
+        root.clone(),
+        RuntimeMode::DiagnosticUnjailed,
+        paths,
+    ))?;
     let mut store = ControllerStore::open(&root.controller_db())?;
     let spec: InstanceSpec = serde_json::from_value(
         serde_json::json!({"name":"completed","image":"a".repeat(64),"argv":["/app"],"environment":{},"resources":Resources::default()}),

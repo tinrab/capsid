@@ -26,7 +26,7 @@ use crate::{
     store::{ControllerStore, NewInstance, StoreError},
     supervisor::{ProcessState, RuntimeMode, Snapshot, SupervisorConfig},
     versions,
-    worker::{CleanupState, DriverPaths, Runtime},
+    worker::{CleanupState, DriverPaths, Runtime, WorkerConfig},
 };
 
 struct Owned {
@@ -270,11 +270,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
         }),
         docker: None,
     };
-    drop(Worker::open(
+    drop(Worker::open(WorkerConfig::new(
         worker_root.clone(),
         RuntimeMode::DiagnosticUnjailed,
         paths.clone(),
-    )?);
+    ))?);
     let original = PreparedImage::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hello/prepared.json"),
     )?;
@@ -307,11 +307,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     };
     journal.accept_execution(&delivery)?;
     let mut runtime = Runtime::start(
-        Worker::open(
+        Worker::open(WorkerConfig::new(
             worker_root.clone(),
             RuntimeMode::DiagnosticUnjailed,
             paths.clone(),
-        )?,
+        ))?,
         Default::default(),
     )?;
     wait(|| running(&journal, parent.id))?;
@@ -557,11 +557,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     fs::rename(&job, &saved)?;
     assert!(
         Runtime::start(
-            Worker::open(
+            Worker::open(WorkerConfig::new(
                 worker_root.clone(),
                 RuntimeMode::DiagnosticUnjailed,
                 paths.clone()
-            )?,
+            ))?,
             Default::default(),
         )
         .is_err()
@@ -571,11 +571,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     fs::rename(saved, &job)?;
     drop(session);
     runtime = Runtime::start(
-        Worker::open(
+        Worker::open(WorkerConfig::new(
             worker_root.clone(),
             RuntimeMode::DiagnosticUnjailed,
             paths.clone(),
-        )?,
+        ))?,
         Default::default(),
     )?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;
@@ -670,7 +670,11 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     assert!(Coordinator::fact(&journal, &intent)?.terminated());
     drop(session);
     runtime = Runtime::start(
-        Worker::open(worker_root.clone(), RuntimeMode::DiagnosticUnjailed, paths)?,
+        Worker::open(WorkerConfig::new(
+            worker_root.clone(),
+            RuntimeMode::DiagnosticUnjailed,
+            paths,
+        ))?,
         Default::default(),
     )?;
     wait(|| Coordinator::fact(&journal, &intent).is_ok_and(|fact| fact.released()))?;

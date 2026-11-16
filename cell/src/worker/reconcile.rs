@@ -7,7 +7,9 @@ use super::Worker;
 use crate::{
     checkpoint::restore,
     disk::{self, Disk, DiskLease},
-    domain::{DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage},
+    domain::{
+        AttemptId, DesiredState, Instance, ObservedState, PendingReason, Runtime, StartupStage,
+    },
     egress::grants::Scope,
     error::{Category, Error, Result},
     fault, host,
@@ -90,6 +92,66 @@ impl Worker {
         store: &mut impl IntentStore,
     ) -> Result<()> {
         let directory = self.root.attempt(instance.attempt);
+        let snapshot = self.recovered_snapshot(instance, &directory)?;
+        let mut journal = self.journal.get(instance.attempt)?;
+        if journal
+            .as_ref()
+            .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
+        {
+            self.finish_egress(instance, store)?;
+        }
+
+        if let Some(record) = &mut journal
+            && record.host_boot_id != self.boot
+            && self.fence_previous_boot(instance, record, store)?
+        {
+            return Ok(());
+        }
+
+        if instance.desired == DesiredState::Absent {
+            return self.remove(instance, &directory, &snapshot, journal, store);
+        }
+
+        if let Some(snapshot) = &snapshot
+            && snapshot.host_boot_id == self.boot
+        {
+            self.adopt(instance, &directory, snapshot, journal.as_ref(), store)?;
+        }
+
+        // An unknown application result does not prevent collecting execution
+        // resources and fencing its grant once termination is actually proven.
+        if !journal
+            .as_ref()
+            .is_some_and(|record| record.cleanup != CleanupState::Pending)
+            && self.terminal(instance, &snapshot)?
+        {
+            self.confirm_stopped(instance, &snapshot)?;
+            self.finish_egress(instance, store)?;
+            journal = self.journal.get(instance.attempt)?;
+        }
+
+        let terminated = journal
+            .as_ref()
+            .is_some_and(|record| record.cleanup != CleanupState::Pending);
+        if (instance.spec.auto_remove || instance.worker.is_some())
+            && terminated
+            && self.complete(instance, &directory, store)?
+        {
+            return Ok(());
+        }
+
+        if instance.desired == DesiredState::Stopped {
+            return self.settle_stopped(instance, &directory, &snapshot, terminated, store);
+        }
+
+        self.start(instance, all, &directory, &snapshot, store)
+    }
+
+    fn recovered_snapshot(
+        &self,
+        instance: &Instance,
+        directory: &AttemptDir,
+    ) -> Result<Option<Snapshot>> {
         let snapshot = match host::read_json::<Snapshot>(&directory.status()) {
             Ok(value)
                 if value.attempt == instance.attempt && value.schema_version == versions::STATE =>
@@ -104,271 +166,295 @@ impl Worker {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let snapshot = if let Some(observed) = &snapshot
-            && observed.host_boot_id == self.boot
-            && !host::process_is_live(&observed.supervisor)?
-        {
-            let final_snapshot: Snapshot = host::read_json(&directory.status())?;
-            if final_snapshot.attempt != observed.attempt
-                || final_snapshot.supervisor != observed.supervisor
-                || final_snapshot.host_boot_id != observed.host_boot_id
-                || final_snapshot.schema_version != versions::STATE
+        Ok(
+            if let Some(observed) = &snapshot
+                && observed.host_boot_id == self.boot
+                && !host::process_is_live(&observed.supervisor)?
             {
-                return Err(Error::internal(
-                    "supervisor snapshot changed owners during recovery",
-                ));
-            }
+                let final_snapshot: Snapshot = host::read_json(&directory.status())?;
+                if final_snapshot.attempt != observed.attempt
+                    || final_snapshot.supervisor != observed.supervisor
+                    || final_snapshot.host_boot_id != observed.host_boot_id
+                    || final_snapshot.schema_version != versions::STATE
+                {
+                    return Err(Error::internal(
+                        "supervisor snapshot changed owners during recovery",
+                    ));
+                }
 
-            disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
-            Some(final_snapshot)
-        } else {
-            snapshot
-        };
-        let mut journal = self.journal.get(instance.attempt)?;
-        if journal
-            .as_ref()
-            .is_some_and(|record| record.cleanup == CleanupState::TerminationConfirmed)
-        {
+                disk::recover_formatter(&self.root, instance.id, &final_snapshot)?;
+                Some(final_snapshot)
+            } else {
+                snapshot
+            },
+        )
+    }
+
+    // Returns whether the instance needs no further reconciliation this pass.
+    fn fence_previous_boot(
+        &mut self,
+        instance: &Instance,
+        record: &mut WorkerRecord,
+        store: &mut impl IntentStore,
+    ) -> Result<bool> {
+        // Processes from a previous host boot cannot still execute. Keep
+        // this proof even if their supervisor metadata was never published.
+        record.cleanup = CleanupState::TerminationConfirmed;
+        self.journal.put(record)?;
+        let observation = ObservedState::Stopped { outcome: None };
+        if instance.desired == DesiredState::Running {
+            store.observe(
+                instance.id,
+                instance.attempt,
+                ObservedState::Unknown {
+                    reason: "host reboot interrupted execution; application outcome is unknown"
+                        .to_owned(),
+                },
+            )?;
+            return Ok(true);
+        }
+
+        store.observe(instance.id, instance.attempt, observation)?;
+        Ok(false)
+    }
+
+    fn remove(
+        &mut self,
+        instance: &Instance,
+        directory: &AttemptDir,
+        snapshot: &Option<Snapshot>,
+        journal: Option<WorkerRecord>,
+        store: &mut impl IntentStore,
+    ) -> Result<()> {
+        if self.live(snapshot)? {
+            return self.stop(instance, directory);
+        }
+
+        let mut record = journal.unwrap_or_else(|| WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: self.boot.clone(),
+            supervisor: snapshot.as_ref().map(|s| s.supervisor.clone()),
+            observed: instance.observed.clone(),
+            cleanup: CleanupState::Pending,
+        });
+        if record.cleanup == CleanupState::Pending {
+            self.confirm_stopped(instance, snapshot)?;
             self.finish_egress(instance, store)?;
         }
 
-        if let Some(record) = &mut journal
-            && record.host_boot_id != self.boot
-        {
-            // Processes from a previous host boot cannot still execute. Keep
-            // this proof even if their supervisor metadata was never published.
-            record.cleanup = CleanupState::TerminationConfirmed;
-            self.journal.put(record)?;
-            let observation = ObservedState::Stopped { outcome: None };
-            if instance.desired == DesiredState::Running {
-                store.observe(
-                    instance.id,
-                    instance.attempt,
-                    ObservedState::Unknown {
-                        reason: "host reboot interrupted execution; application outcome is unknown"
-                            .to_owned(),
-                    },
-                )?;
-                return Ok(());
-            }
-
-            store.observe(instance.id, instance.attempt, observation)?;
+        let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
+        fault::point(&self.root, "worker_deleting", instance.attempt)?;
+        for attempt in store.attempts(instance.id)? {
+            self.remove_attempt(instance, attempt.id)?;
         }
 
-        if instance.desired == DesiredState::Absent {
-            if self.live(&snapshot)? {
-                return self.stop(instance, &directory);
+        fault::point(&self.root, "worker_deleted_attempt", instance.attempt)?;
+        if instance.spec.runtime == Runtime::Docker {
+            self.engine()?.remove(instance.id)?;
+        }
+
+        let private = self.root.join("instances").join(instance.id.to_string());
+        if private.exists() {
+            fs::remove_dir_all(private)?;
+        }
+
+        for parent in [
+            self.root.attempts(),
+            self.root.join("instances"),
+            self.root.join("jails/firecracker"),
+        ] {
+            if parent.exists() {
+                host::sync_directory(parent)?;
             }
+        }
 
-            let mut record = journal.unwrap_or_else(|| WorkerRecord {
-                instance: instance.id,
-                attempt: instance.attempt,
-                host_boot_id: self.boot.clone(),
-                supervisor: snapshot.as_ref().map(|s| s.supervisor.clone()),
-                observed: instance.observed.clone(),
-                cleanup: CleanupState::Pending,
-            });
-            if record.cleanup == CleanupState::Pending {
-                self.confirm_stopped(instance, &snapshot)?;
-                self.finish_egress(instance, store)?;
+        record.observed = ObservedState::Removed;
+        record.cleanup = CleanupState::ResourcesRemoved;
+        self.journal.put(&record)?;
+        store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
+        Ok(())
+    }
+
+    fn remove_attempt(&mut self, instance: &Instance, attempt: AttemptId) -> Result<()> {
+        if attempt != instance.attempt {
+            let previous = self.journal.get(attempt)?;
+            if previous.is_none_or(|record| {
+                record.instance != instance.id || record.cleanup == CleanupState::Pending
+            }) {
+                return Err(Error::internal(
+                    "prior attempt cleanup has no termination proof",
+                ));
             }
+        }
 
-            let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
-            fault::point(&self.root, "worker_deleting", instance.attempt)?;
-            for attempt in store.attempts(instance.id)? {
-                if attempt.id != instance.attempt {
-                    let previous = self.journal.get(attempt.id)?;
-                    if previous.is_none_or(|record| {
-                        record.instance != instance.id || record.cleanup == CleanupState::Pending
-                    }) {
-                        return Err(Error::internal(
-                            "prior attempt cleanup has no termination proof",
-                        ));
-                    }
-                }
+        disk::collect_attempt(&self.root, attempt)?;
+        let owned = self.root.attempt(attempt);
+        if owned.try_exists()? {
+            fs::remove_dir_all(owned)?;
+        }
 
-                disk::collect_attempt(&self.root, attempt.id)?;
-                let owned = self.root.attempt(attempt.id);
-                if owned.try_exists()? {
-                    fs::remove_dir_all(owned)?;
-                }
+        let jail = self
+            .root
+            .join("jails/firecracker")
+            .join(attempt.to_string());
+        if jail.try_exists()? {
+            fs::remove_dir_all(jail)?;
+        }
 
-                let jail = self
-                    .root
-                    .join("jails/firecracker")
-                    .join(attempt.id.to_string());
-                if jail.try_exists()? {
-                    fs::remove_dir_all(jail)?;
-                }
-                if attempt.id != instance.attempt {
-                    for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
-                        if parent.exists() {
-                            host::sync_directory(parent)?;
-                        }
-                    }
-                    if let Some(mut previous) = self.journal.get(attempt.id)? {
-                        previous.cleanup = CleanupState::ResourcesRemoved;
-                        self.journal.put(&previous)?;
-                    }
-                }
-            }
-
-            fault::point(&self.root, "worker_deleted_attempt", instance.attempt)?;
-            if instance.spec.runtime == Runtime::Docker {
-                self.engine()?.remove(instance.id)?;
-            }
-
-            let private = self.root.join("instances").join(instance.id.to_string());
-            if private.exists() {
-                fs::remove_dir_all(private)?;
-            }
-
-            for parent in [
-                self.root.attempts(),
-                self.root.join("instances"),
-                self.root.join("jails/firecracker"),
-            ] {
+        if attempt != instance.attempt {
+            for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
                 if parent.exists() {
                     host::sync_directory(parent)?;
                 }
             }
+            if let Some(mut previous) = self.journal.get(attempt)? {
+                previous.cleanup = CleanupState::ResourcesRemoved;
+                self.journal.put(&previous)?;
+            }
+        }
+        Ok(())
+    }
 
-            record.observed = ObservedState::Removed;
-            record.cleanup = CleanupState::ResourcesRemoved;
-            self.journal.put(&record)?;
-            store.observe(instance.id, instance.attempt, ObservedState::Removed)?;
+    fn adopt(
+        &mut self,
+        instance: &Instance,
+        directory: &AttemptDir,
+        snapshot: &Snapshot,
+        journal: Option<&WorkerRecord>,
+        store: &mut impl IntentStore,
+    ) -> Result<()> {
+        if !host::process_is_live(&snapshot.supervisor)?
+            && matches!(snapshot.runtime, ProcessState::Running { .. })
+        {
+            // A dead supervisor cannot enforce guest/network lifetime.
+            // Stop its owned VMM while keeping the application unknown.
+            self.stop(instance, directory)?;
+        }
+
+        let owned_service = self.service_owns(instance, snapshot)?;
+        if owned_service && self.live(&Some(snapshot.clone()))? {
+            fault::point(&self.root, "worker_adopting", instance.attempt)?;
+        }
+
+        let mut observed = snapshot.observed.clone();
+        if !matches!(snapshot.runtime, ProcessState::Exited { .. })
+            && !matches!(
+                snapshot.observed,
+                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+            )
+            && (!host::process_is_live(&snapshot.supervisor)? || !owned_service)
+        {
+            observed = ObservedState::Unknown {
+                reason: "supervisor or service ownership could not be established before confirming VMM termination"
+                    .to_owned(),
+            };
+        }
+
+        self.journal.put(&WorkerRecord {
+            instance: instance.id,
+            attempt: instance.attempt,
+            host_boot_id: self.boot.clone(),
+            supervisor: Some(snapshot.supervisor.clone()),
+            observed: observed.clone(),
+            cleanup: journal.map_or(CleanupState::Pending, |record| record.cleanup),
+        })?;
+        store.observe(instance.id, instance.attempt, observed)?;
+        Ok(())
+    }
+
+    fn terminal(&self, instance: &Instance, snapshot: &Option<Snapshot>) -> Result<bool> {
+        let terminal = matches!(
+            instance.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        ) || snapshot.as_ref().is_some_and(|snapshot| {
+            matches!(instance.observed, ObservedState::Unknown { .. })
+                || matches!(
+                    snapshot.observed,
+                    ObservedState::Stopped { .. }
+                        | ObservedState::Failed { .. }
+                        | ObservedState::Unknown { .. }
+                )
+        });
+        Ok(terminal && !self.live(snapshot)?)
+    }
+
+    // Returns whether the controller accepted the completed execution.
+    fn complete(
+        &self,
+        instance: &Instance,
+        directory: &AttemptDir,
+        store: &mut impl IntentStore,
+    ) -> Result<bool> {
+        let current = store.instance(instance.id)?;
+        if matches!(
+            current.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        ) {
+            let read = |name: &str| -> Result<RetainedLog> {
+                let log: RetainedLog =
+                    host::read_json_optional(&directory.join(name))?.unwrap_or_default();
+                log.validate()?;
+                Ok(log)
+            };
+            let application = read("application-log.json")?;
+            let serial = read("serial-log.json")?;
+            fault::point(&self.root, "worker_auto_remove", instance.attempt)?;
+            if store.complete(instance.id, instance.attempt, &application, &serial)? {
+                fault::point(&self.root, "worker_auto_remove_committed", instance.attempt)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn settle_stopped(
+        &mut self,
+        instance: &Instance,
+        directory: &AttemptDir,
+        snapshot: &Option<Snapshot>,
+        terminated: bool,
+        store: &mut impl IntentStore,
+    ) -> Result<()> {
+        if !terminated && directory.supervisor().exists() {
+            self.stop(instance, directory)?;
+        }
+
+        if self.live(snapshot)? {
+            return self.stop(instance, directory);
+        }
+
+        if !terminated && snapshot.is_none() && directory.launch_intent().exists() {
+            self.retry_bootstrap(instance, store)?;
             return Ok(());
         }
 
-        if let Some(snapshot) = &snapshot {
-            let valid_boot = snapshot.host_boot_id == self.boot;
-            if valid_boot {
-                if !host::process_is_live(&snapshot.supervisor)?
-                    && matches!(snapshot.runtime, ProcessState::Running { .. })
-                {
-                    // A dead supervisor cannot enforce guest/network lifetime.
-                    // Stop its owned VMM while keeping the application unknown.
-                    self.stop(instance, &directory)?;
-                }
-
-                let owned_service = self.service_owns(instance, snapshot)?;
-                if owned_service && self.live(&Some(snapshot.clone()))? {
-                    fault::point(&self.root, "worker_adopting", instance.attempt)?;
-                }
-
-                let mut observed = snapshot.observed.clone();
-                if !matches!(snapshot.runtime, ProcessState::Exited { .. })
-                    && !matches!(
-                        snapshot.observed,
-                        ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-                    )
-                    && (!host::process_is_live(&snapshot.supervisor)? || !owned_service)
-                {
-                    observed = ObservedState::Unknown {
-                        reason: "supervisor or service ownership could not be established before confirming VMM termination"
-                            .to_owned(),
-                    };
-                }
-
-                self.journal.put(&WorkerRecord {
-                    instance: instance.id,
-                    attempt: instance.attempt,
-                    host_boot_id: self.boot.clone(),
-                    supervisor: Some(snapshot.supervisor.clone()),
-                    observed: observed.clone(),
-                    cleanup: journal
-                        .as_ref()
-                        .map_or(CleanupState::Pending, |record| record.cleanup),
-                })?;
-                store.observe(instance.id, instance.attempt, observed)?;
-            }
-        }
-
-        // An unknown application result does not prevent collecting execution
-        // resources and fencing its grant once termination is actually proven.
-        if !journal
-            .as_ref()
-            .is_some_and(|record| record.cleanup != CleanupState::Pending)
-            && (matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            ) || snapshot.as_ref().is_some_and(|snapshot| {
-                matches!(instance.observed, ObservedState::Unknown { .. })
-                    || matches!(
-                        snapshot.observed,
-                        ObservedState::Stopped { .. }
-                            | ObservedState::Failed { .. }
-                            | ObservedState::Unknown { .. }
-                    )
-            }))
-            && !self.live(&snapshot)?
-        {
-            self.confirm_stopped(instance, &snapshot)?;
+        if !terminated {
+            self.confirm_stopped(instance, snapshot)?;
             self.finish_egress(instance, store)?;
-            journal = self.journal.get(instance.attempt)?;
         }
 
-        if (instance.spec.auto_remove || instance.worker.is_some())
-            && journal
-                .as_ref()
-                .is_some_and(|record| record.cleanup != CleanupState::Pending)
-        {
-            let current = store.instance(instance.id)?;
-            if matches!(
-                current.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            ) {
-                let read = |name: &str| -> Result<RetainedLog> {
-                    let log: RetainedLog =
-                        host::read_json_optional(&directory.join(name))?.unwrap_or_default();
-                    log.validate()?;
-                    Ok(log)
-                };
-                let application = read("application-log.json")?;
-                let serial = read("serial-log.json")?;
-                fault::point(&self.root, "worker_auto_remove", instance.attempt)?;
-                if store.complete(instance.id, instance.attempt, &application, &serial)? {
-                    fault::point(&self.root, "worker_auto_remove_committed", instance.attempt)?;
-                }
-                return Ok(());
-            }
+        if !matches!(
+            instance.observed,
+            ObservedState::Stopped { .. } | ObservedState::Failed { .. }
+        ) {
+            store.observe(
+                instance.id,
+                instance.attempt,
+                ObservedState::Stopped { outcome: None },
+            )?;
         }
+        Ok(())
+    }
 
-        if instance.desired == DesiredState::Stopped {
-            let termination_confirmed = journal
-                .as_ref()
-                .is_some_and(|record| record.cleanup != CleanupState::Pending);
-            if !termination_confirmed && directory.supervisor().exists() {
-                self.stop(instance, &directory)?;
-            }
-
-            if self.live(&snapshot)? {
-                return self.stop(instance, &directory);
-            }
-
-            if !termination_confirmed && snapshot.is_none() && directory.launch_intent().exists() {
-                self.retry_bootstrap(instance, store)?;
-                return Ok(());
-            }
-
-            if !termination_confirmed {
-                self.confirm_stopped(instance, &snapshot)?;
-                self.finish_egress(instance, store)?;
-            }
-
-            if !matches!(
-                instance.observed,
-                ObservedState::Stopped { .. } | ObservedState::Failed { .. }
-            ) {
-                store.observe(
-                    instance.id,
-                    instance.attempt,
-                    ObservedState::Stopped { outcome: None },
-                )?;
-            }
-            return Ok(());
-        }
-
+    fn start(
+        &mut self,
+        instance: &Instance,
+        all: &[Instance],
+        directory: &AttemptDir,
+        snapshot: &Option<Snapshot>,
+        store: &mut impl IntentStore,
+    ) -> Result<()> {
         if !matches!(instance.observed, ObservedState::Pending { .. }) {
             return Ok(());
         }
@@ -398,68 +484,83 @@ impl Worker {
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
         {
-            if error.category() == Category::Busy {
-                let pending = ObservedState::Pending {
-                    stage: match instance.observed {
-                        ObservedState::Pending { stage, .. } => stage,
-                        _ => StartupStage::Admission,
-                    },
-                    reason: Some(
-                        PendingReason::find(&error).unwrap_or(PendingReason::ResourceCapacity),
-                    ),
-                };
-                if instance.observed != pending {
-                    store.observe(instance.id, instance.attempt, pending)?;
-                }
-                return Ok(());
-            }
-
-            store.observe(
-                instance.id,
-                instance.attempt,
-                ObservedState::Failed {
-                    code: Category::retained(&error),
-                    stage: StartupStage::Admission,
-                    reason: error.to_string(),
-                },
-            )?;
-            return Ok(());
+            return Self::admission_failed(instance, &error, store);
         }
 
         self.reserve_attempt(instance)?;
         fault::point(&self.root, "worker_reserved", instance.attempt)?;
         if let Err(error) = self.prepare_and_launch(instance, store) {
-            if error.category() == Category::Busy
-                && !Category::retained(&error).is_some_and(Category::is_terminal_startup_rejection)
-                && !directory.launch_intent().exists()
-            {
-                let pending = ObservedState::Pending {
-                    stage: StartupStage::Preparation,
-                    reason: Some(
-                        PendingReason::find(&error)
-                            .unwrap_or(PendingReason::PreparationUnavailable),
-                    ),
-                };
-                if instance.observed != pending {
-                    store.observe(instance.id, instance.attempt, pending)?;
-                }
-                return Ok(());
-            }
-
-            // No launch is replayed after an uncertain external process-creation response.
-            let observed = if directory.launch_intent().exists() {
-                ObservedState::Unknown {
-                    reason: format!("launch did not complete: {error}"),
-                }
-            } else {
-                ObservedState::Failed {
-                    code: Category::retained(&error),
-                    stage: StartupStage::Preparation,
-                    reason: error.to_string(),
-                }
-            };
-            store.observe(instance.id, instance.attempt, observed)?;
+            return Self::launch_failed(instance, directory, &error, store);
         }
+        Ok(())
+    }
+
+    fn admission_failed(
+        instance: &Instance,
+        error: &Error,
+        store: &mut impl IntentStore,
+    ) -> Result<()> {
+        if error.category() == Category::Busy {
+            let pending = ObservedState::Pending {
+                stage: match instance.observed {
+                    ObservedState::Pending { stage, .. } => stage,
+                    _ => StartupStage::Admission,
+                },
+                reason: Some(PendingReason::find(error).unwrap_or(PendingReason::ResourceCapacity)),
+            };
+            if instance.observed != pending {
+                store.observe(instance.id, instance.attempt, pending)?;
+            }
+            return Ok(());
+        }
+
+        store.observe(
+            instance.id,
+            instance.attempt,
+            ObservedState::Failed {
+                code: Category::retained(error),
+                stage: StartupStage::Admission,
+                reason: error.to_string(),
+            },
+        )?;
+        Ok(())
+    }
+
+    fn launch_failed(
+        instance: &Instance,
+        directory: &AttemptDir,
+        error: &Error,
+        store: &mut impl IntentStore,
+    ) -> Result<()> {
+        if error.category() == Category::Busy
+            && !Category::retained(error).is_some_and(Category::is_terminal_startup_rejection)
+            && !directory.launch_intent().exists()
+        {
+            let pending = ObservedState::Pending {
+                stage: StartupStage::Preparation,
+                reason: Some(
+                    PendingReason::find(error).unwrap_or(PendingReason::PreparationUnavailable),
+                ),
+            };
+            if instance.observed != pending {
+                store.observe(instance.id, instance.attempt, pending)?;
+            }
+            return Ok(());
+        }
+
+        // No launch is replayed after an uncertain external process-creation response.
+        let observed = if directory.launch_intent().exists() {
+            ObservedState::Unknown {
+                reason: format!("launch did not complete: {error}"),
+            }
+        } else {
+            ObservedState::Failed {
+                code: Category::retained(error),
+                stage: StartupStage::Preparation,
+                reason: error.to_string(),
+            }
+        };
+        store.observe(instance.id, instance.attempt, observed)?;
         Ok(())
     }
 

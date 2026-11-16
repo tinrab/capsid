@@ -6,6 +6,7 @@ use crate::{
     store::NewInstance,
     template::Manifest,
     versions,
+    worker::WorkerConfig,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -417,11 +418,11 @@ fn capacity_wait(kind: crate::workload::Kind) -> Result {
         }),
         docker: None,
     };
-    let mut worker = crate::worker::Worker::open(
+    let mut worker = crate::worker::Worker::open(WorkerConfig::new(
         root.clone(),
         crate::supervisor::RuntimeMode::DiagnosticUnjailed,
         paths,
-    )?;
+    ))?;
     let path = root.controller_db();
     crate::storage::ArtifactCache::configure(&root, None)?;
     let mut store = ControllerStore::open(&path)?;

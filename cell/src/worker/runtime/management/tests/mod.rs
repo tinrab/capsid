@@ -9,7 +9,7 @@ use crate::{
     runtime::Firecracker,
     store::{ControllerStore, NewInstance},
     supervisor::RuntimeMode,
-    worker::{CleanupState, DriverPaths, Runtime, WorkerRecord},
+    worker::{CleanupState, DriverPaths, Runtime, WorkerConfig, WorkerRecord},
 };
 
 type Result = std::result::Result<(), Box<dyn Error>>;
@@ -29,7 +29,11 @@ fn stopped(
     root: &Path,
     paths: DriverPaths,
 ) -> std::result::Result<(Worker, WorkerJournal, Delivery), Box<dyn Error>> {
-    let mut worker = Worker::open(root.into(), RuntimeMode::DiagnosticUnjailed, paths)?;
+    let mut worker = Worker::open(WorkerConfig::new(
+        root.into(),
+        RuntimeMode::DiagnosticUnjailed,
+        paths,
+    ))?;
     let mut journal = WorkerJournal::open(&root.worker_db())?;
     let node = journal.node_id()?;
     let cluster = ClusterId::new();

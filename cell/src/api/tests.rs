@@ -11,7 +11,7 @@ use crate::{
     pull::PullJobs,
     runtime::Firecracker,
     store::{ControllerStore, Creation, NewInstance},
-    worker::{DriverPaths, Worker},
+    worker::{DriverPaths, Worker, WorkerConfig},
 };
 
 #[test]
@@ -27,7 +27,11 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         }),
         docker: None,
     };
-    let mut worker = Worker::open(root.clone(), RuntimeMode::DiagnosticUnjailed, paths.clone())?;
+    let mut worker = Worker::open(WorkerConfig::new(
+        root.clone(),
+        RuntimeMode::DiagnosticUnjailed,
+        paths.clone(),
+    ))?;
     let mut images = ImageJobs::open(
         root.clone(),
         None,

@@ -30,11 +30,12 @@ use crate::{
     host::{self, ServiceTask, StateLayout},
     netns::{NetworkOptions, protection},
     node::{Capability, Ingress, Inspection},
+    private_network::GatewayKind,
     reason, recovery,
     store::WorkerJournal,
     supervisor::RuntimeMode,
     versions,
-    worker::{Authority, DriverPaths, Runtime, Worker},
+    worker::{Authority, DriverPaths, PrivateGateway, Runtime, Worker, WorkerConfig},
     workspace,
 };
 
@@ -558,13 +559,16 @@ impl Services {
             guest::gateway::Service::start(root.to_owned(), mode, guest::gateway::Endpoint::Worker);
         let kvm = kvm_ioctls::Kvm::new().map_err(kvm_unavailable)?;
         drop(kvm.create_vm().map_err(kvm_unavailable)?);
-        let mut worker = Worker::open(root.to_owned(), mode, paths)?;
-        worker.configure_network(network_options)?;
-        worker.configure_workspace_gateway(workspace_gateway.handle());
-        worker.configure_guest_gateway(guest_gateway.handle());
-        if connectivity.ingress() {
-            worker.configure_private_relay(private_services::socket(root));
-        }
+        let worker = Worker::open(WorkerConfig {
+            network: network_options,
+            workspace_gateway: Some(workspace_gateway.handle()),
+            guest_gateway: Some(guest_gateway.handle()),
+            private_gateway: connectivity.ingress().then(|| PrivateGateway {
+                kind: GatewayKind::WorkerRelay,
+                socket: private_services::socket(root),
+            }),
+            ..WorkerConfig::new(root.to_owned(), mode, paths)
+        })?;
 
         let worker = Runtime::start(
             worker,

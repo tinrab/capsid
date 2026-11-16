@@ -103,6 +103,48 @@ impl DriverPaths {
     }
 }
 
+pub(crate) struct PrivateGateway {
+    pub kind: GatewayKind,
+
+    pub socket: PathBuf,
+}
+
+pub(crate) struct WorkerConfig {
+    pub root: PathBuf,
+
+    pub mode: RuntimeMode,
+
+    pub paths: DriverPaths,
+
+    pub network: NetworkOptions,
+
+    pub workspace_gateway: Option<crate::workspace::gateway::Handle>,
+
+    pub guest_gateway: Option<crate::guest::gateway::Handle>,
+
+    pub private_gateway: Option<PrivateGateway>,
+
+    pub private_networks: Vec<Network>,
+
+    pub secret_key: Option<Arc<HostKey>>,
+}
+
+impl WorkerConfig {
+    pub(crate) fn new(root: PathBuf, mode: RuntimeMode, paths: DriverPaths) -> Self {
+        Self {
+            root,
+            mode,
+            paths,
+            network: NetworkOptions::default(),
+            workspace_gateway: None,
+            guest_gateway: None,
+            private_gateway: None,
+            private_networks: Vec::new(),
+            secret_key: None,
+        }
+    }
+}
+
 pub struct Worker {
     workspace_gateway: Option<crate::workspace::gateway::Handle>,
     guest_gateway: Option<crate::guest::gateway::Handle>,
@@ -132,28 +174,8 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn configure_workspace_gateway(
-        &mut self,
-        gateway: crate::workspace::gateway::Handle,
-    ) {
-        self.workspace_gateway = Some(gateway);
-    }
-
-    pub(crate) fn configure_guest_gateway(&mut self, gateway: crate::guest::gateway::Handle) {
-        self.guest_gateway = Some(gateway);
-    }
-
-    pub(crate) fn configure_private_networks(&mut self, networks: Vec<Network>) {
+    pub(crate) fn update_private_networks(&mut self, networks: Vec<Network>) {
         self.private_catalog = networks.into_iter().map(|n| (n.id, n)).collect();
-    }
-
-    pub(crate) fn configure_private_api(&mut self, socket: PathBuf) {
-        self.private_api = Some(socket);
-    }
-
-    pub(crate) fn configure_private_relay(&mut self, socket: PathBuf) {
-        self.private_api = Some(socket);
-        self.private_gateway_kind = GatewayKind::WorkerRelay;
     }
 
     fn engine(&self) -> Result<&Engine> {
@@ -237,7 +259,19 @@ impl Worker {
         Ok(self.journal.bind_authority(&store.authority_epoch()?)?)
     }
 
-    pub fn open(root: PathBuf, mode: RuntimeMode, mut paths: DriverPaths) -> Result<Self> {
+    pub(crate) fn open(config: WorkerConfig) -> Result<Self> {
+        let WorkerConfig {
+            root,
+            mode,
+            mut paths,
+            network,
+            workspace_gateway,
+            guest_gateway,
+            private_gateway,
+            private_networks,
+            secret_key,
+        } = config;
+        network.validate()?;
         if mode == RuntimeMode::Jailed && !rustix::process::geteuid().is_root() {
             return Err(Error::internal(
                 "jailed worker requires privileged host setup; no automatic fallback to unjailed execution",
@@ -299,14 +333,21 @@ impl Worker {
 
         let journal = WorkerJournal::open(&root.worker_db())?;
         let peer_network = cluster::peer_memory_reservation(&root)?;
+        protection::publish(
+            &root,
+            network.protected_addresses.iter().copied(),
+            Some(network.dns_upstream),
+        )?;
         let mut worker = Self {
-            private_api: None,
-            workspace_gateway: None,
-            guest_gateway: None,
-            private_gateway_kind: Default::default(),
+            private_gateway_kind: private_gateway
+                .as_ref()
+                .map_or(GatewayKind::default(), |gateway| gateway.kind),
+            private_api: private_gateway.map(|gateway| gateway.socket),
+            workspace_gateway,
+            guest_gateway,
             private_catalog: Default::default(),
             egress_authority: false,
-            secret_key: None,
+            secret_key,
             root,
             mode,
             paths,
@@ -321,16 +362,13 @@ impl Worker {
             reserved_volumes: Some(Reservations::default()),
             reserved_publication_memory_mib: 0,
             peer_network: None,
-            network: Default::default(),
+            network,
             uploads: UploadBudget::default(),
             reserved_acquisitions: Reservations::default(),
         };
+        worker.update_private_networks(private_networks);
         worker.reserve_peer_network(peer_network)?;
         Ok(worker)
-    }
-
-    pub(crate) fn configure_secret_key(&mut self, key: Option<Arc<HostKey>>) {
-        self.secret_key = key;
     }
 
     fn launch_environment(
@@ -354,17 +392,6 @@ impl Worker {
 
     pub(crate) fn enable_egress_authority(&mut self) {
         self.egress_authority = true;
-    }
-
-    pub fn configure_network(&mut self, options: NetworkOptions) -> Result<()> {
-        options.validate()?;
-        protection::publish(
-            &self.root,
-            options.protected_addresses.iter().copied(),
-            Some(options.dns_upstream),
-        )?;
-        self.network = options;
-        Ok(())
     }
 }
 

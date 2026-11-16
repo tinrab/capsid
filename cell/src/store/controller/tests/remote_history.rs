@@ -12,7 +12,7 @@ use crate::{
     store::WorkerJournal,
     supervisor::RuntimeMode,
     versions,
-    worker::{CleanupState, DriverPaths, Worker, WorkerRecord},
+    worker::{CleanupState, DriverPaths, Worker, WorkerConfig, WorkerRecord},
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
@@ -32,7 +32,7 @@ struct Fixture {
 impl Fixture {
     fn create() -> Result<Self> {
         let root = tempfile::tempdir()?;
-        let worker = Worker::open(
+        let worker = Worker::open(WorkerConfig::new(
             root.path().join("worker"),
             RuntimeMode::DiagnosticUnjailed,
             DriverPaths {
@@ -43,7 +43,7 @@ impl Fixture {
                 }),
                 docker: None,
             },
-        )?;
+        ))?;
         let mut journal = WorkerJournal::open(&root.path().join("worker/worker.db"))?;
         let cluster = ClusterId::new();
         journal.join_cluster(cluster, &"b".repeat(64), crate::cluster::Role::Worker)?;

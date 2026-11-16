@@ -14,7 +14,7 @@ use crate::{
     runtime::Firecracker,
     store::{NewInstance, Placement},
     supervisor::RuntimeMode,
-    worker::DriverPaths,
+    worker::{DriverPaths, WorkerConfig},
 };
 
 #[cfg(feature = "fault-injection")]
@@ -59,7 +59,7 @@ impl Fixture {
             docker: None,
         };
         let mode = RuntimeMode::DiagnosticUnjailed;
-        let worker = Worker::open(state.clone(), mode, paths.clone())?;
+        let worker = Worker::open(WorkerConfig::new(state.clone(), mode, paths.clone()))?;
         let management =
             management::Jobs::open(&state, mode, paths, None, management::Recovery::Release)?;
         let mut store = ControllerStore::open(&state.controller_db())?;

@@ -130,7 +130,7 @@ mod tests {
         runtime::Firecracker,
         store::NewInstance,
         supervisor,
-        worker::{DriverPaths, RuntimeMode},
+        worker::{DriverPaths, RuntimeMode, WorkerConfig},
     };
 
     #[test]
@@ -141,7 +141,7 @@ mod tests {
         host::private_directory(&state)?;
         let root = state.as_path();
         let mut store = ControllerStore::open(&root.controller_db())?;
-        let mut worker = Worker::open(
+        let mut worker = Worker::open(WorkerConfig::new(
             root.to_owned(),
             RuntimeMode::DiagnosticUnjailed,
             DriverPaths {
@@ -152,7 +152,7 @@ mod tests {
                 }),
                 docker: None,
             },
-        )?;
+        ))?;
         let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
             "name":"history", "image":"a".repeat(64), "argv":["/bin/false"], "environment":{},
             "resources":crate::domain::Resources::default()
