@@ -3,67 +3,59 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use serde_json::Value;
 
-use super::{Action, ApiState, Error, NetworkAction};
+use super::{ApiState, Error, control::networks as control};
 use crate::{
     domain::IdempotentRequest,
     error::Result,
-    private_network::{ConnectRequest, CreateRequest},
+    private_network::{ConnectRequest, CreateRequest, Inspection, Network, Route},
 };
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Network>, Error> {
     request.spec.validate()?;
-    state
-        .call(Action::Network(NetworkAction::Create { request }))
-        .await
+    state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Network(NetworkAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Network>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Network(NetworkAction::Get { target }))
-        .await
+) -> Result<Json<Network>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn status(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Network(NetworkAction::Status { target }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Status { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Network>, Error> {
     state
-        .call(Action::Network(NetworkAction::Remove {
+        .call(control::Remove {
             target,
             request_id: request.request_id,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn connect(
     State(state): State<ApiState>,
     Json(request): Json<ConnectRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Network(NetworkAction::Connect { request }))
-        .await
+) -> Result<Json<Route>, Error> {
+    state.call(control::Connect { request }).await.map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

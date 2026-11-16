@@ -1,25 +1,27 @@
 use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, PreparationState};
 use crate::image;
 
-#[derive(Debug, Serialize)]
+const PLATFORM: &str = "linux/amd64";
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ImageInspection {
     #[serde(flatten)]
     pub entry: CatalogEntry,
 
     pub source_reference: Option<String>,
 
-    pub target_platform: &'static str,
+    pub target_platform: String,
 
-    pub platform: Option<&'static str>,
+    pub platform: Option<String>,
 
     pub cache: ImageCacheInspection,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ImageCacheInspection {
     pub source_archive: CachedSource,
 
@@ -28,7 +30,7 @@ pub struct ImageCacheInspection {
     pub footprint: Option<CacheFootprint>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedSource {
     Present { bytes: u64 },
@@ -38,7 +40,7 @@ pub enum CachedSource {
     Unavailable { reason: String },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CachedPreparation {
     NoResult,
@@ -50,7 +52,7 @@ pub enum CachedPreparation {
     Unavailable { reason: String },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CacheFootprint {
     pub bytes: u64,
 
@@ -115,9 +117,9 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
         && !matches!(prepared, CachedPreparation::Unavailable { .. });
     ImageInspection {
         source_reference,
-        target_platform: "linux/amd64",
+        target_platform: PLATFORM.to_owned(),
         platform: (job.resolution.is_some() || matches!(job.state, PreparationState::Ready { .. }))
-            .then_some("linux/amd64"),
+            .then(|| PLATFORM.to_owned()),
         cache: ImageCacheInspection {
             source_archive,
             prepared,

@@ -3,41 +3,41 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use serde_json::Value;
 
-use super::{Action, ApiState, Error, TemplateAction};
-use crate::{domain::IdempotentRequest, error::Result, template::CreateRequest};
+use super::{ApiState, Error, control::templates as control};
+use crate::{
+    domain::IdempotentRequest,
+    error::Result,
+    template::{CreateRequest, Inspection},
+};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Template(TemplateAction::Create { request }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Template(TemplateAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Inspection>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Template(TemplateAction::Get { target }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Template(TemplateAction::Remove { target, request }))
+        .call(control::Remove { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

@@ -8,14 +8,16 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::Value;
 
-use super::{Action, ApiState, EgressAction, Message};
+use super::{ApiState, Message, control::egress as control};
 use crate::{
     domain::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId},
     egress::{
-        access::{PutRequest, RemoveRequest},
-        grants::{CredentialRequest, Handle, OperationFilter, Request},
+        access::{Entry, PutRequest, RemoveRequest},
+        grants::{
+            CredentialRequest, Grant, Handle, Inspection, OperationFilter, OperationPage, Request,
+            Response as Granted,
+        },
     },
     error::{Error, Result},
     host,
@@ -108,48 +110,38 @@ pub(crate) async fn credential(
 pub(crate) async fn local(
     State(state): State<ApiState>,
     request: axum::extract::Request,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Granted>, Error> {
     let (_slot, request) = input::<Request>(&state, request).await?;
-    state
-        .call(Action::Egress(EgressAction::Local {
-            request: Box::new(request),
-        }))
-        .await
+    state.call(control::Local { request }).await.map(Json)
 }
 
 pub(crate) async fn grant(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
-) -> Result<Json<Value>, Error> {
-    state.call(Action::Egress(EgressAction::Grant { id })).await
+) -> Result<Json<Grant>, Error> {
+    state.call(control::GetGrant { id }).await.map(Json)
 }
 
 pub(crate) async fn revoke(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Egress(EgressAction::Revoke { id, request }))
-        .await
+) -> Result<Json<Grant>, Error> {
+    state.call(control::Revoke { id, request }).await.map(Json)
 }
 
 pub(crate) async fn inspection(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Egress(EgressAction::Inspection { id }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::InspectGrant { id }).await.map(Json)
 }
 
 pub(crate) async fn status(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Egress(EgressAction::Status { target }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Status { target }).await.map(Json)
 }
 
 #[derive(Default, Deserialize)]
@@ -163,14 +155,15 @@ pub(crate) async fn operations(
     State(state): State<ApiState>,
     Path(id): Path<EgressGrantId>,
     Query(page): Query<OperationsPage>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<OperationPage>, Error> {
     state
-        .call(Action::Egress(EgressAction::Operations {
+        .call(control::Operations {
             id,
             filter: page.state,
             after: page.after,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 #[derive(Default, Deserialize)]
@@ -182,52 +175,48 @@ pub(crate) struct Page {
 pub(crate) async fn list(
     State(state): State<ApiState>,
     Query(page): Query<Page>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Vec<Entry>>, Error> {
     if page.after.as_ref().is_some_and(|value| value.len() > 64) {
         return Err(Error::invalid("invalid network catalogue cursor"));
     }
     state
-        .call(Action::Egress(EgressAction::List { after: page.after }))
+        .call(control::List { after: page.after })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(request): Json<PutRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Entry>, Error> {
     request.definition.validate()?;
-    state
-        .call(Action::Egress(EgressAction::Put { request }))
-        .await
+    state.call(control::Put { request }).await.map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Json(request): Json<RemoveRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Egress(EgressAction::Remove { request }))
-        .await
+) -> Result<Json<Entry>, Error> {
+    state.call(control::Remove { request }).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Egress(EgressAction::Named { name }))
-        .await
+) -> Result<Json<Entry>, Error> {
+    state.call(control::Named { name }).await.map(Json)
 }
 
 pub(crate) async fn revision(
     State(state): State<ApiState>,
     Path((id, revision)): Path<(uuid::Uuid, NonZeroU64)>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Entry>, Error> {
     state
-        .call(Action::Egress(EgressAction::Revision {
+        .call(control::Revision {
             reference: PolicyReference { id, revision },
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

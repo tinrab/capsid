@@ -1,80 +1,339 @@
-use std::num::NonZeroU16;
+use std::{num::NonZeroU16, path::PathBuf};
 
-use serde_json::Value;
+use cell_protocol::copy;
 
-use super::{Owners, remote_attachment_guard, require_unpublished};
+use super::{InstanceUse, Owners, Request, remote_attachment_guard, require_unpublished};
 use crate::{
     api::{
-        CopyRequest, CopyTarget, CreateRequest, GuestEndpoint, InstanceAction, InstanceRequest,
-        RunRequest, StartReply, attachments, encode, tcp,
+        CopyRequest, CreateRequest, GuestEndpoint, InstanceRequest, RunRequest, attachments, tcp,
     },
     cluster::{
         self,
         attachments::{Access, Target},
         private_services,
     },
-    domain::{AttemptId, DesiredState, Instance, NodeId, ObservedState, OperationKind, TransferId},
+    domain::{
+        Attempt, AttemptId, DesiredState, Instance, InstanceId, NodeId, ObservedState, Operation,
+        OperationId, OperationKind, RequestId, TransferId,
+    },
     error::{Error, Result},
     host::{self, StateLayout},
     management::{
         preparation,
-        remote::{Desired, Request},
+        remote::{self, Desired},
     },
     node::Capability,
-    runs,
+    runs::{self, RunIntent, RunResponse},
     runtime::Channel,
     storage::ArtifactCache,
-    store::{NewInstance, Placement},
+    store::{Creation, NewInstance, Placement},
     supervisor::SupervisorConfig,
-    worker,
+    worker::{self, admission::UploadAllocation},
 };
 
-pub(crate) fn dispatch(action: InstanceAction, owners: Owners<'_>) -> Result<Value> {
-    match action {
-        InstanceAction::ReserveUpload { bytes, reply } => {
-            let reservation = owners
-                .worker
-                .reserve_upload(bytes, &owners.store.list_instances()?)?;
-            // Dropping a disconnected receiver also drops its reservation.
-            let _ = reply.send(reservation);
-            Ok(Value::Null)
+pub(crate) enum StartReply {
+    Waiting { instance: InstanceId },
+    Accepted { operation: Operation },
+}
+
+pub(crate) enum CopyTarget {
+    ManagedRemote {
+        target: Target,
+    },
+    Complete {
+        receipt: copy::Receipt,
+    },
+    Remote {
+        target: Target,
+    },
+    Running {
+        endpoint: GuestEndpoint,
+    },
+    Waiting {
+        instance: InstanceId,
+    },
+    Managed {
+        attempt: AttemptId,
+        staging: PathBuf,
+    },
+}
+
+pub(crate) struct ReserveUpload {
+    pub(crate) bytes: u64,
+}
+
+impl Request for ReserveUpload {
+    type Reply = UploadAllocation;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    // Dropping a disconnected receiver also drops its reservation.
+    fn run(self, Owners { worker, store, .. }: Owners<'_>) -> Result<UploadAllocation> {
+        worker.reserve_upload(self.bytes, &store.list_instances()?)
+    }
+}
+
+pub(crate) struct TcpAttach {
+    pub(crate) target: String,
+
+    pub(crate) port: NonZeroU16,
+}
+
+impl Request for TcpAttach {
+    type Reply = tcp::Selection;
+
+    fn instance(&self) -> Option<InstanceUse<'_>> {
+        Some(InstanceUse::Lease(&self.target))
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<tcp::Selection> {
+        tcp_attach(owners, &self.target, self.port)
+    }
+}
+
+pub(crate) struct Run {
+    pub(crate) request: RunRequest,
+}
+
+impl Request for Run {
+    type Reply = RunResponse;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<RunResponse> {
+        run(owners, self.request)
+    }
+}
+
+pub(crate) struct RunStatus {
+    pub(crate) request_id: RequestId,
+}
+
+impl Request for RunStatus {
+    type Reply = RunResponse;
+
+    fn run(self, owners: Owners<'_>) -> Result<RunResponse> {
+        runs::status(owners.store, self.request_id)
+    }
+}
+
+pub(crate) struct CancelRun {
+    pub(crate) request_id: RequestId,
+}
+
+impl Request for CancelRun {
+    type Reply = RunIntent;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<RunIntent> {
+        runs::cancel(owners.store, self.request_id)
+    }
+}
+
+pub(crate) struct Create {
+    pub(crate) request: CreateRequest,
+
+    pub(crate) transfer: Option<TransferId>,
+}
+
+impl Request for Create {
+    type Reply = Creation;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Creation> {
+        create(owners, self.request, self.transfer)
+    }
+}
+
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<Instance>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Instance>> {
+        Ok(owners.store.list_instances()?)
+    }
+}
+
+pub(crate) struct Get {
+    pub(crate) target: String,
+}
+
+impl Request for Get {
+    type Reply = Instance;
+
+    fn run(self, owners: Owners<'_>) -> Result<Instance> {
+        Ok(owners.store.find_instance(&self.target)?)
+    }
+}
+
+pub(crate) struct GetOperation {
+    pub(crate) id: OperationId,
+}
+
+impl Request for GetOperation {
+    type Reply = Operation;
+
+    fn run(self, owners: Owners<'_>) -> Result<Operation> {
+        Ok(owners.store.find_operation(self.id)?)
+    }
+}
+
+pub(crate) struct Attempts {
+    pub(crate) target: String,
+}
+
+impl Request for Attempts {
+    type Reply = Vec<Attempt>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Attempt>> {
+        Ok(owners.store.list_attempts(&self.target)?)
+    }
+}
+
+pub(crate) struct GetAttempt {
+    pub(crate) target: String,
+
+    pub(crate) attempt: AttemptId,
+}
+
+impl Request for GetAttempt {
+    type Reply = Attempt;
+
+    fn run(self, owners: Owners<'_>) -> Result<Attempt> {
+        Ok(owners.store.find_attempt(&self.target, self.attempt)?)
+    }
+}
+
+pub(crate) struct Start {
+    pub(crate) target: String,
+
+    pub(crate) request: InstanceRequest,
+}
+
+impl Request for Start {
+    type Reply = StartReply;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn instance(&self) -> Option<InstanceUse<'_>> {
+        Some(InstanceUse::Lifecycle(&self.target))
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<StartReply> {
+        start(owners, &self.target, &self.request)
+    }
+}
+
+pub(crate) struct Mutate {
+    pub(crate) target: String,
+
+    pub(crate) request: InstanceRequest,
+
+    pub(crate) kind: OperationKind,
+}
+
+impl Request for Mutate {
+    type Reply = Operation;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn instance(&self) -> Option<InstanceUse<'_>> {
+        Some(InstanceUse::Lifecycle(&self.target))
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Operation> {
+        mutate(owners, &self.target, &self.request, self.kind)
+    }
+}
+
+pub(crate) struct CopyEndpoint {
+    pub(crate) target: String,
+
+    pub(crate) request: CopyRequest,
+}
+
+impl Request for CopyEndpoint {
+    type Reply = CopyTarget;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn instance(&self) -> Option<InstanceUse<'_>> {
+        Some(InstanceUse::Lease(&self.target))
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<CopyTarget> {
+        let instance = owners.store.find_instance(&self.target)?;
+        attachments::check_expected(&instance, self.request.expected_attempt)?;
+        match instance.worker {
+            Some(node) => remote_copy_target(owners, node, &instance, &self.request),
+            None => local_copy_target(owners, &instance, &self.request),
         }
-        InstanceAction::TcpAttach { target, port } => tcp_attach(owners, target, port),
-        InstanceAction::Run { request } => run(owners, request),
-        InstanceAction::RunStatus { request_id: id } => encode(runs::status(owners.store, id)?),
-        InstanceAction::CancelRun { request_id: id } => encode(runs::cancel(owners.store, id)?),
-        InstanceAction::Create { request, transfer } => create(owners, request, transfer),
-        InstanceAction::List => encode(owners.store.list_instances()?),
-        InstanceAction::Get { target } => encode(owners.store.find_instance(&target)?),
-        InstanceAction::Operation { id } => encode(owners.store.find_operation(id)?),
-        InstanceAction::Attempts {
-            target,
-            attempt: selected,
-        } => match selected {
-            Some(id) => encode(owners.store.find_attempt(&target, id)?),
-            None => encode(owners.store.list_attempts(&target)?),
-        },
-        InstanceAction::Start { target, request } => start(owners, target, request),
-        InstanceAction::Mutate {
-            target,
-            request,
-            kind: action,
-        } => mutate(owners, target, request, action),
-        InstanceAction::CopyEndpoint { target, request } => copy_endpoint(owners, target, request),
-        InstanceAction::ManagementAccepted { attempt: id } => management_accepted(owners, id),
-        InstanceAction::ManagementClose { attempt: id } => {
-            owners.store.close_management(id)?;
-            encode(())
+    }
+}
+
+pub(crate) struct ManagementAccepted {
+    pub(crate) attempt: AttemptId,
+}
+
+impl Request for ManagementAccepted {
+    type Reply = bool;
+
+    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<bool> {
+        let lease = store.find_management_lease(self.attempt)?;
+        if lease.intent.desired != Desired::Open
+            || lease.state.terminated()
+            || host::unix_millis()? >= lease.intent.expires_ms
+        {
+            return Err(Error::conflict(
+                "management request closed before copy; retry the original copy identity to inspect its outcome",
+            ));
         }
+        Ok(store.management_accepted(self.attempt)?)
+    }
+}
+
+pub(crate) struct ManagementClose {
+    pub(crate) attempt: AttemptId,
+}
+
+impl Request for ManagementClose {
+    type Reply = ();
+
+    fn run(self, owners: Owners<'_>) -> Result<()> {
+        owners.store.close_management(self.attempt)?;
+        Ok(())
     }
 }
 
 fn tcp_attach(
     Owners { root, store, .. }: Owners<'_>,
-    target: String,
+    target: &str,
     port: NonZeroU16,
-) -> Result<Value> {
-    let instance = store.find_instance(&target)?;
+) -> Result<tcp::Selection> {
+    let instance = store.find_instance(target)?;
     if !matches!(
         instance.observed,
         ObservedState::Running { application_ready, .. }
@@ -99,7 +358,7 @@ fn tcp_attach(
 
     let directory = root.attempt(instance.attempt);
     if let Some(node) = instance.worker {
-        return encode(tcp::Selection::Remote {
+        return Ok(tcp::Selection::Remote {
             target: Target {
                 node,
                 instance: instance.id,
@@ -109,7 +368,7 @@ fn tcp_attach(
     }
 
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    encode(tcp::Selection::Local {
+    Ok(tcp::Selection::Local {
         endpoint: GuestEndpoint {
             channel: Channel::of(root, &config),
             attempt: instance.attempt,
@@ -127,7 +386,7 @@ fn run(
         ..
     }: Owners<'_>,
     request: RunRequest,
-) -> Result<Value> {
+) -> Result<RunResponse> {
     if store.get_creation(request.request_id)?.is_none()
         && store.get_run_intent(request.request_id)?.is_none()
     {
@@ -150,7 +409,7 @@ fn run(
 
         require_unpublished(&request.run.launch.published_ports)?;
     }
-    encode(runs::start(
+    runs::start(
         root,
         worker,
         store,
@@ -158,7 +417,7 @@ fn run(
         request.request_id,
         request.run,
         request.worker,
-    )?)
+    )
 }
 
 fn create(
@@ -171,12 +430,12 @@ fn create(
     }: Owners<'_>,
     request: CreateRequest,
     transfer: Option<TransferId>,
-) -> Result<Value> {
+) -> Result<Creation> {
     if let Some(creation) = store.replay_create_instance(request.request_id, &request.spec)? {
         if creation.instance.worker != request.worker {
             return Err(Error::conflict("request ID belongs to another worker"));
         }
-        return encode(creation);
+        return Ok(creation);
     }
 
     store.validate_private_attachment(request.spec.private_network.as_ref())?;
@@ -213,7 +472,7 @@ fn create(
     if let Some(transfer) = transfer {
         guard.consume(transfer)?;
     }
-    encode(creation)
+    Ok(creation)
 }
 
 fn start(
@@ -225,14 +484,14 @@ fn start(
         secret_key,
         ..
     }: Owners<'_>,
-    target: String,
-    request: InstanceRequest,
-) -> Result<Value> {
-    let instance = store.find_instance(&target)?;
+    target: &str,
+    request: &InstanceRequest,
+) -> Result<StartReply> {
+    let instance = store.find_instance(target)?;
     if let Some(operation) =
         store.get_operation_for_request(request.request_id, instance.id, OperationKind::Start)?
     {
-        return encode(StartReply::Accepted { operation });
+        return Ok(StartReply::Accepted { operation });
     }
 
     if instance.desired != DesiredState::Stopped
@@ -265,7 +524,7 @@ fn start(
         worker.restart_ready(&instance)?
     };
     if !ready {
-        return encode(StartReply::Waiting {
+        return Ok(StartReply::Waiting {
             instance: instance.id,
         });
     }
@@ -287,7 +546,7 @@ fn start(
         &instance.spec.environment,
     )?;
     worker::admit_metadata(root)?;
-    encode(StartReply::Accepted {
+    Ok(StartReply::Accepted {
         operation: store.request_operation(
             instance.id,
             request.request_id,
@@ -300,15 +559,15 @@ fn mutate(
     Owners {
         store, management, ..
     }: Owners<'_>,
-    target: String,
-    request: InstanceRequest,
+    target: &str,
+    request: &InstanceRequest,
     action: OperationKind,
-) -> Result<Value> {
-    let instance = store.find_instance(&target)?;
+) -> Result<Operation> {
+    let instance = store.find_instance(target)?;
     if let Some(operation) =
         store.get_operation_for_request(request.request_id, instance.id, action)?
     {
-        return encode(operation);
+        return Ok(operation);
     }
 
     if request
@@ -323,17 +582,7 @@ fn mutate(
             "instance is in use by a file-management operation",
         ));
     }
-    encode(store.request_operation(instance.id, request.request_id, action)?)
-}
-
-fn copy_endpoint(owners: Owners<'_>, target: String, request: CopyRequest) -> Result<Value> {
-    let instance = owners.store.find_instance(&target)?;
-    attachments::check_expected(&instance, request.expected_attempt)?;
-    let target = match instance.worker {
-        Some(node) => remote_copy_target(owners, node, &instance, &request)?,
-        None => local_copy_target(owners, &instance, &request)?,
-    };
-    encode(target)
+    Ok(store.request_operation(instance.id, request.request_id, action)?)
 }
 
 fn remote_copy_target(
@@ -370,7 +619,7 @@ fn remote_copy_target(
         attempt: instance.attempt,
     };
     cluster::attachments::check(owners.store, &target, Access::Application)?;
-    if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
+    if matches!(request.action, copy::Action::Upload { .. }) {
         owners
             .store
             .bind_copy(request.request_id, instance.id, &request.action)?;
@@ -416,7 +665,7 @@ fn stopped_remote_copy_target(
 
     let prepared = preparation::prepare(root, &instance.spec.image, images.management_runtime())?;
     let lease = store.begin_management(
-        &Request {
+        &remote::Request {
             instance: instance.id,
             expected_attempt: instance.attempt,
             request: request.request_id,
@@ -448,7 +697,7 @@ fn local_copy_target(
     request: &CopyRequest,
 ) -> Result<CopyTarget> {
     let id = request.request_id;
-    if matches!(request.action, cell_protocol::copy::Action::Upload { .. }) {
+    if matches!(request.action, copy::Action::Upload { .. }) {
         store.bind_copy(id, instance.id, &request.action)?;
     }
 
@@ -485,17 +734,4 @@ fn local_copy_target(
             attempt: instance.attempt,
         },
     })
-}
-
-fn management_accepted(Owners { store, .. }: Owners<'_>, id: AttemptId) -> Result<Value> {
-    let lease = store.find_management_lease(id)?;
-    if lease.intent.desired != Desired::Open
-        || lease.state.terminated()
-        || host::unix_millis()? >= lease.intent.expires_ms
-    {
-        return Err(Error::conflict(
-            "management request closed before copy; retry the original copy identity to inspect its outcome",
-        ));
-    }
-    encode(store.management_accepted(id)?)
 }

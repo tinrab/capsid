@@ -1,90 +1,127 @@
-use serde_json::Value;
-
-use super::Owners;
+use super::{Owners, Request};
 use crate::{
-    api::{VolumeAction, encode},
     cluster,
     disk::{Disk, DiskLease},
+    domain::RequestId,
     error::{Error, Result},
     node::Capability,
-    volume::{self, Inspection, MAX_PROVISIONING_JOBS, Ownership, controller::RESERVATION_MIB},
+    volume::{
+        self, Inspection, MAX_PROVISIONING_JOBS, Ownership, Volume, controller::RESERVATION_MIB,
+    },
 };
 
-pub(crate) fn dispatch(action: VolumeAction, owners: Owners<'_>) -> Result<Value, Error> {
-    let Owners {
-        root,
-        worker,
-        store,
-        ..
-    } = owners;
-    match action {
-        VolumeAction::Create { request } => {
-            request.spec.validate()?;
-            if let Some(volume) =
-                store.replay_create_volume(request.request_id, &request.spec, request.worker)?
-            {
-                return encode(volume);
-            }
+pub(crate) struct Create {
+    pub(crate) request: volume::CreateRequest,
+}
 
-            if let Some(node) = request.worker {
-                let candidate = cluster::placement_candidates(root, &Default::default())?
-                    .into_iter()
-                    .find(|candidate| {
-                        candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
-                    })
-                    .ok_or_else(|| {
-                        Error::busy(
-                            "volume creation requires the owning worker online with volume support",
-                        )
-                    })?;
-                store.admit_remote_volume(node, &candidate.report, request.spec.size_mib)?;
-                return encode(store.create_volume_on(
-                    request.request_id,
-                    request.spec,
-                    Some(node),
-                )?);
-            }
+impl Request for Create {
+    type Reply = Volume;
 
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Volume> {
+        let Owners {
+            root,
+            worker,
+            store,
+            ..
+        } = owners;
+        let request = self.request;
+        request.spec.validate()?;
+        if let Some(volume) =
+            store.replay_create_volume(request.request_id, &request.spec, request.worker)?
+        {
+            return Ok(volume);
+        }
+
+        if let Some(node) = request.worker {
+            let candidate = cluster::placement_candidates(root, &Default::default())?
+                .into_iter()
+                .find(|candidate| {
+                    candidate.node == node && candidate.report.has(Capability::RemoteVolumes)
+                })
+                .ok_or_else(|| {
+                    Error::busy(
+                        "volume creation requires the owning worker online with volume support",
+                    )
+                })?;
+            store.admit_remote_volume(node, &candidate.report, request.spec.size_mib)?;
+            return Ok(store.create_volume_on(request.request_id, request.spec, Some(node))?);
+        }
+
+        volume::check_backend(root)?;
+        if volume::controller::reservations(root, store)?.memory_mib / RESERVATION_MIB
+            >= MAX_PROVISIONING_JOBS as u64
+        {
+            return Err(Error::busy(
+                "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination",
+            ));
+        }
+
+        worker.admit_volume(request.spec.size_mib, &store.list_instances()?)?;
+        Ok(store.create_volume(request.request_id, request.spec)?)
+    }
+}
+
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<Volume>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Volume>> {
+        Ok(owners.store.list_volumes()?)
+    }
+}
+
+pub(crate) struct Get {
+    pub(crate) target: String,
+}
+
+impl Request for Get {
+    type Reply = Inspection;
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        let volume = store.find_volume(&self.target)?;
+        let references = store.volume_references(volume.id)?;
+        Ok(Inspection {
+            workspaces: store.list_volume_workspaces(volume.id)?,
+            workloads: store.list_volume_workloads(volume.id)?,
+            ownership: match volume.worker {
+                Some(worker) => Ownership::RemoteUnknown { worker },
+                None => DiskLease::ownership(root, Disk::Volume(volume.id))?,
+            },
+            volume,
+            instances: references.instances,
+            runs: references.runs,
+        })
+    }
+}
+
+pub(crate) struct Remove {
+    pub(crate) target: String,
+
+    pub(crate) request_id: RequestId,
+}
+
+impl Request for Remove {
+    type Reply = Volume;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Volume> {
+        if let Some(volume) = store.replay_remove_volume(&self.target, self.request_id)? {
+            return Ok(volume);
+        }
+
+        if store.find_volume(&self.target)?.worker.is_none() {
             volume::check_backend(root)?;
-            if volume::controller::reservations(root, store)?.memory_mib / RESERVATION_MIB
-                >= MAX_PROVISIONING_JOBS as u64
-            {
-                return Err(Error::busy(
-                    "volume provisioning capacity is busy; deleting and failed workers retain their reservations until termination",
-                ));
-            }
-
-            worker.admit_volume(request.spec.size_mib, &store.list_instances()?)?;
-            encode(store.create_volume(request.request_id, request.spec)?)
         }
-        VolumeAction::List => encode(store.list_volumes()?),
-        VolumeAction::Get { target } => {
-            let volume = store.find_volume(&target)?;
-            let references = store.volume_references(volume.id)?;
-            encode(Inspection {
-                workspaces: store.list_volume_workspaces(volume.id)?,
-                workloads: store.list_volume_workloads(volume.id)?,
-                ownership: match volume.worker {
-                    Some(worker) => Ownership::RemoteUnknown { worker },
-                    None => DiskLease::ownership(root, Disk::Volume(volume.id))?,
-                },
-                volume,
-                instances: references.instances,
-                runs: references.runs,
-            })
-        }
-        VolumeAction::Remove {
-            target,
-            request_id: request,
-        } => {
-            if let Some(volume) = store.replay_remove_volume(&target, request)? {
-                return encode(volume);
-            }
-
-            if store.find_volume(&target)?.worker.is_none() {
-                volume::check_backend(root)?;
-            }
-            encode(store.remove_volume(&target, request)?)
-        }
+        Ok(store.remove_volume(&self.target, self.request_id)?)
     }
 }

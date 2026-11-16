@@ -5,28 +5,20 @@ use axum::{
     http::HeaderMap,
     routing::get,
 };
-use serde_json::Value;
 
-use super::{Action, ApiState, SecretAction};
+use super::{ApiState, control::secrets as control};
 use crate::{
-    domain::{RequestId, SecretReference},
+    domain::RequestId,
     error::{Error, Result},
-    secrets::{self, EXPECTED_HEADER, REQUEST_HEADER},
+    secrets::{self, EXPECTED_HEADER, Metadata, REQUEST_HEADER},
 };
-
-pub(crate) struct Put {
-    pub name: String,
-    pub request_id: RequestId,
-    pub expected: Option<SecretReference>,
-    pub value: secrets::Value,
-}
 
 pub(crate) async fn put(
     State(state): State<ApiState>,
     Path(name): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Metadata>, Error> {
     crate::domain::SECRET_NAME.validate(&name)?;
     if !state.secret_key_configured {
         return Err(Error::busy(
@@ -54,15 +46,14 @@ pub(crate) async fn put(
         .map_err(|_| Error::invalid("invalid expected secret reference"))?;
     let value = secrets::Value::read_from(body.as_ref())?;
     state
-        .call(Action::Secret(SecretAction::Put {
-            request: Put {
-                name,
-                request_id,
-                expected,
-                value,
-            },
-        }))
+        .call(control::Put {
+            name,
+            request_id,
+            expected,
+            value,
+        })
         .await
+        .map(Json)
 }
 
 fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a str>, Error> {
@@ -79,16 +70,16 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         .transpose()
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Secret(SecretAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Metadata>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Metadata>, Error> {
     crate::domain::SECRET_NAME.validate(&name)?;
-    state.call(Action::Secret(SecretAction::Get { name })).await
+    state.call(control::Get { name }).await.map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

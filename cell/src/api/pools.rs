@@ -6,64 +6,63 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use tokio::sync::oneshot;
 
-use super::{Action, ApiState, Error, PoolAction};
+use super::{
+    ApiState, Error,
+    control::{Reply, pools as control},
+};
 use crate::{
     domain::{AttemptId, RequestId},
     error::Result,
-    pool::{ChangeRequest, ClaimRequest, ClaimState, CreateRequest, End},
+    pool::{ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, End, Inspection, Pool},
     store::{ControllerStore, StoreError},
 };
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Pool(PoolAction::Create { request }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Pool(PoolAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Pool>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state.call(Action::Pool(PoolAction::Get { target })).await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn mutate(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ChangeRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Pool>, Error> {
     state
-        .call(Action::Pool(PoolAction::Change { target, request }))
+        .call(control::Change { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ClaimRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Claim>, Error> {
     state
-        .call(Action::Pool(PoolAction::Claim { target, request }))
+        .call(control::Claim { target, request })
         .await
+        .map(Json)
 }
-
-type Reply = oneshot::Sender<Result<Value, Error>>;
 
 const MAX_PENDING_REPLIES: usize = 128;
 
 #[derive(Default)]
 pub(crate) struct Pending {
-    replies: HashMap<RequestId, Vec<Reply>>,
+    replies: HashMap<RequestId, Vec<Reply<Claim>>>,
 }
 
 impl Pending {
@@ -71,7 +70,7 @@ impl Pending {
         self.replies.values().map(Vec::len).sum::<usize>() >= MAX_PENDING_REPLIES
     }
 
-    pub(crate) fn hold(&mut self, request: RequestId, reply: Reply) {
+    pub(crate) fn hold(&mut self, request: RequestId, reply: Reply<Claim>) {
         self.replies.entry(request).or_default().push(reply);
     }
 
@@ -79,7 +78,10 @@ impl Pending {
         self.replies
             .iter()
             .filter_map(|(request, replies)| {
-                replies.iter().all(Reply::is_closed).then_some(*request)
+                replies
+                    .iter()
+                    .all(|reply| reply.is_closed())
+                    .then_some(*request)
             })
             .collect()
     }
@@ -110,10 +112,9 @@ impl Pending {
                 continue;
             }
 
-            let value = serde_json::to_value(&claim)?;
             if let Some(replies) = self.replies.remove(&request) {
                 for reply in replies {
-                    let _ = reply.send(Ok(value.clone()));
+                    let _ = reply.send(Ok(claim.clone()));
                 }
             }
         }
@@ -124,19 +125,15 @@ impl Pending {
 pub(crate) async fn inspect_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Pool(PoolAction::ClaimStatus { target }))
-        .await
+) -> Result<Json<Claim>, Error> {
+    state.call(control::ClaimStatus { target }).await.map(Json)
 }
 
 pub(crate) async fn cancel_claim(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Pool(PoolAction::ClaimCancel { target }))
-        .await
+) -> Result<Json<Claim>, Error> {
+    state.call(control::ClaimCancel { target }).await.map(Json)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -149,13 +146,14 @@ pub(crate) async fn release(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<Release>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Claim>, Error> {
     state
-        .call(Action::Pool(PoolAction::Release {
+        .call(control::Release {
             target,
             attempt: request.expected_attempt,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {
@@ -171,6 +169,8 @@ pub(crate) fn routes() -> Router<ApiState> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::oneshot;
+
     use super::*;
 
     #[test]

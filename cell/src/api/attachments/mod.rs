@@ -217,7 +217,7 @@ impl ApiState {
             transport::result(&mut channel),
         )
         .await??;
-        Ok(Json(serde_json::to_value(result)?).into_response())
+        Ok(Json(result).into_response())
     }
 }
 
@@ -242,7 +242,7 @@ impl ApiState {
                     channel.request(attempt, &request_id, action)
                 })
                 .await??;
-                Ok(Json(serde_json::to_value(result)?).into_response())
+                Ok(Json(result).into_response())
             }
             Selection::Local { .. } | Selection::Complete { .. } => {
                 Err(Error::conflict("guest commands require a running instance"))

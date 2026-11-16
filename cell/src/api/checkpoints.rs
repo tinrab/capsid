@@ -3,57 +3,52 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use serde_json::Value;
 
-use super::{Action, ApiState, CheckpointAction, Error};
-use crate::{checkpoint::CreateRequest, domain::IdempotentRequest, error::Result};
+use super::{ApiState, Error, control::checkpoints as control};
+use crate::{
+    checkpoint::{Checkpoint, CreateRequest, RestoreReply},
+    domain::IdempotentRequest,
+    error::Result,
+};
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Checkpoint(CheckpointAction::Create { request }))
-        .await
+) -> Result<Json<Checkpoint>, Error> {
+    state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Checkpoint(CheckpointAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Checkpoint>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Checkpoint(CheckpointAction::Get { target }))
-        .await
+) -> Result<Json<Checkpoint>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn restore(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<RestoreReply>, Error> {
     state
-        .call(Action::Checkpoint(CheckpointAction::Restore {
-            target,
-            request,
-        }))
+        .call(control::Restore { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Checkpoint>, Error> {
     state
-        .call(Action::Checkpoint(CheckpointAction::Remove {
-            target,
-            request,
-        }))
+        .call(control::Remove { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

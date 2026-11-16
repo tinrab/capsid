@@ -15,8 +15,12 @@ use tokio::{
 use super::{Client, UPGRADE_TIMEOUT};
 use crate::{
     api::{
-        Action, ApiState, CopyRequest, CopyTarget, FILES_PROTOCOL, GuestEndpoint, InstanceAction,
-        Message, client_disconnected, files, proxy_session, switching_protocols,
+        ApiState, CopyRequest, FILES_PROTOCOL, GuestEndpoint, Message, client_disconnected,
+        control::{
+            self,
+            instances::{CopyEndpoint, CopyTarget, ManagementAccepted, ManagementClose},
+        },
+        files, proxy_session, switching_protocols,
     },
     cluster::attachments::{self as transport, Operation, Target},
     domain::AttemptId,
@@ -42,15 +46,12 @@ pub(crate) async fn open_copy(
     let mut selected = target;
     let deadline = tokio::time::Instant::now() + STOPPED_WAIT;
     loop {
-        let target: CopyTarget = serde_json::from_value(
-            state
-                .call(Action::Instance(InstanceAction::CopyEndpoint {
-                    target: selected.clone(),
-                    request: request.clone(),
-                }))
-                .await?
-                .0,
-        )?;
+        let target = state
+            .call(CopyEndpoint {
+                target: selected.clone(),
+                request: request.clone(),
+            })
+            .await?;
         match target {
             CopyTarget::Complete { receipt } => {
                 return Ok(Json(copy::Response::Complete { receipt }).into_response());
@@ -216,12 +217,10 @@ impl Drop for ManagementScope {
         if self
             .state
             .sender
-            .try_send(Message::Api {
-                action: Box::new(Action::Instance(InstanceAction::ManagementClose {
-                    attempt: self.id,
-                })),
+            .try_send(Message::Api(control::job(
+                ManagementClose { attempt: self.id },
                 reply,
-            })
+            )))
             .is_err()
         {
             eprintln!("remote management close remains pending until grant expiry");
@@ -309,14 +308,11 @@ async fn open_managed(
         MANAGEMENT_ACCEPT_TIMEOUT,
         MANAGEMENT_ACCEPT_INTERVAL,
         || async {
-            let accepted: bool = serde_json::from_value(
-                state
-                    .call(Action::Instance(InstanceAction::ManagementAccepted {
-                        attempt: target.attempt,
-                    }))
-                    .await?
-                    .0,
-            )?;
+            let accepted = state
+                .call(ManagementAccepted {
+                    attempt: target.attempt,
+                })
+                .await?;
             Ok::<_, Error>(accepted.then_some(()))
         },
     )

@@ -5,13 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::Value;
-
-use super::{Action, Message, PoolAction, egress, pools};
+use super::{Message, egress, pools};
 use crate::{
     api::{
         attachments::select,
-        control::{dispatch, refresh_admission},
+        control::{Job, Owners, refresh_admission},
     },
     autoscale, checkpoint, cluster,
     controller::Context,
@@ -102,7 +100,7 @@ impl Actor {
             } => {
                 let _ = reply.send(self.management.close(id, disposal));
             }
-            Message::Api { action, reply } => self.api(*action, reply),
+            Message::Api(job) => self.api(job),
             Message::Worker { request, reply } => {
                 let _ = reply.send(cluster::execute_control(
                     &self.root,
@@ -128,46 +126,18 @@ impl Actor {
         }
     }
 
-    fn api(&mut self, action: Action, reply: tokio::sync::oneshot::Sender<Result<Value, Error>>) {
-        let claim = match &action {
-            Action::Pool(PoolAction::Claim { request, .. }) => Some(request.request_id),
-            _ => None,
-        };
-        if claim.is_some() && reply.is_closed() {
-            // No claim was accepted before this connection disappeared.
-            return;
-        }
-
-        if claim.is_some() && self.pool_claims.full() {
-            let _ = reply.send(Err(Error::busy("pool reply queue is full")));
-            return;
-        }
-
-        let result = dispatch(
-            action,
-            &self.root,
-            &mut self.worker,
-            &mut self.store,
-            &mut self.images,
-            &mut self.pruner,
-            &mut self.pulls,
-            &mut self.management,
-            self.secret_key.as_deref(),
-        );
-        if let (Some(request), Ok(value)) = (claim, &result)
-            && matches!(
-                value
-                    .get("state")
-                    .and_then(|state| state.get("kind"))
-                    .and_then(Value::as_str),
-                Some("waiting" | "reserved")
-            )
-        {
-            self.pool_claims.hold(request, reply);
-        } else {
-            // Accepted mutations and committed claims remain replayable.
-            let _ = reply.send(result);
-        }
+    fn api(&mut self, job: Job) {
+        job(Owners {
+            root: &self.root,
+            worker: &mut self.worker,
+            store: &mut self.store,
+            images: &mut self.images,
+            pruner: &mut self.pruner,
+            pulls: &mut self.pulls,
+            management: &mut self.management,
+            pool_claims: &mut self.pool_claims,
+            secret_key: self.secret_key.as_deref(),
+        });
     }
 
     fn reconcile(&mut self) {

@@ -3,158 +3,139 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use serde_json::Value;
 
-use super::{Action, ApiState, WorkloadAction};
+use super::{ApiState, control::workloads as control};
 use crate::{
-    autoscale::queue::Report,
-    domain::JobRunId,
+    autoscale::{self, queue},
+    domain::{IdempotentRequest, JobRunId},
     error::{Error, Result},
-    job::RetryRequest,
-    workload::{DeployRequest, RollbackRequest, ScaleRequest},
+    job::{RetryRequest, Run},
+    workload::{
+        DeployRequest, Inspection, RevisionInspection, RollbackRequest, ScaleRequest, Workload,
+    },
 };
 
 pub(crate) async fn deploy(
     State(state): State<ApiState>,
     Json(request): Json<DeployRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Workload(WorkloadAction::Deploy { request }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Deploy { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Workload(WorkloadAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Workload>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Workload(WorkloadAction::Get { target }))
-        .await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::domain::IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+    Json(request): Json<IdempotentRequest>,
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::Remove { target, request }))
+        .call(control::Remove { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn revisions(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Workload(WorkloadAction::Revisions { target }))
-        .await
+) -> Result<Json<Vec<RevisionInspection>>, Error> {
+    state.call(control::Revisions { target }).await.map(Json)
 }
 
 pub(crate) async fn runs(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Workload(WorkloadAction::JobRuns { target }))
-        .await
+) -> Result<Json<Vec<Run>>, Error> {
+    state.call(control::JobRuns { target }).await.map(Json)
 }
 
 pub(crate) async fn run(
     State(state): State<ApiState>,
     Path((target, run)): Path<(String, JobRunId)>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Workload(WorkloadAction::JobRun { target, run }))
-        .await
+) -> Result<Json<Run>, Error> {
+    state.call(control::JobRun { target, run }).await.map(Json)
 }
 
 pub(crate) async fn retry(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RetryRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::JobRetry {
-            target,
-            request,
-        }))
+        .call(control::JobRetry { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn rollback(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<RollbackRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::Rollback {
-            target,
-            request,
-        }))
+        .call(control::Rollback { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn scale(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<ScaleRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::Scale { target, request }))
+        .call(control::Scale { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn autoscale(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::autoscale::Mutation>,
-) -> Result<Json<Value>, Error> {
+    Json(mutation): Json<autoscale::Mutation>,
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::Autoscale {
-            target,
-            mutation: request,
-        }))
+        .call(control::Autoscale { target, mutation })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn queue(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Workload(WorkloadAction::Queue { target }))
-        .await
+) -> Result<Json<queue::State>, Error> {
+    state.call(control::Queue { target }).await.map(Json)
 }
 
 pub(crate) async fn queue_mutate(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(request): Json<crate::autoscale::queue::Mutation>,
-) -> Result<Json<Value>, Error> {
+    Json(mutation): Json<queue::Mutation>,
+) -> Result<Json<queue::State>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::QueueMutate {
-            target,
-            mutation: request,
-        }))
+        .call(control::QueueMutate { target, mutation })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn queue_report(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-    Json(report): Json<Report>,
-) -> Result<Json<Value>, Error> {
+    Json(report): Json<queue::Report>,
+) -> Result<Json<queue::State>, Error> {
     state
-        .call(Action::Workload(WorkloadAction::QueueReport {
-            target,
-            report,
-        }))
+        .call(control::QueueReport { target, report })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

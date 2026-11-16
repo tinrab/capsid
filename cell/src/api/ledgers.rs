@@ -6,63 +6,61 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::Value;
 
-use super::{Action, ApiState, LedgerAction};
+use super::{ApiState, control::ledgers as control};
 use crate::{
     domain::IdempotentRequest,
     error::{Error, Result},
-    guest::{GuestCall, attach, decide_waiting},
+    guest::{GuestCall, GuestReply, attach, decide_waiting},
     ledger::{
-        AppendRequest, CreateRequest, MAX_READ_WAIT, Page, Query as LedgerQuery, SnapshotRequest,
+        AppendRequest, Appended, CreateRequest, Ledger, MAX_READ_WAIT, Page, Query as LedgerQuery,
+        Snapshot, SnapshotRequest,
     },
 };
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Ledger>, Error> {
     request.spec.validate()?;
-    state
-        .call(Action::Ledger(LedgerAction::Create { request }))
-        .await
+    state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Ledger(LedgerAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Ledger>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Ledger(LedgerAction::Get { target }))
-        .await
+) -> Result<Json<Ledger>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Ledger>, Error> {
     state
-        .call(Action::Ledger(LedgerAction::Remove {
+        .call(control::Remove {
             target,
             request_id: request.request_id,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn append(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<AppendRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Appended>, Error> {
     request.encoded()?;
     state
-        .call(Action::Ledger(LedgerAction::Append { target, request }))
+        .call(control::Append { target, request })
         .await
+        .map(Json)
 }
 
 #[derive(Default, Deserialize)]
@@ -78,7 +76,7 @@ pub(crate) async fn read(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Query(params): Query<ReadParams>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Page>, Error> {
     let defaults = LedgerQuery::default();
     let query = LedgerQuery {
         from: params.from.unwrap_or(defaults.from),
@@ -88,16 +86,14 @@ pub(crate) async fn read(
         tokio::time::Instant::now() + Duration::from_millis(params.wait_ms).min(MAX_READ_WAIT);
     loop {
         let mut appended = state.commits.any();
-        let reply = state
-            .call(Action::Ledger(LedgerAction::Read {
+        let page = state
+            .call(control::Read {
                 target: target.clone(),
                 query,
-            }))
+            })
             .await?;
-        let page: Page = serde_json::from_value(reply.0.clone())
-            .map_err(|error| Error::internal("invalid ledger page").with_source(error))?;
         if !page.entries.is_empty() || tokio::time::Instant::now() >= deadline {
-            return Ok(reply);
+            return Ok(Json(page));
         }
 
         let _ = tokio::time::timeout_at(deadline, appended.changed()).await;
@@ -108,26 +104,23 @@ pub(crate) async fn snapshot(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<SnapshotRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Snapshot>, Error> {
     request.encoded()?;
     state
-        .call(Action::Ledger(LedgerAction::Snapshot { target, request }))
+        .call(control::Snapshot { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn guest(
     State(state): State<ApiState>,
     Json(call): Json<GuestCall>,
-) -> Result<Json<Value>, Error> {
-    let reply = decide_waiting(&state.commits, &call, || async {
-        let Json(reply) = state
-            .call(Action::Ledger(LedgerAction::Guest { call: call.clone() }))
-            .await?;
-        Ok::<_, Error>(serde_json::from_value(reply)?)
+) -> Result<Json<GuestReply>, Error> {
+    let reply = decide_waiting(&state.commits, &call, || {
+        state.call(control::Guest { call: call.clone() })
     })
     .await?;
-    let reply = attach(reply, &state.cluster.attachments).await?;
-    Ok(Json(serde_json::to_value(reply)?))
+    Ok(Json(attach(reply, &state.cluster.attachments).await?))
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

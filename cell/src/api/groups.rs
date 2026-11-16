@@ -3,65 +3,66 @@ use axum::{
     extract::{Path, State},
     routing::{get, post},
 };
-use serde_json::Value;
 
-use super::{Action, ApiState, Error, GroupAction};
+use super::{ApiState, Error, control::groups as control};
 use crate::{
     domain::IdempotentRequest,
     error::Result,
-    job::group::{CreateRequest, SubmitRequest},
+    job::group::{CreateRequest, Group, Inspection, SubmitRequest},
+    workload,
 };
 
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     request.spec.validate()?;
-    state
-        .call(Action::Group(GroupAction::Create { request }))
-        .await
+    state.call(control::Create { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Group(GroupAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Group>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state.call(Action::Group(GroupAction::Get { target })).await
+) -> Result<Json<Inspection>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn submit(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<SubmitRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<workload::Inspection>, Error> {
     request.spec.validate()?;
     state
-        .call(Action::Group(GroupAction::Submit { target, request }))
+        .call(control::Submit { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn cancel(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Group(GroupAction::Cancel { target, request }))
+        .call(control::Cancel { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<IdempotentRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Inspection>, Error> {
     state
-        .call(Action::Group(GroupAction::Remove { target, request }))
+        .call(control::Remove { target, request })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

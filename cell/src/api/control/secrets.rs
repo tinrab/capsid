@@ -1,32 +1,64 @@
-use serde_json::Value;
-
-use super::Owners;
+use super::{Owners, Request};
 use crate::{
-    api::{SecretAction, encode},
+    domain::{RequestId, SecretReference},
     error::{Error, Result},
+    secrets::{Metadata, Value},
 };
 
-pub(crate) fn dispatch(action: SecretAction, owners: Owners<'_>) -> Result<Value, Error> {
-    let Owners {
-        store, secret_key, ..
-    } = owners;
-    match action {
-        SecretAction::Put { request } => {
-            let key = secret_key
-                .ok_or_else(|| Error::busy("managed secrets require daemon --secret-key-file"))?;
-            encode(store.put_secret(
-                request.request_id,
-                key,
-                &request.name,
-                request.expected,
-                request.value.expose(),
-            )?)
-        }
-        SecretAction::List => encode(store.list_secrets()?),
-        SecretAction::Get { name } => encode(
-            store
-                .get_secret(&name)?
-                .ok_or_else(|| Error::not_found("secret not found"))?,
-        ),
+pub(crate) struct Put {
+    pub(crate) name: String,
+
+    pub(crate) request_id: RequestId,
+
+    pub(crate) expected: Option<SecretReference>,
+
+    pub(crate) value: Value,
+}
+
+impl Request for Put {
+    type Reply = Metadata;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Metadata> {
+        let Owners {
+            store, secret_key, ..
+        } = owners;
+        let key = secret_key
+            .ok_or_else(|| Error::busy("managed secrets require daemon --secret-key-file"))?;
+        Ok(store.put_secret(
+            self.request_id,
+            key,
+            &self.name,
+            self.expected,
+            self.value.expose(),
+        )?)
+    }
+}
+
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<Metadata>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Metadata>> {
+        Ok(owners.store.list_secrets()?)
+    }
+}
+
+pub(crate) struct Get {
+    pub(crate) name: String,
+}
+
+impl Request for Get {
+    type Reply = Metadata;
+
+    fn run(self, owners: Owners<'_>) -> Result<Metadata> {
+        owners
+            .store
+            .get_secret(&self.name)?
+            .ok_or_else(|| Error::not_found("secret not found"))
     }
 }

@@ -2,14 +2,52 @@ use std::fs;
 
 use super::*;
 use crate::{
-    api::{Action, InstanceAction, control::dispatch},
+    api::{
+        control::{
+            Owners, Request, execute,
+            instances::{Create, Run},
+        },
+        pools::Pending,
+    },
     domain::{Launch, NamedCreation, ObservedState, OperationKind, Resources, Runtime, Source},
     error::Category,
     host::StateLayout,
     preparation::Images,
     pruning, pull,
-    store::{ControllerStore, Creation, NewInstance},
+    runs::RunResponse,
+    store::{ControllerStore, NewInstance},
 };
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Mirror the control owners the API actor lends each request."
+)]
+fn dispatch<R: Request>(
+    request: R,
+    root: &std::path::Path,
+    worker: &mut crate::worker::Worker,
+    store: &mut ControllerStore,
+    images: &mut Images,
+    pruner: &mut pruning::Controller,
+    pulls: &mut pull::Controller,
+    management: &mut management::Controller,
+    secret_key: Option<&crate::secrets::HostKey>,
+) -> Result<R::Reply> {
+    execute(
+        request,
+        Owners {
+            root,
+            worker,
+            store,
+            images,
+            pruner,
+            pulls,
+            management,
+            pool_claims: &mut Pending::default(),
+            secret_key,
+        },
+    )
+}
 
 #[test]
 fn test_creation_retry_does_not_require_artifacts_to_still_exist()
@@ -74,14 +112,14 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         ObservedState::Removed,
     )?;
     let result = dispatch(
-        Action::Instance(InstanceAction::Create {
+        Create {
             request: CreateRequest {
                 worker: None,
                 request_id,
                 spec: spec.clone(),
             },
             transfer: None,
-        }),
+        },
         &root,
         &mut worker,
         &mut store,
@@ -91,20 +129,20 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut management,
         None,
     )?;
-    let retry: Creation = serde_json::from_value(result)?;
+    let retry = result;
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);
     assert_eq!(retry.instance.observed, ObservedState::Removed);
     assert!(
         dispatch(
-            Action::Instance(InstanceAction::Create {
+            Create {
                 request: CreateRequest {
                     worker: None,
                     request_id: RequestId::new(),
-                    spec
+                    spec,
                 },
-                transfer: None
-            }),
+                transfer: None,
+            },
             &root,
             &mut worker,
             &mut store,
@@ -172,13 +210,13 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
     // A live prune owns accounting, and neither the alias nor image exists.
     let _guard = ArtifactCache::open(&root).lock()?;
     let value = dispatch(
-        Action::Instance(InstanceAction::Run {
+        Run {
             request: RunRequest {
                 worker: None,
                 request_id,
                 run: run.clone(),
             },
-        }),
+        },
         &root,
         &mut worker,
         &mut store,
@@ -188,18 +226,20 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
         &mut management,
         None,
     )?;
-    let retry: Creation = serde_json::from_value(value)?;
+    let RunResponse::Created(retry) = value else {
+        panic!("a replayed run answers with its creation");
+    };
     assert_eq!(retry.instance.id, original.instance.id);
     assert_eq!(retry.operation.id, original.operation.id);
     assert_eq!(retry.instance.observed, ObservedState::Removed);
     let busy = dispatch(
-        Action::Instance(InstanceAction::Run {
+        Run {
             request: RunRequest {
                 worker: None,
                 request_id: RequestId::new(),
                 run: run.clone(),
             },
-        }),
+        },
         &root,
         &mut worker,
         &mut store,
@@ -213,13 +253,13 @@ fn test_creation_retry_does_not_require_artifacts_to_still_exist()
     let mut changed = run.clone();
     changed.launch.source = Source::Image("a different alias".to_owned());
     let conflict = dispatch(
-        Action::Instance(InstanceAction::Run {
+        Run {
             request: RunRequest {
                 worker: None,
                 request_id,
                 run: changed,
             },
-        }),
+        },
         &root,
         &mut worker,
         &mut store,

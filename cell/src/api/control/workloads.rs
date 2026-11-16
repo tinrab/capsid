@@ -1,158 +1,337 @@
-use serde_json::Value;
+use std::path::Path;
 
-use super::Owners;
+use super::{Owners, Request};
 use crate::{
-    api::{WorkloadAction, encode},
+    autoscale::{self, queue},
+    domain::{IdempotentRequest, JobRunId, RequestId},
     error::Result,
     host,
-    store::{Resource, StoreError},
-    workload::{Http, Placement, RevisionInspection, controller, sources},
+    job::{RetryRequest, Run},
+    store::{ControllerStore, Resource, StoreError},
+    workload::{
+        DeployRequest, Http, Inspection, Placement, RevisionInspection, RollbackRequest,
+        ScaleRequest, Workload, controller, sources,
+    },
 };
 
-pub(crate) fn dispatch(action: WorkloadAction, owners: Owners<'_>) -> Result<Value> {
-    let Owners {
-        root,
-        worker,
-        store,
-        secret_key,
-        ..
-    } = owners;
-    match action {
-        WorkloadAction::Deploy { request } => {
-            request.spec.validate()?;
-            worker.validate_egress(request.spec.template.launch.egress)?;
-            if let Some(workload) =
-                store.replay_deploy_workload(request.request_id, &request.spec)?
-            {
-                let mut inspection = controller::inspect(root, store, workload)?;
-                inspection.submission = store.get_workload_selection(request.request_id)?;
-                inspection.job_submission = store
-                    .get_job_submission(request.request_id)?
-                    .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
-                    .transpose()?;
-                return encode(inspection);
-            }
+// The inspection a mutation answers with, carrying what its request selected.
+fn submission(
+    root: &Path,
+    store: &ControllerStore,
+    workload: Workload,
+    request: RequestId,
+) -> Result<Inspection> {
+    let mut inspection = controller::inspect(root, store, workload)?;
+    inspection.submission = store.get_workload_selection(request)?;
+    inspection.job_submission = job_submission(store, &inspection, request)?;
+    Ok(inspection)
+}
 
-            store.validate_private_attachment(
-                request.spec.template.launch.private_network.as_ref(),
-            )?;
-            if request.spec.template.launch.private_network.is_some()
-                && matches!(request.spec.template.placement, Placement::Local)
-            {
-                crate::netns::preflight_private()?;
-            }
+fn job_submission(
+    store: &ControllerStore,
+    inspection: &Inspection,
+    request: RequestId,
+) -> Result<Option<Run>> {
+    Ok(store
+        .get_job_submission(request)?
+        .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
+        .transpose()?)
+}
 
-            if !request.spec.template.launch.secret_environment.is_empty() {
-                store.check_secret_bindings(
-                    secret_key,
-                    &request.spec.template.launch.secret_environment,
-                    &request.spec.template.launch.environment,
-                )?;
-            }
+pub(crate) struct Deploy {
+    pub(crate) request: DeployRequest,
+}
 
-            if !request.spec.template.launch.published_ports.is_empty() {
-                match store.find_workload(&request.spec.template.name) {
-                    Ok(_) => {}
-                    Err(StoreError::NotFound {
-                        resource: Resource::Workload,
-                        ..
-                    }) => {
-                        worker.reserve_publications(store.publication_memory_mib()?);
-                        worker.admit_publication(
-                            &store.list_instances()?,
-                            request
-                                .spec
-                                .template
-                                .http
-                                .as_ref()
-                                .map_or(0, Http::memory_mib),
-                        )?;
-                    }
-                    Err(error) => return Err(error.into()),
-                }
-            }
+impl Request for Deploy {
+    type Reply = Inspection;
 
-            let source = sources::select_template(root, worker, store, &request.spec)?;
-            let workload =
-                store.deploy_workload_with_source(request.request_id, request.spec, source)?;
-            let mut inspection = controller::inspect(root, store, workload)?;
-            inspection.submission = store.get_workload_selection(request.request_id)?;
-            inspection.job_submission = store
-                .get_job_submission(request.request_id)?
-                .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
-                .transpose()?;
-            encode(inspection)
-        }
-        WorkloadAction::JobRuns { target } => encode(store.list_job_runs(&target)?),
-        WorkloadAction::JobRun { target, run: id } => encode(store.find_job_run(&target, id)?),
-        WorkloadAction::JobRetry { target, request } => {
-            let workload = store.retry_job(&target, &request, &host::boot_time()?)?;
-            let mut inspection = controller::inspect(root, store, workload)?;
-            inspection.job_submission = store
-                .get_job_submission(request.request_id)?
-                .map(|id| store.find_job_run(&inspection.workload.id.to_string(), id))
-                .transpose()?;
-            encode(inspection)
-        }
-        WorkloadAction::Revisions { target } => {
-            let revisions = store
-                .list_workload_revisions(&target)?
-                .into_iter()
-                .map(|revision| {
-                    Ok(RevisionInspection {
-                        source: store.find_revision_source(revision.id)?,
-                        revision,
-                    })
-                })
-                .collect::<Result<Vec<_>, StoreError>>()?;
-            encode(revisions)
-        }
-        WorkloadAction::Rollback { target, request } => {
-            let workload =
-                store.rollback_workload(&target, request.request_id, request.revision)?;
-            let mut inspection = controller::inspect(root, store, workload)?;
-            inspection.submission = store.get_workload_selection(request.request_id)?;
-            encode(inspection)
-        }
-        WorkloadAction::Scale { target, request } => {
-            let workload = if let Some(workload) =
-                store.replay_scale_workload(&target, request.request_id, request.replicas)?
-            {
-                workload
-            } else {
-                store.scale_workload(&target, request.request_id, request.replicas)?
-            };
-            let mut inspection = controller::inspect(root, store, workload)?;
-            inspection.submission = store.get_workload_selection(request.request_id)?;
-            encode(inspection)
-        }
-        WorkloadAction::Autoscale {
-            target,
-            mutation: request,
-        } => {
-            let workload = store.put_autoscale(&target, &request)?;
-            encode(controller::inspect(root, store, workload)?)
-        }
-        WorkloadAction::Queue { target } => {
-            let workload = store.find_workload(&target)?;
-            encode(store.autoscale_queue(workload.id)?)
-        }
-        WorkloadAction::QueueMutate {
-            target,
-            mutation: request,
-        } => encode(store.put_autoscale_queue(&target, &request, &host::boot_time()?)?),
-        WorkloadAction::QueueReport { target, report } => {
-            encode(store.report_autoscale_queue(&target, &report, &host::boot_time()?)?)
-        }
-        WorkloadAction::List => encode(store.list_workloads()?),
-        WorkloadAction::Get { target } => encode(controller::inspect(
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
+        let Owners {
             root,
+            worker,
             store,
-            store.find_workload(&target)?,
-        )?),
-        WorkloadAction::Remove { target, request } => {
-            let workload = store.remove_workload(&target, request.request_id)?;
-            encode(controller::inspect(root, store, workload)?)
+            secret_key,
+            ..
+        } = owners;
+        let request = self.request;
+        let template = &request.spec.template;
+        request.spec.validate()?;
+        worker.validate_egress(template.launch.egress)?;
+        if let Some(workload) = store.replay_deploy_workload(request.request_id, &request.spec)? {
+            return submission(root, store, workload, request.request_id);
         }
+
+        store.validate_private_attachment(template.launch.private_network.as_ref())?;
+        if template.launch.private_network.is_some()
+            && matches!(template.placement, Placement::Local)
+        {
+            crate::netns::preflight_private()?;
+        }
+
+        if !template.launch.secret_environment.is_empty() {
+            store.check_secret_bindings(
+                secret_key,
+                &template.launch.secret_environment,
+                &template.launch.environment,
+            )?;
+        }
+
+        if !template.launch.published_ports.is_empty() {
+            match store.find_workload(&template.name) {
+                Ok(_) => {}
+                Err(StoreError::NotFound {
+                    resource: Resource::Workload,
+                    ..
+                }) => {
+                    worker.reserve_publications(store.publication_memory_mib()?);
+                    worker.admit_publication(
+                        &store.list_instances()?,
+                        template.http.as_ref().map_or(0, Http::memory_mib),
+                    )?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
+        let source = sources::select_template(root, worker, store, &request.spec)?;
+        let workload =
+            store.deploy_workload_with_source(request.request_id, request.spec, source)?;
+        submission(root, store, workload, request.request_id)
+    }
+}
+
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<Workload>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Workload>> {
+        Ok(owners.store.list_workloads()?)
+    }
+}
+
+pub(crate) struct Get {
+    pub(crate) target: String,
+}
+
+impl Request for Get {
+    type Reply = Inspection;
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        controller::inspect(root, store, store.find_workload(&self.target)?)
+    }
+}
+
+pub(crate) struct Revisions {
+    pub(crate) target: String,
+}
+
+impl Request for Revisions {
+    type Reply = Vec<RevisionInspection>;
+
+    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<Vec<RevisionInspection>> {
+        Ok(store
+            .list_workload_revisions(&self.target)?
+            .into_iter()
+            .map(|revision| {
+                Ok(RevisionInspection {
+                    source: store.find_revision_source(revision.id)?,
+                    revision,
+                })
+            })
+            .collect::<Result<_, StoreError>>()?)
+    }
+}
+
+pub(crate) struct JobRuns {
+    pub(crate) target: String,
+}
+
+impl Request for JobRuns {
+    type Reply = Vec<Run>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Run>> {
+        Ok(owners.store.list_job_runs(&self.target)?)
+    }
+}
+
+pub(crate) struct JobRun {
+    pub(crate) target: String,
+
+    pub(crate) run: JobRunId,
+}
+
+impl Request for JobRun {
+    type Reply = Run;
+
+    fn run(self, owners: Owners<'_>) -> Result<Run> {
+        Ok(owners.store.find_job_run(&self.target, self.run)?)
+    }
+}
+
+pub(crate) struct JobRetry {
+    pub(crate) target: String,
+
+    pub(crate) request: RetryRequest,
+}
+
+impl Request for JobRetry {
+    type Reply = Inspection;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        let workload = store.retry_job(&self.target, &self.request, &host::boot_time()?)?;
+        let mut inspection = controller::inspect(root, store, workload)?;
+        inspection.job_submission = job_submission(store, &inspection, self.request.request_id)?;
+        Ok(inspection)
+    }
+}
+
+pub(crate) struct Rollback {
+    pub(crate) target: String,
+
+    pub(crate) request: RollbackRequest,
+}
+
+impl Request for Rollback {
+    type Reply = Inspection;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        let request = self.request;
+        let workload =
+            store.rollback_workload(&self.target, request.request_id, request.revision)?;
+        let mut inspection = controller::inspect(root, store, workload)?;
+        inspection.submission = store.get_workload_selection(request.request_id)?;
+        Ok(inspection)
+    }
+}
+
+pub(crate) struct Scale {
+    pub(crate) target: String,
+
+    pub(crate) request: ScaleRequest,
+}
+
+impl Request for Scale {
+    type Reply = Inspection;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        let (target, request) = (self.target, self.request);
+        let workload =
+            match store.replay_scale_workload(&target, request.request_id, request.replicas)? {
+                Some(workload) => workload,
+                None => store.scale_workload(&target, request.request_id, request.replicas)?,
+            };
+        let mut inspection = controller::inspect(root, store, workload)?;
+        inspection.submission = store.get_workload_selection(request.request_id)?;
+        Ok(inspection)
+    }
+}
+
+pub(crate) struct Autoscale {
+    pub(crate) target: String,
+
+    pub(crate) mutation: autoscale::Mutation,
+}
+
+impl Request for Autoscale {
+    type Reply = Inspection;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.mutation.request_id)
+    }
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        let workload = store.put_autoscale(&self.target, &self.mutation)?;
+        controller::inspect(root, store, workload)
+    }
+}
+
+pub(crate) struct Queue {
+    pub(crate) target: String,
+}
+
+impl Request for Queue {
+    type Reply = queue::State;
+
+    fn run(self, Owners { store, .. }: Owners<'_>) -> Result<queue::State> {
+        let workload = store.find_workload(&self.target)?;
+        Ok(store.autoscale_queue(workload.id)?)
+    }
+}
+
+pub(crate) struct QueueMutate {
+    pub(crate) target: String,
+
+    pub(crate) mutation: queue::Mutation,
+}
+
+impl Request for QueueMutate {
+    type Reply = queue::State;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.mutation.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<queue::State> {
+        Ok(owners
+            .store
+            .put_autoscale_queue(&self.target, &self.mutation, &host::boot_time()?)?)
+    }
+}
+
+pub(crate) struct QueueReport {
+    pub(crate) target: String,
+
+    pub(crate) report: queue::Report,
+}
+
+impl Request for QueueReport {
+    type Reply = queue::State;
+
+    fn run(self, owners: Owners<'_>) -> Result<queue::State> {
+        Ok(owners
+            .store
+            .report_autoscale_queue(&self.target, &self.report, &host::boot_time()?)?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub(crate) target: String,
+
+    pub(crate) request: IdempotentRequest,
+}
+
+impl Request for Remove {
+    type Reply = Inspection;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Inspection> {
+        let workload = store.remove_workload(&self.target, self.request.request_id)?;
+        controller::inspect(root, store, workload)
     }
 }

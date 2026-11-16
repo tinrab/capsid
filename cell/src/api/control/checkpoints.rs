@@ -1,10 +1,7 @@
-use serde_json::Value;
-
-use super::Owners;
+use super::{Owners, Request};
 use crate::{
-    api::{CheckpointAction, encode},
-    checkpoint::{RestoreReply, State, quota},
-    domain::{DesiredState, OperationKind},
+    checkpoint::{self, Checkpoint, RestoreReply, State, quota},
+    domain::{DesiredState, IdempotentRequest, OperationKind, RequestId},
     error::{Error, Result},
     host::{self, StateLayout},
     store::PoolAccess,
@@ -12,99 +9,159 @@ use crate::{
     worker::IntentStore,
 };
 
-pub(crate) fn dispatch(action: CheckpointAction, owners: Owners<'_>) -> Result<Value, Error> {
-    let Owners {
-        root,
-        worker,
-        store,
-        management,
-        ..
-    } = owners;
-    match action {
-        CheckpointAction::Create { request } => {
-            if let Some(record) = store.replay_create_checkpoint(&request)? {
-                return encode(record);
-            }
+pub(crate) struct Create {
+    pub(crate) request: checkpoint::CreateRequest,
+}
 
-            let instance = store.find_instance(&request.instance)?;
-            store.pool_access(instance.id, PoolAccess::Lifecycle)?;
-            if management.busy(instance.id) || store.management_busy(instance.id)? {
-                return Err(Error::conflict(
-                    "instance is owned by a file-management operation",
-                ));
-            }
-            encode(store.create_checkpoint(&request)?)
+impl Request for Create {
+    type Reply = Checkpoint;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Checkpoint> {
+        let Owners {
+            store, management, ..
+        } = owners;
+        if let Some(record) = store.replay_create_checkpoint(&self.request)? {
+            return Ok(record);
         }
-        CheckpointAction::List => encode(
-            store
-                .list_checkpoints()?
-                .into_iter()
-                .filter(|record| !matches!(record.state, State::Deleted))
-                .collect::<Vec<_>>(),
-        ),
-        CheckpointAction::Get { target } => encode(store.find_checkpoint(&target)?),
-        CheckpointAction::Restore { target, request } => {
-            let checkpoint = store.checkpoint_restore_target(&target, request.request_id)?;
-            let instance = store.find_instance(checkpoint.instance)?;
-            if let Some(operation) = store.get_operation_for_request(
-                request.request_id,
-                instance.id,
-                OperationKind::Start,
-            )? {
-                let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
-                return encode(RestoreReply {
-                    checkpoint,
-                    operation,
-                });
-            }
 
-            if management.busy(instance.id)
-                || store.management_busy(instance.id)?
-                || store.checkpoint_busy(instance.id)?
-            {
-                return Err(Error::conflict(
-                    "instance is owned by another lifecycle operation",
-                ));
-            }
+        let instance = store.find_instance(&self.request.instance)?;
+        store.pool_access(instance.id, PoolAccess::Lifecycle)?;
+        if management.busy(instance.id) || store.management_busy(instance.id)? {
+            return Err(Error::conflict(
+                "instance is owned by a file-management operation",
+            ));
+        }
+        Ok(store.create_checkpoint(&self.request)?)
+    }
+}
 
-            if instance.desired != DesiredState::Stopped || !worker.restart_ready(&instance)? {
-                return Err(Error::conflict(
-                    "restore requires a stopped instance with confirmed VMM termination",
-                ));
-            }
+pub(crate) struct List;
 
-            let manifest = checkpoint
-                .manifest
-                .as_ref()
-                .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
-            let config: SupervisorConfig =
-                host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
-            manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
-            quota::reserve(root, manifest.stored_bytes())?;
-            worker.admit_restart(&instance, &store.list_instances()?)?;
-            let checkpoint = store.restore_checkpoint(&target, request.request_id)?;
-            worker.reserve_attempt(&store.find_instance(instance.id)?)?;
-            let operation = store
-                .get_operation_for_request(request.request_id, instance.id, OperationKind::Start)?
-                .ok_or_else(|| {
-                    Error::internal("accepted restore is missing its lifecycle receipt")
-                })?;
-            encode(RestoreReply {
+impl Request for List {
+    type Reply = Vec<Checkpoint>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Checkpoint>> {
+        Ok(owners
+            .store
+            .list_checkpoints()?
+            .into_iter()
+            .filter(|record| !matches!(record.state, State::Deleted))
+            .collect())
+    }
+}
+
+pub(crate) struct Get {
+    pub(crate) target: String,
+}
+
+impl Request for Get {
+    type Reply = Checkpoint;
+
+    fn run(self, owners: Owners<'_>) -> Result<Checkpoint> {
+        Ok(owners.store.find_checkpoint(&self.target)?)
+    }
+}
+
+pub(crate) struct Restore {
+    pub(crate) target: String,
+
+    pub(crate) request: IdempotentRequest,
+}
+
+impl Request for Restore {
+    type Reply = RestoreReply;
+
+    const ADMITS_RESOURCES: bool = true;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<RestoreReply> {
+        let Owners {
+            root,
+            worker,
+            store,
+            management,
+            ..
+        } = owners;
+        let (target, request) = (self.target, self.request.request_id);
+        let checkpoint = store.checkpoint_restore_target(&target, request)?;
+        let instance = store.find_instance(checkpoint.instance)?;
+        if let Some(operation) =
+            store.get_operation_for_request(request, instance.id, OperationKind::Start)?
+        {
+            let checkpoint = store.restore_checkpoint(&target, request)?;
+            return Ok(RestoreReply {
                 checkpoint,
                 operation,
-            })
+            });
         }
-        CheckpointAction::Remove { target, request } => {
-            let record = store.checkpoint_remove_target(&target, request.request_id)?;
-            if !matches!(record.state, State::Deleted) {
-                let instance = store.find_instance(record.instance)?;
-                if record.restores.contains(&instance.attempt)
-                    && !worker.instance_terminated(&instance)?
-                {
-                    return Err(Error::conflict("restored VM still owns checkpoint inputs"));
-                }
+
+        if management.busy(instance.id)
+            || store.management_busy(instance.id)?
+            || store.checkpoint_busy(instance.id)?
+        {
+            return Err(Error::conflict(
+                "instance is owned by another lifecycle operation",
+            ));
+        }
+
+        if instance.desired != DesiredState::Stopped || !worker.restart_ready(&instance)? {
+            return Err(Error::conflict(
+                "restore requires a stopped instance with confirmed VMM termination",
+            ));
+        }
+
+        let manifest = checkpoint
+            .manifest
+            .as_ref()
+            .ok_or_else(|| Error::conflict("checkpoint has no complete manifest"))?;
+        let config: SupervisorConfig =
+            host::read_json(&root.attempt(checkpoint.source_attempt).supervisor())?;
+        manifest.verify(root, &config.runtime.firecracker()?.firecracker)?;
+        quota::reserve(root, manifest.stored_bytes())?;
+        worker.admit_restart(&instance, &store.list_instances()?)?;
+        let checkpoint = store.restore_checkpoint(&target, request)?;
+        worker.reserve_attempt(&store.find_instance(instance.id)?)?;
+        let operation = store
+            .get_operation_for_request(request, instance.id, OperationKind::Start)?
+            .ok_or_else(|| Error::internal("accepted restore is missing its lifecycle receipt"))?;
+        Ok(RestoreReply {
+            checkpoint,
+            operation,
+        })
+    }
+}
+
+pub(crate) struct Remove {
+    pub(crate) target: String,
+
+    pub(crate) request: IdempotentRequest,
+}
+
+impl Request for Remove {
+    type Reply = Checkpoint;
+
+    fn request_id(&self) -> Option<RequestId> {
+        Some(self.request.request_id)
+    }
+
+    fn run(self, owners: Owners<'_>) -> Result<Checkpoint> {
+        let Owners { worker, store, .. } = owners;
+        let record = store.checkpoint_remove_target(&self.target, self.request.request_id)?;
+        if !matches!(record.state, State::Deleted) {
+            let instance = store.find_instance(record.instance)?;
+            if record.restores.contains(&instance.attempt)
+                && !worker.instance_terminated(&instance)?
+            {
+                return Err(Error::conflict("restored VM still owns checkpoint inputs"));
             }
-            encode(store.remove_checkpoint(&target, request.request_id)?)
         }
+        Ok(store.remove_checkpoint(&self.target, self.request.request_id)?)
     }
 }

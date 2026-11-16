@@ -5,9 +5,8 @@ use axum::{
 };
 use cell_registry::RegistryReference;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::{Action, ApiState, RegistryLoginAction};
+use super::{ApiState, control::registry_logins as control};
 use crate::{
     error::{Error, Result},
     store::RegistryLogin,
@@ -36,32 +35,29 @@ fn normalize(registry: &str) -> Result<String, Error> {
     Ok(reference.registry().to_owned())
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::RegistryLogin(RegistryLoginAction::List))
-        .await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<RegistryLogin>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn put(
     State(state): State<ApiState>,
     Json(mut login): Json<RegistryLogin>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<RegistryLogin>, Error> {
     login.registry = normalize(&login.registry)?;
     crate::domain::SECRET_NAME.validate(&login.secret)?;
-    state
-        .call(Action::RegistryLogin(RegistryLoginAction::Put { login }))
-        .await
+    state.call(control::Put { login }).await.map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Json(request): Json<RemoveRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Logout>, Error> {
     state
-        .call(Action::RegistryLogin(RegistryLoginAction::Remove {
+        .call(control::Remove {
             registry: normalize(&request.registry)?,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) fn routes() -> Router<ApiState> {

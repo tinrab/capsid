@@ -1,39 +1,107 @@
-use serde_json::Value;
-
-use super::Owners;
+use super::{Owners, Request};
 use crate::{
-    api::{NodeAction, encode},
-    cluster::controllers,
+    cluster::controllers::{self, Status},
+    domain::{IdempotentRequest, NodeId},
+    drain::{DrainRequest, Inspection as Drain, Policy},
     error::Result,
+    failure::Loss,
     host,
+    node::Inspection,
 };
 
-pub(crate) fn dispatch(action: NodeAction, owners: Owners<'_>) -> Result<Value> {
-    let Owners {
-        root,
-        worker,
-        store,
-        ..
-    } = owners;
-    match action {
-        NodeAction::Get => encode(worker.inspect_node()?),
-        NodeAction::Controllers => encode(store.controllers()),
-        NodeAction::RemoveController { member } => {
-            controllers::remove(root, store, member)?;
-            encode(store.controllers())
-        }
-        NodeAction::Policies => encode(store.list_node_policies()?),
-        NodeAction::Losses => encode(store.list_worker_losses()?),
-        NodeAction::Drain {
-            node,
-            request: Some(request),
-        } => encode(store.drain_node(node, request, host::unix_millis()?)?),
-        NodeAction::Drain {
-            node,
-            request: None,
-        } => encode(store.node_drain(node, host::unix_millis()?)?),
-        NodeAction::Resume { node, request } => {
-            encode(store.resume_node(node, request.request_id, host::unix_millis()?)?)
-        }
+pub(crate) struct Controllers;
+
+impl Request for Controllers {
+    type Reply = Status;
+
+    fn run(self, owners: Owners<'_>) -> Result<Status> {
+        Ok(owners.store.controllers())
+    }
+}
+
+pub(crate) struct RemoveController {
+    pub(crate) member: u64,
+}
+
+impl Request for RemoveController {
+    type Reply = Status;
+
+    fn run(self, Owners { root, store, .. }: Owners<'_>) -> Result<Status> {
+        controllers::remove(root, store, self.member)?;
+        Ok(store.controllers())
+    }
+}
+
+pub(crate) struct Get;
+
+impl Request for Get {
+    type Reply = Inspection;
+
+    fn run(self, owners: Owners<'_>) -> Result<Inspection> {
+        owners.worker.inspect_node()
+    }
+}
+
+pub(crate) struct Policies;
+
+impl Request for Policies {
+    type Reply = Vec<Policy>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Policy>> {
+        Ok(owners.store.list_node_policies()?)
+    }
+}
+
+pub(crate) struct Losses;
+
+impl Request for Losses {
+    type Reply = Vec<Loss>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<Loss>> {
+        Ok(owners.store.list_worker_losses()?)
+    }
+}
+
+pub(crate) struct DrainStatus {
+    pub(crate) node: NodeId,
+}
+
+impl Request for DrainStatus {
+    type Reply = Drain;
+
+    fn run(self, owners: Owners<'_>) -> Result<Drain> {
+        Ok(owners.store.node_drain(self.node, host::unix_millis()?)?)
+    }
+}
+
+pub(crate) struct StartDrain {
+    pub(crate) node: NodeId,
+
+    pub(crate) request: DrainRequest,
+}
+
+impl Request for StartDrain {
+    type Reply = Drain;
+
+    fn run(self, owners: Owners<'_>) -> Result<Drain> {
+        Ok(owners
+            .store
+            .drain_node(self.node, self.request, host::unix_millis()?)?)
+    }
+}
+
+pub(crate) struct Resume {
+    pub(crate) node: NodeId,
+
+    pub(crate) request: IdempotentRequest,
+}
+
+impl Request for Resume {
+    type Reply = Drain;
+
+    fn run(self, owners: Owners<'_>) -> Result<Drain> {
+        Ok(owners
+            .store
+            .resume_node(self.node, self.request.request_id, host::unix_millis()?)?)
     }
 }

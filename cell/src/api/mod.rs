@@ -12,7 +12,6 @@ mod templates;
 mod volumes;
 mod workloads;
 
-mod action;
 mod actor;
 mod attachments;
 mod egress;
@@ -24,11 +23,6 @@ mod secrets;
 mod tcp;
 mod workspaces;
 
-pub(crate) use action::{
-    Action, CheckpointAction, EgressAction, GroupAction, ImageAction, InstanceAction, LedgerAction,
-    NetworkAction, NodeAction, PoolAction, RegistryLoginAction, SecretAction, TemplateAction,
-    VolumeAction, WorkloadAction, WorkspaceAction,
-};
 pub(crate) use attachments::{Purpose, Selection, select};
 pub use cluster::Revocation;
 pub use pools::Release as ClaimRelease;
@@ -63,12 +57,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::{
-    cluster::{ControlRequest, Service, attachments::Target},
-    domain::{AttemptId, InstanceId, InstanceSpec, NodeId, RequestId, RunSpec, TransferId},
+    cluster::{ControlRequest, Service},
+    domain::{AttemptId, InstanceSpec, NodeId, RequestId, RunSpec, TransferId},
     egress::grants::CredentialRequest,
     error::{Error, Result},
     ledger::Commits,
@@ -129,13 +122,6 @@ pub struct InstanceRequest {
     pub expected_attempt: Option<AttemptId>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum StartReply {
-    Waiting { instance: InstanceId },
-    Accepted { operation: crate::domain::Operation },
-}
-
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecRequest {
@@ -180,34 +166,10 @@ pub struct CopyRequest {
     pub action: cell_protocol::copy::Action,
 }
 
-#[derive(Serialize, Deserialize)]
-struct GuestEndpoint {
-    channel: Channel,
-    attempt: AttemptId,
-}
+pub(crate) struct GuestEndpoint {
+    pub(crate) channel: Channel,
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum CopyTarget {
-    ManagedRemote {
-        target: Target,
-    },
-    Complete {
-        receipt: cell_protocol::copy::Receipt,
-    },
-    Remote {
-        target: Target,
-    },
-    Running {
-        endpoint: GuestEndpoint,
-    },
-    Waiting {
-        instance: InstanceId,
-    },
-    Managed {
-        attempt: AttemptId,
-        staging: PathBuf,
-    },
+    pub(crate) attempt: AttemptId,
 }
 
 #[derive(Clone)]
@@ -260,10 +222,7 @@ enum Message {
         disposal: Disposal,
         reply: oneshot::Sender<Result<(), Error>>,
     },
-    Api {
-        action: Box<Action>,
-        reply: oneshot::Sender<Result<Value, Error>>,
-    },
+    Api(control::Job),
     Worker {
         request: ControlRequest,
         reply: oneshot::Sender<Result<Vec<u8>>>,
@@ -308,11 +267,6 @@ impl ExecutionHandle {
     }
 }
 
-fn encode(value: impl Serialize) -> Result<Value, Error> {
-    serde_json::to_value(value)
-        .map_err(|error| Error::internal("API response encoding failed").with_source(error))
-}
-
 fn switching_protocols(protocol: &'static str) -> Response {
     (
         StatusCode::SWITCHING_PROTOCOLS,
@@ -343,13 +297,9 @@ impl ApiState {
         })?
     }
 
-    async fn call(&self, action: Action) -> Result<Json<Value>, Error> {
-        self.control(|reply| Message::Api {
-            action: Box::new(action),
-            reply,
-        })
-        .await
-        .map(Json)
+    async fn call<R: control::Request>(&self, request: R) -> Result<R::Reply, Error> {
+        self.control(|reply| Message::Api(control::job(request, reply)))
+            .await
     }
 
     async fn management_state(&self, id: AttemptId) -> Result<management::State, Error> {

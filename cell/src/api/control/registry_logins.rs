@@ -1,21 +1,39 @@
-use serde_json::Value;
+use super::{Owners, Request};
+use crate::{api::RegistryLogout, error::Result, store::RegistryLogin};
 
-use super::Owners;
-use crate::{
-    api::{Error, RegistryLoginAction, RegistryLogout, encode},
-    error::Result,
-};
+pub(crate) struct Put {
+    pub(crate) login: RegistryLogin,
+}
 
-pub(crate) fn dispatch(action: RegistryLoginAction, owners: Owners<'_>) -> Result<Value, Error> {
-    let Owners { store, .. } = owners;
-    match action {
-        RegistryLoginAction::Put { login } => {
-            store.put_registry_login(&login)?;
-            encode(login)
-        }
-        RegistryLoginAction::List => encode(store.list_registry_logins()?),
-        RegistryLoginAction::Remove { registry } => encode(RegistryLogout {
-            removed: store.remove_registry_login(&registry)?,
-        }),
+impl Request for Put {
+    type Reply = RegistryLogin;
+
+    fn run(self, owners: Owners<'_>) -> Result<RegistryLogin> {
+        owners.store.put_registry_login(&self.login)?;
+        Ok(self.login)
+    }
+}
+
+pub(crate) struct List;
+
+impl Request for List {
+    type Reply = Vec<RegistryLogin>;
+
+    fn run(self, owners: Owners<'_>) -> Result<Vec<RegistryLogin>> {
+        Ok(owners.store.list_registry_logins()?)
+    }
+}
+
+pub(crate) struct Remove {
+    pub(crate) registry: String,
+}
+
+impl Request for Remove {
+    type Reply = RegistryLogout;
+
+    fn run(self, owners: Owners<'_>) -> Result<RegistryLogout> {
+        Ok(RegistryLogout {
+            removed: owners.store.remove_registry_login(&self.registry)?,
+        })
     }
 }

@@ -9,17 +9,20 @@ use axum::{
 };
 use cell_image::MAX_SOURCE_BYTES;
 use serde::Serialize;
-use serde_json::Value;
-use tokio::sync::{OwnedSemaphorePermit, oneshot};
+use tokio::sync::OwnedSemaphorePermit;
 
-use super::{Action, ApiState, ImageAction, InstanceAction, transfer};
+use super::{
+    ApiState,
+    control::{images as control, instances::ReserveUpload},
+    transfer,
+};
 use crate::{
     domain::{PreparationId, RequestId, TransferId},
     error::{Error, Result},
     image,
-    preparation::ImportRequest,
-    pruning::PruneRequest,
-    pull::PullRequest,
+    preparation::{CatalogEntry, ImageInspection, ImportRequest, Preparation},
+    pruning::{PruneOperation, PruneRequest},
+    pull::{PullOperation, PullRequest},
     storage::{ObjectSpec, Upload, WriterKind},
 };
 
@@ -96,16 +99,11 @@ async fn stage(
     object: ObjectSpec,
     permit: OwnedSemaphorePermit,
 ) -> Result<(Upload, OwnedSemaphorePermit)> {
-    let (reply, allocation) = oneshot::channel();
-    let _ = state
-        .call(Action::Instance(InstanceAction::ReserveUpload {
+    let allocation = state
+        .call(ReserveUpload {
             bytes: object.bytes,
-            reply,
-        }))
+        })
         .await?;
-    let allocation = allocation
-        .await
-        .map_err(|_| Error::internal("upload admission ended before allocation"))?;
     let cache = state.cache.clone();
     let root = Arc::clone(&state.root);
     // The promise follows this task even if its async caller cancels.
@@ -121,72 +119,69 @@ async fn stage(
 pub(crate) async fn pull_image(
     State(state): State<ApiState>,
     Json(request): Json<PullRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Image(ImageAction::Pull { request }))
-        .await
+) -> Result<Json<PullOperation>, Error> {
+    state.call(control::Pull { request }).await.map(Json)
 }
 
 pub(crate) async fn pull_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<PullOperation>, Error> {
     state
-        .call(Action::Image(ImageAction::PullStatus { request_id: id }))
+        .call(control::PullStatus { request_id: id })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn import_image(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(request): Json<ImportRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Preparation>, Error> {
     state
-        .call(Action::Image(ImageAction::Import {
+        .call(control::Import {
             request,
             transfer: transfer(&headers)?,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn prune(
     State(state): State<ApiState>,
     Json(request): Json<PruneRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Image(ImageAction::Prune { request }))
-        .await
+) -> Result<Json<PruneOperation>, Error> {
+    state.call(control::Prune { request }).await.map(Json)
 }
 
 pub(crate) async fn prune_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<PruneOperation>, Error> {
     state
-        .call(Action::Image(ImageAction::PruneStatus { request_id: id }))
+        .call(control::PruneStatus { request_id: id })
         .await
+        .map(Json)
 }
 
-pub(crate) async fn image_list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Image(ImageAction::List)).await
+pub(crate) async fn image_list(
+    State(state): State<ApiState>,
+) -> Result<Json<Vec<CatalogEntry>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn image_inspect(
     State(state): State<ApiState>,
     Path(name): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Image(ImageAction::Get { target: name }))
-        .await
+) -> Result<Json<ImageInspection>, Error> {
+    state.call(control::Get { name }).await.map(Json)
 }
 
 pub(crate) async fn preparation(
     State(state): State<ApiState>,
     Path(id): Path<PreparationId>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Image(ImageAction::Preparation { id }))
-        .await
+) -> Result<Json<Preparation>, Error> {
+    state.call(control::GetPreparation { id }).await.map(Json)
 }
 
 #[derive(Serialize)]

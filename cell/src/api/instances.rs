@@ -8,22 +8,24 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use serde_json::Value;
 
 use super::{
-    Action, ApiState, CopyRequest, CreateRequest, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
-    FILES_PROTOCOL, Health, InstanceAction, InstanceRequest, PeerSocket, RunRequest, StartReply,
-    attachments, encode, tcp, transfer,
+    ApiState, CopyRequest, CreateRequest, EXEC_PROTOCOL, ExecRequest, ExecSessionRequest,
+    FILES_PROTOCOL, Health, InstanceRequest, PeerSocket, RunRequest, attachments,
+    control::instances::{self as control, StartReply},
+    tcp, transfer,
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
-    cluster::attachments::Operation,
-    domain::{AttemptId, OperationId, OperationKind, RequestId},
+    cluster::attachments::Operation as AttachmentOperation,
+    domain::{Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId},
     error::{Error, Result},
     host,
     logs::LogStream,
     publication::routing::MAX_ROUTED_ATTEMPTS,
+    runs::{RunIntent, RunResponse},
     runtime::label,
+    store::Creation,
     versions,
     worker::HISTORY_CAPACITY,
 };
@@ -46,101 +48,91 @@ pub(crate) async fn create(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(request): Json<CreateRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Creation>, Error> {
     state
-        .call(Action::Instance(InstanceAction::Create {
+        .call(control::Create {
             request,
             transfer: transfer(&headers)?,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn run_status(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<RunResponse>, Error> {
     state
-        .call(Action::Instance(InstanceAction::RunStatus {
-            request_id: id,
-        }))
+        .call(control::RunStatus { request_id: id })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn cancel_run(
     State(state): State<ApiState>,
     Path(id): Path<RequestId>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<RunIntent>, Error> {
     state
-        .call(Action::Instance(InstanceAction::CancelRun {
-            request_id: id,
-        }))
+        .call(control::CancelRun { request_id: id })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn run(
     State(state): State<ApiState>,
     Json(request): Json<RunRequest>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Instance(InstanceAction::Run { request }))
-        .await
+) -> Result<Json<RunResponse>, Error> {
+    state.call(control::Run { request }).await.map(Json)
 }
 
-pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
-    state.call(Action::Instance(InstanceAction::List)).await
+pub(crate) async fn list(State(state): State<ApiState>) -> Result<Json<Vec<Instance>>, Error> {
+    state.call(control::List).await.map(Json)
 }
 
 pub(crate) async fn inspect(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Instance(InstanceAction::Get { target }))
-        .await
+) -> Result<Json<Instance>, Error> {
+    state.call(control::Get { target }).await.map(Json)
 }
 
 pub(crate) async fn operation(
     State(state): State<ApiState>,
     Path(id): Path<OperationId>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Instance(InstanceAction::Operation { id }))
-        .await
+) -> Result<Json<Operation>, Error> {
+    state.call(control::GetOperation { id }).await.map(Json)
 }
 
 pub(crate) async fn stop(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Operation>, Error> {
     state
-        .call(Action::Instance(InstanceAction::Mutate {
+        .call(control::Mutate {
             target,
             request,
             kind: OperationKind::Stop,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn start(
     State(state): State<ApiState>,
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Operation>, Error> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let reply: StartReply = serde_json::from_value(
-            state
-                .call(Action::Instance(InstanceAction::Start {
-                    target,
-                    request: request.clone(),
-                }))
-                .await?
-                .0,
-        )
-        .map_err(|error| Error::internal("invalid start reply").with_source(error))?;
+        let reply = state
+            .call(control::Start {
+                target,
+                request: request.clone(),
+            })
+            .await?;
         match reply {
-            StartReply::Accepted { operation } => return encode(operation).map(Json),
+            StartReply::Accepted { operation } => return Ok(Json(operation)),
             StartReply::Waiting { instance } => target = instance.to_string(),
         }
 
@@ -157,39 +149,33 @@ pub(crate) async fn start(
 pub(crate) async fn attempts(
     State(state): State<ApiState>,
     Path(target): Path<String>,
-) -> Result<Json<Value>, Error> {
-    state
-        .call(Action::Instance(InstanceAction::Attempts {
-            target,
-            attempt: None,
-        }))
-        .await
+) -> Result<Json<Vec<Attempt>>, Error> {
+    state.call(control::Attempts { target }).await.map(Json)
 }
 
 pub(crate) async fn attempt(
     State(state): State<ApiState>,
     Path((target, attempt)): Path<(String, AttemptId)>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Attempt>, Error> {
     state
-        .call(Action::Instance(InstanceAction::Attempts {
-            target,
-            attempt: Some(attempt),
-        }))
+        .call(control::GetAttempt { target, attempt })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn remove(
     State(state): State<ApiState>,
     Path(target): Path<String>,
     Json(request): Json<InstanceRequest>,
-) -> Result<Json<Value>, Error> {
+) -> Result<Json<Operation>, Error> {
     state
-        .call(Action::Instance(InstanceAction::Mutate {
+        .call(control::Mutate {
             target,
             request,
             kind: OperationKind::Remove,
-        }))
+        })
         .await
+        .map(Json)
 }
 
 pub(crate) async fn exec(
@@ -326,14 +312,12 @@ pub(crate) async fn exec_status(
             .unwrap_or(cell_protocol::GuestResult::Exec {
                 state: cell_protocol::ExecState::Unknown,
             });
-            Ok(Json(serde_json::to_value(result)?).into_response())
+            Ok(Json(result).into_response())
         }
-        Selection::Local { channel: None, .. } => {
-            Ok(Json(serde_json::to_value(cell_protocol::GuestResult::Exec {
-                state: cell_protocol::ExecState::Unknown,
-            })?)
-            .into_response())
-        }
+        Selection::Local { channel: None, .. } => Ok(Json(cell_protocol::GuestResult::Exec {
+            state: cell_protocol::ExecState::Unknown,
+        })
+        .into_response()),
         selection => {
             state
                 .guest_control(
@@ -373,7 +357,7 @@ pub(crate) async fn logs(
         )
         .await?
     {
-        Selection::Complete { result } => Ok(Json(serde_json::to_value(result)?).into_response()),
+        Selection::Complete { result } => Ok(Json(result).into_response()),
         Selection::Remote { target } => {
             if attachments::accepts_proxy(&headers)
                 && let Some(plan) = state
@@ -387,7 +371,7 @@ pub(crate) async fn logs(
                         (*state.root).clone(),
                         plan,
                         target,
-                        Operation::Logs {
+                        AttachmentOperation::Logs {
                             offset: query.offset,
                             stream: LogStream::selected(query.serial),
                         },
@@ -402,7 +386,7 @@ pub(crate) async fn logs(
                 .attachments
                 .open(
                     target,
-                    Operation::Logs {
+                    AttachmentOperation::Logs {
                         offset: query.offset,
                         stream: LogStream::selected(query.serial),
                     },
@@ -414,7 +398,7 @@ pub(crate) async fn logs(
                 crate::cluster::attachments::result(&mut channel),
             )
             .await??;
-            Ok(Json(serde_json::to_value(result)?).into_response())
+            Ok(Json(result).into_response())
         }
         Selection::Local { attempt, .. } => {
             let root = Arc::clone(&state.root);
@@ -427,7 +411,7 @@ pub(crate) async fn logs(
                 )
             })
             .await??;
-            Ok(Json(serde_json::to_value(result)?).into_response())
+            Ok(Json(result).into_response())
         }
     }
 }

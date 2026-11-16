@@ -5,10 +5,10 @@ use axum::{
     response::Response,
 };
 use hyper_util::rt::TokioIo;
-use serde::{Deserialize, Serialize};
 
 use super::{
-    Action, ApiState, GuestEndpoint, InstanceAction, TCP_PROTOCOL, attachments, switching_protocols,
+    ApiState, GuestEndpoint, TCP_PROTOCOL, attachments, control::instances::TcpAttach,
+    switching_protocols,
 };
 use crate::{
     cluster::attachments::{Operation, Target},
@@ -16,8 +16,6 @@ use crate::{
     net::{self, hop},
 };
 
-#[derive(Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Selection {
     Local { endpoint: GuestEndpoint },
     Remote { target: Target },
@@ -37,13 +35,7 @@ pub(crate) async fn attach(
     let permit = Arc::clone(&state.sessions)
         .try_acquire_owned()
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;
-    let selection: Selection = serde_json::from_value(
-        state
-            .call(Action::Instance(InstanceAction::TcpAttach { target, port }))
-            .await?
-            .0,
-    )?;
-    let endpoint = match selection {
+    let endpoint = match state.call(TcpAttach { target, port }).await? {
         Selection::Local { endpoint } => endpoint,
         Selection::Remote { target } => {
             let proxy = attachments::accepts_proxy(request.headers());

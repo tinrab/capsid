@@ -4,7 +4,9 @@ use cell::{
     client::{Client, route},
     domain::{RequestId, Runtime},
     error::{Category, Error, Result},
-    preparation::{Availability, CatalogEntry, ImportRequest, Preparation, PreparationState},
+    preparation::{
+        Availability, CatalogEntry, ImageInspection, ImportRequest, Preparation, PreparationState,
+    },
     pruning::{PruneOperation, PruneRequest, PruneState},
     pull::{PullOperation, PullRequest, PullState},
     storage::CacheUsage,
@@ -200,9 +202,7 @@ async fn image(client: &Client, command: ImageCommand, json: bool) -> Result<()>
             })?;
         }
         ImageCommand::Inspect { name } => {
-            // The daemon's image inspection borrows static strings and has no
-            // deserializable form; the command only relays it.
-            let image: serde_json::Value = client.get(&route::image(&name)?).await?;
+            let image: ImageInspection = client.get(&route::image(&name)?).await?;
             output::print_json(&image)?;
         }
         ImageCommand::Usage => {

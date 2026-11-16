@@ -4,15 +4,14 @@ use axum::{
     routing::{get, post},
 };
 use serde::Serialize;
-use serde_json::Value;
 
 use super::{ApiState, Error};
-use crate::{domain::TransferId, error::Result};
+use crate::{domain::TransferId, error::Result, storage::CacheUsage};
 
-pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<Value>, Error> {
+pub(crate) async fn cache_usage(State(state): State<ApiState>) -> Result<Json<CacheUsage>, Error> {
     let cache = state.cache;
     let usage = tokio::task::spawn_blocking(move || cache.lock()?.usage()).await??;
-    Ok(Json(serde_json::to_value(usage)?))
+    Ok(Json(usage))
 }
 
 #[derive(Serialize)]
