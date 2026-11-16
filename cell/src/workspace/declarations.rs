@@ -3,7 +3,10 @@ use std::{io, slice, str::FromStr};
 use serde::{Deserialize, Serialize};
 
 use super::Access;
-use crate::domain::{self, WorkspaceId};
+use crate::{
+    domain::{self, WorkspaceId},
+    error::Error,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,13 +69,13 @@ fn validate_targets<'a>(targets: impl IntoIterator<Item = &'a str>) -> io::Resul
 }
 
 impl FromStr for MountRequest {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(input: &str) -> io::Result<Self> {
+    fn from_str(input: &str) -> Result<Self, Error> {
         let (mut workspace, mut target, mut access) = (None, None, None);
         for field in input.split(',') {
             let (key, value) = field.split_once('=').ok_or_else(|| {
-                io::Error::other(
+                Error::invalid(
                     "use --workspace workspace=NAME,target=/workspaces/path,mode=ro or rw",
                 )
             })?;
@@ -87,7 +90,7 @@ impl FromStr for MountRequest {
                     });
                 }
                 _ => {
-                    return Err(io::Error::other(
+                    return Err(Error::invalid(
                         "unsupported or duplicate workspace mount field",
                     ));
                 }
@@ -96,9 +99,9 @@ impl FromStr for MountRequest {
 
         let value = Self {
             workspace: workspace
-                .ok_or_else(|| io::Error::other("workspace mount requires workspace=NAME"))?,
+                .ok_or_else(|| Error::invalid("workspace mount requires workspace=NAME"))?,
             target: target.ok_or_else(|| {
-                io::Error::other("workspace mount requires target=/workspaces/path")
+                Error::invalid("workspace mount requires target=/workspaces/path")
             })?,
             access: access.unwrap_or(Access::ReadOnly),
         };

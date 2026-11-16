@@ -12,6 +12,7 @@ use crate::{
     admission::Reservations,
     domain::{Attempt, AttemptId, Instance, InstanceId, NodeId, ObservedState, WorkerRecord},
     egress::grants::{Handle, Scope},
+    error::Error,
     host::StateLayout,
     logs::RetainedLog,
     node::{Capability, Inspection},
@@ -38,10 +39,7 @@ struct Enrolled<'a> {
 }
 
 fn unavailable(what: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("this worker has no {what} adapter"),
-    )
+    Error::unsupported(format!("this worker has no {what} adapter")).into()
 }
 
 impl IntentStore for Enrolled<'_> {

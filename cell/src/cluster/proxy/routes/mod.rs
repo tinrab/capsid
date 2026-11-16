@@ -11,6 +11,7 @@ use super::super::{
 };
 use crate::{
     domain::{AgentTag, AttemptId, ClusterId, NodeId, WorkloadId},
+    error::Error,
     host::IgnoreNotFound,
     ports::PublishedPort,
     publication::wire::Route,
@@ -81,11 +82,11 @@ struct Record {
 }
 
 fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+    Error::invalid(message.to_owned()).into()
 }
 
 fn conflict(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::AlreadyExists, message)
+    Error::conflict(message.to_owned()).into()
 }
 
 fn load(connection: &rusqlite::Connection, node: NodeId) -> io::Result<Option<Record>> {

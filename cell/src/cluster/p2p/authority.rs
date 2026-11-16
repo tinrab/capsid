@@ -2,7 +2,10 @@ use std::{io, path::Path, time::Duration};
 
 use cell_p2p::PeerId;
 
-use crate::cluster::{self, peers};
+use crate::{
+    cluster::{self, peers},
+    error::Error,
+};
 
 struct Authority {
     local_generation: u64,
@@ -103,10 +106,7 @@ impl Origin {
 }
 
 fn denied() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "inner credential differs from the authenticated data peer",
-    )
+    Error::denied("inner credential differs from the authenticated data peer").into()
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::{Display, Formatter, Result},
+    fmt::{self, Display, Formatter},
     io,
     net::IpAddr,
     num::{NonZeroU16, NonZeroU64},
@@ -10,10 +10,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::{RequestId, SecretReference};
+use crate::{
+    domain::{RequestId, SecretReference},
+    error::Error,
+};
 
 pub(crate) fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+    Error::invalid(message).into()
 }
 
 pub fn validate_name(name: &str) -> io::Result<()> {
@@ -144,24 +147,24 @@ pub struct Reference {
 }
 
 impl Display for Reference {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}:{}", self.id, self.revision)
     }
 }
 
 impl FromStr for Reference {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self, Error> {
         let (id, revision) = value
             .split_once(':')
-            .ok_or_else(|| invalid("expected UUID:REVISION"))?;
-        let id = Uuid::parse_str(id).map_err(|_| invalid("invalid network identity"))?;
+            .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
+        let id = Uuid::parse_str(id).map_err(|_| Error::invalid("invalid network identity"))?;
         let revision: NonZeroU64 = revision
             .parse()
-            .map_err(|_| invalid("invalid network revision"))?;
+            .map_err(|_| Error::invalid("invalid network revision"))?;
         if id.is_nil() || revision.get() > i64::MAX as u64 {
-            return Err(invalid("invalid network reference"));
+            return Err(Error::invalid("invalid network reference"));
         }
         Ok(Self { id, revision })
     }

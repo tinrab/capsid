@@ -66,10 +66,10 @@ pub(crate) struct Plan {
 }
 
 fn denied() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
+    Error::denied(
         "workspace data no longer belongs to the authorized client, grant, or storage execution",
     )
+    .into()
 }
 
 pub(crate) fn authorize(

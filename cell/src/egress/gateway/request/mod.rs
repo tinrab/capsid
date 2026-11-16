@@ -2,9 +2,12 @@ use std::{collections::BTreeMap, io};
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
 
-use crate::egress::{
-    access::{self, BrokerRoute, Destination, Operation},
-    grants::Target,
+use crate::{
+    egress::{
+        access::{self, BrokerRoute, Destination, Operation},
+        grants::Target,
+    },
+    error::Error,
 };
 
 pub(crate) struct Prepared {
@@ -17,10 +20,7 @@ pub(crate) struct Prepared {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "invalid or ambiguous gateway request",
-    )
+    Error::invalid("invalid or ambiguous gateway request").into()
 }
 
 pub(crate) fn strip_hop(headers: &mut HeaderMap) -> io::Result<()> {

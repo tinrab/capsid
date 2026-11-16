@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
+    error::Error,
     host::{self, IgnoreNotFound},
     reason, versions,
 };
@@ -330,7 +331,7 @@ pub struct Binding {
 }
 
 fn denied(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, message)
+    Error::denied(message).into()
 }
 
 #[derive(Deserialize, Serialize)]

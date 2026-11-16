@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, RequestId},
+    error::Error,
     image::PreparedImage,
     supervisor::{Purpose, RuntimeMode, SupervisorConfig},
     versions,
@@ -259,11 +260,11 @@ pub(crate) fn open_file(path: &Path) -> io::Result<File> {
 }
 
 fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
+    Error::invalid(message.to_owned()).into()
 }
 
 fn unsupported(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, message)
+    Error::unsupported(message.to_owned()).into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -352,6 +353,7 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+    use crate::error::Category;
 
     #[test]
     fn test_checkpoint_artifact_rejects_mutation_and_symlink() -> io::Result<()> {
@@ -362,8 +364,11 @@ mod tests {
         artifact.verify(&path)?;
         fs::write(&path, b"modified session memory")?;
         assert_eq!(
-            artifact.verify(&path).err().map(|error| error.kind()),
-            Some(io::ErrorKind::InvalidData)
+            artifact
+                .verify(&path)
+                .err()
+                .map(|error| Category::from_io(&error)),
+            Some(Category::InvalidInput)
         );
         let link = directory.path().join("link");
         symlink(&path, &link)?;

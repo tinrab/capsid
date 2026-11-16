@@ -50,6 +50,7 @@ pub use worker::{join, probe, renew};
 
 use crate::{
     domain::{ClusterId, NodeId, RequestId},
+    error::Error,
     host::{self, IgnoreNotFound, StateLayout},
     node::Destination,
     store, versions,
@@ -63,15 +64,15 @@ const CERT_SECONDS: i64 = 24 * 60 * 60;
 pub struct Endpoint(SocketAddr);
 
 impl TryFrom<SocketAddr> for Endpoint {
-    type Error = io::Error;
+    type Error = Error;
 
-    fn try_from(value: SocketAddr) -> io::Result<Self> {
+    fn try_from(value: SocketAddr) -> Result<Self, Error> {
         let private = match value.ip() {
             IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
             IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
         };
         if !private || value.port() == 0 {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "cluster endpoint requires an explicit private or loopback IP and nonzero port",
             ));
         }
@@ -86,12 +87,12 @@ impl From<Endpoint> for SocketAddr {
 }
 
 impl FromStr for Endpoint {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self, Error> {
         value
             .parse::<SocketAddr>()
-            .map_err(io::Error::other)?
+            .map_err(|error| Error::invalid("invalid cluster endpoint").with_source(error))?
             .try_into()
     }
 }
@@ -107,16 +108,14 @@ pub enum Role {
 }
 
 impl FromStr for Role {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self, Error> {
         match value {
             "worker" => Ok(Self::Worker),
             "proxy" => Ok(Self::Proxy),
             "controller" => Ok(Self::Controller),
-            _ => Err(io::Error::other(
-                "role must be worker, proxy, or controller",
-            )),
+            _ => Err(Error::invalid("role must be worker, proxy, or controller")),
         }
     }
 }
@@ -131,16 +130,13 @@ pub enum ControlTransport {
 }
 
 impl FromStr for ControlTransport {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self, Error> {
         match value {
             "tcp" => Ok(Self::Tcp),
             "libp2p" => Ok(Self::Libp2p),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "control transport must be tcp or libp2p",
-            )),
+            _ => Err(Error::invalid("control transport must be tcp or libp2p")),
         }
     }
 }

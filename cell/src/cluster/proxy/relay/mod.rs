@@ -12,6 +12,7 @@ use super::super::{
 };
 use crate::{
     domain::{AgentTag, NodeId},
+    error::Error,
     host,
     node::{Capability, Destination, Ingress},
     versions,
@@ -76,7 +77,7 @@ pub(crate) struct Plan {
 }
 
 fn conflict(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::AlreadyExists, message)
+    Error::conflict(message.to_owned()).into()
 }
 
 fn records(connection: &rusqlite::Connection) -> io::Result<Vec<Record>> {

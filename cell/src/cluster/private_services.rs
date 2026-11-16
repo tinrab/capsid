@@ -32,6 +32,7 @@ use super::{
 use crate::{
     client::Stream,
     domain::{AttemptId, DesiredState, InstanceId, NodeId, ServiceId},
+    error::Error,
     host::StateLayout,
     node::{Capability, Ingress, Inspection},
     private_network::ConnectRequest,
@@ -70,7 +71,7 @@ enum Request {
 }
 
 fn denied(reason: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, reason)
+    Error::denied(reason.to_owned()).into()
 }
 
 pub(crate) fn capable(report: &Inspection) -> bool {

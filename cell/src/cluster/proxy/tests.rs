@@ -18,7 +18,7 @@ use crate::{
 type Result = std::result::Result<(), Box<dyn Error>>;
 
 fn endpoint() -> io::Result<Endpoint> {
-    free_address()?.try_into()
+    Ok(Endpoint::try_from(free_address()?)?)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

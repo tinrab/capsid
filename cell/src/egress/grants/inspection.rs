@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt, io, str::FromStr};
+use std::{collections::BTreeMap, fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,6 +6,7 @@ use super::{Grant, Reservation, Usage};
 use crate::{
     domain::RequestId,
     egress::access::{BrokerRoute, Policy, Reference},
+    error::Error,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,16 +88,15 @@ impl fmt::Display for OperationFilter {
 }
 
 impl FromStr for OperationFilter {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self, Error> {
         match value {
             "all" => Ok(Self::All),
             "open" => Ok(Self::Open),
             "closed" => Ok(Self::Closed),
             "uncertain" => Ok(Self::Uncertain),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            _ => Err(Error::invalid(
                 "operation state must be all, open, closed, or uncertain",
             )),
         }

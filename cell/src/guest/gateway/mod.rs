@@ -310,7 +310,7 @@ fn respond(result: io::Result<Value>) -> Response<Full<Bytes>> {
 }
 
 fn not_found() -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, "unknown local Cell endpoint")
+    Error::not_found("unknown local Cell endpoint").into()
 }
 
 async fn authority(context: &Context, operation: GuestOperation) -> io::Result<GuestReply> {

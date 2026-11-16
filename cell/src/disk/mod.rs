@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, InstanceId, ProcessIdentity, VolumeId},
+    error::Error,
     fault,
     host::{self, IgnoreNotFound, StateLayout},
     recovery, versions,
@@ -752,13 +753,11 @@ pub(crate) fn collect_attempt(root: &Path, attempt: AttemptId) -> io::Result<()>
 }
 
 fn busy(disk: Disk) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::WouldBlock,
-        format!(
-            "writable disk {} is owned by another VM or an uncertain launch",
-            disk.stem()
-        ),
-    )
+    Error::busy(format!(
+        "writable disk {} is owned by another VM or an uncertain launch",
+        disk.stem()
+    ))
+    .into()
 }
 
 pub(crate) struct RecoveryInventory {

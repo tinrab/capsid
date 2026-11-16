@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     admission::Reservations,
     domain::{AttemptId, CleanupState, PreparationId, RequestId, Runtime},
+    error::Error,
     host::{
         self,
         internal::{Invocation, Task},
@@ -69,15 +70,12 @@ impl Default for BuilderConcurrency {
 }
 
 impl FromStr for BuilderConcurrency {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self, Error> {
         match value.parse::<u8>() {
             Ok(limit @ 1..=4) => Ok(Self(limit)),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "builder concurrency must be 1..=4",
-            )),
+            _ => Err(Error::invalid("builder concurrency must be 1..=4")),
         }
     }
 }

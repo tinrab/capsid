@@ -177,7 +177,7 @@ async fn test_lost_enrollment_and_renewal_responses_recover_the_original_certifi
 }
 
 fn endpoint() -> io::Result<Endpoint> {
-    free_address()?.try_into()
+    Ok(Endpoint::try_from(free_address()?)?)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -9,6 +9,7 @@ use crate::{
         EgressPolicy,
         grants::{self, Handle, Scope},
     },
+    error::Error,
     host,
     node::Capability,
     secrets::HostKey,
@@ -86,10 +87,7 @@ pub(crate) enum Action {
 }
 
 fn denied() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "enrolled network authority denied",
-    )
+    Error::denied("enrolled network authority denied").into()
 }
 
 pub(crate) fn execute(

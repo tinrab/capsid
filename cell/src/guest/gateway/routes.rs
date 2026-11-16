@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, RequestId},
+    error::Error,
     ledger::{
         AppendRequest, Binding, LeaseRequest, LeaseToken, LedgerOperation, LedgerReply,
         MAX_ENTRY_BYTES, MAX_READ_ENTRIES, MAX_READ_WAIT, MAX_SNAPSHOT_BYTES, Query,
@@ -416,7 +417,7 @@ fn number(query: &BTreeMap<String, String>, key: &str) -> io::Result<Option<u64>
 }
 
 fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
+    Error::invalid(message.to_owned()).into()
 }
 
 async fn ledger_call(
