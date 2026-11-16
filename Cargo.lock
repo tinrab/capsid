@@ -809,11 +809,13 @@ dependencies = [
 name = "cell-raft"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "openraft",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
 ]
 

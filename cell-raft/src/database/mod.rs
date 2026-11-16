@@ -7,134 +7,95 @@ use std::{
 
 use openraft::{
     Entry, EntryPayload, LogId, OptionalSend, RaftSnapshotBuilder, Snapshot, SnapshotMeta,
-    StorageError, StorageIOError, StoredMembership, storage::RaftStateMachine,
+    StorageError, StoredMembership, storage::RaftStateMachine,
 };
 use rusqlite::{
-    Connection, Error as SqliteError, ErrorCode, MAIN_DB, OptionalExtension, backup::Progress,
-    params, session::ConflictAction,
+    Connection, Error as SqliteError, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
+    backup::Progress, params, session::ConflictAction,
 };
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
-    BasicNode, NodeId, TypeConfig, base64,
-    log::{connect, read_meta, write_meta},
+    BasicNode, Error, NodeId, Outcome, Result, TypeConfig,
+    error::storage,
+    log::{self, connect, first_index, last_index, read_meta, write_meta},
     snapshot::{self, Files},
 };
 
-pub const APPLIED_TABLE: &str = "raft_applied";
+const APPLIED_TABLE: &str = "raft_applied";
 
 const PROGRESS: &str = "progress";
 
-pub fn applied_index(database: &Connection) -> io::Result<Option<u64>> {
-    let exists: bool = database
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-            [APPLIED_TABLE],
-            |row| row.get(0),
-        )
-        .map_err(io::Error::other)?;
+const MAX_NAME_BYTES: u32 = 1024;
+
+type Applied = (Option<LogId<NodeId>>, StoredMembership<NodeId, BasicNode>);
+
+pub fn applied_index(database: &Connection) -> Result<Option<u64>> {
+    let exists: bool = database.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [APPLIED_TABLE],
+        |row| row.get(0),
+    )?;
     if !exists {
         return Ok(None);
     }
-    applied(database)
-        .map(|(log_id, _)| log_id.map(|log_id| log_id.index))
-        .map_err(|error| io::Error::other(error.to_string()))
+    Ok(applied(database)?.0.map(|log_id| log_id.index))
 }
 
-pub fn caught_up(log: &Path, name: &str, database: &Connection) -> io::Result<bool> {
-    let log = Connection::open_with_flags(log, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(io::Error::other)?;
-    let progress = read_meta::<Applied>(&log, PROGRESS)
-        .map_err(|error| io::Error::other(error.to_string()))?
+pub fn replicated_tables(database: &Connection) -> Result<Vec<String>> {
+    let mut statement = database.prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'
+            AND name<>?1",
+    )?;
+    let tables = statement
+        .query_map([APPLIED_TABLE], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(tables)
+}
+
+pub fn caught_up(log: &Path, name: &str, database: &Connection) -> Result<bool> {
+    let log = Connection::open_with_flags(log, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let progress = read_meta::<Applied>(&log, PROGRESS)?
         .and_then(|(log_id, _)| log_id)
         .map_or(0, |log_id| log_id.index);
-    let last: Option<i64> = log
-        .query_row("SELECT MAX(position) FROM raft_log", [], |row| row.get(0))
-        .map_err(io::Error::other)?;
-    if last.is_some_and(|last| last as u64 > progress) {
+    if last_index(&log)?.is_some_and(|last| last > progress) {
         return Ok(false);
     }
 
     let from = applied_index(database)?.unwrap_or(0);
-    let mut statement = log
-        .prepare("SELECT record FROM raft_log WHERE position>?1 AND position<=?2")
-        .map_err(io::Error::other)?;
-    let records = statement
-        .query_map(params![from as i64, progress as i64], |row| {
-            row.get::<_, String>(0)
-        })
-        .map_err(io::Error::other)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(io::Error::other)?;
-    for record in records {
-        let entry: Entry<TypeConfig> = serde_json::from_str(&record).map_err(io::Error::other)?;
-        if let EntryPayload::Normal(command) = entry.payload
-            && serde_json::from_str::<Command>(&command)
-                .map_err(io::Error::other)?
-                .database
-                == name
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let pending = log::entries(&log, from + 1, progress + 1)?;
+    Ok(!pending.iter().any(
+        |entry| matches!(&entry.payload, EntryPayload::Normal(command) if command.database == name),
+    ))
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Command {
-    database: String,
-    changeset: String,
-}
-
-pub const REJECTED: &str = "rejected";
-
-pub fn changeset_command(database: &str, changeset: &[u8]) -> String {
-    serde_json::to_string(&Command {
-        database: database.to_owned(),
-        changeset: base64::encode(changeset),
-    })
-    .unwrap_or_default()
-}
-
-fn failed(error: impl std::error::Error + 'static) -> StorageError<NodeId> {
-    StorageIOError::write(&error).into()
-}
-
-type Applied = (Option<LogId<NodeId>>, StoredMembership<NodeId, BasicNode>);
-
-fn applied(connection: &Connection) -> Result<Applied, StorageError<NodeId>> {
+fn applied(connection: &Connection) -> Result<Applied> {
     let record: Option<(String, String)> = connection
         .query_row(
             &format!("SELECT log_id, membership FROM {APPLIED_TABLE} WHERE id=1"),
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()
-        .map_err(failed)?;
+        .optional()?;
     match record {
         None => Ok((None, StoredMembership::default())),
         Some((log_id, membership)) => Ok((
-            serde_json::from_str(&log_id).map_err(failed)?,
-            serde_json::from_str(&membership).map_err(failed)?,
+            serde_json::from_str(&log_id)?,
+            serde_json::from_str(&membership)?,
         )),
     }
 }
 
-fn record_applied(connection: &Connection, applied: &Applied) -> Result<(), StorageError<NodeId>> {
-    connection
-        .execute(
-            &format!(
-                "INSERT INTO {APPLIED_TABLE}(id,log_id,membership) VALUES(1,?1,?2)
-                 ON CONFLICT(id) DO UPDATE SET log_id=excluded.log_id, membership=excluded.membership"
-            ),
-            params![
-                serde_json::to_string(&applied.0).map_err(failed)?,
-                serde_json::to_string(&applied.1).map_err(failed)?
-            ],
-        )
-        .map_err(failed)?;
+fn record_applied(connection: &Connection, applied: &Applied) -> Result<()> {
+    connection.execute(
+        &format!(
+            "INSERT INTO {APPLIED_TABLE}(id,log_id,membership) VALUES(1,?1,?2)
+             ON CONFLICT(id) DO UPDATE SET log_id=excluded.log_id, membership=excluded.membership"
+        ),
+        params![
+            serde_json::to_string(&applied.0)?,
+            serde_json::to_string(&applied.1)?
+        ],
+    )?;
     Ok(())
 }
 
@@ -145,24 +106,41 @@ struct Database {
 }
 
 impl Database {
-    fn apply(&self, entries: &[Entry<TypeConfig>]) -> Result<Vec<u64>, StorageError<NodeId>> {
-        let mut rejected = Vec::new();
-        let mut targeted = Vec::new();
-        for entry in entries {
-            if let EntryPayload::Normal(command) = &entry.payload {
-                let command: Command = serde_json::from_str(command).map_err(failed)?;
-                if command.database == self.name {
-                    targeted.push((entry.log_id, command));
-                }
-            }
-        }
+    fn open(name: &str, path: &Path) -> Result<Self> {
+        // The log is the durable record. A crash loses only whole transactions
+        // with their applied entry, which Raft re-applies, so
+        // `synchronous=NORMAL` avoids a second fsync.
+        let connection = Connection::open(path)?;
+        connection.execute_batch(&format!(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS {APPLIED_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1),
+                log_id TEXT NOT NULL, membership TEXT NOT NULL);"
+        ))?;
+        Ok(Self {
+            name: name.to_owned(),
+            path: path.to_path_buf(),
+            connection: Mutex::new(connection),
+        })
+    }
 
+    fn apply(&self, entries: &[Entry<TypeConfig>]) -> Result<Vec<u64>> {
+        let targeted: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| match &entry.payload {
+                EntryPayload::Normal(command) if command.database == self.name => {
+                    Some((entry.log_id, command))
+                }
+                _ => None,
+            })
+            .collect();
+        let mut rejected = Vec::new();
         if targeted.is_empty() {
             return Ok(rejected);
         }
 
         let mut connection = self.lock();
-        let transaction = connection.transaction().map_err(failed)?;
+        let transaction = connection.transaction()?;
         let mut record = applied(&transaction)?;
         for (log_id, command) in targeted {
             if record
@@ -172,10 +150,9 @@ impl Database {
                 continue;
             }
 
-            let changeset = base64::decode(&command.changeset).map_err(failed)?;
             // An aborted apply rolls back its partial changes.
             match transaction.apply_strm(
-                &mut changeset.as_slice(),
+                &mut command.changeset.as_slice(),
                 None::<fn(&str) -> bool>,
                 |_, _| ConflictAction::SQLITE_CHANGESET_ABORT,
             ) {
@@ -185,15 +162,19 @@ impl Database {
                 {
                     rejected.push(log_id.index);
                 }
-                Err(error) => return Err(failed(error)),
+                Err(error) => return Err(error.into()),
             }
 
             record.0 = Some(log_id);
         }
 
         record_applied(&transaction, &record)?;
-        transaction.commit().map_err(failed)?;
+        transaction.commit()?;
         Ok(rejected)
+    }
+
+    fn applied_index(&self) -> Result<u64> {
+        Ok(applied(&self.lock())?.0.map_or(0, |log_id| log_id.index))
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -208,19 +189,19 @@ impl Database {
         PathBuf::from(name)
     }
 
-    fn copy_into(&self, out: &mut File) -> io::Result<()> {
+    fn copy_into(&self, out: &mut File) -> Result<()> {
         let scratch = self.scratch();
         let result = (|| {
-            self.lock()
-                .backup(MAIN_DB, &scratch, None)
-                .map_err(io::Error::other)?;
+            self.lock().backup(MAIN_DB, &scratch, None)?;
             let mut copy = File::open(&scratch)?;
             let size = copy.metadata()?.len();
             out.write_all(&(self.name.len() as u32).to_be_bytes())?;
             out.write_all(self.name.as_bytes())?;
             out.write_all(&size.to_be_bytes())?;
             if io::copy(&mut copy, out)? != size {
-                return Err(io::Error::other("database copy changed while copying"));
+                return Err(Error::InvalidSnapshot(
+                    "database copy changed while copying",
+                ));
             }
             Ok(())
         })();
@@ -228,48 +209,45 @@ impl Database {
         result
     }
 
-    fn restore(&self, input: &mut dyn Read, size: u64) -> io::Result<()> {
+    fn restore(&self, input: &mut dyn Read, size: u64) -> Result<()> {
         let scratch = self.scratch();
         let result = (|| {
             let mut file = File::create_new(&scratch)?;
             if io::copy(&mut input.take(size), &mut file)? != size {
-                return Err(invalid_snapshot());
+                return Err(Error::InvalidSnapshot("database copy is truncated"));
             }
 
             drop(file);
             self.lock()
-                .restore(MAIN_DB, &scratch, None::<fn(Progress)>)
-                .map_err(io::Error::other)
+                .restore(MAIN_DB, &scratch, None::<fn(Progress)>)?;
+            Ok(())
         })();
         let _ = fs::remove_file(&scratch);
         result
     }
 }
 
-fn invalid_snapshot() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid database snapshot")
-}
-
 fn read_copies(
     input: &mut impl Read,
-    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<()>,
-) -> io::Result<()> {
+    mut visit: impl FnMut(&str, u64, &mut dyn Read) -> Result<()>,
+) -> Result<()> {
     loop {
         let mut length = [0; 4];
         match input.read_exact(&mut length) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
 
         let length = u32::from_be_bytes(length);
-        if length > 1024 {
-            return Err(invalid_snapshot());
+        if length > MAX_NAME_BYTES {
+            return Err(Error::InvalidSnapshot("database name is too long"));
         }
 
         let mut name = vec![0; length as usize];
         input.read_exact(&mut name)?;
-        let name = String::from_utf8(name).map_err(|_| invalid_snapshot())?;
+        let name = String::from_utf8(name)
+            .map_err(|_| Error::InvalidSnapshot("database name is not UTF-8"))?;
         let mut size = [0; 8];
         input.read_exact(&mut size)?;
         let size = u64::from_be_bytes(size);
@@ -277,49 +255,32 @@ fn read_copies(
         visit(&name, size, &mut copy)?;
         io::copy(&mut copy, &mut io::sink())?;
         if copy.limit() != 0 {
-            return Err(invalid_snapshot());
+            return Err(Error::InvalidSnapshot("database copy is truncated"));
         }
     }
 }
 
 #[derive(Clone)]
-pub struct DatabaseStore {
+pub(crate) struct DatabaseStore {
     databases: Arc<Vec<Database>>,
     log: Arc<Mutex<Connection>>,
     snapshots: Files,
 }
 
 impl DatabaseStore {
-    pub fn open(databases: &[(&str, &Path)], log: &Path) -> io::Result<Self> {
-        let mut opened = Vec::new();
-        for (name, path) in databases {
-            // The log is the durable record. A crash loses only whole
-            // transactions with their applied entry, which Raft re-applies, so
-            // `synchronous=NORMAL` avoids a second fsync.
-            let connection = Connection::open(path).map_err(io::Error::other)?;
-            connection
-                .execute_batch(&format!(
-                    "PRAGMA journal_mode=WAL;
-                     PRAGMA synchronous=NORMAL;
-                     CREATE TABLE IF NOT EXISTS {APPLIED_TABLE} (id INTEGER PRIMARY KEY CHECK (id = 1),
-                        log_id TEXT NOT NULL, membership TEXT NOT NULL);"
-                ))
-                .map_err(io::Error::other)?;
-            opened.push(Database {
-                name: (*name).to_owned(),
-                path: path.to_path_buf(),
-                connection: Mutex::new(connection),
-            });
-        }
-
-        if opened.is_empty() {
-            return Err(io::Error::other("a database machine needs a database"));
+    pub(crate) fn open(databases: &[(&str, &Path)], log: &Path) -> Result<Self> {
+        let databases = databases
+            .iter()
+            .map(|(name, path)| Database::open(name, path))
+            .collect::<Result<Vec<_>>>()?;
+        if databases.is_empty() {
+            return Err(Error::NoDatabases);
         }
 
         let snapshots = Files::new(log);
         snapshots.clean()?;
         let store = Self {
-            databases: Arc::new(opened),
+            databases: Arc::new(databases),
             log: Arc::new(Mutex::new(connect(log)?)),
             snapshots,
         };
@@ -333,121 +294,53 @@ impl DatabaseStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn catch_up(&self) -> io::Result<()> {
-        let (progress, _) = self
-            .state()
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let Some(progress) = progress else {
+    fn catch_up(&self) -> Result<()> {
+        let Some(progress) = self.state()?.0 else {
             return Ok(());
         };
         let log = self.log();
-        let first: Option<i64> = log
-            .query_row("SELECT MIN(position) FROM raft_log", [], |row| row.get(0))
-            .map_err(io::Error::other)?;
-        let first = first.map_or(progress.index + 1, |first| first as u64);
+        let first = first_index(&log)?.unwrap_or(progress.index + 1);
         for database in self.databases.iter() {
-            let mut from = applied(&database.lock())
-                .map_err(|error| io::Error::other(error.to_string()))?
-                .0
-                .map_or(0, |log_id| log_id.index);
+            let mut from = database.applied_index()?;
             if from >= progress.index {
                 continue;
             }
 
             if from + 1 < first {
-                let (meta, mut file) = self
-                    .snapshots
-                    .current()?
-                    .ok_or_else(|| io::Error::other("purged entries have no snapshot"))?;
-                snapshot::read_meta(&mut file)?;
-                let mut found = false;
-                read_copies(&mut file, |name, size, copy| {
-                    if name == database.name {
-                        found = true;
-                        database.restore(copy, size)?;
-                    }
-                    Ok(())
-                })?;
-                if !found {
-                    return Err(io::Error::other("snapshot lacks a machine database"));
-                }
-
-                from = meta.last_log_id.map_or(0, |log_id| log_id.index);
+                from = self.restore_from_snapshot(database)?;
             }
 
-            let mut statement = log
-                .prepare("SELECT record FROM raft_log WHERE position>?1 AND position<=?2 ORDER BY position")
-                .map_err(io::Error::other)?;
-            let entries = statement
-                .query_map(params![from as i64, progress.index as i64], |row| {
-                    row.get::<_, String>(0)
-                })
-                .map_err(io::Error::other)?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(io::Error::other)?
-                .iter()
-                .map(|record| serde_json::from_str::<Entry<TypeConfig>>(record))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(io::Error::other)?;
-            database
-                .apply(&entries)
-                .map_err(|error| io::Error::other(error.to_string()))?;
+            let entries = log::entries(&log, from + 1, progress.index + 1)?;
+            database.apply(&entries)?;
         }
         Ok(())
     }
 
-    fn state(&self) -> Result<Applied, StorageError<NodeId>> {
+    fn restore_from_snapshot(&self, database: &Database) -> Result<u64> {
+        let (meta, mut file) = self
+            .snapshots
+            .current()?
+            .ok_or(Error::InvalidSnapshot("purged entries have no snapshot"))?;
+        snapshot::read_meta(&mut file)?;
+        let mut found = false;
+        read_copies(&mut file, |name, size, copy| {
+            if name == database.name {
+                found = true;
+                database.restore(copy, size)?;
+            }
+            Ok(())
+        })?;
+        if !found {
+            return Err(Error::MissingDatabase(database.name.clone()));
+        }
+        Ok(meta.last_log_id.map_or(0, |log_id| log_id.index))
+    }
+
+    fn state(&self) -> Result<Applied> {
         Ok(read_meta(&self.log(), PROGRESS)?.unwrap_or_default())
     }
 
-    pub fn applied(&self) -> io::Result<Option<u64>> {
-        self.state()
-            .map(|(log_id, _)| log_id.map(|log_id| log_id.index))
-            .map_err(|error| io::Error::other(error.to_string()))
-    }
-}
-
-impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
-    async fn build_snapshot(&mut self) -> Result<Snapshot<TypeConfig>, StorageError<NodeId>> {
-        // Apply runs on the same task, so every database is at the same entry.
-        let (last_log_id, last_membership) = self.state()?;
-        let meta = SnapshotMeta {
-            last_log_id,
-            last_membership,
-            snapshot_id: format!(
-                "{}-{}",
-                last_log_id.map_or(0, |log_id| log_id.index),
-                snapshot::unique()
-            ),
-        };
-        let file = self
-            .snapshots
-            .build(&meta, |file| {
-                self.databases
-                    .iter()
-                    .try_for_each(|database| database.copy_into(file))
-            })
-            .map_err(failed)?;
-        Ok(Snapshot {
-            meta,
-            snapshot: Box::new(file),
-        })
-    }
-}
-
-impl RaftStateMachine<TypeConfig> for DatabaseStore {
-    type SnapshotBuilder = Self;
-
-    async fn applied_state(&mut self) -> Result<Applied, StorageError<NodeId>> {
-        self.state()
-    }
-
-    async fn apply<I>(&mut self, entries: I) -> Result<Vec<String>, StorageError<NodeId>>
-    where
-        I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
-        I::IntoIter: OptionalSend,
-    {
-        let entries: Vec<_> = entries.into_iter().collect();
+    fn apply_entries(&self, entries: Vec<Entry<TypeConfig>>) -> Result<Vec<Outcome>> {
         let mut rejected = Vec::new();
         for database in self.databases.iter() {
             rejected.extend(database.apply(&entries)?);
@@ -468,47 +361,57 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
             .iter()
             .map(|entry| {
                 if rejected.contains(&entry.log_id.index) {
-                    REJECTED.to_owned()
+                    Outcome::Rejected
                 } else {
-                    String::new()
+                    Outcome::Applied
                 }
             })
             .collect())
     }
 
-    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
-        self.clone()
+    fn build(&self) -> Result<Snapshot<TypeConfig>> {
+        // Apply runs on the same task, so every database is at the same entry.
+        let (last_log_id, last_membership) = self.state()?;
+        let meta = SnapshotMeta {
+            last_log_id,
+            last_membership,
+            snapshot_id: format!(
+                "{}-{}",
+                last_log_id.map_or(0, |log_id| log_id.index),
+                snapshot::unique()
+            ),
+        };
+        let file = self.snapshots.build(&meta, |file| {
+            self.databases
+                .iter()
+                .try_for_each(|database| database.copy_into(file))
+        })?;
+        Ok(Snapshot {
+            meta,
+            snapshot: Box::new(file),
+        })
     }
 
-    async fn begin_receiving_snapshot(
-        &mut self,
-    ) -> Result<Box<tokio::fs::File>, StorageError<NodeId>> {
-        Ok(Box::new(self.snapshots.receive().map_err(failed)?))
-    }
-
-    async fn install_snapshot(
-        &mut self,
+    async fn install(
+        &self,
         meta: &SnapshotMeta<NodeId, BasicNode>,
-        snapshot: Box<tokio::fs::File>,
-    ) -> Result<(), StorageError<NodeId>> {
-        let mut file = self
-            .snapshots
-            .install(meta, *snapshot)
-            .await
-            .map_err(failed)?;
-        let mut restored = 0;
+        snapshot: tokio::fs::File,
+    ) -> Result<()> {
+        let mut file = self.snapshots.install(meta, snapshot).await?;
+        let mut restored = Vec::new();
         read_copies(&mut file, |name, size, copy| {
             if let Some(database) = self.databases.iter().find(|database| database.name == name) {
                 database.restore(copy, size)?;
-                restored += 1;
+                restored.push(name.to_owned());
             }
             Ok(())
-        })
-        .map_err(failed)?;
-        if restored != self.databases.len() {
-            return Err(failed(io::Error::other(
-                "snapshot lacks a machine database",
-            )));
+        })?;
+        if let Some(missing) = self
+            .databases
+            .iter()
+            .find(|database| !restored.contains(&database.name))
+        {
+            return Err(Error::MissingDatabase(missing.name.clone()));
         }
         write_meta(
             &self.log(),
@@ -517,17 +420,63 @@ impl RaftStateMachine<TypeConfig> for DatabaseStore {
         )
     }
 
+    fn current(&self) -> Result<Option<Snapshot<TypeConfig>>> {
+        Ok(self.snapshots.current()?.map(|(meta, file)| Snapshot {
+            meta,
+            snapshot: Box::new(tokio::fs::File::from_std(file)),
+        }))
+    }
+}
+
+impl RaftSnapshotBuilder<TypeConfig> for DatabaseStore {
+    async fn build_snapshot(
+        &mut self,
+    ) -> std::result::Result<Snapshot<TypeConfig>, StorageError<NodeId>> {
+        self.build().map_err(storage)
+    }
+}
+
+impl RaftStateMachine<TypeConfig> for DatabaseStore {
+    type SnapshotBuilder = Self;
+
+    async fn applied_state(&mut self) -> std::result::Result<Applied, StorageError<NodeId>> {
+        self.state().map_err(storage)
+    }
+
+    async fn apply<I>(
+        &mut self,
+        entries: I,
+    ) -> std::result::Result<Vec<Outcome>, StorageError<NodeId>>
+    where
+        I: IntoIterator<Item = Entry<TypeConfig>> + OptionalSend,
+        I::IntoIter: OptionalSend,
+    {
+        self.apply_entries(entries.into_iter().collect())
+            .map_err(storage)
+    }
+
+    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
+        self.clone()
+    }
+
+    async fn begin_receiving_snapshot(
+        &mut self,
+    ) -> std::result::Result<Box<tokio::fs::File>, StorageError<NodeId>> {
+        Ok(Box::new(self.snapshots.receive().map_err(storage)?))
+    }
+
+    async fn install_snapshot(
+        &mut self,
+        meta: &SnapshotMeta<NodeId, BasicNode>,
+        snapshot: Box<tokio::fs::File>,
+    ) -> std::result::Result<(), StorageError<NodeId>> {
+        self.install(meta, *snapshot).await.map_err(storage)
+    }
+
     async fn get_current_snapshot(
         &mut self,
-    ) -> Result<Option<Snapshot<TypeConfig>>, StorageError<NodeId>> {
-        Ok(self
-            .snapshots
-            .current()
-            .map_err(failed)?
-            .map(|(meta, file)| Snapshot {
-                meta,
-                snapshot: Box::new(tokio::fs::File::from_std(file)),
-            }))
+    ) -> std::result::Result<Option<Snapshot<TypeConfig>>, StorageError<NodeId>> {
+        self.current().map_err(storage)
     }
 }
 

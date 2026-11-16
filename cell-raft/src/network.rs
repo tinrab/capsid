@@ -9,9 +9,9 @@ use openraft::{
         InstallSnapshotResponse, VoteRequest, VoteResponse,
     },
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
-use crate::{BasicNode, NodeId, Raft, TypeConfig, base64};
+use crate::{BasicNode, NodeId, Raft, TypeConfig};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,18 +28,9 @@ pub struct Chunk {
     vote: Vote<NodeId>,
     meta: SnapshotMeta<NodeId, BasicNode>,
     offset: u64,
-    #[serde(serialize_with = "encode", deserialize_with = "decode")]
+    #[serde(with = "crate::encoding")]
     data: Vec<u8>,
     done: bool,
-}
-
-fn encode<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&base64::encode(data))
-}
-
-fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    base64::decode(&text).map_err(serde::de::Error::custom)
 }
 
 impl From<InstallSnapshotRequest<TypeConfig>> for Chunk {
@@ -99,17 +90,17 @@ pub async fn serve(raft: &Raft, request: Request) -> Response {
     }
 }
 
-pub struct Network<T> {
+pub(crate) struct Network<T> {
     transport: T,
 }
 
 impl<T> Network<T> {
-    pub fn new(transport: T) -> Self {
+    pub(crate) fn new(transport: T) -> Self {
         Self { transport }
     }
 }
 
-pub struct Connection<T> {
+pub(crate) struct Connection<T> {
     transport: T,
     target: NodeId,
     node: BasicNode,

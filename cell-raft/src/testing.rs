@@ -1,0 +1,247 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use rusqlite::{Connection, session::Session};
+
+use crate::{
+    BasicNode, Command, NodeId, Outcome, Raft, Request, Response, Timing, Transport, initialize,
+    propose, serve, start,
+};
+
+pub(crate) type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
+
+pub(crate) const TIMING: Timing = Timing {
+    heartbeat: Duration::from_millis(50),
+    election: Duration::from_millis(300),
+    snapshot_entries: 10_000,
+};
+
+pub(crate) const MAIN: &str = "main";
+
+pub(crate) const EXTRA: &str = "extra";
+
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)";
+
+const POLL: Duration = Duration::from_millis(50);
+
+const POLLS: u32 = 200;
+
+#[derive(Default)]
+struct Members {
+    running: BTreeMap<NodeId, Raft>,
+    isolated: BTreeSet<NodeId>,
+}
+
+#[derive(Clone)]
+struct Router {
+    from: NodeId,
+    members: Arc<Mutex<Members>>,
+}
+
+impl Transport for Router {
+    async fn call(
+        &self,
+        target: NodeId,
+        _node: &BasicNode,
+        request: Request,
+    ) -> io::Result<Response> {
+        let raft = {
+            let members = self
+                .members
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if members.isolated.contains(&self.from) || members.isolated.contains(&target) {
+                return Err(io::Error::new(io::ErrorKind::NotConnected, "partitioned"));
+            }
+            members
+                .running
+                .get(&target)
+                .cloned()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "member is down"))?
+        };
+        // Round trip through JSON, as a real transport would.
+        let request: Request = serde_json::from_slice(&serde_json::to_vec(&request)?)?;
+        let response = serve(&raft, request).await;
+        Ok(serde_json::from_slice(&serde_json::to_vec(&response)?)?)
+    }
+}
+
+pub(crate) struct Cluster {
+    root: tempfile::TempDir,
+    members: Arc<Mutex<Members>>,
+    timing: Timing,
+}
+
+impl Cluster {
+    pub(crate) fn create(timing: Timing) -> Result<Self> {
+        Ok(Self {
+            root: tempfile::tempdir()?,
+            members: Arc::default(),
+            timing,
+        })
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub(crate) fn database(&self, name: &str, id: NodeId) -> PathBuf {
+        self.root().join(format!("{name}-{id}.db"))
+    }
+
+    fn members(&self) -> MutexGuard<'_, Members> {
+        self.members
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) async fn start(&self, id: NodeId) -> Result<Raft> {
+        let (main, extra) = (self.database(MAIN, id), self.database(EXTRA, id));
+        // Schema is part of each member's initial state, as controller migrations are.
+        Connection::open(&main)?.execute_batch(SCHEMA)?;
+        Connection::open(&extra)?.execute_batch(SCHEMA)?;
+        let router = Router {
+            from: id,
+            members: Arc::clone(&self.members),
+        };
+        let raft = start(
+            id,
+            &self.root().join(format!("log-{id}.db")),
+            &[(MAIN, &main), (EXTRA, &extra)],
+            router,
+            self.timing,
+        )
+        .await?;
+        self.members().running.insert(id, raft.clone());
+        Ok(raft)
+    }
+
+    pub(crate) async fn start_all(&self, ids: &[NodeId]) -> Result {
+        for id in ids {
+            self.start(*id).await?;
+        }
+        initialize(&self.raft(ids[0])?, voters(ids)).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn stop(&self, id: NodeId) -> Result {
+        let raft = self.members().running.remove(&id);
+        if let Some(raft) = raft {
+            raft.shutdown().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn raft(&self, id: NodeId) -> Result<Raft> {
+        Ok(self
+            .members()
+            .running
+            .get(&id)
+            .cloned()
+            .ok_or("member is down")?)
+    }
+
+    pub(crate) fn isolate(&self, id: NodeId, isolated: bool) {
+        let mut members = self.members();
+        if isolated {
+            members.isolated.insert(id);
+        } else {
+            members.isolated.remove(&id);
+        }
+    }
+
+    pub(crate) async fn leader(&self, among: &[NodeId]) -> Result<NodeId> {
+        wait(|| {
+            let members = self.members();
+            let leaders: Vec<_> = among
+                .iter()
+                .filter_map(|id| members.running.get(id))
+                .filter_map(|raft| raft.metrics().borrow().current_leader)
+                .collect();
+            let leader = *leaders.first()?;
+            (among.contains(&leader)
+                && leaders.iter().filter(|other| **other == leader).count() * 2 > among.len())
+            .then_some(leader)
+        })
+        .await
+    }
+
+    pub(crate) fn names(&self, database: &str, id: NodeId) -> Vec<String> {
+        Connection::open(self.database(database, id))
+            .and_then(|connection| {
+                let mut statement = connection.prepare("SELECT name FROM items ORDER BY id")?;
+                statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) async fn converge(&self, members: &[NodeId], expected: &[String]) -> Result {
+        wait(|| {
+            members
+                .iter()
+                .all(|id| self.names(MAIN, *id) == expected)
+                .then_some(())
+        })
+        .await
+    }
+
+    pub(crate) fn changeset(&self, database: &str, id: NodeId, statement: &str) -> Result<Command> {
+        let connection = Connection::open(self.database(database, id))?;
+        let mut session = Session::new(&connection)?;
+        session.attach(Some("items"))?;
+        connection.execute_batch("BEGIN")?;
+        connection.execute_batch(statement)?;
+        let mut changeset = Vec::new();
+        session.changeset_strm(&mut changeset)?;
+        drop(session);
+        connection.execute_batch("ROLLBACK")?;
+        Ok(Command {
+            database: database.to_owned(),
+            changeset,
+        })
+    }
+
+    pub(crate) async fn insert(&self, leader: NodeId, names: &[String]) -> Result {
+        let raft = self.raft(leader)?;
+        // A new leader may not have applied every committed entry yet.
+        raft.ensure_linearizable().await?;
+        for name in names {
+            let command = self.changeset(
+                MAIN,
+                leader,
+                &format!("INSERT INTO items(name) VALUES('{name}')"),
+            )?;
+            assert_eq!(propose(&raft, command).await?, Outcome::Applied);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn wait<T>(mut probe: impl FnMut() -> Option<T>) -> Result<T> {
+    for _ in 0..POLLS {
+        if let Some(value) = probe() {
+            return Ok(value);
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    Err("condition was not reached within 10 seconds".into())
+}
+
+pub(crate) fn voters(ids: &[NodeId]) -> BTreeMap<NodeId, BasicNode> {
+    ids.iter()
+        .map(|id| (*id, BasicNode::new(format!("member-{id}"))))
+        .collect()
+}
+
+pub(crate) fn items(range: Range<u32>) -> Vec<String> {
+    range.map(|index| format!("item-{index}")).collect()
+}

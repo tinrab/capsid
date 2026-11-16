@@ -8,7 +8,6 @@ use std::{
     time::Instant,
 };
 
-use cell_raft::APPLIED_TABLE;
 use rusqlite::backup::Backup;
 
 use super::*;
@@ -209,10 +208,10 @@ fn test_a_failed_apply_fences_reads_until_restart_replays_the_change() -> Result
     let root = tempfile::tempdir()?;
     let path = root.path().join("controller.db");
     let mut store = ControllerStore::open(&path)?;
-    store.connection.execute_batch_unreplicated(&format!(
-        "CREATE TRIGGER deny_apply BEFORE UPDATE ON {APPLIED_TABLE}
-         BEGIN SELECT RAISE(ABORT,'injected failure'); END;"
-    ))?;
+    store.connection.execute_batch_unreplicated(
+        "CREATE TRIGGER deny_apply BEFORE UPDATE ON raft_applied
+         BEGIN SELECT RAISE(ABORT,'injected failure'); END;",
+    )?;
     let request = RequestId::new();
     assert!(store.create(request, spec("accepted")).is_err());
     assert!(store.list().is_err());

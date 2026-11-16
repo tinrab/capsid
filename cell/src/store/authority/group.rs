@@ -10,15 +10,21 @@ use std::{
         mpsc,
     },
     thread,
+    time::Duration,
 };
 
 use cell_raft::{
-    BasicNode, NodeId, REJECTED, Raft, Request, Response, ServerState, Timing, Transport,
-    changeset_command,
+    BasicNode, Command, NodeId, Outcome, Raft, Request, Response, ServerState, Timing, Transport,
 };
 use tokio::sync::watch;
 
 use super::{CONFIRM, PROPOSE, SNAPSHOT_ENTRIES, STARTUP, StoreError, invalid, lock_path};
+
+const TIMING: Timing = Timing {
+    heartbeat: Duration::from_millis(50),
+    election: Duration::from_millis(150),
+    snapshot_entries: SNAPSHOT_ENTRIES,
+};
 
 #[derive(Clone)]
 pub(crate) struct Peers {
@@ -106,18 +112,7 @@ impl Group {
                 .iter()
                 .map(|(name, path)| (*name, path.as_path()))
                 .collect();
-            let (raft, _) = cell_raft::start_database(
-                member,
-                &log_path,
-                &named,
-                peers,
-                Timing {
-                    heartbeat_millis: 50,
-                    election_millis: 150,
-                    snapshot_entries: SNAPSHOT_ENTRIES,
-                },
-            )
-            .await?;
+            let raft = cell_raft::start(member, &log_path, &named, peers, TIMING).await?;
             let sole = || {
                 let voters: Vec<_> = raft
                     .metrics()
@@ -137,10 +132,13 @@ impl Group {
                     .await?;
                 }
                 Mode::Existing if sole() => {
-                    raft.trigger().elect().await.map_err(Error::other)?;
+                    raft.trigger()
+                        .elect()
+                        .await
+                        .map_err(cell_raft::Error::from)?;
                 }
                 // Other voters elect a leader; a joining member waits for one.
-                Mode::Existing | Mode::Joining => return Ok::<_, Error>(raft),
+                Mode::Existing | Mode::Joining => return Ok::<_, StoreError>(raft),
             }
 
             raft.wait(Some(STARTUP))
@@ -149,7 +147,7 @@ impl Group {
                 .map_err(Error::other)?;
             // Apply every committed change before the controller serves reads.
             raft.ensure_linearizable().await.map_err(Error::other)?;
-            Ok::<_, Error>(raft)
+            Ok::<_, StoreError>(raft)
         })??;
         let confirmed = Arc::new(AtomicU64::new(0));
         let (sender, leading) = watch::channel(false);
@@ -178,19 +176,24 @@ impl Group {
         wait(runtime, future)
     }
 
-    pub(crate) fn propose(&self, database: &str, changeset: &[u8]) -> Result<Proposal, StoreError> {
+    pub(crate) fn propose(
+        &self,
+        database: &str,
+        changeset: Vec<u8>,
+    ) -> Result<Proposal, StoreError> {
         let raft = self.raft.clone();
-        let command = changeset_command(database, changeset);
+        let command = Command {
+            database: database.to_owned(),
+            changeset,
+        };
         let proposal = self.run(async move {
             tokio::time::timeout(PROPOSE, cell_raft::propose(&raft, command)).await
         })?;
         match proposal {
-            Ok(Ok(reply)) if reply == REJECTED => Ok(Proposal::Rejected),
-            Ok(Ok(_)) => Ok(Proposal::Applied),
-            Ok(Err(error)) if cell_raft::rejected_as_follower(&error) => Ok(Proposal::NotLeader),
-            Ok(Err(error)) => Err(invalid(format!(
-                "controller change was not accepted: {error}"
-            ))),
+            Ok(Ok(Outcome::Applied)) => Ok(Proposal::Applied),
+            Ok(Ok(Outcome::Rejected)) => Ok(Proposal::Rejected),
+            Ok(Err(cell_raft::Error::NotLeader { .. })) => Ok(Proposal::NotLeader),
+            Ok(Err(error)) => Err(error.into()),
             Err(_) => Err(invalid("controller change was not applied in time")),
         }
     }

@@ -3,30 +3,32 @@
     reason = "openraft's storage and network traits fix these error types"
 )]
 
-mod base64;
+mod command;
 mod database;
+mod encoding;
+mod error;
 mod log;
-mod machine;
 mod network;
 mod snapshot;
 
-use std::{collections::BTreeMap, io, path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
-pub use openraft::{BasicNode, ChangeMembers, ServerState};
-use openraft::{Config, error::ClientWriteError, storage::RaftStateMachine};
-
-pub use database::{
-    APPLIED_TABLE, DatabaseStore, REJECTED, applied_index, caught_up, changeset_command,
-};
+pub use command::{Command, Outcome};
+pub use database::{applied_index, caught_up, replicated_tables};
+pub use error::{Error, Result};
 pub use log::LogStore;
-pub use machine::{Machine, MachineStore};
-pub use network::{Network, Request, Response, Transport, serve};
+pub use network::{Request, Response, Transport, serve};
+pub use openraft::{BasicNode, ChangeMembers, ServerState};
+use openraft::{Config, SnapshotPolicy};
+
+use database::DatabaseStore;
+use network::Network;
 
 openraft::declare_raft_types!(
 
     pub TypeConfig:
-        D = String,
-        R = String,
+        D = Command,
+        R = Outcome,
         SnapshotData = tokio::fs::File,
 );
 
@@ -36,103 +38,57 @@ pub type Raft = openraft::Raft<TypeConfig>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
-    pub heartbeat_millis: u64,
+    pub heartbeat: Duration,
 
-    pub election_millis: u64,
+    pub election: Duration,
 
     pub snapshot_entries: u64,
 }
 
-impl Default for Timing {
-    fn default() -> Self {
-        Self {
-            heartbeat_millis: 250,
-            election_millis: 1500,
-            snapshot_entries: 10_000,
-        }
-    }
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-pub async fn start<M: Machine, T: Transport>(
+pub async fn start<T: Transport>(
     id: NodeId,
-    path: &Path,
-    machine: M,
-    transport: T,
-    timing: Timing,
-) -> io::Result<(Raft, MachineStore<M>)> {
-    let store = MachineStore::open(path, machine)?;
-    let raft = launch(id, LogStore::open(path)?, store.clone(), transport, timing).await?;
-    Ok((raft, store))
-}
-
-pub async fn start_database<T: Transport>(
-    id: NodeId,
-    path: &Path,
+    log: &Path,
     databases: &[(&str, &Path)],
     transport: T,
     timing: Timing,
-) -> io::Result<(Raft, DatabaseStore)> {
-    let store = DatabaseStore::open(databases, path)?;
-    let log = LogStore::open(path)?.without_committed();
-    let raft = launch(id, log, store.clone(), transport, timing).await?;
-    Ok((raft, store))
-}
-
-async fn launch<S, T>(
-    id: NodeId,
-    log: LogStore,
-    store: S,
-    transport: T,
-    timing: Timing,
-) -> io::Result<Raft>
-where
-    S: RaftStateMachine<TypeConfig>,
-    T: Transport,
-{
+) -> Result<Raft> {
+    let store = DatabaseStore::open(databases, log)?;
+    let election = millis(timing.election);
     let config = Config {
         cluster_name: "cell".into(),
-        heartbeat_interval: timing.heartbeat_millis,
-        election_timeout_min: timing.election_millis,
-        election_timeout_max: timing.election_millis * 2,
-        snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(timing.snapshot_entries),
+        heartbeat_interval: millis(timing.heartbeat),
+        election_timeout_min: election,
+        election_timeout_max: election.saturating_mul(2),
+        snapshot_policy: SnapshotPolicy::LogsSinceLast(timing.snapshot_entries),
         max_in_snapshot_log_to_keep: 0,
         ..Default::default()
     }
-    .validate()
-    .map_err(io::Error::other)?;
-    Raft::new(id, Arc::new(config), Network::new(transport), log, store)
-        .await
-        .map_err(io::Error::other)
+    .validate()?;
+    let raft = Raft::new(
+        id,
+        Arc::new(config),
+        Network::new(transport),
+        LogStore::open(log)?,
+        store,
+    )
+    .await?;
+    Ok(raft)
 }
 
-pub async fn initialize(raft: &Raft, voters: BTreeMap<NodeId, BasicNode>) -> io::Result<()> {
-    raft.initialize(voters).await.map_err(io::Error::other)
+pub async fn initialize(raft: &Raft, voters: BTreeMap<NodeId, BasicNode>) -> Result<()> {
+    Ok(raft.initialize(voters).await?)
 }
 
-pub fn rejected_as_follower(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotConnected
+pub async fn propose(raft: &Raft, command: Command) -> Result<Outcome> {
+    Ok(raft.client_write(command).await?.data)
 }
 
-pub async fn propose(raft: &Raft, command: String) -> io::Result<String> {
-    match raft.client_write(command).await {
-        Ok(response) => Ok(response.data),
-        Err(error) => Err(match error.forward_to_leader::<BasicNode>() {
-            Some(forward) => io::Error::new(
-                io::ErrorKind::NotConnected,
-                match &forward.leader_node {
-                    Some(node) => format!("not the leader; leader is {}", node.addr),
-                    None => "not the leader; leader unknown".to_owned(),
-                },
-            ),
-            None => match error {
-                openraft::error::RaftError::APIError(ClientWriteError::ChangeMembershipError(
-                    error,
-                )) => io::Error::new(io::ErrorKind::InvalidInput, error.to_string()),
-                error => io::Error::other(error.to_string()),
-            },
-        }),
-    }
-}
+#[cfg(test)]
+mod testing;
 
 #[cfg(test)]
 mod tests;

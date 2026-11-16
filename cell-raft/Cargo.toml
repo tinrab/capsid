@@ -9,10 +9,12 @@ license-file.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
 openraft = { workspace = true, features = ["serde", "storage-v2"] }
 rusqlite = { workspace = true, features = ["bundled", "session", "backup"] }
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "macros", "fs", "io-util"] }
 
 [dev-dependencies]

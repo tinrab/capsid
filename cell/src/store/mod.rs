@@ -80,6 +80,9 @@ pub enum StoreError {
     #[error("state database: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
+    #[error("controller consensus: {0}")]
+    Raft(#[from] cell_raft::Error),
+
     #[error("state record: {0}")]
     Json(#[from] serde_json::Error),
 

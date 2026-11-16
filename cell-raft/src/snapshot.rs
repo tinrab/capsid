@@ -10,11 +10,11 @@ use std::{
 use openraft::SnapshotMeta;
 use tokio::io::AsyncWriteExt;
 
-use crate::{BasicNode, NodeId};
+use crate::{BasicNode, Error, NodeId, Result};
 
 type Meta = SnapshotMeta<NodeId, BasicNode>;
 
-const META_LIMIT: u32 = 16 * 1024 * 1024;
+const MAX_META_BYTES: u32 = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct Files {
@@ -39,7 +39,7 @@ impl Files {
         PathBuf::from(name)
     }
 
-    pub(crate) fn clean(&self) -> io::Result<()> {
+    pub(crate) fn clean(&self) -> Result<()> {
         let (Some(directory), Some(name)) = (self.current.parent(), self.current.file_name())
         else {
             return Ok(());
@@ -59,8 +59,8 @@ impl Files {
     pub(crate) fn build(
         &self,
         meta: &Meta,
-        payload: impl FnOnce(&mut File) -> io::Result<()>,
-    ) -> io::Result<tokio::fs::File> {
+        payload: impl FnOnce(&mut File) -> Result<()>,
+    ) -> Result<tokio::fs::File> {
         let partial = self.partial();
         let result = (|| {
             let mut file = File::create_new(&partial)?;
@@ -74,7 +74,7 @@ impl Files {
         result
     }
 
-    pub(crate) fn receive(&self) -> io::Result<tokio::fs::File> {
+    pub(crate) fn receive(&self) -> Result<tokio::fs::File> {
         let partial = self.partial();
         let file = File::options()
             .read(true)
@@ -92,7 +92,7 @@ impl Files {
         Ok(tokio::fs::File::from_std(file))
     }
 
-    pub(crate) async fn install(&self, meta: &Meta, mut file: tokio::fs::File) -> io::Result<File> {
+    pub(crate) async fn install(&self, meta: &Meta, mut file: tokio::fs::File) -> Result<File> {
         // Writes to a tokio file may still be in flight.
         file.flush().await?;
         let file = file.into_std().await;
@@ -101,15 +101,14 @@ impl Files {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
-            .ok_or_else(|| io::Error::other("no snapshot is being received"))?;
+            .ok_or(Error::InvalidSnapshot("no snapshot is being received"))?;
         let result = (|| {
             let mut file = file;
             file.seek(SeekFrom::Start(0))?;
             let received = read_meta(&mut file)?;
             if received.snapshot_id != meta.snapshot_id || received.last_log_id != meta.last_log_id
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
+                return Err(Error::InvalidSnapshot(
                     "received snapshot differs from its metadata",
                 ));
             }
@@ -137,7 +136,7 @@ impl Files {
         result
     }
 
-    fn publish(&self, partial: &Path, file: File) -> io::Result<tokio::fs::File> {
+    fn publish(&self, partial: &Path, file: File) -> Result<tokio::fs::File> {
         file.sync_all()?;
         drop(file);
         fs::rename(partial, &self.current)?;
@@ -147,11 +146,11 @@ impl Files {
         Ok(tokio::fs::File::from_std(File::open(&self.current)?))
     }
 
-    pub(crate) fn current(&self) -> io::Result<Option<(Meta, File)>> {
+    pub(crate) fn current(&self) -> Result<Option<(Meta, File)>> {
         let mut file = match File::open(&self.current) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         let meta = read_meta(&mut file)?;
         file.seek(SeekFrom::Start(0))?;
@@ -159,31 +158,28 @@ impl Files {
     }
 }
 
-fn write_meta(file: &mut File, meta: &Meta) -> io::Result<()> {
-    let meta = serde_json::to_vec(meta).map_err(io::Error::other)?;
+fn write_meta(file: &mut File, meta: &Meta) -> Result<()> {
+    let meta = serde_json::to_vec(meta)?;
     let length = u32::try_from(meta.len())
         .ok()
-        .filter(|length| *length <= META_LIMIT)
-        .ok_or_else(|| io::Error::other("snapshot metadata is too large"))?;
+        .filter(|length| *length <= MAX_META_BYTES)
+        .ok_or(Error::InvalidSnapshot("snapshot metadata is too large"))?;
     file.write_all(&length.to_be_bytes())?;
-    file.write_all(&meta)
+    file.write_all(&meta)?;
+    Ok(())
 }
 
-pub(crate) fn read_meta(file: &mut impl Read) -> io::Result<Meta> {
+pub(crate) fn read_meta(file: &mut impl Read) -> Result<Meta> {
     let mut length = [0; 4];
     file.read_exact(&mut length)?;
     let length = u32::from_be_bytes(length);
-    if length > META_LIMIT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid snapshot metadata",
-        ));
+    if length > MAX_META_BYTES {
+        return Err(Error::InvalidSnapshot("metadata is too large"));
     }
 
     let mut meta = vec![0; length as usize];
     file.read_exact(&mut meta)?;
-    serde_json::from_slice(&meta)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid snapshot metadata"))
+    Ok(serde_json::from_slice(&meta)?)
 }
 
 pub(crate) fn unique() -> u128 {

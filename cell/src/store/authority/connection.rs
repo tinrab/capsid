@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use cell_raft::{APPLIED_TABLE, BasicNode, ChangeMembers, NodeId};
+use cell_raft::{BasicNode, ChangeMembers, NodeId, replicated_tables};
 use rusqlite::{
     Connection as Sqlite, OptionalExtension, TransactionBehavior,
     fallible_streaming_iterator::FallibleStreamingIterator,
@@ -238,15 +238,7 @@ impl Connection {
     ) -> Result<Transaction<'_>, StoreError> {
         let permit = MutationPermit::new(&self.permit);
         let mut session = Session::new(&self.projection)?;
-        let tables = self
-            .projection
-            .prepare(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE
-                    'sqlite_%' AND name<>?1",
-            )?
-            .query_map([APPLIED_TABLE], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for table in tables {
+        for table in replicated_tables(&self.projection)? {
             session.attach(Some(table.as_str()))?;
         }
 
@@ -355,7 +347,7 @@ impl Transaction<'_> {
         // The group's state machine applies the accepted changeset through its
         // own connection, so the local transaction must not hold the write lock.
         transaction.rollback()?;
-        let outcome = match shared.group.propose(database, &payload) {
+        let outcome = match shared.group.propose(database, payload) {
             Ok(Proposal::Applied) => Ok(()),
             // Only the leader accepts changes; nothing changed, so the
             // caller may retry against the leader.
