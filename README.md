@@ -1,3 +1,20 @@
+drwxr-xr-x 1 tin users  634 Oct 30 23:08 agentos/
+drwxr-xr-x 1 tin users  390 Oct 30 23:06 agents/
+drwxr-xr-x 1 tin users  204 Oct 17 00:53 celld/
+drwxr-xr-x 1 tin users  768 Oct 31 19:32 ferron/
+drwxr-xr-x 1 tin users  744 Oct 27 03:06 flintlock/
+drwxr-xr-x 1 tin users  794 Oct 30 20:05 gvisor/
+drwxr-xr-x 1 tin users  642 Oct 17 00:56 kubernetes/
+drwxr-xr-x 1 tin users 1.2K Nov  1 08:10 linkerd2/
+drwxr-xr-x 1 tin users  586 Oct 19 18:13 nvx/
+drwxr-xr-x 1 tin users  506 Oct 19 02:46 oci-spec/
+drwxr-xr-x 1 tin users 1.2K Oct 31 07:08 podman/
+drwxr-xr-x 1 tin users 1.1K Oct 30 22:51 rivet/
+drwxr-xr-x 1 tin users  664 Oct 27 13:03 rust-libp2p/
+drwxr-xr-x 1 tin users  484 Oct 17 00:15 sabares/
+drwxr-xr-x 1 tin users  828 Oct 17 01:00 SPACE/
+
+
 # Cell
 
 Cell runs ordinary Linux applications in Firecracker microVMs through one CLI.
