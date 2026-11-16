@@ -12,6 +12,7 @@ use super::{
     control::{Reply, pools as control},
 };
 use crate::{
+    client::route,
     domain::{AttemptId, RequestId},
     error::Result,
     pool::{ChangeRequest, Claim, ClaimRequest, ClaimState, CreateRequest, End, Inspection, Pool},
@@ -158,7 +159,7 @@ pub(crate) async fn release(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/pools", get(list).post(create))
+        .route(route::POOLS, get(list).post(create))
         .route("/v1/pools/{target}", get(inspect))
         .route("/v1/pools/{target}/mutate", post(mutate))
         .route("/v1/pools/{target}/claim", post(claim))

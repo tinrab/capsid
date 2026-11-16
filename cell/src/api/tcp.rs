@@ -1,4 +1,4 @@
-use std::{io, num::NonZeroU16, sync::Arc};
+use std::{num::NonZeroU16, sync::Arc};
 
 use axum::{
     extract::{Path, Request, State},
@@ -7,19 +7,15 @@ use axum::{
 use hyper_util::rt::TokioIo;
 
 use super::{
-    ApiState, GuestEndpoint, TCP_PROTOCOL, attachments, control::instances::TcpAttach,
+    ApiState, TCP_PROTOCOL, attachments,
+    control::instances::{TcpAttach, TcpTarget},
     switching_protocols,
 };
 use crate::{
-    cluster::attachments::{Operation, Target},
+    cluster::attachments::Operation,
     error::{Error, Result},
     net::{self, hop},
 };
-
-pub(crate) enum Selection {
-    Local { endpoint: GuestEndpoint },
-    Remote { target: Target },
-}
 
 pub(crate) async fn attach(
     State(state): State<ApiState>,
@@ -36,8 +32,8 @@ pub(crate) async fn attach(
         .try_acquire_owned()
         .map_err(|_| Error::busy("streaming attachment limit reached"))?;
     let endpoint = match state.call(TcpAttach { target, port }).await? {
-        Selection::Local { endpoint } => endpoint,
-        Selection::Remote { target } => {
+        TcpTarget::Local { endpoint } => endpoint,
+        TcpTarget::Remote { target } => {
             let proxy = attachments::accepts_proxy(request.headers());
             if !proxy {
                 return Err(Error::invalid(
@@ -46,10 +42,7 @@ pub(crate) async fn attach(
             }
 
             let plan = state.relay_plan(target.node, proxy).await?.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "remote TCP requires an enrolled attachment relay",
-                )
+                Error::internal("remote TCP requires an enrolled attachment relay")
             })?;
             return state
                 .delegate(plan, target, Operation::Tcp { port }, Box::new(permit))

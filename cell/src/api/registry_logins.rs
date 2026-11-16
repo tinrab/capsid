@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ApiState, control::registry_logins as control};
 use crate::{
+    client::route,
     error::{Error, Result},
     store::RegistryLogin,
 };
@@ -62,6 +63,6 @@ pub(crate) async fn remove(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/registry-logins", get(list).post(put))
-        .route("/v1/registry-logins/remove", post(remove))
+        .route(route::REGISTRY_LOGINS, get(list).post(put))
+        .route(route::REGISTRY_LOGOUT, post(remove))
 }

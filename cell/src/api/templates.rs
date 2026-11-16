@@ -6,6 +6,7 @@ use axum::{
 
 use super::{ApiState, Error, control::templates as control};
 use crate::{
+    client::route,
     domain::IdempotentRequest,
     error::Result,
     template::{CreateRequest, Inspection},
@@ -42,7 +43,7 @@ pub(crate) async fn remove(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/templates", get(list).post(create))
+        .route(route::TEMPLATES, get(list).post(create))
         .route("/v1/templates/{target}", get(inspect))
         .route("/v1/templates/{target}/remove", post(remove))
 }

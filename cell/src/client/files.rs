@@ -29,13 +29,12 @@ use tokio_util::{
 
 use super::{Client, exchange};
 use crate::{
-    api::CopyRequest,
+    api::{CopyRequest, FILES_PROTOCOL},
     domain::{AttemptId, RequestId},
     error::{Error, Result},
     host,
 };
 
-const FILES_UPGRADE: &str = "cell-files-v1";
 const COPY_SETUP_TIMEOUT: Duration = Duration::from_secs(45);
 
 enum Connection {
@@ -231,7 +230,7 @@ impl Client {
         // A stopped copy may prepare its management image before returning a route.
         let bytes = serde_json::to_vec(request)?;
         let request = exchange::build(
-            exchange::upgrade_request(self.request(Method::POST, resource), FILES_UPGRADE)
+            exchange::upgrade_request(self.request(Method::POST, resource), FILES_PROTOCOL)
                 .header(CONTENT_TYPE, "application/json")
                 .header(CONTENT_LENGTH, bytes.len()),
             Full::new(Bytes::from(bytes)),
@@ -248,7 +247,7 @@ impl Client {
                 match reply.status() {
                     StatusCode::SWITCHING_PROTOCOLS => {
                         Ok(CopyResponse::Local(Connection::Stream {
-                            stream: reply.upgraded(FILES_UPGRADE).await?,
+                            stream: reply.upgraded(FILES_PROTOCOL).await?,
                             drain: false,
                         }))
                     }

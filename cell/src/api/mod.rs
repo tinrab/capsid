@@ -37,11 +37,11 @@ pub const VERSION_HEADER: &str = "x-cell-api";
 
 pub const FOLLOWER_HEADER: &str = "x-cell-follower";
 
-const FILES_PROTOCOL: &str = "cell-files-v1";
+pub const FILES_PROTOCOL: &str = "cell-files-v1";
 
-const EXEC_PROTOCOL: &str = "cell-exec-v1";
+pub const EXEC_PROTOCOL: &str = "cell-exec-v1";
 
-const TCP_PROTOCOL: &str = "cell-tcp-v1";
+pub const TCP_PROTOCOL: &str = "cell-tcp-v1";
 
 use std::{
     collections::HashSet,

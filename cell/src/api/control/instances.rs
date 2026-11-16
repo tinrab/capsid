@@ -4,9 +4,7 @@ use cell_protocol::copy;
 
 use super::{InstanceUse, Owners, Request, remote_attachment_guard, require_unpublished};
 use crate::{
-    api::{
-        CopyRequest, CreateRequest, GuestEndpoint, InstanceRequest, RunRequest, attachments, tcp,
-    },
+    api::{CopyRequest, CreateRequest, GuestEndpoint, InstanceRequest, RunRequest, attachments},
     cluster::{
         self,
         attachments::{Access, Target},
@@ -58,6 +56,12 @@ pub(crate) enum CopyTarget {
     },
 }
 
+pub(crate) enum TcpTarget {
+    Local { endpoint: GuestEndpoint },
+
+    Remote { target: Target },
+}
+
 pub(crate) struct ReserveUpload {
     pub(crate) bytes: u64,
 }
@@ -80,13 +84,13 @@ pub(crate) struct TcpAttach {
 }
 
 impl Request for TcpAttach {
-    type Reply = tcp::Selection;
+    type Reply = TcpTarget;
 
     fn instance(&self) -> Option<InstanceUse<'_>> {
         Some(InstanceUse::Lease(&self.target))
     }
 
-    fn run(self, owners: Owners<'_>) -> Result<tcp::Selection> {
+    fn run(self, owners: Owners<'_>) -> Result<TcpTarget> {
         tcp_attach(owners, &self.target, self.port)
     }
 }
@@ -332,7 +336,7 @@ fn tcp_attach(
     Owners { root, store, .. }: Owners<'_>,
     target: &str,
     port: NonZeroU16,
-) -> Result<tcp::Selection> {
+) -> Result<TcpTarget> {
     let instance = store.find_instance(target)?;
     if !matches!(
         instance.observed,
@@ -358,7 +362,7 @@ fn tcp_attach(
 
     let directory = root.attempt(instance.attempt);
     if let Some(node) = instance.worker {
-        return Ok(tcp::Selection::Remote {
+        return Ok(TcpTarget::Remote {
             target: Target {
                 node,
                 instance: instance.id,
@@ -368,7 +372,7 @@ fn tcp_attach(
     }
 
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    Ok(tcp::Selection::Local {
+    Ok(TcpTarget::Local {
         endpoint: GuestEndpoint {
             channel: Channel::of(root, &config.launch()),
             attempt: instance.attempt,

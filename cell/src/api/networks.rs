@@ -6,6 +6,7 @@ use axum::{
 
 use super::{ApiState, Error, control::networks as control};
 use crate::{
+    client::route,
     domain::IdempotentRequest,
     error::Result,
     private_network::{ConnectRequest, CreateRequest, Inspection, Network, Route},
@@ -61,7 +62,7 @@ pub(crate) async fn connect(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/v1/private/connect", post(connect))
-        .route("/v1/networks", get(list).post(create))
+        .route(route::NETWORKS, get(list).post(create))
         .route("/v1/networks/{target}", get(inspect))
         .route("/v1/networks/{target}/status", get(status))
         .route("/v1/networks/{target}/remove", post(remove))

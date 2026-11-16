@@ -8,6 +8,7 @@ use axum::{
 
 use super::{ApiState, control::secrets as control};
 use crate::{
+    client::route,
     domain::RequestId,
     error::{Error, Result},
     secrets::{self, EXPECTED_HEADER, Metadata, REQUEST_HEADER},
@@ -84,6 +85,6 @@ pub(crate) async fn inspect(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/secrets", get(list))
+        .route(route::SECRETS, get(list))
         .route("/v1/secrets/{name}", get(inspect).post(put))
 }

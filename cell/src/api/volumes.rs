@@ -6,6 +6,7 @@ use axum::{
 
 use super::{ApiState, control::volumes as control};
 use crate::{
+    client::route,
     domain::IdempotentRequest,
     error::{Error, Result},
     volume::{CreateRequest, Inspection, Volume},
@@ -45,7 +46,7 @@ pub(crate) async fn remove(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/volumes", get(list).post(create))
+        .route(route::VOLUMES, get(list).post(create))
         .route("/v1/volumes/{target}", get(inspect))
         .route("/v1/volumes/{target}/remove", post(remove))
 }

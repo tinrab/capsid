@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     api::attachments::{Client, Purpose, Selection},
+    client::route,
     cluster::attachments::Operation as AttachmentOperation,
     domain::{Attempt, AttemptId, Instance, Operation, OperationId, OperationKind, RequestId},
     error::{Error, Result},
@@ -418,9 +419,9 @@ pub(crate) async fn logs(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/health", get(health))
-        .route("/v1/instances", post(create).get(list))
-        .route("/v1/runs", post(run))
+        .route(route::HEALTH, get(health))
+        .route(route::INSTANCES, post(create).get(list))
+        .route(route::RUNS, post(run))
         .route("/v1/runs/{id}", get(run_status))
         .route("/v1/runs/{id}/cancel", post(cancel_run))
         .route("/v1/instances/{target}", get(inspect))

@@ -17,6 +17,7 @@ use super::{
     transfer,
 };
 use crate::{
+    client::route,
     domain::{PreparationId, RequestId, TransferId},
     error::{Error, Result},
     image,
@@ -221,13 +222,13 @@ pub(crate) async fn import(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/image-imports", post(import_image))
-        .route("/v1/image-catalog", get(image_list))
+        .route(route::IMAGE_IMPORTS, post(import_image))
+        .route(route::IMAGE_CATALOG, get(image_list))
         .route("/v1/image-catalog/{*name}", get(image_inspect))
-        .route("/v1/image-pulls", post(pull_image))
+        .route(route::IMAGE_PULLS, post(pull_image))
         .route("/v1/image-pulls/{id}", get(pull_status))
         .route("/v1/image-preparations/{id}", get(preparation))
-        .route("/v1/cache/prunes", post(prune))
+        .route(route::CACHE_PRUNES, post(prune))
         .route("/v1/cache/prunes/{id}", get(prune_status))
         .route("/v1/artifacts/{id}", put(upload))
         .route("/v1/images/{id}", post(import))

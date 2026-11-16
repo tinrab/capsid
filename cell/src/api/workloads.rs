@@ -7,6 +7,7 @@ use axum::{
 use super::{ApiState, control::workloads as control};
 use crate::{
     autoscale::{self, queue},
+    client::route,
     domain::{IdempotentRequest, JobRunId},
     error::{Error, Result},
     job::{RetryRequest, Run},
@@ -140,7 +141,7 @@ pub(crate) async fn queue_report(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/workloads", get(list).post(deploy))
+        .route(route::WORKLOADS, get(list).post(deploy))
         .route("/v1/workloads/{target}", get(inspect))
         .route("/v1/workloads/{target}/revisions", get(revisions))
         .route("/v1/workloads/{target}/runs", get(runs))

@@ -6,6 +6,7 @@ use axum::{
 
 use super::{ApiState, Error, control::groups as control};
 use crate::{
+    client::route,
     domain::IdempotentRequest,
     error::Result,
     job::group::{CreateRequest, Group, Inspection, SubmitRequest},
@@ -67,7 +68,7 @@ pub(crate) async fn remove(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/job-groups", get(list).post(create))
+        .route(route::JOB_GROUPS, get(list).post(create))
         .route("/v1/job-groups/{target}", get(inspect))
         .route("/v1/job-groups/{target}/submit", post(submit))
         .route("/v1/job-groups/{target}/cancel", post(cancel))

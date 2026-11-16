@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{ApiState, control::nodes as control, peer};
 use crate::{
+    client::route,
     cluster::{
         Grant, Info, InitRequest, Node, RecoveryCertificate, RecoveryRequest, Role, TokenRequest,
         controllers::Status,
@@ -257,20 +258,20 @@ pub(crate) async fn cluster_recover(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/v1/peer-data/{node}/{peer}", get(peer::data))
-        .route("/v1/node", get(node_inspect))
-        .route("/v1/cluster", get(cluster_info).post(cluster_initialize))
-        .route("/v1/cluster/tokens", post(cluster_token))
-        .route("/v1/cluster/recover", post(cluster_recover))
-        .route("/v1/cluster/nodes", get(cluster_nodes))
-        .route("/v1/cluster/relays", get(cluster_relays))
-        .route("/v1/cluster/peers", get(cluster_peers))
-        .route("/v1/cluster/networking", get(cluster_networking))
-        .route("/v1/cluster/controllers", get(cluster_controllers))
+        .route(route::NODE, get(node_inspect))
+        .route(route::CLUSTER, get(cluster_info).post(cluster_initialize))
+        .route(route::CLUSTER_TOKENS, post(cluster_token))
+        .route(route::CLUSTER_RECOVER, post(cluster_recover))
+        .route(route::CLUSTER_NODES, get(cluster_nodes))
+        .route(route::CLUSTER_RELAYS, get(cluster_relays))
+        .route(route::CLUSTER_PEERS, get(cluster_peers))
+        .route(route::CLUSTER_NETWORKING, get(cluster_networking))
+        .route(route::CLUSTER_CONTROLLERS, get(cluster_controllers))
         .route(
             "/v1/cluster/controllers/{member}/remove",
             post(cluster_controller_remove),
         )
-        .route("/v1/cluster/peers/replace", post(cluster_replace_peer))
+        .route(route::CLUSTER_PEER_REPLACE, post(cluster_replace_peer))
         .route(
             "/v1/cluster/nodes/{node}/drain",
             get(cluster_drain_status).post(cluster_drain),

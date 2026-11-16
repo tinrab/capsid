@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use super::{ApiState, Message, control::egress as control};
 use crate::{
+    client::route,
     domain::{EgressGrantId, IdempotentRequest, PolicyReference, RequestId},
     egress::{
         access::{Entry, PutRequest, RemoveRequest},
@@ -221,8 +222,8 @@ pub(crate) async fn revision(
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/egress", get(list).post(put))
-        .route("/v1/egress/remove", post(remove))
+        .route(route::EGRESS, get(list).post(put))
+        .route(route::EGRESS_REMOVE, post(remove))
         .route(
             "/v1/egress/local",
             post(local).layer(DefaultBodyLimit::max(8192)),

@@ -9,6 +9,7 @@ use axum::{
 
 use super::{ApiState, Error, control::workspaces as control, switching_protocols};
 use crate::{
+    client::route,
     domain::{IdempotentRequest, WorkspaceAttachmentId},
     error::Result,
     workspace::{
@@ -114,7 +115,7 @@ pub(crate) async fn data(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/v1/workspace-data", post(data))
-        .route("/v1/workspaces", get(list).post(create))
+        .route(route::WORKSPACES, get(list).post(create))
         .route("/v1/workspaces/{target}", get(inspect))
         .route("/v1/workspaces/{target}/attach", post(attach))
         .route("/v1/workspaces/{target}/remove", post(remove))

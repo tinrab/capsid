@@ -32,6 +32,7 @@ use tokio_util::io::ReaderStream;
 use cell_image::MAX_SOURCE_BYTES;
 
 use crate::{
+    api,
     domain::{InstanceId, RequestId, TransferId},
     error::{Category, Error, Result},
     host,
@@ -65,8 +66,8 @@ enum Upgrade {
 impl Upgrade {
     fn protocol(self) -> &'static str {
         match self {
-            Self::Exec => "cell-exec-v1",
-            Self::Tcp { .. } => "cell-tcp-v1",
+            Self::Exec => api::EXEC_PROTOCOL,
+            Self::Tcp { .. } => api::TCP_PROTOCOL,
         }
     }
 }
@@ -310,7 +311,7 @@ impl Client {
                 if let Some(leader) = reply
                     .response
                     .headers()
-                    .get(crate::api::FOLLOWER_HEADER)
+                    .get(api::FOLLOWER_HEADER)
                     .and_then(|value| value.to_str().ok())
                 {
                     self.leader.set(leader.to_owned());

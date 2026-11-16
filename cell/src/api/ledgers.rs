@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use super::{ApiState, control::ledgers as control};
 use crate::{
+    client::route,
     domain::IdempotentRequest,
     error::{Error, Result},
     guest::{GuestCall, GuestReply, attach, decide_waiting},
@@ -126,7 +127,7 @@ pub(crate) async fn guest(
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/v1/guest", post(guest))
-        .route("/v1/ledgers", get(list).post(create))
+        .route(route::LEDGERS, get(list).post(create))
         .route("/v1/ledgers/{target}", get(inspect))
         .route("/v1/ledgers/{target}/remove", post(remove))
         .route("/v1/ledgers/{target}/snapshot", post(snapshot))
