@@ -11,7 +11,10 @@ use serde_json::Value;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::domain::{AttemptId, InstanceId, LedgerId, RequestId};
+use crate::{
+    domain::{AttemptId, InstanceId, LedgerId, RequestId},
+    error::{Error, Result},
+};
 
 pub const MAX_READ_WAIT: Duration = Duration::from_secs(30);
 
@@ -73,7 +76,7 @@ pub const MAX_LEASE_MILLIS: u64 = 10 * 60 * 1000;
 
 pub const MAX_BINDINGS: usize = 16;
 
-pub fn validate_name(name: &str) -> io::Result<()> {
+pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 64
         || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -82,15 +85,11 @@ pub fn validate_name(name: &str) -> io::Result<()> {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
         || name.parse::<LedgerId>().is_ok()
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "ledger names require 1 to 64 letters, digits, underscores, or hyphens; UUIDs select immutable IDs",
         ));
     }
     Ok(())
-}
-
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,11 +110,11 @@ impl Default for Limits {
 }
 
 impl Limits {
-    fn validate(self) -> io::Result<()> {
+    fn validate(self) -> Result<()> {
         if !(1..=10_000_000).contains(&self.entries)
             || !(MAX_ENTRY_BYTES as u64..=16 * 1024 * 1024 * 1024).contains(&self.bytes)
         {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "ledger limits require 1 to 10,000,000 entries and 64 KiB to 16 GiB",
             ));
         }
@@ -133,7 +132,7 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         validate_name(&self.name)?;
         self.limits.validate()
     }
@@ -231,10 +230,10 @@ pub struct AppendRequest {
 }
 
 impl AppendRequest {
-    pub fn encoded(&self) -> io::Result<Vec<u8>> {
+    pub fn encoded(&self) -> Result<Vec<u8>> {
         let bytes = serde_json::to_vec(&self.data).map_err(io::Error::other)?;
         if bytes.len() > MAX_ENTRY_BYTES {
-            return Err(invalid("ledger entry exceeds 64 KiB"));
+            return Err(Error::invalid("ledger entry exceeds 64 KiB"));
         }
         Ok(bytes)
     }
@@ -298,14 +297,14 @@ pub struct Binding {
 }
 
 impl FromStr for Binding {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         let (name, access) = match value.split_once(':') {
             None => (value, Access::Append),
             Some((name, "read")) => (name, Access::Read),
             Some((name, "append")) => (name, Access::Append),
-            Some(_) => return Err(invalid("ledger access must be read or append")),
+            Some(_) => return Err(Error::invalid("ledger access must be read or append")),
         };
         validate_name(name)?;
         Ok(Self {
@@ -316,16 +315,16 @@ impl FromStr for Binding {
     }
 }
 
-pub fn validate_bindings(bindings: &[Binding]) -> io::Result<()> {
+pub fn validate_bindings(bindings: &[Binding]) -> Result<()> {
     if bindings.len() > MAX_BINDINGS {
-        return Err(invalid("at most 16 ledgers may be bound"));
+        return Err(Error::invalid("at most 16 ledgers may be bound"));
     }
 
     let mut seen = BTreeSet::new();
     for binding in bindings {
         validate_name(&binding.name)?;
         if !seen.insert(binding.name.as_str()) {
-            return Err(invalid("duplicate ledger binding"));
+            return Err(Error::invalid("duplicate ledger binding"));
         }
     }
     Ok(())
@@ -357,10 +356,10 @@ pub struct SnapshotRequest {
 }
 
 impl SnapshotRequest {
-    pub fn encoded(&self) -> io::Result<Vec<u8>> {
+    pub fn encoded(&self) -> Result<Vec<u8>> {
         let bytes = serde_json::to_vec(&self.data).map_err(io::Error::other)?;
         if bytes.len() > MAX_SNAPSHOT_BYTES {
-            return Err(invalid("ledger snapshot exceeds 1 MiB"));
+            return Err(Error::invalid("ledger snapshot exceeds 1 MiB"));
         }
         Ok(bytes)
     }

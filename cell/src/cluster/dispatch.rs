@@ -367,7 +367,11 @@ pub(crate) fn execute(
                     &instance.spec.argv,
                     &instance.spec.process,
                 )?;
-                secrets::encode_launch_environment(instance.id, instance.attempt, &environment)
+                Ok(secrets::encode_launch_environment(
+                    instance.id,
+                    instance.attempt,
+                    &environment,
+                )?)
             })
         }
         Request::DirectAttachment {

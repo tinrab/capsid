@@ -1,9 +1,8 @@
-use std::io;
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{ClusterId, NodeId},
+    error::{Error, Result},
     reason, versions,
     volume::Volume,
 };
@@ -30,17 +29,14 @@ pub(crate) struct Report {
     pub volumes: Vec<Volume>,
 }
 
-pub(crate) fn digest(snapshot: &Snapshot) -> io::Result<String> {
+pub(crate) fn digest(snapshot: &Snapshot) -> Result<String> {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(snapshot)?;
     if snapshot.protocol != versions::CLUSTER
         || snapshot.volumes.len() > CAPACITY
         || bytes.len() > MAX_BYTES
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "unsupported or oversized volume catalogue",
-        ));
+        return Err(Error::invalid("unsupported or oversized volume catalogue"));
     }
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }

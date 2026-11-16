@@ -149,7 +149,7 @@ fn validate(
             ));
         }
     }
-    crate::ports::validate(ports)
+    Ok(crate::ports::validate(ports)?)
 }
 
 pub fn serve(root: &Path, service: String, ports: Vec<PublishedPort>) -> io::Result<()> {

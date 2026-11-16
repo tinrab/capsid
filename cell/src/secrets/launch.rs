@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, io, mem,
+    fmt, mem,
     os::unix::net::UnixStream,
     time::Duration,
 };
@@ -9,32 +9,32 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     domain::{self, AttemptId, InstanceId, InstanceSpec},
+    error::{Error, Result},
     private_network::Attachment,
     versions,
 };
 
 pub use crate::domain::SecretBindings as Bindings;
 
-pub fn validate_bindings(
-    bindings: &Bindings,
-    ordinary: &BTreeMap<String, String>,
-) -> io::Result<()> {
+pub fn validate_bindings(bindings: &Bindings, ordinary: &BTreeMap<String, String>) -> Result<()> {
     if bindings.len().saturating_add(ordinary.len()) > 128 {
-        return Err(invalid(
+        return Err(Error::invalid(
             "combined application environment exceeds 128 entries",
         ));
     }
 
     for (name, reference) in bindings {
         if name.is_empty() || name.len() > 128 || name.contains(['=', '\0']) {
-            return Err(invalid("invalid secret environment name"));
+            return Err(Error::invalid("invalid secret environment name"));
         }
 
         if ordinary.contains_key(name) {
-            return Err(invalid("secret and ordinary environment names overlap"));
+            return Err(Error::invalid(
+                "secret and ordinary environment names overlap",
+            ));
         }
         if reference.id.is_nil() || reference.revision.get() > i64::MAX as u64 {
-            return Err(invalid("invalid secret environment reference"));
+            return Err(Error::invalid("invalid secret environment reference"));
         }
     }
     Ok(())
@@ -51,15 +51,15 @@ impl LaunchEnvironment {
         }
     }
 
-    pub(crate) fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn insert_secret(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         if bytes.len() > 4096 || bytes.contains(&0) {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "secret environment value exceeds 4096 bytes or contains NUL",
             ));
         }
 
         let value = std::str::from_utf8(bytes)
-            .map_err(|_| invalid("secret environment values must be UTF-8"))?;
+            .map_err(|_| Error::invalid("secret environment values must be UTF-8"))?;
         self.values.insert(name.to_owned(), value.to_owned());
         Ok(())
     }
@@ -118,10 +118,10 @@ impl LaunchEnvironment {
         argv: &[String],
         settings: &cell_protocol::ProcessSettings,
         workspaces: &[cell_protocol::workspace::RequiredMount],
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         domain::validate_application_input(argv, &self.values)?;
         if argv.is_empty() || argv[0].is_empty() {
-            return Err(invalid("invalid application command"));
+            return Err(Error::invalid("invalid application command"));
         }
 
         settings.validate()?;
@@ -143,7 +143,9 @@ impl LaunchEnvironment {
                 value.zeroize();
             }
         }
-        result.map_err(|_| invalid("resolved application launch exceeds the guest frame limit"))
+        result.map_err(|_| {
+            Error::invalid("resolved application launch exceeds the guest frame limit")
+        })
     }
 }
 
@@ -159,10 +161,6 @@ impl Drop for LaunchEnvironment {
             value.zeroize();
         }
     }
-}
-
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 #[derive(serde::Serialize)]
@@ -195,7 +193,7 @@ pub(crate) fn send_launch_environment(
     instance: InstanceId,
     attempt: AttemptId,
     environment: &LaunchEnvironment,
-) -> io::Result<()> {
+) -> Result<()> {
     writer.set_write_timeout(Some(Duration::from_secs(2)))?;
     cell_protocol::write_frame(
         writer,
@@ -206,7 +204,7 @@ pub(crate) fn send_launch_environment(
             env: environment.expose(),
         },
     )
-    .map_err(|_| invalid("private secret handoff could not be sent"))
+    .map_err(|_| Error::internal("private secret handoff could not be sent"))
 }
 
 pub(crate) fn receive_launch_environment(
@@ -214,18 +212,18 @@ pub(crate) fn receive_launch_environment(
     instance: InstanceId,
     attempt: AttemptId,
     spec: &InstanceSpec,
-) -> io::Result<LaunchEnvironment> {
+) -> Result<LaunchEnvironment> {
     use std::io::Read;
     reader.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let incoming: Incoming =
-        cell_protocol::read_frame(reader).map_err(|_| invalid("invalid private secret handoff"))?;
+    let incoming: Incoming = cell_protocol::read_frame(reader)
+        .map_err(|_| Error::invalid("invalid private secret handoff"))?;
     let mut extra = [0];
     if reader
         .read(&mut extra)
-        .map_err(|_| invalid("private secret handoff did not finish"))?
+        .map_err(|_| Error::invalid("private secret handoff did not finish"))?
         != 0
     {
-        return Err(invalid("private secret handoff has trailing bytes"));
+        return Err(Error::invalid("private secret handoff has trailing bytes"));
     }
     validate_incoming(incoming, instance, attempt, spec)
 }
@@ -234,16 +232,16 @@ pub(crate) fn encode_launch_environment(
     instance: InstanceId,
     attempt: AttemptId,
     environment: &LaunchEnvironment,
-) -> io::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let bytes = serde_json::to_vec(&Outgoing {
         version: versions::CLUSTER,
         instance,
         attempt,
         env: environment.expose(),
     })
-    .map_err(|_| invalid("secret delivery encoding failed"))?;
+    .map_err(|_| Error::internal("secret delivery encoding failed"))?;
     if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
-        return Err(invalid("secret delivery exceeds the frame limit"));
+        return Err(Error::invalid("secret delivery exceeds the frame limit"));
     }
     Ok(bytes)
 }
@@ -253,12 +251,13 @@ pub(crate) fn decode_launch_environment(
     instance: InstanceId,
     attempt: AttemptId,
     spec: &InstanceSpec,
-) -> io::Result<LaunchEnvironment> {
+) -> Result<LaunchEnvironment> {
     if bytes.len() > cell_protocol::MAX_FRAME_BYTES {
-        return Err(invalid("secret delivery exceeds the frame limit"));
+        return Err(Error::invalid("secret delivery exceeds the frame limit"));
     }
 
-    let incoming = serde_json::from_slice(bytes).map_err(|_| invalid("invalid secret delivery"))?;
+    let incoming =
+        serde_json::from_slice(bytes).map_err(|_| Error::invalid("invalid secret delivery"))?;
     validate_incoming(incoming, instance, attempt, spec)
 }
 
@@ -267,12 +266,14 @@ fn validate_incoming(
     instance: InstanceId,
     attempt: AttemptId,
     spec: &InstanceSpec,
-) -> io::Result<LaunchEnvironment> {
+) -> Result<LaunchEnvironment> {
     if incoming.version != versions::CLUSTER
         || incoming.instance != instance
         || incoming.attempt != attempt
     {
-        return Err(invalid("private secret handoff has the wrong identity"));
+        return Err(Error::invalid(
+            "private secret handoff has the wrong identity",
+        ));
     }
 
     validate_bindings(&spec.secret_environment, &spec.env)?;
@@ -286,7 +287,7 @@ fn validate_incoming(
             .keys()
             .any(|name| !incoming.env.contains_key(name))
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "private secret handoff does not match the retained environment",
         ));
     }

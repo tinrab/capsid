@@ -1,8 +1,11 @@
-use std::{fmt, io::Error, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{AttemptId, Instance, ObservedState, OperationSource, RequestId, StartupStage};
+use crate::{
+    domain::{AttemptId, Instance, ObservedState, OperationSource, RequestId, StartupStage},
+    error::{Error, Result},
+};
 
 pub const INITIAL_DELAY_MS: u64 = 1_000;
 
@@ -10,9 +13,9 @@ pub const MAX_DELAY_MS: u64 = 60_000;
 
 pub const RESET_AFTER_MS: u64 = 60_000;
 
-pub fn validate(policy: Policy, auto_remove: bool) -> std::io::Result<()> {
+pub fn validate(policy: Policy, auto_remove: bool) -> Result<()> {
     if auto_remove && !policy.is_never() {
-        return Err(Error::other(
+        return Err(Error::invalid(
             "automatic restart cannot be combined with automatic removal",
         ));
     }
@@ -47,14 +50,16 @@ impl fmt::Display for Policy {
 }
 
 impl FromStr for Policy {
-    type Err = &'static str;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "never" => Ok(Self::Never),
             "on-failure" => Ok(Self::OnFailure),
             "unless-stopped" => Ok(Self::UnlessStopped),
-            _ => Err("restart policy requires never, on-failure, or unless-stopped"),
+            _ => Err(Error::invalid(
+                "restart policy requires never, on-failure, or unless-stopped",
+            )),
         }
     }
 }

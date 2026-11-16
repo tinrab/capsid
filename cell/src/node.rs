@@ -1,12 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Error, ErrorKind, Result},
     net::SocketAddr,
 };
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{Isolation, NodeId, Runtime};
+use crate::{
+    domain::{Isolation, NodeId, Runtime},
+    error::{Error, Result},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,8 +96,7 @@ impl Destination {
                 || endpoint.ip().is_unspecified()
                 || endpoint.ip().is_multicast())
         {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "host destination requires an explicit unicast address and nonzero port",
             ));
         }
@@ -182,8 +183,7 @@ pub fn validate_labels(labels: &BTreeMap<String, String>) -> Result<()> {
                 || value.chars().any(char::is_control)
         })
     {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "labels require at most 32 nonempty KEY=VALUE pairs; keys use letters, digits, . _ - /",
         ));
     }

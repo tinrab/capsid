@@ -1,7 +1,9 @@
-use std::{io, net::Ipv4Addr, num::NonZeroU16, str::FromStr};
+use std::{net::Ipv4Addr, num::NonZeroU16, str::FromStr};
 
 use cell_protocol::forwarding;
 use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,7 +16,7 @@ pub struct PublishedPort {
 }
 
 impl FromStr for PublishedPort {
-    type Err = String;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = value.strip_suffix("/tcp").unwrap_or(value);
@@ -24,39 +26,41 @@ impl FromStr for PublishedPort {
             [address, host, guest] => (
                 address
                     .parse()
-                    .map_err(|_| "publish address must be an IPv4 literal")?,
+                    .map_err(|_| Error::invalid("publish address must be an IPv4 literal"))?,
                 *host,
                 *guest,
             ),
             _ => {
-                return Err(
-                    "publish expects [IPv4:]HOST_PORT:GUEST_PORT with TCP ports 1..65535".into(),
-                );
+                return Err(Error::invalid(
+                    "publish expects [IPv4:]HOST_PORT:GUEST_PORT with TCP ports 1..65535",
+                ));
             }
         };
         if address.is_multicast() || address == Ipv4Addr::BROADCAST {
-            return Err("publish address cannot be multicast or broadcast".into());
+            return Err(Error::invalid(
+                "publish address cannot be multicast or broadcast",
+            ));
         }
         Ok(Self {
             bind_address: address,
-            host_port: host.parse().map_err(|_| "host TCP port must be 1..65535")?,
+            host_port: host
+                .parse()
+                .map_err(|_| Error::invalid("host TCP port must be 1..65535"))?,
             guest_port: guest
                 .parse()
-                .map_err(|_| "guest TCP port must be 1..65535")?,
+                .map_err(|_| Error::invalid("guest TCP port must be 1..65535"))?,
         })
     }
 }
 
-pub fn validate(ports: &[PublishedPort]) -> io::Result<()> {
+pub fn validate(ports: &[PublishedPort]) -> Result<()> {
     if ports.len() > forwarding::MAX_PORTS {
-        return Err(io::Error::other(
-            "at most 16 TCP publications are supported",
-        ));
+        return Err(Error::invalid("at most 16 TCP publications are supported"));
     }
 
     for (index, port) in ports.iter().enumerate() {
         if port.bind_address.is_multicast() || port.bind_address == Ipv4Addr::BROADCAST {
-            return Err(io::Error::other("invalid TCP publication address"));
+            return Err(Error::invalid("invalid TCP publication address"));
         }
         if ports[..index].iter().any(|other| {
             other.host_port == port.host_port
@@ -64,9 +68,7 @@ pub fn validate(ports: &[PublishedPort]) -> io::Result<()> {
                     || other.bind_address.is_unspecified()
                     || port.bind_address.is_unspecified())
         }) {
-            return Err(io::Error::other(
-                "duplicate or overlapping TCP publications",
-            ));
+            return Err(Error::invalid("duplicate or overlapping TCP publications"));
         }
     }
     Ok(())
@@ -77,8 +79,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_cli_defaults_to_loopback_and_requires_explicit_external_address() -> Result<(), String>
-    {
+    fn test_cli_defaults_to_loopback_and_requires_explicit_external_address() -> Result<()> {
         let local: PublishedPort = "8080:80".parse()?;
         assert_eq!(local.bind_address, Ipv4Addr::LOCALHOST);
         let external: PublishedPort = "0.0.0.0:8080:80/tcp".parse()?;

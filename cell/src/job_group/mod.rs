@@ -1,9 +1,10 @@
-use std::{io, num::NonZeroU16};
+use std::num::NonZeroU16;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{self, AttemptId, InstanceId, JobGroupId, NodeId, RequestId, WorkloadId},
+    error::{Error, Result},
     job::Run,
 };
 
@@ -30,13 +31,10 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         domain::validate_instance_name(&self.name)?;
         if self.concurrency.get() > MAX_CONCURRENCY {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "group concurrency must be 1..16",
-            ));
+            return Err(Error::invalid("group concurrency must be 1..16"));
         }
         Ok(())
     }
@@ -148,6 +146,7 @@ pub(crate) mod runtime;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Category;
 
     #[test]
     fn test_concurrency_limit_is_reported_as_invalid_input()
@@ -162,7 +161,7 @@ mod tests {
             .validate()
             .err()
             .ok_or("accepted excessive concurrency")?;
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.category(), Category::InvalidInput);
         assert!(
             serde_json::from_value::<Spec>(serde_json::json!({"name":"batch", "concurrency":0}))
                 .is_err()

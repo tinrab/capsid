@@ -4,7 +4,7 @@ use std::{
     ffi::OsString,
     fmt,
     fs::File,
-    io::{self, Read},
+    io::Read,
     os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::Path,
 };
@@ -18,12 +18,14 @@ pub(crate) use launch::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::error::{Error, Result};
+
 pub use crate::domain::SecretReference as Reference;
 
 pub(crate) const REQUEST_HEADER: &str = "x-cell-secret-request";
 pub(crate) const EXPECTED_HEADER: &str = "x-cell-secret-expected";
 
-pub fn validate_name(name: &str) -> io::Result<()> {
+pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 128
         || !name
@@ -31,7 +33,7 @@ pub fn validate_name(name: &str) -> io::Result<()> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         || !name.as_bytes()[0].is_ascii_alphanumeric()
     {
-        return Err(invalid(
+        return Err(Error::invalid(
             "secret name must start with an ASCII letter or digit and contain at most 128 letters, digits, dots, dashes, or underscores",
         ));
     }
@@ -60,9 +62,9 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn create(authority: Uuid, secret: Uuid, revision: u64) -> io::Result<Self> {
+    pub fn create(authority: Uuid, secret: Uuid, revision: u64) -> Result<Self> {
         if authority.is_nil() || secret.is_nil() || revision == 0 {
-            return Err(invalid("invalid secret context"));
+            return Err(Error::invalid("invalid secret context"));
         }
         Ok(Self {
             authority,
@@ -84,13 +86,13 @@ impl Context {
 pub struct Value(Zeroizing<Vec<u8>>);
 
 impl Value {
-    pub fn read_from(reader: impl Read) -> io::Result<Self> {
+    pub fn read_from(reader: impl Read) -> Result<Self> {
         let mut bytes = Zeroizing::new(Vec::new());
         reader
             .take(MAX_SECRET_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_SECRET_BYTES {
-            return Err(invalid("secret exceeds 64 KiB"));
+            return Err(Error::invalid("secret exceeds 64 KiB"));
         }
         Ok(Self(bytes))
     }
@@ -115,7 +117,7 @@ impl fmt::Debug for HostKey {
 }
 
 impl HostKey {
-    pub fn create(path: &Path) -> io::Result<()> {
+    pub fn create(path: &Path) -> Result<()> {
         use std::io::Write;
 
         use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
@@ -130,7 +132,7 @@ impl HostKey {
         let result = (|| {
             let mut bytes = Zeroizing::new([0; 32]);
             aws_lc_rs::rand::fill(bytes.as_mut())
-                .map_err(|_| invalid("host key generation failed"))?;
+                .map_err(|_| Error::internal("host key generation failed"))?;
             file.write_all(bytes.as_ref())?;
             file.sync_all()?;
             linkat(
@@ -141,7 +143,7 @@ impl HostKey {
                 AtFlags::empty(),
             )?;
             unlinkat(&directory, temporary.as_str(), AtFlags::empty())?;
-            File::from(directory.try_clone()?).sync_all()
+            Ok(File::from(directory.try_clone()?).sync_all()?)
         })();
         if result.is_err() {
             let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
@@ -149,7 +151,7 @@ impl HostKey {
         result
     }
 
-    pub fn load(path: &Path) -> io::Result<Self> {
+    pub fn load(path: &Path) -> Result<Self> {
         use rustix::fs::{Mode, OFlags, openat};
         let (directory, name) = key_parent(path)?;
         let uid = rustix::process::geteuid().as_raw();
@@ -166,7 +168,7 @@ impl HostKey {
             || metadata.nlink() != 1
             || metadata.len() != 32
         {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "secret key must be a protected 32-byte regular file",
             ));
         }
@@ -175,27 +177,27 @@ impl HostKey {
         file.read_exact(bytes.as_mut())?;
         let mut extra = [0];
         if file.read(&mut extra)? != 0 {
-            return Err(invalid("secret key changed while reading"));
+            return Err(Error::invalid("secret key changed while reading"));
         }
         Self::from_bytes(bytes.as_ref())
     }
 
-    fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
         RandomizedNonceKey::new(&AES_256_GCM, bytes)
             .map(Self)
-            .map_err(|_| invalid("invalid secret encryption key"))
+            .map_err(|_| Error::invalid("invalid secret encryption key"))
     }
 
-    pub fn seal(&self, context: Context, plaintext: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn seal(&self, context: Context, plaintext: &[u8]) -> Result<Vec<u8>> {
         if plaintext.len() > MAX_SECRET_BYTES {
-            return Err(invalid("secret exceeds 64 KiB"));
+            return Err(Error::invalid("secret exceeds 64 KiB"));
         }
 
         let mut ciphertext = Zeroizing::new(plaintext.to_vec());
         let nonce = self
             .0
             .seal_in_place_append_tag(Aad::from(context.aad()), &mut *ciphertext)
-            .map_err(|_| invalid("secret encryption failed"))?;
+            .map_err(|_| Error::internal("secret encryption failed"))?;
         let mut envelope = Vec::with_capacity(HEADER.len() + NONCE_BYTES + ciphertext.len());
         envelope.extend_from_slice(HEADER);
         envelope.extend_from_slice(nonce.as_ref());
@@ -203,37 +205,37 @@ impl HostKey {
         Ok(envelope)
     }
 
-    pub fn open(&self, context: Context, envelope: &[u8]) -> io::Result<Value> {
+    pub fn open(&self, context: Context, envelope: &[u8]) -> Result<Value> {
         let overhead = HEADER.len() + NONCE_BYTES + TAG_BYTES;
         if !(overhead..=overhead + MAX_SECRET_BYTES).contains(&envelope.len())
             || &envelope[..HEADER.len()] != HEADER
         {
-            return Err(invalid("invalid secret envelope"));
+            return Err(Error::invalid("invalid secret envelope"));
         }
 
         let nonce =
             Nonce::try_assume_unique_for_key(&envelope[HEADER.len()..HEADER.len() + NONCE_BYTES])
-                .map_err(|_| invalid("invalid secret envelope"))?;
+                .map_err(|_| Error::invalid("invalid secret envelope"))?;
         let mut plaintext = Zeroizing::new(envelope[HEADER.len() + NONCE_BYTES..].to_vec());
         let length = self
             .0
             .open_in_place(nonce, Aad::from(context.aad()), &mut plaintext)
-            .map_err(|_| invalid("secret authentication failed"))?
+            .map_err(|_| Error::invalid("secret authentication failed"))?
             .len();
         plaintext.truncate(length);
         Ok(Value(plaintext))
     }
 }
 
-fn key_parent(path: &Path) -> io::Result<(OwnedFd, OsString)> {
+fn key_parent(path: &Path) -> Result<(OwnedFd, OsString)> {
     use rustix::fs::{Mode, OFlags, open};
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| invalid("secret key needs an explicit parent directory"))?;
+        .ok_or_else(|| Error::invalid("secret key needs an explicit parent directory"))?;
     let name = path
         .file_name()
-        .ok_or_else(|| invalid("invalid secret key path"))?
+        .ok_or_else(|| Error::invalid("invalid secret key path"))?
         .to_owned();
     let directory = open(
         parent,
@@ -242,13 +244,9 @@ fn key_parent(path: &Path) -> io::Result<(OwnedFd, OsString)> {
     )?;
     let metadata = File::from(directory.try_clone()?).metadata()?;
     if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
-        return Err(invalid("secret key directory is not protected"));
+        return Err(Error::invalid("secret key directory is not protected"));
     }
     Ok((directory, name))
-}
-
-fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 #[cfg(test)]

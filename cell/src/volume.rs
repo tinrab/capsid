@@ -1,9 +1,12 @@
-use std::{collections::BTreeSet, fmt, io, slice, str::FromStr};
+use std::{collections::BTreeSet, fmt, slice, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{
-    AttemptId, InstanceId, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+use crate::{
+    domain::{
+        AttemptId, InstanceId, NodeId, RequestId, Runtime, VolumeId, WorkloadId, WorkspaceId,
+    },
+    error::{Error, Result},
 };
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -130,16 +133,13 @@ impl fmt::Display for Filesystem {
 }
 
 impl FromStr for Filesystem {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         match value {
             "ext4" => Ok(Self::Ext4),
             "ext4-quota" => Ok(Self::Ext4Quota),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected ext4 or ext4-quota",
-            )),
+            _ => Err(Error::invalid("expected ext4 or ext4-quota")),
         }
     }
 }
@@ -175,12 +175,12 @@ pub struct Volume {
 }
 
 impl VolumeSpec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         validate_name(&self.name)?;
         if self.runtime == Runtime::Docker
             && (self.uid != 0 || self.gid != 0 || self.filesystem != Filesystem::Ext4)
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "docker volumes start root-owned and support no filesystem options",
             ));
         }
@@ -188,7 +188,7 @@ impl VolumeSpec {
         if self.filesystem == Filesystem::Ext4Quota
             && (self.uid != 0 || self.gid != 0 || self.size_mib < 128)
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "quota storage requires at least 128 MiB and root ownership",
             ));
         }
@@ -197,7 +197,7 @@ impl VolumeSpec {
             || self.uid == u32::MAX
             || self.gid == u32::MAX
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "volume requires 32 MiB to 1 TiB and valid numeric uid/gid",
             ));
         }
@@ -205,14 +205,14 @@ impl VolumeSpec {
     }
 }
 
-pub fn validate_selector(target: &str) -> io::Result<()> {
+pub fn validate_selector(target: &str) -> Result<()> {
     if target.parse::<VolumeId>().is_err() {
         validate_name(target)?;
     }
     Ok(())
 }
 
-pub fn validate_name(name: &str) -> io::Result<()> {
+pub fn validate_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 64
         || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -221,7 +221,7 @@ pub fn validate_name(name: &str) -> io::Result<()> {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
         || name.parse::<VolumeId>().is_ok()
     {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "volume names require 1 to 64 letters, digits, underscores, or hyphens; UUIDs select immutable IDs",
         ));
     }
@@ -231,13 +231,13 @@ pub fn validate_name(name: &str) -> io::Result<()> {
 pub use cell_protocol::volume::validate_targets;
 
 impl MountRequest {
-    pub fn validate_all(mounts: &[Self]) -> io::Result<()> {
+    pub fn validate_all(mounts: &[Self]) -> Result<()> {
         validate_targets(mounts.iter().map(|mount| mount.target.as_str()))?;
         let mut volumes = BTreeSet::new();
         for mount in mounts {
             validate_selector(&mount.volume)?;
             if !volumes.insert(&mount.volume) {
-                return Err(io::Error::other("a volume cannot be attached twice"));
+                return Err(Error::invalid("a volume cannot be attached twice"));
             }
         }
         Ok(())
@@ -245,7 +245,7 @@ impl MountRequest {
 }
 
 impl FromStr for MountRequest {
-    type Err = io::Error;
+    type Err = Error;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
         let mut volume = None;
@@ -253,7 +253,7 @@ impl FromStr for MountRequest {
         let mut mode = None;
         for field in input.split(',') {
             let (key, value) = field.split_once('=').ok_or_else(|| {
-                io::Error::other("use --mount volume=NAME,target=/directory,mode=rw")
+                Error::invalid("use --mount volume=NAME,target=/directory,mode=rw")
             })?;
             match key {
                 "volume" if volume.is_none() => volume = Some(value.to_owned()),
@@ -262,7 +262,7 @@ impl FromStr for MountRequest {
                     mode = Some(value == "ro")
                 }
                 _ => {
-                    return Err(io::Error::other(
+                    return Err(Error::invalid(
                         "unsupported or duplicate mount field; only named local volumes with rw or ro access are supported",
                     ));
                 }
@@ -270,8 +270,8 @@ impl FromStr for MountRequest {
         }
 
         let mount = Self {
-            volume: volume.ok_or_else(|| io::Error::other("mount requires volume=NAME"))?,
-            target: target.ok_or_else(|| io::Error::other("mount requires target=/directory"))?,
+            volume: volume.ok_or_else(|| Error::invalid("mount requires volume=NAME"))?,
+            target: target.ok_or_else(|| Error::invalid("mount requires target=/directory"))?,
             read_only: mode.unwrap_or(false),
         };
         Self::validate_all(slice::from_ref(&mount))?;
@@ -279,7 +279,7 @@ impl FromStr for MountRequest {
     }
 }
 
-pub fn parse_size(value: &str) -> io::Result<u64> {
+pub fn parse_size(value: &str) -> Result<u64> {
     for (unit, multiplier) in [("MiB", 1), ("GiB", 1024), ("TiB", 1024 * 1024)] {
         if let Some(number) = value.strip_suffix(unit) {
             let size = number
@@ -291,7 +291,7 @@ pub fn parse_size(value: &str) -> io::Result<u64> {
             }
         }
     }
-    Err(io::Error::other(
+    Err(Error::invalid(
         "volume size requires an integer MiB, GiB, or TiB value between 32MiB and 1TiB",
     ))
 }
@@ -301,8 +301,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets()
-    -> io::Result<()> {
+    fn test_mount_boundary_rejects_host_paths_sharing_duplicates_and_escaping_targets() -> Result<()>
+    {
         for input in [
             "source=/home/user,target=/data",
             "volume=data,target=/data,mode=shared",
@@ -325,8 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> io::Result<()>
-    {
+    fn test_capacity_parser_rejects_ambiguous_overflowing_or_out_of_range_sizes() -> Result<()> {
         assert_eq!(parse_size("10GiB")?, 10240);
         assert_eq!(parse_size("1TiB")?, MAX_SIZE_MIB);
         for value in [

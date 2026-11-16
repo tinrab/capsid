@@ -1,14 +1,13 @@
 pub(crate) mod files;
 pub(crate) mod runtime;
 
-use std::io;
-
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
     checkpoint::Artifact,
     domain::{AttemptId, InstanceId, InstanceSpec, RequestId, RevisionId, RunSpec, WorkloadId},
+    error::{Error, Result},
     image::PreparedImage,
 };
 
@@ -134,19 +133,12 @@ pub struct RevisionConsumer {
 }
 
 impl Record {
-    pub(crate) fn resolve(
-        &self,
-        input: &RunSpec,
-        image: &PreparedImage,
-    ) -> io::Result<InstanceSpec> {
+    pub(crate) fn resolve(&self, input: &RunSpec, image: &PreparedImage) -> Result<InstanceSpec> {
         if input.resources.writable_mib != self.writable_mib {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "template private disk requires --writable-mib {}; resizing is unsupported",
-                    self.writable_mib
-                ),
-            ));
+            return Err(Error::invalid(format!(
+                "template private disk requires --writable-mib {}; resizing is unsupported",
+                self.writable_mib
+            )));
         }
 
         let defaults = cell_protocol::image::ImageDefaults {
@@ -157,11 +149,11 @@ impl Record {
             user: self.defaults.process.user.clone(),
             stop_signal: self.defaults.process.stop_signal.number().to_string(),
         };
-        crate::image::resolve_run(input, &self.image, &defaults).map_err(io::Error::other)
+        Ok(crate::image::resolve_run(input, &self.image, &defaults)?)
     }
 }
 
-pub(crate) fn validate_source(spec: &InstanceSpec) -> io::Result<()> {
+pub(crate) fn validate_source(spec: &InstanceSpec) -> Result<()> {
     if !spec.mounts.is_empty()
         || !spec.workspaces.is_empty()
         || spec.private_network.is_some()
@@ -169,7 +161,7 @@ pub(crate) fn validate_source(spec: &InstanceSpec) -> io::Result<()> {
         || !spec.restart.is_never()
         || spec.auto_remove
     {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "template capture requires a local standalone sandbox without managed secrets, external storage, private-network membership, automatic restart, or automatic removal",
         ));
     }

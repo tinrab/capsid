@@ -6,9 +6,10 @@ pub mod resolver;
 
 use std::str::FromStr;
 
+pub(crate) use limits::Budget;
 use serde::{Deserialize, Serialize};
 
-pub(crate) use limits::Budget;
+use crate::error::Error;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,25 +58,25 @@ impl EgressPolicy {
 }
 
 impl FromStr for EgressPolicy {
-    type Err = &'static str;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        const EXPECTED: &str =
+            "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION";
         match value {
             "none" => Ok(Self::None),
             "public" => Ok(Self::Public),
             _ => {
-                let (policy, reference) = value.split_once(':').ok_or(
-                    "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION",
-                )?;
-                let reference = reference
-                    .parse()
-                    .map_err(|_| "invalid egress policy reference")?;
+                let (policy, reference) = value
+                    .split_once(':')
+                    .ok_or_else(|| Error::invalid(EXPECTED))?;
+                let reference = reference.parse().map_err(|error| {
+                    Error::invalid("invalid egress policy reference").with_source(error)
+                })?;
                 match policy {
                     "restricted" => Ok(Self::Restricted(reference)),
                     "brokered" => Ok(Self::Brokered(reference)),
-                    _ => Err(
-                        "egress must be public, none, restricted:UUID:REVISION, or brokered:UUID:REVISION",
-                    ),
+                    _ => Err(Error::invalid(EXPECTED)),
                 }
             }
         }

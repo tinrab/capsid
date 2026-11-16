@@ -3,7 +3,6 @@ mod http;
 use std::{
     collections::BTreeMap,
     fmt::{Display, Formatter},
-    io,
     ops::{Deref, DerefMut},
 };
 
@@ -18,6 +17,7 @@ use crate::{
     },
     drain::Migration,
     egress::EgressPolicy,
+    error::{Error, Result},
     failure::Retirement,
     guest::Budget,
     job::{Run, Settings},
@@ -204,7 +204,9 @@ impl Default for Resources {
 }
 
 pub(crate) mod mib {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    use crate::error::Error;
 
     pub fn serialize<S: Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&format!("{value}MiB"))
@@ -213,8 +215,10 @@ pub(crate) mod mib {
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
         let value = String::deserialize(deserializer)?;
         crate::volume::parse_size(&value)
-            .and_then(|size| u32::try_from(size).map_err(std::io::Error::other))
-            .map_err(D::Error::custom)
+            .and_then(|size| {
+                u32::try_from(size).map_err(|_| Error::invalid("size exceeds 4096 TiB"))
+            })
+            .map_err(de::Error::custom)
     }
 }
 
@@ -419,12 +423,11 @@ pub struct Template {
 }
 
 impl Spec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.failover == FailoverPolicy::ReplaceUnreachable
             && (self.kind != Kind::Service || !matches!(self.placement, Placement::Cluster { .. }))
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "replace_unreachable failover requires a cluster service",
             ));
         }
@@ -432,23 +435,22 @@ impl Spec {
         if let Some(policy) = &self.autoscale {
             policy.validate(&self.template)?;
             if self.replicas < policy.min_replicas || self.replicas > policy.max_replicas {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
+                return Err(Error::invalid(
                     "initial replicas must lie within autoscale bounds",
                 ));
             }
         }
 
         if self.kind == Kind::Job && self.replicas != 1 {
-            return Err(io::Error::other("finite jobs require exactly one replica"));
+            return Err(Error::invalid("finite jobs require exactly one replica"));
         }
 
         if self.replicas > MAX_REPLICAS {
-            return Err(io::Error::other("service replicas must be 0..16"));
+            return Err(Error::invalid("service replicas must be 0..16"));
         }
 
         if self.replicas > 1 && self.template.has_exclusive_storage() {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "exclusive volumes and workspace writers permit at most one replica",
             ));
         }
@@ -475,7 +477,7 @@ impl Template {
                 .any(|mount| mount.access == Access::ReadWrite)
     }
 
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if let Some(http) = &self.http {
             http.validate()?;
             if self.kind != Kind::Service
@@ -486,8 +488,7 @@ impl Template {
                     .iter()
                     .any(|port| !port.bind_address.is_loopback())
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
+                return Err(Error::invalid(
                     "HTTP publications require a local service with loopback bindings",
                 ));
             }
@@ -499,7 +500,7 @@ impl Template {
 
         match self.kind {
             Kind::Service if self.job.is_some() => {
-                return Err(io::Error::other("job settings require kind = 'job'"));
+                return Err(Error::invalid("job settings require kind = 'job'"));
             }
             Kind::Job => {
                 self.job.clone().unwrap_or_default().validate()?;
@@ -508,7 +509,7 @@ impl Template {
                     || self.readiness.is_some()
                     || self.update != UpdateSettings::default()
                 {
-                    return Err(io::Error::other(
+                    return Err(Error::invalid(
                         "jobs use [job] retry settings and cannot declare service restart, publication, readiness, or update policies",
                     ));
                 }
@@ -519,13 +520,13 @@ impl Template {
         if !(100..=600_000).contains(&self.update.ready_timeout_ms)
             || self.update.drain_timeout_ms > 300_000
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "update readiness deadline must be 100..600000 ms and drain deadline 0..300000 ms",
             ));
         }
 
         if self.name.parse::<WorkloadId>().is_ok() {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "workload names cannot be UUIDs; UUID selectors identify workloads",
             ));
         }
@@ -534,16 +535,12 @@ impl Template {
             Source::Image(image)
                 if image.is_empty() || image.len() > 4096 || image.contains(['\0', '\r', '\n']) =>
             {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid workload image reference",
-                ));
+                return Err(Error::invalid("invalid workload image reference"));
             }
             Source::Template(template) => {
                 crate::domain::validate_instance_selector(template)?;
                 if !matches!(self.placement, Placement::Local) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
+                    return Err(Error::invalid(
                         "filesystem templates require local placement; remote placement requires an image",
                     ));
                 }

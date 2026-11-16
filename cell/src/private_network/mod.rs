@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    fmt, io,
+    fmt,
     net::Ipv4Addr,
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, Instance, InstanceId, NetworkId, NodeId, RequestId, ServiceId},
+    error::{Error, Result},
     host::StateLayout,
     ports::PublishedPort,
     runtime::Channel,
@@ -27,7 +28,7 @@ pub const MAX_PORTS: usize = 16;
 pub(crate) fn tcp_ports(
     published_ports: &[PublishedPort],
     attachment: Option<&Attachment>,
-) -> io::Result<BTreeSet<NonZeroU16>> {
+) -> Result<BTreeSet<NonZeroU16>> {
     let ports: BTreeSet<_> = published_ports
         .iter()
         .map(|p| p.guest_port)
@@ -38,15 +39,11 @@ pub(crate) fn tcp_ports(
         )
         .collect();
     if ports.len() > cell_protocol::forwarding::MAX_PORTS {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "too many combined private and published TCP ports",
         ));
     }
     Ok(ports)
-}
-
-fn invalid(reason: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -60,9 +57,9 @@ impl Name {
 }
 
 impl FromStr for Name {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
         if value.is_empty()
             || value.len() > 63
@@ -73,7 +70,7 @@ impl FromStr for Name {
             || !value.as_bytes().first().is_some_and(|&b| alnum(b))
             || !value.as_bytes().last().is_some_and(|&b| alnum(b))
         {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "private names must be lowercase DNS labels, excluding numeric labels, UUIDs, and localhost",
             ));
         }
@@ -88,9 +85,9 @@ impl fmt::Display for Name {
 }
 
 impl TryFrom<String> for Name {
-    type Error = io::Error;
+    type Error = Error;
 
-    fn try_from(value: String) -> io::Result<Self> {
+    fn try_from(value: String) -> Result<Self> {
         value.parse()
     }
 }
@@ -110,20 +107,20 @@ pub struct ServicePort {
 }
 
 impl FromStr for ServicePort {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         let (name, port) = value
             .split_once(':')
-            .ok_or_else(|| invalid("expected private service NAME:PORT"))?;
+            .ok_or_else(|| Error::invalid("expected private service NAME:PORT"))?;
         if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(invalid("invalid private TCP port"));
+            return Err(Error::invalid("invalid private TCP port"));
         }
         Ok(Self {
             service: name.parse()?,
             port: port
                 .parse()
-                .map_err(|_| invalid("private TCP port must be between 1 and 65535"))?,
+                .map_err(|_| Error::invalid("private TCP port must be between 1 and 65535"))?,
         })
     }
 }
@@ -135,9 +132,9 @@ impl fmt::Display for ServicePort {
 }
 
 impl TryFrom<String> for ServicePort {
-    type Error = io::Error;
+    type Error = Error;
 
-    fn try_from(value: String) -> io::Result<Self> {
+    fn try_from(value: String) -> Result<Self> {
         value.parse()
     }
 }
@@ -157,9 +154,9 @@ pub struct NetworkSpec {
 }
 
 impl NetworkSpec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.services.is_empty() || self.services.len() > MAX_SERVICES {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "private network requires between 1 and 64 service ports",
             ));
         }
@@ -167,10 +164,10 @@ impl NetworkSpec {
     }
 }
 
-fn distinct(ports: &[ServicePort]) -> io::Result<()> {
+fn distinct(ports: &[ServicePort]) -> Result<()> {
     let mut seen = BTreeSet::new();
     if ports.iter().any(|p| !seen.insert(p)) {
-        return Err(invalid("duplicate private service port"));
+        return Err(Error::invalid("duplicate private service port"));
     }
     Ok(())
 }
@@ -271,19 +268,21 @@ pub(crate) fn ready(instance: &Instance) -> bool {
 }
 
 impl Network {
-    pub fn service(&self, port: &ServicePort) -> io::Result<&Service> {
+    pub fn service(&self, port: &ServicePort) -> Result<&Service> {
         self.services
             .iter()
             .find(|s| s.name == port.service && s.ports.contains(&port.port))
             .ok_or_else(|| {
-                invalid("private service or port is not declared in the selected network")
+                Error::invalid("private service or port is not declared in the selected network")
             })
     }
 
-    pub fn validate_attachment(&self, attachment: &Attachment) -> io::Result<()> {
+    pub fn validate_attachment(&self, attachment: &Attachment) -> Result<()> {
         attachment.validate()?;
         if attachment.network != self.id {
-            return Err(invalid("private attachment belongs to another network"));
+            return Err(Error::invalid(
+                "private attachment belongs to another network",
+            ));
         }
 
         for port in attachment.provide.iter().chain(&attachment.allow) {
@@ -306,9 +305,9 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.provide.len() > MAX_PORTS || self.allow.len() > MAX_PORTS {
-            return Err(invalid(
+            return Err(Error::invalid(
                 "private attachment exceeds 16 provided ports or access rules",
             ));
         }
@@ -361,7 +360,7 @@ pub(crate) fn verify_source(
     root: &Path,
     instance: &Instance,
     request: &ConnectRequest,
-) -> io::Result<()> {
+) -> Result<()> {
     use crate::{
         domain::{DesiredState, ObservedState, StartupStage},
         host,
@@ -394,8 +393,7 @@ pub(crate) fn verify_source(
                 }
         )
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "private source requires the current live application attempt",
         ));
     }

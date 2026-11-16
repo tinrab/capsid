@@ -5,13 +5,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use cell_protocol::ContentDigest;
+use cell_protocol::{ContentDigest, DigestError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use thiserror::Error;
 
 use crate::{
     domain::{InstanceSpec, RunSpec, Runtime},
+    error::{Category, Error, Result},
     host,
 };
 
@@ -19,13 +19,43 @@ pub const FIRECRACKER_VERSION: &str = "1.17.0";
 
 pub const ARCHITECTURE: &str = "x86_64";
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum ImageError {
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
 
     #[error("invalid prepared image: {0}")]
     Invalid(String),
+
+    #[error("invalid prepared image manifest: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("invalid prepared image digest: {0}")]
+    Digest(#[from] DigestError),
+
+    #[error("invalid prepared image process: {0}")]
+    Protocol(#[from] cell_protocol::Error),
+
+    #[error(transparent)]
+    Rejected(Box<Error>),
+}
+
+impl From<Error> for ImageError {
+    fn from(error: Error) -> Self {
+        Self::Rejected(Box::new(error))
+    }
+}
+
+impl ImageError {
+    pub(crate) fn category(&self) -> Category {
+        match self {
+            Self::Io { source, .. } => Category::from_io(source),
+            Self::Invalid(_) | Self::Json(_) | Self::Digest(_) | Self::Protocol(_) => {
+                Category::InvalidInput
+            }
+            Self::Rejected(error) => error.category(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,7 +113,7 @@ pub fn transfer_manifest(
         env,
         process,
     })
-    .map_err(|e| ImageError::Invalid(e.to_string()))
+    .map_err(ImageError::from)
 }
 
 #[cfg(test)]
@@ -223,7 +253,7 @@ pub(crate) fn container_manifest(
             size_bytes: archive.size_bytes,
         },
     })
-    .map_err(|e| ImageError::Invalid(e.to_string()))
+    .map_err(ImageError::from)
 }
 
 pub(crate) struct ContainerImage {
@@ -286,15 +316,14 @@ fn read_prepared(path: &Path) -> Result<Prepared, ImageError> {
     Prepared::parse(&bytes)
 }
 
-pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Result<()> {
+pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> Result<()> {
     if !valid_content_id(id) {
-        return Err(io::Error::other("invalid prepared image identity"));
+        return Err(Error::invalid("invalid prepared image identity"));
     }
 
-    let prepared = read_prepared(&state.join("images").join(id).join("prepared.json"))
-        .map_err(io::Error::other)?;
+    let prepared = read_prepared(&state.join("images").join(id).join("prepared.json"))?;
     if prepared.runtime() != runtime {
-        return Err(io::Error::other(format!(
+        return Err(Error::invalid(format!(
             "the prepared image is for the {} runtime",
             prepared.runtime()
         )));
@@ -302,18 +331,18 @@ pub(crate) fn check_prepared(state: &Path, id: &str, runtime: Runtime) -> io::Re
     Ok(())
 }
 
-pub(crate) fn container_image(state: &Path, id: &str) -> io::Result<ContainerImage> {
+pub(crate) fn container_image(state: &Path, id: &str) -> Result<ContainerImage> {
     if !valid_content_id(id) {
-        return Err(io::Error::other("invalid prepared image identity"));
+        return Err(Error::invalid("invalid prepared image identity"));
     }
 
     let directory = state.join("images").join(id);
-    match read_prepared(&directory.join("prepared.json")).map_err(io::Error::other)? {
+    match read_prepared(&directory.join("prepared.json"))? {
         Prepared::Container(container) => Ok(ContainerImage {
             manifest: container.manifest,
             archive: directory.join(&container.archive.sha256),
         }),
-        Prepared::Vm(_) => Err(io::Error::other("the prepared image is for firecracker")),
+        Prepared::Vm(_) => Err(Error::invalid("the prepared image is for firecracker")),
     }
 }
 
@@ -332,8 +361,7 @@ fn cache_object(artifact: Artifact) -> Result<crate::storage::ObjectSpec, ImageE
         ));
     }
     Ok(crate::storage::ObjectSpec {
-        digest: ContentDigest::from_hex(&artifact.sha256)
-            .map_err(|error| ImageError::Invalid(error.to_string()))?,
+        digest: ContentDigest::from_hex(&artifact.sha256)?,
         bytes: artifact.size_bytes,
     })
 }
@@ -401,8 +429,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, ImageError> {
 }
 
 fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
-    let manifest: Manifest =
-        serde_json::from_slice(bytes).map_err(|e| ImageError::Invalid(e.to_string()))?;
+    let manifest: Manifest = serde_json::from_slice(bytes)?;
     if manifest.schema_version != MANIFEST_SCHEMA
         || manifest.guest_protocol_version != cell_protocol::VERSION
         || manifest.architecture != ARCHITECTURE
@@ -433,10 +460,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, ImageError> {
         ));
     }
 
-    manifest
-        .process
-        .validate()
-        .map_err(|error| ImageError::Invalid(error.to_string()))?;
+    manifest.process.validate()?;
     Ok(manifest)
 }
 
@@ -446,15 +470,10 @@ pub fn process_defaults(
     let settings = cell_protocol::ProcessSettings {
         user: defaults.user.clone(),
         working_directory: defaults.working_directory.clone(),
-        stop_signal: defaults
-            .stop_signal
-            .parse()
-            .map_err(|error: cell_protocol::Error| ImageError::Invalid(error.to_string()))?,
+        stop_signal: defaults.stop_signal.parse()?,
         readiness: None,
     };
-    settings
-        .validate()
-        .map_err(|error| ImageError::Invalid(error.to_string()))?;
+    settings.validate()?;
     Ok(settings)
 }
 
@@ -477,12 +496,9 @@ pub fn resolve_run(
         process.stop_signal = signal;
     }
 
-    process
-        .validate()
-        .map_err(|error| ImageError::Invalid(error.to_string()))?;
+    process.validate()?;
     let mut environment = defaults.environment.clone();
-    crate::secrets::validate_bindings(&input.secret_environment, &input.environment)
-        .map_err(|error| ImageError::Invalid(error.to_string()))?;
+    crate::secrets::validate_bindings(&input.secret_environment, &input.environment)?;
     environment.retain(|name, _| !input.secret_environment.contains_key(name));
     environment.extend(input.environment.clone());
     Ok(InstanceSpec {
@@ -514,7 +530,7 @@ pub fn valid_content_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub fn validate_alias(name: &str) -> io::Result<()> {
+pub fn validate_alias(name: &str) -> Result<(), Error> {
     if name.is_empty()
         || name.len() > 128
         || !name.as_bytes()[0].is_ascii_alphanumeric()
@@ -522,10 +538,7 @@ pub fn validate_alias(name: &str) -> io::Result<()> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid local image alias",
-        ));
+        return Err(Error::invalid("invalid local image alias"));
     }
     Ok(())
 }
@@ -544,9 +557,7 @@ pub(crate) fn transfer_objects(
         objects.insert(
             artifact.sha256.clone(),
             crate::storage::ObjectSpec {
-                digest: format!("sha256:{}", artifact.sha256)
-                    .parse()
-                    .map_err(|e| ImageError::Invalid(format!("invalid artifact digest: {e}")))?,
+                digest: format!("sha256:{}", artifact.sha256).parse()?,
                 bytes: artifact.size_bytes,
             },
         );
@@ -682,7 +693,7 @@ pub(crate) fn manifest_requirements(
     let digest = |value: &str| {
         format!("sha256:{value}")
             .parse::<ContentDigest>()
-            .map_err(|error| ImageError::Invalid(error.to_string()))
+            .map_err(ImageError::from)
     };
     let objects = manifest
         .artifacts()

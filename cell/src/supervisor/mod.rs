@@ -272,12 +272,12 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
 
             let input = io::stdin().as_fd().try_clone_to_owned()?;
             let mut reader = UnixStream::from(input);
-            secrets::receive_launch_environment(
+            Ok(secrets::receive_launch_environment(
                 &mut reader,
                 config.instance,
                 config.attempt,
                 &config.spec,
-            )
+            )?)
         };
         match read() {
             Ok(environment) => Some(environment),
@@ -372,6 +372,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             None => Err(io::Error::other("firecracker attempts claim their disks")),
         },
         RuntimeConfig::Docker(settings) => image::container_image(state, &config.spec.image)
+            .map_err(io::Error::from)
             .and_then(|image| docker::prepare(state, &config, settings, &image)),
     };
     if let Err(error) = prepared {

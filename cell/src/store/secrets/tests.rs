@@ -13,7 +13,7 @@ fn key(root: &Path, byte: u8) -> std::io::Result<HostKey> {
         .mode(0o600)
         .open(&path)?;
     file.write_all(&[byte; 32])?;
-    HostKey::load(&path)
+    Ok(HostKey::load(&path)?)
 }
 
 #[test]

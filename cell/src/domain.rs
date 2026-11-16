@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    error::Error,
     fmt, io,
     num::{NonZeroU16, NonZeroU64},
     str::FromStr,
@@ -12,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     egress::EgressPolicy,
-    error::Category,
+    error::{self, Category, Error, Result},
     ledger::{self, Binding},
     ports::{self, PublishedPort},
     private_network::Attachment,
@@ -34,24 +33,20 @@ impl fmt::Display for SecretReference {
     }
 }
 
-fn invalid_reference(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
 impl FromStr for SecretReference {
-    type Err = io::Error;
+    type Err = Error;
 
-    fn from_str(value: &str) -> io::Result<Self> {
+    fn from_str(value: &str) -> Result<Self> {
         let (id, revision) = value
             .split_once(':')
-            .ok_or_else(|| invalid_reference("expected UUID:REVISION"))?;
-        let id = Uuid::parse_str(id)
-            .map_err(|_| invalid_reference("invalid secret reference identity"))?;
+            .ok_or_else(|| Error::invalid("expected UUID:REVISION"))?;
+        let id =
+            Uuid::parse_str(id).map_err(|_| Error::invalid("invalid secret reference identity"))?;
         let revision = revision
             .parse::<NonZeroU64>()
-            .map_err(|_| invalid_reference("invalid secret reference revision"))?;
+            .map_err(|_| Error::invalid("invalid secret reference revision"))?;
         if id.is_nil() || revision.get() > i64::MAX as u64 {
-            return Err(invalid_reference("invalid secret reference"));
+            return Err(Error::invalid("invalid secret reference"));
         }
         Ok(Self { id, revision })
     }
@@ -293,22 +288,8 @@ impl PendingReason {
         io::Error::new(io::ErrorKind::WouldBlock, self)
     }
 
-    pub(crate) fn from_io(mut error: &(dyn Error + 'static)) -> Option<Self> {
-        for _ in 0..16 {
-            if let Some(reason) = error.downcast_ref::<Self>() {
-                return Some(*reason);
-            }
-
-            error = if let Some(inner) = error
-                .downcast_ref::<io::Error>()
-                .and_then(io::Error::get_ref)
-            {
-                inner
-            } else {
-                error.source()?
-            };
-        }
-        None
+    pub(crate) fn from_io(error: &io::Error) -> Option<Self> {
+        error::find::<Self>(error).copied()
     }
 }
 
@@ -422,17 +403,16 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn validate_isolation(self, isolation: Isolation) -> io::Result<()> {
+    pub(crate) fn validate_isolation(self, isolation: Isolation) -> Result<()> {
         match (self, isolation) {
-            (Self::Firecracker, Isolation::Gvisor) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
+            (Self::Firecracker, Isolation::Gvisor) => Err(Error::unsupported(
                 "gvisor isolation requires the docker runtime",
             )),
             _ => Ok(()),
         }
     }
 
-    pub(crate) fn validate(self, spec: &InstanceSpec) -> io::Result<()> {
+    pub(crate) fn validate(self, spec: &InstanceSpec) -> Result<()> {
         self.validate_isolation(spec.isolation)?;
         let missing = match self {
             Self::Firecracker if spec.resources.gpus > 0 => Some("gpus"),
@@ -445,23 +425,22 @@ impl Runtime {
             Self::Docker => None,
         };
         match missing {
-            Some(feature) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("the {self} runtime does not support {feature} yet"),
-            )),
+            Some(feature) => Err(Error::unsupported(format!(
+                "the {self} runtime does not support {feature} yet"
+            ))),
             None => Ok(()),
         }
     }
 }
 
 impl FromStr for Runtime {
-    type Err = &'static str;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "firecracker" => Ok(Self::Firecracker),
             "docker" => Ok(Self::Docker),
-            _ => Err("runtime requires firecracker or docker"),
+            _ => Err(Error::invalid("runtime requires firecracker or docker")),
         }
     }
 }
@@ -493,13 +472,13 @@ impl fmt::Display for Isolation {
 }
 
 impl FromStr for Isolation {
-    type Err = &'static str;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "standard" => Ok(Self::Standard),
             "gvisor" => Ok(Self::Gvisor),
-            _ => Err("isolation requires standard or gvisor"),
+            _ => Err(Error::invalid("isolation requires standard or gvisor")),
         }
     }
 }
@@ -586,7 +565,7 @@ pub struct InstanceSpec {
 }
 
 impl InstanceSpec {
-    pub(crate) fn validate_storage(&self) -> io::Result<()> {
+    pub(crate) fn validate_storage(&self) -> Result<()> {
         crate::volume::validate_targets(self.mounts.iter().map(|mount| mount.target.as_str()))?;
         Mount::validate_all(&self.workspaces)?;
         if self.workspaces.iter().any(|workspace| {
@@ -594,7 +573,7 @@ impl InstanceSpec {
                 cell_protocol::workspace::targets_overlap(&workspace.target, &block.target)
             })
         }) {
-            return Err(io::Error::other("workspace target overlaps a block volume"));
+            return Err(Error::invalid("workspace target overlaps a block volume"));
         }
         Ok(())
     }
@@ -607,7 +586,7 @@ impl InstanceSpec {
                 .any(|mount| mount.access == Access::ReadWrite)
     }
 
-    pub(crate) fn tcp_ports(&self) -> io::Result<BTreeSet<NonZeroU16>> {
+    pub(crate) fn tcp_ports(&self) -> Result<BTreeSet<NonZeroU16>> {
         crate::private_network::tcp_ports(&self.published_ports, self.private_network.as_ref())
     }
 
@@ -751,13 +730,13 @@ impl PullPolicy {
 }
 
 impl FromStr for PullPolicy {
-    type Err = &'static str;
+    type Err = Error;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "missing" => Ok(Self::Missing),
             "never" => Ok(Self::Never),
-            _ => Err("pull policy must be missing or never"),
+            _ => Err(Error::invalid("pull policy must be missing or never")),
         }
     }
 }
@@ -832,23 +811,22 @@ pub struct RunIntent {
 }
 
 impl RunSpec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         self.runtime.validate_isolation(self.isolation)?;
         if let Some(template) = &self.template {
             validate_instance_selector(template)?;
             if self.runtime != Runtime::Firecracker {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
+                return Err(Error::unsupported(
                     "filesystem templates require the firecracker runtime",
                 ));
             }
             if !self.image.is_empty() {
-                return Err(io::Error::other(
+                return Err(Error::invalid(
                     "select either an image or a filesystem template",
                 ));
             }
         } else if self.image.is_empty() {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "run requires an image or filesystem template",
             ));
         }
@@ -875,7 +853,7 @@ impl RunSpec {
                 cell_protocol::workspace::targets_overlap(&workspace.target, &block.target)
             })
         }) {
-            return Err(io::Error::other("workspace target overlaps a block volume"));
+            return Err(Error::invalid("workspace target overlaps a block volume"));
         }
 
         ports::validate(&self.published_ports)?;
@@ -886,7 +864,7 @@ impl RunSpec {
             .as_ref()
             .is_some_and(|value| value.len() > 4096 || value.contains('\0'))
         {
-            return Err(io::Error::other("invalid entrypoint override"));
+            return Err(Error::invalid("invalid entrypoint override"));
         }
 
         cell_protocol::ExecOverrides {
@@ -899,26 +877,22 @@ impl RunSpec {
     }
 }
 
-pub fn validate_instance_selector(target: &str) -> io::Result<()> {
+pub fn validate_instance_selector(target: &str) -> Result<()> {
     if target.is_empty()
         || target.len() > 128
         || !target
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid instance target",
-        ));
+        return Err(Error::invalid("invalid instance target"));
     }
     Ok(())
 }
 
-pub fn validate_instance_name(name: &str) -> io::Result<()> {
+pub fn validate_instance_name(name: &str) -> Result<()> {
     validate_instance_selector(name)?;
     if name.len() > 63 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Error::invalid(
             "name must contain 1 to 63 letters, digits, hyphens, or underscores",
         ));
     }
@@ -930,13 +904,13 @@ pub(crate) fn validate_launch_input(
     resources: &ResourceLimits,
     argv: &[String],
     env: &BTreeMap<String, String>,
-) -> io::Result<()> {
+) -> Result<()> {
     validate_instance_name(name)?;
     if !(1..=32).contains(&resources.vcpus)
         || !(128..=32768).contains(&resources.memory_mib)
         || !(32..=262144).contains(&resources.writable_mib)
     {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "invalid resources: vcpus 1..32, memory 128..32768 MiB, writable disk 32..262144 MiB",
         ));
     }
@@ -946,7 +920,7 @@ pub(crate) fn validate_launch_input(
 pub(crate) fn validate_application_input(
     argv: &[String],
     env: &BTreeMap<String, String>,
-) -> io::Result<()> {
+) -> Result<()> {
     if argv.len() > 128
         || argv
             .iter()
@@ -960,7 +934,7 @@ pub(crate) fn validate_application_input(
                 || value.contains('\0')
         })
     {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "invalid application arguments or environment",
         ));
     }

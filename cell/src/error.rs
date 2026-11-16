@@ -3,7 +3,7 @@ use std::{borrow::Cow, error::Error as StdError, io};
 use cell_protocol::image::FailureCategory;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::store::StoreError;
+use crate::{image::ImageError, store::StoreError};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -154,6 +154,12 @@ fn next<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a (dyn StdError + '
     }
 }
 
+pub(crate) fn find<'a, T: StdError + 'static>(
+    error: &'a (dyn StdError + 'static),
+) -> Option<&'a T> {
+    chain(error).find_map(|error| error.downcast_ref::<T>())
+}
+
 pub(crate) fn leader<'a>(error: &'a (dyn StdError + 'static)) -> Option<Option<&'a str>> {
     chain(error).find_map(|error| {
         if let Some(Error::NotLeader { leader }) = error.downcast_ref::<Error>() {
@@ -197,6 +203,9 @@ pub enum Error {
 
     #[error(transparent)]
     Image(#[from] cell_image::Error),
+
+    #[error(transparent)]
+    PreparedImage(#[from] ImageError),
 
     #[error(transparent)]
     Registry(#[from] cell_registry::Error),
@@ -288,6 +297,7 @@ impl Error {
             Self::Io(error) => Category::from_io(error),
             Self::Store(error) => error.category(),
             Self::Image(error) => Category::from_failure(error.category()),
+            Self::PreparedImage(error) => error.category(),
             Self::Registry(error) => Category::from_failure(error.category()),
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
@@ -304,6 +314,7 @@ impl Error {
             Self::Io(error) => Some(error),
             Self::Store(error) => Some(error),
             Self::Image(error) => Some(error),
+            Self::PreparedImage(error) => Some(error),
             Self::Registry(error) => Some(error),
             Self::Protocol(error) => Some(error),
             Self::Digest(error) => Some(error),
@@ -334,6 +345,18 @@ impl From<io::Error> for Error {
             Some(Ok(error)) => *error,
             _ => Self::internal("wrapped error was lost"),
         }
+    }
+}
+
+impl From<serde_json::Error> for Error {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+impl From<rustix::io::Errno> for Error {
+    fn from(error: rustix::io::Errno) -> Self {
+        Self::Io(error.into())
     }
 }
 

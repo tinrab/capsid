@@ -48,7 +48,6 @@ pub(crate) use node::{check_enrollment_state, check_worker_cluster, cluster_work
 pub use registry_logins::RegistryLogin;
 pub(crate) use runs::has_local_instances;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use thiserror::Error;
 
 use crate::{
     controllers::Status,
@@ -57,7 +56,7 @@ use crate::{
         NodeId, ObservedState, Operation, OperationId, OperationKind, OperationState, RequestId,
         RunIntent, RunSpec, RunState, StartupStage, VolumeId,
     },
-    error::Category,
+    error::{Category, Error},
     host::StateLayout,
     ledger::Commits,
     logs::{COMPLETION_RETENTION, RetainedLog},
@@ -68,7 +67,7 @@ use crate::{
     workload::{Lifecycle, State, UpdateStrategy},
 };
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("{resource} not found: {name}")]
     NotFound { resource: Resource, name: String },
@@ -99,6 +98,18 @@ pub enum StoreError {
 
     #[error("{NOT_LEADER}")]
     NotLeader,
+
+    #[error(transparent)]
+    Rejected(Box<Error>),
+}
+
+impl From<Error> for StoreError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Store(error) => error,
+            error => Self::Rejected(Box::new(error)),
+        }
+    }
 }
 
 impl From<cell_protocol::Error> for StoreError {
@@ -128,6 +139,7 @@ impl StoreError {
                 Category::StorageFull
             }
             Self::Raft(cell_raft::Error::NotLeader { .. }) => Category::Busy,
+            Self::Rejected(error) => error.category(),
             Self::Authority(_) | Self::Sqlite(_) | Self::Raft(_) | Self::Json(_) => {
                 Category::Internal
             }

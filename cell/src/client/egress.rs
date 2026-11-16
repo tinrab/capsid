@@ -87,7 +87,7 @@ impl Client {
                 if bytes.is_empty() || !bytes.iter().all(|byte| (33..=126).contains(byte)) {
                     return Err(io::Error::other("invalid credential header value"));
                 }
-                Value::read_from(bytes.as_slice())
+                Ok(Value::read_from(bytes.as_slice())?)
             };
             let (_, result) = tokio::join!(connection, operation);
             result

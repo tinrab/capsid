@@ -81,7 +81,7 @@ pub async fn serve(
                     "managed secret key must be outside the node state directory",
                 ));
             }
-            HostKey::load(path)
+            Ok(HostKey::load(path)?)
         })
         .transpose()?;
     let secret_key = secret_key.map(Arc::new);

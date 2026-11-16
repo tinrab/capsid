@@ -1,6 +1,6 @@
 pub(crate) mod runtime;
 
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -11,6 +11,7 @@ use crate::{
         ResourceLimits, RunIntent, RunSpec, Runtime,
     },
     egress::EgressPolicy,
+    error::{Error, Result},
     restart::BootTime,
 };
 
@@ -86,7 +87,7 @@ pub struct Spec {
 }
 
 impl Spec {
-    pub fn validate(&self) -> io::Result<()> {
+    pub fn validate(&self) -> Result<()> {
         crate::domain::validate_instance_name(&self.name)?;
         crate::domain::validate_instance_selector(&self.template)?;
         if self.max_total == 0
@@ -97,8 +98,7 @@ impl Spec {
             || self.max_lease_ms > MAX_LEASE_MS
             || !(100..=300_000).contains(&self.ready_timeout_ms)
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Error::invalid(
                 "pool requires ready <= max_total, max_total 1..16, and 0 < lease_ms <= max_lease_ms <= 86400000",
             ));
         }
