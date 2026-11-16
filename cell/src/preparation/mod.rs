@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, IMAGE_ALIAS, PreparationId, RequestId, Runtime},
-    error::Error,
+    error::{Error, Result},
     host::{
         self,
         internal::{Invocation, Task},
@@ -48,6 +48,8 @@ use crate::{
     worker::{CleanupState, DriverPaths, admission::Reservations},
 };
 
+const LAUNCH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
 const BUILDER_GUEST_MIB: u64 = 1024;
 
 const BUILDER_VCPUS: u64 = 2;
@@ -56,11 +58,11 @@ const BUILDER_MEMORY_MIB: u64 = BUILDER_GUEST_MIB + 128;
 
 const MAX_REFERENCE_BYTES: usize = 128;
 
-pub fn validate_guest_assets(path: &Path) -> io::Result<()> {
+pub fn validate_guest_assets(path: &Path) -> Result<()> {
     Assets::load(path).map(|_| ())
 }
 
-pub fn guest_agent(path: &Path) -> io::Result<PathBuf> {
+pub fn guest_agent(path: &Path) -> Result<PathBuf> {
     Ok(Assets::load(path)?.agent.path)
 }
 
@@ -209,7 +211,7 @@ impl Images {
         mode: RuntimeMode,
         paths: DriverPaths,
         concurrency: BuilderConcurrency,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         host::private_directory(&root.join("preparations"))?;
         host::private_directory(&root.join("conversions"))?;
         let connection = store::open(&root.join("images.db"), Database::Images)?;
@@ -226,37 +228,30 @@ impl Images {
         })
     }
 
-    pub(crate) fn require_assets(&self) -> io::Result<()> {
+    pub(crate) fn require_assets(&self) -> Result<()> {
         if self.assets.is_none() {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "image acquisition needs a guest asset bundle; configure the daemon with --guest-assets",
             ));
         }
         Ok(())
     }
 
-    pub fn import(&mut self, request: ImportRequest) -> io::Result<Preparation> {
+    pub fn import(&mut self, request: ImportRequest) -> Result<Preparation> {
         self.import_inner(request, true)
     }
 
-    pub(crate) fn import_registry(&mut self, request: ImportRequest) -> io::Result<Preparation> {
-        let reference = request
-            .name
-            .parse::<cell_registry::RegistryReference>()
-            .map_err(io::Error::other)?;
+    pub(crate) fn import_registry(&mut self, request: ImportRequest) -> Result<Preparation> {
+        let reference = request.name.parse::<cell_registry::RegistryReference>()?;
         if reference.to_string() != request.name {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "registry preparation requires a normalized reference",
             ));
         }
         self.import_inner(request, false)
     }
 
-    fn import_inner(
-        &mut self,
-        request: ImportRequest,
-        local_alias: bool,
-    ) -> io::Result<Preparation> {
+    fn import_inner(&mut self, request: ImportRequest, local_alias: bool) -> Result<Preparation> {
         if local_alias {
             validate_local(&request)?;
         }
@@ -266,7 +261,7 @@ impl Images {
         }
 
         let assets = self.assets.clone().ok_or_else(|| {
-            io::Error::other(
+            Error::internal(
                 "image import needs a guest asset bundle; configure the daemon with --guest-assets",
             )
         })?;
@@ -279,8 +274,7 @@ impl Images {
                 request.reference.clone(),
                 assets.fingerprint(),
                 request.runtime,
-            ))
-            .map_err(io::Error::other)?
+            ))?
             .as_bytes(),
         );
         let reusable = self.reusable(&cache_key)?;
@@ -294,7 +288,7 @@ impl Images {
             resolution: None,
             availability: Availability::Available,
         });
-        let transaction = self.connection.transaction().map_err(io::Error::other)?;
+        let transaction = self.connection.transaction()?;
         if local_alias {
             check_name_owner(&transaction, &request, job.id)?;
         }
@@ -315,47 +309,37 @@ impl Images {
                     storage_version: versions::PREPARATION_STORAGE,
                 },
             )?;
-            transaction
-                .execute(
-                    "INSERT INTO preparations(id,cache_key,record) VALUES(?1,?2,?3)",
-                    params![
-                        job.id.to_string(),
-                        cache_key,
-                        serde_json::to_string(&job).map_err(io::Error::other)?
-                    ],
-                )
-                .map_err(io::Error::other)?;
+            transaction.execute(
+                "INSERT INTO preparations(id,cache_key,record) VALUES(?1,?2,?3)",
+                params![job.id.to_string(), cache_key, serde_json::to_string(&job)?],
+            )?;
         }
 
-        transaction
-            .execute(
-                "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)",
+        transaction.execute(
+            "INSERT INTO imports(request,spec,preparation) VALUES(?1,?2,?3)",
+            params![
+                request.request_id.to_string(),
+                serde_json::to_string(&request)?,
+                job.id.to_string()
+            ],
+        )?;
+        if local_alias {
+            transaction.execute(
+                "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
+                CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
                 params![
-                    request.request_id.to_string(),
-                    serde_json::to_string(&request).map_err(io::Error::other)?,
+                    request.name,
+                    request.runtime.to_string(),
                     job.id.to_string()
                 ],
-            )
-            .map_err(io::Error::other)?;
-        if local_alias {
-            transaction
-                .execute(
-                    "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
-                CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
-                    params![
-                        request.name,
-                        request.runtime.to_string(),
-                        job.id.to_string()
-                    ],
-                )
-                .map_err(io::Error::other)?;
+            )?;
         }
 
-        transaction.commit().map_err(io::Error::other)?;
+        transaction.commit()?;
         Ok(job)
     }
 
-    fn replay(&self, request: &ImportRequest) -> io::Result<Option<Preparation>> {
+    fn replay(&self, request: &ImportRequest) -> Result<Option<Preparation>> {
         let existing: Option<(String, String)> = self
             .connection
             .query_row(
@@ -363,21 +347,19 @@ impl Images {
                 [request.request_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()
-            .map_err(io::Error::other)?;
+            .optional()?;
         let Some((spec, id)) = existing else {
             return Ok(None);
         };
-        if serde_json::from_str::<ImportRequest>(&spec).map_err(io::Error::other)? != *request {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
+        if serde_json::from_str::<ImportRequest>(&spec)? != *request {
+            return Err(Error::conflict(
                 "image import request ID was already used with different input",
             ));
         }
-        self.get(id.parse().map_err(io::Error::other)?).map(Some)
+        self.get(id.parse()?).map(Some)
     }
 
-    fn reusable(&self, cache_key: &str) -> io::Result<Option<Preparation>> {
+    fn reusable(&self, cache_key: &str) -> Result<Option<Preparation>> {
         let old: Option<String> = self
             .connection
             .query_row(
@@ -388,10 +370,10 @@ impl Images {
                 [cache_key],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
-        old.map(|record| serde_json::from_str(&record).map_err(io::Error::other))
-            .transpose()
+            .optional()?;
+        Ok(old
+            .map(|record| serde_json::from_str(&record))
+            .transpose()?)
     }
 
     pub(crate) fn publish_registry_name(
@@ -399,18 +381,16 @@ impl Images {
         name: &str,
         runtime: Runtime,
         id: PreparationId,
-    ) -> io::Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
+    ) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO image_names(name,runtime,preparation) VALUES(?1,?2,?3) ON
             CONFLICT(name,runtime) DO UPDATE SET preparation=excluded.preparation",
-                params![name, runtime.to_string(), id.to_string()],
-            )
-            .map_err(io::Error::other)?;
+            params![name, runtime.to_string(), id.to_string()],
+        )?;
         Ok(())
     }
 
-    pub fn get(&self, id: PreparationId) -> io::Result<Preparation> {
+    pub fn get(&self, id: PreparationId) -> Result<Preparation> {
         let record: Option<String> = self
             .connection
             .query_row(
@@ -418,39 +398,31 @@ impl Images {
                 [id.to_string()],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
-        serde_json::from_str(&record.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "image preparation not found")
-        })?)
-        .map_err(io::Error::other)
+            .optional()?;
+        let record = record.ok_or_else(|| Error::not_found("image preparation not found"))?;
+        Ok(serde_json::from_str(&record)?)
     }
 
-    pub fn list(&self) -> io::Result<Vec<CatalogEntry>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT image_names.name,preparations.record FROM image_names JOIN
+    pub fn list(&self) -> Result<Vec<CatalogEntry>> {
+        let mut statement = self.connection.prepare(
+            "SELECT image_names.name,preparations.record FROM image_names JOIN
             preparations ON preparations.id=image_names.preparation ORDER BY
             image_names.name, image_names.runtime",
-            )
-            .map_err(io::Error::other)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(io::Error::other)?;
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
         rows.map(|row| {
-            let (name, record) = row.map_err(io::Error::other)?;
+            let (name, record) = row?;
             Ok(CatalogEntry {
                 name,
-                preparation: serde_json::from_str(&record).map_err(io::Error::other)?,
+                preparation: serde_json::from_str(&record)?,
             })
         })
         .collect()
     }
 
-    pub fn inspect(&self, name: &str, runtime: Option<Runtime>) -> io::Result<CatalogEntry> {
+    pub fn inspect(&self, name: &str, runtime: Option<Runtime>) -> Result<CatalogEntry> {
         let record: Option<String> = self
             .connection
             .query_row(
@@ -461,33 +433,29 @@ impl Images {
                 params![name, runtime.map(|runtime| runtime.to_string())],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
-        let record = record
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "image is not imported"))?;
+            .optional()?;
+        let record = record.ok_or_else(|| Error::not_found("image is not imported"))?;
         Ok(CatalogEntry {
             name: name.to_owned(),
-            preparation: serde_json::from_str(&record).map_err(io::Error::other)?,
+            preparation: serde_json::from_str(&record)?,
         })
     }
 
-    pub(crate) fn lookup(&self, name: &str, runtime: Option<Runtime>) -> io::Result<CatalogEntry> {
+    pub(crate) fn lookup(&self, name: &str, runtime: Option<Runtime>) -> Result<CatalogEntry> {
         match self.inspect(name, runtime) {
             Ok(entry) => Ok(entry),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let reference = name
-                    .parse::<cell_registry::RegistryReference>()
-                    .map_err(io::Error::other)?;
+            Err(error) if error.is_not_found() => {
+                let reference = name.parse::<cell_registry::RegistryReference>()?;
                 self.inspect(&reference.to_string(), runtime)
             }
             Err(error) => Err(error),
         }
     }
 
-    pub(crate) fn inspection(&self, name: &str) -> io::Result<ImageInspection> {
+    pub(crate) fn inspection(&self, name: &str) -> Result<ImageInspection> {
         let entry = match self.lookup(name, None) {
             Ok(entry) => entry,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(error) if error.is_not_found() => {
                 let id = name.parse::<PreparationId>().map_err(|_| error)?;
                 let preparation = self.get(id)?;
                 CatalogEntry {
@@ -500,7 +468,7 @@ impl Images {
         Ok(inspection::inspect(&self.root, entry))
     }
 
-    pub(crate) fn reservations(&self) -> io::Result<Reservations> {
+    pub(crate) fn reservations(&self) -> Result<Reservations> {
         self.jobs()?
             .iter()
             .filter(|job| {
@@ -520,7 +488,7 @@ impl Images {
             })
     }
 
-    pub(crate) fn cache_roots(&self, all: bool) -> io::Result<Roots> {
+    pub(crate) fn cache_roots(&self, all: bool) -> Result<Roots> {
         let mut roots = Roots::default();
         if !all {
             for entry in self.list()? {
@@ -547,13 +515,13 @@ impl Images {
         Ok(roots)
     }
 
-    pub(crate) fn eviction_candidates(&self, images: &[String]) -> io::Result<Vec<PreparationId>> {
+    pub(crate) fn eviction_candidates(&self, images: &[String]) -> Result<Vec<PreparationId>> {
         Ok(self.jobs()?.into_iter().filter_map(|job| {
             matches!(&job.state, PreparationState::Ready { image, .. } if images.contains(&image.id)).then_some(job.id)
         }).collect())
     }
 
-    pub(crate) fn newer_cache_roots(&self, evicted: &[PreparationId]) -> io::Result<Vec<String>> {
+    pub(crate) fn newer_cache_roots(&self, evicted: &[PreparationId]) -> Result<Vec<String>> {
         Ok(self
             .jobs()?
             .into_iter()
@@ -569,33 +537,26 @@ impl Images {
             .collect())
     }
 
-    pub(crate) fn evict(&mut self, ids: &[PreparationId]) -> io::Result<()> {
+    pub(crate) fn evict(&mut self, ids: &[PreparationId]) -> Result<()> {
         let mut jobs = self.jobs()?;
-        let transaction = self.connection.transaction().map_err(io::Error::other)?;
+        let transaction = self.connection.transaction()?;
         for job in &mut jobs {
             if ids.contains(&job.id) {
                 job.availability = Availability::Evicted;
-                transaction
-                    .execute(
-                        "UPDATE preparations SET record=?1 WHERE id=?2",
-                        params![
-                            serde_json::to_string(job).map_err(io::Error::other)?,
-                            job.id.to_string()
-                        ],
-                    )
-                    .map_err(io::Error::other)?;
-                transaction
-                    .execute(
-                        "DELETE FROM image_names WHERE preparation=?1",
-                        [job.id.to_string()],
-                    )
-                    .map_err(io::Error::other)?;
+                transaction.execute(
+                    "UPDATE preparations SET record=?1 WHERE id=?2",
+                    params![serde_json::to_string(job)?, job.id.to_string()],
+                )?;
+                transaction.execute(
+                    "DELETE FROM image_names WHERE preparation=?1",
+                    [job.id.to_string()],
+                )?;
             }
         }
-        transaction.commit().map_err(io::Error::other)
+        Ok(transaction.commit()?)
     }
 
-    pub(crate) fn reconcile(&mut self, shared: Reservations) -> io::Result<()> {
+    pub(crate) fn reconcile(&mut self, shared: Reservations) -> Result<()> {
         self.children
             .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
         let jobs = self.jobs()?;
@@ -644,9 +605,9 @@ impl Images {
         job: &mut Preparation,
         directory: &Path,
         mut snapshot: Snapshot,
-    ) -> io::Result<bool> {
+    ) -> Result<bool> {
         if snapshot.id != job.id || snapshot.attempt != job.attempt {
-            return Err(io::Error::other("builder snapshot identity does not match"));
+            return Err(Error::internal("builder snapshot identity does not match"));
         }
 
         let current = snapshot.host_boot_id == self.boot;
@@ -658,7 +619,7 @@ impl Images {
                 || final_snapshot.supervisor != snapshot.supervisor
                 || final_snapshot.host_boot_id != snapshot.host_boot_id
             {
-                return Err(io::Error::other("builder snapshot changed owners"));
+                return Err(Error::internal("builder snapshot changed owners"));
             }
 
             snapshot = final_snapshot;
@@ -710,7 +671,7 @@ impl Images {
         Ok(true)
     }
 
-    fn remove_resources(&mut self, job: &mut Preparation, directory: &Path) -> io::Result<()> {
+    fn remove_resources(&mut self, job: &mut Preparation, directory: &Path) -> Result<()> {
         let config: Config = host::read_json(&directory.join("config.json"))?;
         if config.mode == RuntimeMode::Jailed && systemd::cgroup_directory(config.attempt).exists()
         {
@@ -740,7 +701,7 @@ impl Images {
         job: &mut Preparation,
         directory: &Path,
         shared: Reservations,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let builders = self.reservations()?;
         if builders.memory_mib >= u64::from(self.concurrency.0) * BUILDER_MEMORY_MIB
             || !admitted(
@@ -760,39 +721,30 @@ impl Images {
         self.launch(job)
     }
 
-    fn jobs(&self) -> io::Result<Vec<Preparation>> {
+    fn jobs(&self) -> Result<Vec<Preparation>> {
         let mut statement = self
             .connection
-            .prepare("SELECT record FROM preparations ORDER BY rowid")
-            .map_err(io::Error::other)?;
+            .prepare("SELECT record FROM preparations ORDER BY rowid")?;
         statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(io::Error::other)?
-            .map(|row| {
-                serde_json::from_str(&row.map_err(io::Error::other)?).map_err(io::Error::other)
-            })
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
             .collect()
     }
 
-    fn save(&self, job: &Preparation) -> io::Result<()> {
-        self.connection
-            .execute(
-                "UPDATE preparations SET record=?1 WHERE id=?2",
-                params![
-                    serde_json::to_string(job).map_err(io::Error::other)?,
-                    job.id.to_string()
-                ],
-            )
-            .map_err(io::Error::other)?;
+    fn save(&self, job: &Preparation) -> Result<()> {
+        self.connection.execute(
+            "UPDATE preparations SET record=?1 WHERE id=?2",
+            params![serde_json::to_string(job)?, job.id.to_string()],
+        )?;
         Ok(())
     }
 
-    fn launch(&mut self, job: &Preparation) -> io::Result<()> {
+    fn launch(&mut self, job: &Preparation) -> Result<()> {
         let now = Instant::now();
         if self
             .launches
             .get(&job.id)
-            .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(1))
+            .is_some_and(|last| now.duration_since(*last) < LAUNCH_RETRY_INTERVAL)
         {
             return Ok(());
         }
@@ -838,7 +790,7 @@ impl Images {
             .stderr(Stdio::null());
         if self.mode == RuntimeMode::Jailed {
             if !command.status()?.success() {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "could not launch image preparation service",
                 ));
             }
@@ -869,21 +821,21 @@ fn terminal_state(snapshot: Option<&Snapshot>) -> PreparationState {
 pub(crate) fn snapshot_images(
     root: &Path,
     jobs: &[(PreparationId, AttemptId)],
-) -> io::Result<Vec<String>> {
+) -> Result<Vec<String>> {
     let mut images = Vec::new();
     for (id, attempt) in jobs {
         let path = executor::directory(root, *id).join("status.json");
         match host::read_json::<Snapshot>(&path) {
             Ok(snapshot) => {
                 if snapshot.id != *id || snapshot.attempt != *attempt {
-                    return Err(io::Error::other("builder snapshot identity does not match"));
+                    return Err(Error::internal("builder snapshot identity does not match"));
                 }
                 if let ExecutionState::Ready { image, .. } = snapshot.state {
                     images.push(image.id);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(images)
@@ -894,7 +846,7 @@ fn admitted(
     shared: Reservations,
     builders: Reservations,
     config: &Config,
-) -> io::Result<bool> {
+) -> Result<bool> {
     let crate::worker::admission::HostMemory {
         total_mib: total_memory,
         available_mib: available_memory,
@@ -910,7 +862,7 @@ fn admitted(
     )
 }
 
-fn disk_reservation(root: &Path, config: &Config) -> io::Result<u64> {
+fn disk_reservation(root: &Path, config: &Config) -> Result<u64> {
     let archive = root
         .join("artifacts")
         .join(config.request.archive.hex())
@@ -962,7 +914,7 @@ fn observe_guard(job: &mut Preparation, observation: guard::Observation) {
 
 // A formatter left behind by a lost supervisor must be confirmed dead before
 // the preparation can settle.
-fn formatter_unconfirmed(formatter: &executor::FormatterState) -> io::Result<Option<&'static str>> {
+fn formatter_unconfirmed(formatter: &executor::FormatterState) -> Result<Option<&'static str>> {
     match formatter {
         executor::FormatterState::Running { process } => {
             host::terminate_process(process)?;
@@ -976,39 +928,37 @@ fn formatter_unconfirmed(formatter: &executor::FormatterState) -> io::Result<Opt
     }
 }
 
-fn validate_local(request: &ImportRequest) -> io::Result<()> {
+fn validate_local(request: &ImportRequest) -> Result<()> {
     if IMAGE_ALIAS.validate(&request.name).is_err()
         || request.reference.as_ref().is_some_and(|value| {
             value.is_empty() || value.len() > MAX_REFERENCE_BYTES || value.contains(['\0', '\n'])
         })
     {
-        return Err(io::Error::other(
-            "invalid local image name or OCI reference",
-        ));
+        return Err(Error::internal("invalid local image name or OCI reference"));
     }
     Ok(())
 }
 
-fn check_source(source: &Path) -> io::Result<()> {
+fn check_source(source: &Path) -> Result<()> {
     let metadata = source.metadata().map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
-            io::Error::other(ImageFailure::new(
+            Error::from(ImageFailure::new(
                 FailureCategory::ContentUnavailable,
                 "source archive is missing",
             ))
         } else {
-            error
+            Error::from(error)
         }
     })?;
     if !metadata.is_file() {
-        return Err(io::Error::other(ImageFailure::new(
+        return Err(Error::from(ImageFailure::new(
             FailureCategory::InvalidInput,
             "source archive is not a regular file",
         )));
     }
 
     if metadata.len() > MAX_SOURCE_BYTES {
-        return Err(io::Error::other(ImageFailure::new(
+        return Err(Error::from(ImageFailure::new(
             FailureCategory::ResourceLimit,
             "source archive exceeds 4 GiB",
         )));
@@ -1020,31 +970,27 @@ fn check_name_owner(
     transaction: &rusqlite::Transaction<'_>,
     request: &ImportRequest,
     id: PreparationId,
-) -> io::Result<()> {
+) -> Result<()> {
     let owner: Option<String> = transaction
         .query_row(
             "SELECT preparation FROM image_names WHERE name=?1 AND runtime=?2",
             [request.name.clone(), request.runtime.to_string()],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
+        .optional()?;
     let Some(owner) = owner.filter(|owner| *owner != id.to_string()) else {
         return Ok(());
     };
-    let record: String = transaction
-        .query_row(
-            "SELECT record FROM preparations WHERE id=?1",
-            [&owner],
-            |row| row.get(0),
-        )
-        .map_err(io::Error::other)?;
-    let current: Preparation = serde_json::from_str(&record).map_err(io::Error::other)?;
+    let record: String = transaction.query_row(
+        "SELECT record FROM preparations WHERE id=?1",
+        [&owner],
+        |row| row.get(0),
+    )?;
+    let current: Preparation = serde_json::from_str(&record)?;
     if matches!(current.state, PreparationState::Failed { .. }) {
         return Ok(());
     }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
+    Err(Error::conflict(
         "image name is already reserved for another conversion",
     ))
 }

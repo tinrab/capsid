@@ -1,6 +1,6 @@
 use syn::File;
 
-use super::super::{context::Context, diagnostic::Diagnostic};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn remove_comment(context: &Context<'_>, finding: Diagnostic) -> Diagnostic {
     let source = context.source;

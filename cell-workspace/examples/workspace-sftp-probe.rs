@@ -17,10 +17,22 @@ use nix::{
 };
 use vsock::{VMADDR_CID_ANY, VMADDR_CID_HOST, VsockListener, VsockStream};
 
+const READ_TIMEOUT: Duration = Duration::from_millis(100);
+
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+const READY_TIMEOUT: Duration = Duration::from_secs(120);
+
+const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+const WIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Result<()> {
     let mut stream = VsockStream::connect_with_cid_port(VMADDR_CID_HOST, port)?;
-    stream.set_read_timeout(Some(Duration::from_millis(100)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     let mut child = Command::new("/bin/sshfs")
         .args([
             &format!("unused:{remote}"),
@@ -45,7 +57,7 @@ fn mount_client(port: u32, target: &str, remote: &str, options: &str) -> io::Res
         .ok_or_else(|| io::Error::other("no client output"))?;
     let mut sender = stream.try_clone()?;
     let sending = thread::spawn(move || io::copy(&mut output, &mut sender));
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + READY_TIMEOUT;
     let result = (|| {
         let mut buffer = [0; 8192];
         while Instant::now() < deadline {
@@ -130,7 +142,7 @@ fn open_disconnected(path: &str, ready: &str, release: &str) -> io::Result<()> {
     }
 
     fs::write(ready, b"ready")?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + EXIT_TIMEOUT;
     while !Path::new(release).try_exists()? {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -139,7 +151,7 @@ fn open_disconnected(path: &str, ready: &str, release: &str) -> io::Result<()> {
             ));
         }
 
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(POLL_INTERVAL);
     }
     match file.read(&mut byte) {
         Err(error) if matches!(error.raw_os_error(), Some(5 | 107)) => Ok(()),
@@ -177,7 +189,7 @@ fn main() -> io::Result<()> {
             VMADDR_CID_HOST,
             cell_protocol::ports::WORKSPACE_CLIENT,
         )?;
-        wire.set_read_timeout(Some(Duration::from_secs(10)))?;
+        wire.set_read_timeout(Some(WIRE_TIMEOUT))?;
         cell_protocol::write_frame(
             &mut wire,
             &cell_protocol::workspace::ClientRequest {
@@ -272,7 +284,7 @@ fn main() -> io::Result<()> {
         format!("/state/workspace-server-{port}.pid"),
         std::process::id().to_string(),
     )?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + EXIT_TIMEOUT;
     let stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
@@ -281,7 +293,7 @@ fn main() -> io::Result<()> {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "no fixture client"));
                 }
 
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(POLL_INTERVAL);
             }
             Err(error) => return Err(error),
         }

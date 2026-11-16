@@ -14,6 +14,8 @@ use cell_protocol::{
     readiness::{CheckResult, Status},
 };
 
+const STALE_MARGIN: Duration = Duration::from_millis(200);
+
 const MAX_HEADERS: usize = 8192;
 
 pub(crate) struct Monitor {
@@ -73,7 +75,7 @@ impl Monitor {
             state,
             stop,
             worker: Some(worker),
-            stale_after: interval + timeout + Duration::from_millis(200),
+            stale_after: interval + timeout + STALE_MARGIN,
         }))
     }
 

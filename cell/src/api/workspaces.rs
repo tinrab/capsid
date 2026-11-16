@@ -18,6 +18,10 @@ use crate::{
     },
 };
 
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(3);
+
+const DATA_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
 pub(crate) async fn create(
     State(state): State<ApiState>,
     Json(request): Json<CreateRequest>,
@@ -90,7 +94,7 @@ pub(crate) async fn data(
     let broker = Arc::clone(&state.cluster.attachments);
     broker.tasks.spawn(async move {
         let _permit = permit;
-        let Ok(Ok(upgraded)) = tokio::time::timeout(Duration::from_secs(3), upgrade).await else {
+        let Ok(Ok(upgraded)) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade).await else {
             return;
         };
         let mut wire = hyper_util::rt::TokioIo::new(upgraded);
@@ -100,7 +104,7 @@ pub(crate) async fn data(
                     break Err::<(), Error>(error);
                 }
 
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(DATA_CHECK_INTERVAL).await;
             }
         };
         tokio::select! {

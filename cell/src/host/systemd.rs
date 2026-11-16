@@ -4,7 +4,10 @@ use std::{
     process::Command,
 };
 
-use crate::domain::AttemptId;
+use crate::{
+    domain::AttemptId,
+    error::{Error, Result},
+};
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 const SLICE: &str = "system.slice";
@@ -82,7 +85,7 @@ pub(crate) fn is_stopped(attempt: AttemptId) -> io::Result<bool> {
     Ok(is_inactive(attempt)? && !cgroup_directory(attempt).try_exists()?)
 }
 
-pub(crate) fn stop(attempt: AttemptId) -> io::Result<()> {
+pub(crate) fn stop(attempt: AttemptId) -> Result<()> {
     if Command::new("systemctl")
         .arg("stop")
         .arg(unit_name(attempt))
@@ -91,7 +94,7 @@ pub(crate) fn stop(attempt: AttemptId) -> io::Result<()> {
     {
         Ok(())
     } else {
-        Err(io::Error::other("systemd could not stop the VM unit"))
+        Err(Error::internal("systemd could not stop the VM unit"))
     }
 }
 

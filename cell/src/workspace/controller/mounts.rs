@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, path::Path, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
 use cell_protocol::{
     GuestAction, GuestResult,
@@ -11,7 +11,7 @@ use crate::{
     cluster::attachments::{self, Broker, Operation, Target},
     controller::Context,
     domain::{DesiredState, Instance, WorkspaceAttachmentId},
-    error::Result,
+    error::{Error, Result},
     fault,
     runtime::Channel,
     store::ControllerStore,
@@ -44,7 +44,7 @@ struct Work {
 
 struct Pending {
     work: Work,
-    result: oneshot::Receiver<io::Result<Observation>>,
+    result: oneshot::Receiver<Result<Observation>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -132,7 +132,7 @@ impl Controller {
             let result = job
                 .result
                 .try_recv()
-                .map_err(io::Error::other)
+                .map_err(|error| Error::internal("workspace storage task ended").with_source(error))
                 .and_then(|value| value)
                 .and_then(|status| apply(context.store, &job.work, status));
             job.task.abort();
@@ -193,8 +193,7 @@ impl Controller {
             let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
                 .await
                 .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
+                    Error::timed_out(
                         "workspace guest operation timed out; mount ownership remains retained",
                     )
                 })
@@ -258,7 +257,7 @@ fn route(context: &Context<'_>, instance: &Instance) -> Result<Route> {
     Ok(Route::Remote(target))
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> io::Result<Observation> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<Observation> {
     let result = perform(work, broker).await?;
     let name = match work.action {
         Action::Mount => Some("workspace_mount_reply"),
@@ -279,7 +278,7 @@ impl Drop for Controller {
     }
 }
 
-async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> io::Result<GuestResult> {
+async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> Result<GuestResult> {
     let request_id = format!("workspace-{}", work.attachment.execution.id);
     match &work.route {
         Route::Local(socket) => {
@@ -287,8 +286,7 @@ async fn control(work: &Work, broker: Arc<Broker>, action: GuestAction) -> io::R
             let attempt = work.attachment.execution.attempt;
             Ok(
                 tokio::task::spawn_blocking(move || socket.request(attempt, &request_id, action))
-                    .await
-                    .map_err(io::Error::other)??,
+                    .await??,
             )
         }
         Route::Remote(target) => {
@@ -308,7 +306,7 @@ enum Observation {
     Mount(MountStatus),
 }
 
-async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
+async fn perform(work: &Work, broker: Arc<Broker>) -> Result<Observation> {
     if matches!(work.action, Action::Probe) {
         if matches!(
             control(work, broker, GuestAction::Capabilities).await?,
@@ -318,8 +316,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
         ) {
             return Ok(Observation::Capable);
         }
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
+        return Err(Error::unsupported(
             "guest runtime does not support dynamic workspace mounts",
         ));
     }
@@ -339,8 +336,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
         } = current
         {
             if status.binding != work.binding {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
+                return Err(Error::denied(
                     "guest cleanup status changed the accepted mount",
                 ));
             }
@@ -370,7 +366,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
 
     let action = match work.action {
         Action::Probe => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "workspace capability probe has no mount action",
             ));
         }
@@ -390,14 +386,14 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<Observation> {
             version: cell_protocol::VERSION,
             status,
         } => Ok(Observation::Mount(status)),
-        GuestResult::Error { message } => Err(io::Error::other(message)),
-        _ => Err(io::Error::other(
+        GuestResult::Error { message } => Err(Error::internal(message)),
+        _ => Err(Error::internal(
             "guest returned a different workspace mount protocol",
         )),
     }
 }
 
-fn apply(store: &mut ControllerStore, work: &Work, observation: Observation) -> io::Result<()> {
+fn apply(store: &mut ControllerStore, work: &Work, observation: Observation) -> Result<()> {
     let status = match observation {
         Observation::Capable => {
             store.begin_workspace_mount(work.attachment.id, work.attachment.execution.id)?;
@@ -406,8 +402,7 @@ fn apply(store: &mut ControllerStore, work: &Work, observation: Observation) -> 
         Observation::Mount(status) => status,
     };
     if status.binding != work.binding {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "guest mount receipt changed accepted identity or target",
         ));
     }

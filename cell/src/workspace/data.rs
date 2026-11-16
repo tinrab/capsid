@@ -25,6 +25,8 @@ use crate::{
     store::ControllerStore,
 };
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(crate) const PROTOCOL: &str = "cell-workspace-v1";
 pub(crate) const GLOBAL_LIMIT: usize = 128;
 pub(crate) const NODE_LIMIT: usize = 64;
@@ -170,7 +172,7 @@ pub(crate) fn check_destination(
 }
 
 pub(crate) fn admit(channel: &Channel, authority: &GrantSpec) -> io::Result<UnixStream> {
-    let mut wire = channel.connect(cell_protocol::ports::WORKSPACE_DATA, Duration::from_secs(3))?;
+    let mut wire = channel.connect(cell_protocol::ports::WORKSPACE_DATA, CONNECT_TIMEOUT)?;
     cell_protocol::write_frame(
         &mut wire,
         &DataRequest {
@@ -237,7 +239,10 @@ where
 {
     let bytes = serde_json::to_vec(body).map_err(io::Error::other)?;
     if bytes.len() > 4096 {
-        return Err(io::Error::other("workspace source request exceeds bound"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "workspace source request exceeds bound",
+        ));
     }
 
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))

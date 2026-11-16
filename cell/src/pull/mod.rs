@@ -96,7 +96,7 @@ pub(crate) fn registry_login(
     store: &ControllerStore,
     key: Option<&HostKey>,
     reference: &RegistryReference,
-) -> io::Result<Option<Credentials>> {
+) -> Result<Option<Credentials>> {
     let Some(key) = key else {
         return Ok(None);
     };
@@ -140,44 +140,36 @@ impl PullOperation {
     }
 }
 
-pub(crate) fn get(connection: &Connection, id: RequestId) -> io::Result<PullOperation> {
+pub(crate) fn get(connection: &Connection, id: RequestId) -> Result<PullOperation> {
     let record: Option<String> = connection
         .query_row(
             "SELECT record FROM pulls WHERE request=?1",
             [id.to_string()],
             |row| row.get(0),
         )
-        .optional()
-        .map_err(io::Error::other)?;
-    serde_json::from_str(
-        &record
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "registry pull not found"))?,
-    )
-    .map_err(io::Error::other)
+        .optional()?;
+    let record = record.ok_or_else(|| Error::not_found("registry pull not found"))?;
+    Ok(serde_json::from_str(&record)?)
 }
 
-pub(crate) fn pending_jobs(connection: &Connection) -> io::Result<Vec<PullOperation>> {
-    let mut query = connection
-        .prepare(
-            "SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
+pub(crate) fn pending_jobs(connection: &Connection) -> Result<Vec<PullOperation>> {
+    let mut query = connection.prepare(
+        "SELECT record FROM pulls WHERE json_extract(record,'$.state.kind') NOT
             IN ('ready','failed') ORDER BY rowid",
-        )
-        .map_err(io::Error::other)?;
+    )?;
     query
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(io::Error::other)?
-        .map(|row| serde_json::from_str(&row.map_err(io::Error::other)?).map_err(io::Error::other))
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|row| Ok(serde_json::from_str(&row?)?))
         .collect()
 }
 
-pub(crate) fn cache_roots(root: &Path, images: &Images, roots: &mut Roots) -> io::Result<()> {
+pub(crate) fn cache_roots(root: &Path, images: &Images, roots: &mut Roots) -> Result<()> {
     let path = root.join("pulls.db");
     if !path.exists() {
         return Ok(());
     }
 
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(io::Error::other)?;
+    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     for job in pending_jobs(&connection)?
         .into_iter()
         .filter(PullOperation::pending)

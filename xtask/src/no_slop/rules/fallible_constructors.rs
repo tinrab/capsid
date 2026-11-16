@@ -4,7 +4,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::super::{context::Context, diagnostic::Diagnostic};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 fn fallible_new(signature: &Signature) -> bool {
     if signature.ident.unraw() != "new" || signature.receiver().is_some() {

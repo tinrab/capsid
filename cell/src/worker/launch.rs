@@ -30,6 +30,10 @@ use crate::{
     worker::IntentStore,
 };
 
+const BOOTSTRAP_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+const SECRET_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
 impl Worker {
     pub(crate) fn validate_egress(&self, policy: EgressPolicy) -> Result<()> {
         if policy.policy().is_some()
@@ -256,7 +260,7 @@ impl Worker {
         if self
             .bootstrap_retries
             .get(&instance.attempt)
-            .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(1))
+            .is_none_or(|last| now.duration_since(*last) >= BOOTSTRAP_RETRY_INTERVAL)
         {
             self.bootstrap_retries.insert(instance.attempt, now);
             let environment = match if instance.desired == DesiredState::Stopped {
@@ -344,7 +348,7 @@ impl Worker {
             }
 
             let (sender, receiver) = UnixStream::pair()?;
-            sender.set_write_timeout(Some(Duration::from_secs(2)))?;
+            sender.set_write_timeout(Some(SECRET_WRITE_TIMEOUT))?;
             command.stdin(Stdio::from(OwnedFd::from(receiver)));
             handoff = Some(sender);
         }

@@ -119,9 +119,7 @@ impl<T: Transport> RaftNetworkFactory<TypeConfig> for Network<T> {
 }
 
 fn unexpected<E: Error>() -> RPCError<NodeId, BasicNode, E> {
-    RPCError::Unreachable(Unreachable::new(&io::Error::other(
-        "raft peer returned a mismatched response",
-    )))
+    RPCError::Unreachable(Unreachable::new(&crate::Error::MismatchedResponse))
 }
 
 impl<T: Transport> Connection<T> {

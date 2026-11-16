@@ -1,4 +1,4 @@
-use std::{io, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 use cell_protocol::{
     VERSION,
@@ -8,12 +8,15 @@ use cell_protocol::{
 
 use crate::{
     domain::{DesiredState, Instance, ObservedState, ProcessIdentity},
+    error::{Error, Result},
     host::{self, StateLayout},
     runtime::Channel,
     supervisor::{ProcessState, Snapshot, SupervisorConfig},
 };
 
-pub(crate) fn check_instance(instance: &Instance) -> io::Result<()> {
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(crate) fn check_instance(instance: &Instance) -> Result<()> {
     if instance.desired != DesiredState::Running
         || !matches!(instance.observed, ObservedState::Running { .. })
         || !instance
@@ -22,15 +25,14 @@ pub(crate) fn check_instance(instance: &Instance) -> io::Result<()> {
             .iter()
             .any(|mount| mount.target == super::STORAGE_TARGET && !mount.read_only)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "workspace storage requires a running execution with its writable /storage volume",
         ));
     }
     Ok(())
 }
 
-pub(crate) fn endpoint(root: &Path, instance: &Instance) -> io::Result<Channel> {
+pub(crate) fn endpoint(root: &Path, instance: &Instance) -> Result<Channel> {
     check_instance(instance)?;
     execution_endpoint(root, instance).map(|(channel, _)| channel)
 }
@@ -38,7 +40,7 @@ pub(crate) fn endpoint(root: &Path, instance: &Instance) -> io::Result<Channel> 
 pub(crate) fn execution_endpoint(
     root: &Path,
     instance: &Instance,
-) -> io::Result<(Channel, ProcessIdentity)> {
+) -> Result<(Channel, ProcessIdentity)> {
     let directory = root.attempt(instance.attempt);
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     let snapshot: Snapshot = host::read_json(&directory.status())?;
@@ -55,26 +57,25 @@ pub(crate) fn execution_endpoint(
         || !host::process_is_live(&snapshot.supervisor)?
         || !live
     {
-        return Err(io::Error::new(
-            io::ErrorKind::NotConnected,
+        return Err(Error::busy(
             "workspace storage execution does not have a matching live supervisor and VM",
         ));
     }
 
     let ProcessState::Running { process } = snapshot.runtime else {
-        return Err(io::Error::other("workspace endpoint VM is not running"));
+        return Err(Error::internal("workspace endpoint VM is not running"));
     };
     Ok((Channel::of(root, &config.launch()), process))
 }
 
-pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> io::Result<StorageResponse> {
+pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> Result<StorageResponse> {
     if request.version != VERSION {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "unsupported workspace storage request version",
         ));
     }
 
-    let mut wire = channel.connect(WORKSPACE_CONTROL, Duration::from_secs(3))?;
+    let mut wire = channel.connect(WORKSPACE_CONTROL, CONNECT_TIMEOUT)?;
     cell_protocol::write_frame(&mut wire, request)?;
     let response: StorageResponse = cell_protocol::read_frame(&mut wire)?;
     validate_response(request, &response)?;
@@ -84,10 +85,9 @@ pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> io::Resul
 pub(crate) fn validate_response(
     request: &StorageRequest,
     response: &StorageResponse,
-) -> io::Result<()> {
+) -> Result<()> {
     if response.version != VERSION || response.storage_attempt != request.storage_attempt {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
+        return Err(Error::denied(
             "workspace storage response changed protocol or execution identity",
         ));
     }

@@ -28,6 +28,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Error, Result};
 
+const SUBSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) struct Negotiated {
     pub stream: Stream,
     pub cancellation: CancellationToken,
@@ -255,7 +257,7 @@ impl ConnectionHandler for Handler {
 
     fn listen_protocol(&self) -> SubstreamProtocol<Self::InboundProtocol> {
         SubstreamProtocol::new(Protocols(self.protocols.clone()), ())
-            .with_timeout(Duration::from_secs(10))
+            .with_timeout(SUBSTREAM_TIMEOUT)
     }
 
     fn on_behaviour_event(&mut self, open: Open) {
@@ -279,7 +281,7 @@ impl ConnectionHandler for Handler {
             }
             return Poll::Ready(ConnectionHandlerEvent::OutboundSubstreamRequest {
                 protocol: SubstreamProtocol::new(Protocols(vec![open.protocol.clone()]), open)
-                    .with_timeout(Duration::from_secs(10)),
+                    .with_timeout(SUBSTREAM_TIMEOUT),
             });
         }
 

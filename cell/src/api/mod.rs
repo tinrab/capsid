@@ -72,6 +72,8 @@ use crate::{
     storage::ArtifactCache,
 };
 
+const HANGUP_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
@@ -365,7 +367,7 @@ pub(crate) async fn client_disconnected(descriptor: Arc<OwnedFd>) -> Result<()> 
             return Ok::<(), Error>(());
         }
 
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(HANGUP_POLL_INTERVAL).await;
     }
 }
 

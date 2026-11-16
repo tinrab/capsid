@@ -10,6 +10,10 @@ use libp2p::{
     gossipsub::{DataTransform, Message, RawMessage, TopicHash},
 };
 
+use crate::Error;
+
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
 pub(crate) struct Admission {
     peers: BTreeSet<PeerId>,
     topics: HashSet<TopicHash>,
@@ -64,8 +68,8 @@ impl DataTransform for Admission {
         let mut rate = self
             .rate
             .lock()
-            .map_err(|_| io::Error::other("gossip admission unavailable"))?;
-        if rate.start.elapsed() >= Duration::from_secs(1) {
+            .map_err(|_| io::Error::other(Error::Poisoned("gossip admission")))?;
+        if rate.start.elapsed() >= RATE_WINDOW {
             rate.start = Instant::now();
             rate.count = 0;
         }

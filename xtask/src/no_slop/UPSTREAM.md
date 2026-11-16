@@ -38,3 +38,10 @@ Local deviations to keep:
 
 - `capitalized` in `rules/error_messages.rs` accepts a message that opens with an acronym or a constant name, such as `HTTP`, `SSH`, or `CELL_NATIVE_CELL`, since lowercasing them makes the message wrong.
 - The rules `require-tests-module-last` and `require-mods-before-imports`, copied from Singe's installed copy of the scanner on 2026-11-16.
+- `super::super::` paths in the rule modules are written from `crate::no_slop::` instead, which `no-super-super-paths` requires.
+- Local rules, one module each with unit tests that run through `testing::findings`:
+  - `no-path-attributes` (`rules/path_attributes.rs`) rejects `#[path]` on a module.
+  - `no-super-super-paths` (`rules/super_paths.rs`) rejects paths and imports that start with `super::super`.
+  - `no-literal-io-errors` (`rules/literal_io_errors.rs`) rejects `io::Error::other` with a string literal or `format!` argument outside tests; it skips `examples/`, whose fixture programs report failures to their driver as text.
+  - `no-inline-duration-literals` (`rules/duration_literals.rs`) rejects `Duration::from_*` with a literal argument outside `const` and `static` items and tests.
+    Like every rule, it reads expressions outside macro calls only, so a literal inside `select!` or `assert!` is not reported.

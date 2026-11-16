@@ -93,7 +93,11 @@ The rules include:
 - visibility is private, `pub(crate)`, or `pub`, never `pub(super)` or `pub(in …)`;
 - error contracts name a type instead of `String` or `Box<dyn Error>`, which only `main` and trait implementations may return, and errors are not mapped to their display string;
 - lint suppressions name specific lints instead of `warnings` or `clippy::all`;
-- modules and types are named for a responsibility, never `utils`, `helpers`, `Manager`, or `Data`.
+- modules and types are named for a responsibility, never `utils`, `helpers`, `Manager`, or `Data`;
+- modules load from their conventional files, never through `#[path]`;
+- paths never climb with `super::super::`; name the item from `crate::`;
+- `io::Error::other` never takes a written message (a literal or `format!`) outside tests and examples; return the crate's typed error;
+- literal durations such as `Duration::from_secs(5)` are named constants, not written in function bodies, outside tests.
 
 Exceptions take the form `// no-slop-allow: <rule> -- <reason>` on the line before the target.
 

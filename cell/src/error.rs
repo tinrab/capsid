@@ -1,6 +1,6 @@
 use std::{borrow::Cow, error::Error as StdError, io};
 
-use cell_protocol::image::FailureCategory;
+use cell_protocol::image::{FailureCategory, ImageFailure};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{domain::PendingReason, image::ImageError, store::StoreError};
@@ -212,6 +212,9 @@ pub enum Error {
     PreparedImage(#[from] ImageError),
 
     #[error(transparent)]
+    Failure(#[from] ImageFailure),
+
+    #[error(transparent)]
     Registry(#[from] cell_registry::Error),
 
     #[error(transparent)]
@@ -305,6 +308,10 @@ impl Error {
         }
     }
 
+    pub fn is_not_found(&self) -> bool {
+        self.category() == Category::NotFound
+    }
+
     pub fn category(&self) -> Category {
         match self {
             Self::Rejected { category, .. } | Self::Context { category, .. } => *category,
@@ -313,6 +320,7 @@ impl Error {
             Self::Store(error) => error.category(),
             Self::Image(error) => Category::from_failure(error.category()),
             Self::PreparedImage(error) => error.category(),
+            Self::Failure(failure) => Category::from_failure(failure.category),
             Self::Registry(error) => Category::from_failure(error.category()),
             Self::Protocol(cell_protocol::Error::Rejected) => Category::Internal,
             Self::Protocol(_) | Self::Digest(_) => Category::InvalidInput,
@@ -339,6 +347,7 @@ impl Error {
             Self::Store(error) => Some(error),
             Self::Image(error) => Some(error),
             Self::PreparedImage(error) => Some(error),
+            Self::Failure(failure) => Some(failure),
             Self::Registry(error) => Some(error),
             Self::Protocol(error) => Some(error),
             Self::Digest(error) => Some(error),
@@ -347,6 +356,23 @@ impl Error {
             Self::Peer(error) => Some(error),
             Self::Docker(error) => Some(error),
         }
+    }
+
+    pub(crate) fn failure(&self, fallback: FailureCategory) -> ImageFailure {
+        if let Some(failure) = find::<ImageFailure>(self) {
+            return failure.clone();
+        }
+
+        if let Self::Io(error) = self {
+            return ImageFailure::from_io(error, fallback);
+        }
+
+        let category = match self.category() {
+            Category::StorageFull => FailureCategory::ResourceLimit,
+            Category::TimedOut => FailureCategory::DeadlineExceeded,
+            _ => fallback,
+        };
+        ImageFailure::new(category, self)
     }
 
     pub fn response(status: u16, bytes: &[u8]) -> Self {

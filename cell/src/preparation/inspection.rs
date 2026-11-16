@@ -3,7 +3,10 @@ use std::{collections::HashMap, fs, io, os::unix::fs::MetadataExt, path::Path};
 use serde::{Deserialize, Serialize};
 
 use super::{CatalogEntry, PreparationState};
-use crate::image;
+use crate::{
+    error::{Error, Result},
+    image,
+};
 
 const PLATFORM: &str = "linux/amd64";
 
@@ -65,10 +68,10 @@ pub struct CacheFootprint {
 struct Files(HashMap<(u64, u64), u64>);
 
 impl Files {
-    fn observe(&mut self, path: &Path) -> io::Result<u64> {
+    fn observe(&mut self, path: &Path) -> Result<u64> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() {
-            return Err(io::Error::other("cached object is not a regular file"));
+            return Err(Error::internal("cached object is not a regular file"));
         }
 
         self.0
@@ -104,7 +107,7 @@ pub(crate) fn inspect(root: &Path, entry: CatalogEntry) -> ImageInspection {
     let source_archive =
         match files.observe(&root.join("artifacts").join(job.request.archive.hex())) {
             Ok(bytes) => CachedSource::Present { bytes },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => CachedSource::Missing,
+            Err(error) if error.is_not_found() => CachedSource::Missing,
             Err(error) => CachedSource::Unavailable {
                 reason: error.to_string(),
             },
@@ -153,12 +156,12 @@ fn prepared(root: &Path, id: &str, files: &mut Files) -> CachedPreparation {
     }
 
     let mut prepared = Files::default();
-    let result = (|| -> io::Result<()> {
+    let result = (|| -> Result<()> {
         let manifest = directory.join("prepared.json");
         prepared.observe(&manifest)?;
-        for object in image::cache_objects(&manifest).map_err(io::Error::other)? {
+        for object in image::cache_objects(&manifest)? {
             if prepared.observe(&directory.join(object.digest.hex()))? != object.bytes {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "cached artifact length does not match its manifest",
                 ));
             }

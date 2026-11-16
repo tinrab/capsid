@@ -1,6 +1,6 @@
 use syn::File;
 
-use super::super::{context::Context, diagnostic::Diagnostic, fix};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic, fix};
 
 const ABBREVIATIONS: &[&str] = &["e.g", "i.e", "etc", "vs", "cf", "approx", "no", "No"];
 

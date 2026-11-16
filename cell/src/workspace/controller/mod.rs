@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    io,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,7 +16,7 @@ use crate::{
     cluster::attachments::{self, Access, Broker, Operation, Target},
     controller::Context,
     domain::{AttemptId, Instance, NodeId, WorkspaceId},
-    error::Result,
+    error::{Error, Result},
     fault,
     node::Capability,
     runtime::Channel,
@@ -48,7 +47,7 @@ struct Work {
 
 struct Pending {
     work: Work,
-    result: oneshot::Receiver<io::Result<StorageResult>>,
+    result: oneshot::Receiver<Result<StorageResult>>,
     task: JoinHandle<()>,
 }
 
@@ -113,7 +112,7 @@ impl Controller {
             let result = job
                 .result
                 .try_recv()
-                .map_err(io::Error::other)
+                .map_err(|error| Error::internal("workspace storage task ended").with_source(error))
                 .and_then(|value| value);
             // The task has already ended; cancelling its handle cannot detach I/O.
             job.task.abort();
@@ -171,8 +170,7 @@ impl Controller {
             let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
                 .await
                 .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
+                    Error::timed_out(
                         "workspace storage response timed out; original identity remains pending",
                     )
                 })
@@ -185,7 +183,7 @@ impl Controller {
     }
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> io::Result<StorageResult> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageResult> {
     let result = perform(work, broker).await?;
     if !matches!(result, StorageResult::Error { .. }) {
         let name = if work.workspace.state == State::Creating {
@@ -206,7 +204,7 @@ impl Drop for Controller {
     }
 }
 
-fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
+fn require_worker(root: &Path, node: NodeId) -> Result<()> {
     attachments::require_capability(root, node)?;
     if crate::cluster::placement_candidates(root, &Default::default())?
         .iter()
@@ -216,13 +214,12 @@ fn require_worker(root: &Path, node: NodeId) -> io::Result<()> {
     {
         return Ok(());
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotConnected,
+    Err(Error::busy(
         "worker does not advertise the current workspace storage capability",
     ))
 }
 
-fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> io::Result<Route> {
+fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> Result<Route> {
     super::storage::check_instance(instance)?;
     if let Some(node) = instance.worker {
         let target = Target {
@@ -238,7 +235,7 @@ fn select_route(root: &Path, store: &ControllerStore, instance: &Instance) -> io
     }
 }
 
-async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<StorageResult> {
+async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
     let action = match work.workspace.state {
         State::Creating => StorageAction::Create {
             workspace: work.workspace.id.to_string(),
@@ -251,7 +248,7 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<StorageResult> 
             quota: work.workspace.quota,
         },
         _ => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "workspace no longer requires storage reconciliation",
             ));
         }
@@ -266,7 +263,7 @@ async fn exchange(
     attempt: AttemptId,
     action: StorageAction,
     broker: Arc<Broker>,
-) -> io::Result<StorageResponse> {
+) -> Result<StorageResponse> {
     let request = StorageRequest {
         version: VERSION,
         storage_attempt: attempt.to_string(),
@@ -279,8 +276,7 @@ async fn exchange(
             // DeadlineStream bounds the blocking exchange even if this future is
             // cancelled. Durable intent and immutable identities make late effects safe.
             tokio::task::spawn_blocking(move || super::storage::exchange(&socket, &selected))
-                .await
-                .map_err(io::Error::other)??
+                .await??
         }
         Route::Remote(target) => {
             let mut channel = broker
@@ -298,7 +294,7 @@ async fn exchange(
     Ok(response)
 }
 
-fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io::Result<()> {
+fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Result<()> {
     let state = match result {
         StorageResult::Workspace {
             workspace,
@@ -312,10 +308,9 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
         {
             state
         }
-        StorageResult::Error { message } => return Err(io::Error::other(message)),
+        StorageResult::Error { message } => return Err(Error::internal(message)),
         _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
+            return Err(Error::invalid(
                 "workspace receipt differs from the accepted allocation",
             ));
         }
@@ -328,7 +323,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
             store.observe_workspace_removed(work.workspace.id, *request, work.attempt)?;
         }
         _ => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "storage did not confirm the requested workspace transition",
             ));
         }

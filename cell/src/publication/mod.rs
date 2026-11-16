@@ -45,6 +45,10 @@ use crate::{
     },
 };
 
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+
+const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
+
 // How old a publisher's connection sample may be before observers ignore it.
 pub const SAMPLE_MAX_AGE_MS: u64 = 5_000;
 
@@ -120,7 +124,7 @@ fn directory(root: &Path, id: WorkloadId) -> PathBuf {
 }
 
 fn read_snapshot(root: &Path, id: WorkloadId) -> Result<Option<Snapshot>> {
-    Ok(Snapshot::read(&directory(root, id).join("status.json"), id).ignore_not_found()?)
+    Snapshot::read(&directory(root, id).join("status.json"), id).ignore_not_found()
 }
 
 fn alive(snapshot: &Snapshot) -> Result<bool> {
@@ -200,8 +204,8 @@ fn mirror(root: &Path, id: WorkloadId, route: &Route) -> Result<()> {
     match Route::read(&path) {
         Ok(old) if old == *route => Ok(()),
         Ok(_) => Ok(route.write(&path)?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(route.write(&path)?),
-        Err(e) => Err(e.into()),
+        Err(error) if error.is_not_found() => Ok(route.write(&path)?),
+        Err(error) => Err(error),
     }
 }
 
@@ -430,7 +434,7 @@ impl Controller {
             && self
                 .retries
                 .get(&workload.id)
-                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+                .is_none_or(|last| last.elapsed() >= RETRY_INTERVAL)
         {
             self.children.push(
                 Invocation::new(
@@ -466,7 +470,7 @@ fn endpoint(
         root.controller_db(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    connection.busy_timeout(Duration::from_millis(50))?;
+    connection.busy_timeout(READ_BUSY_TIMEOUT)?;
     let record: Option<String> = connection
         .query_row(
             "SELECT i.record FROM workload_launches l JOIN instances i ON

@@ -22,7 +22,7 @@ use crate::domain::PendingReason;
 use std::fs;
 use std::{path::PathBuf, slice, time::Instant};
 
-use crate::testing::Result;
+use crate::{job::RetryPolicy, testing::Result};
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -420,7 +420,7 @@ fn test_automatic_retry_keeps_policy_pin_and_old_charges_while_new_preparation_w
     let current = fixture.run()?;
     let instance = fixture.store.find_instance(fixture.instance.id)?;
     let settings = Settings {
-        retry: super::super::RetryPolicy::OnFailure,
+        retry: RetryPolicy::OnFailure,
         max_attempts: 3,
         backoff_ms: 100,
         timeout_ms: Some(100),

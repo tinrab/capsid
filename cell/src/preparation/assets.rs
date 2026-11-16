@@ -1,14 +1,16 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io,
     path::{Path, PathBuf},
 };
 
 use cell_protocol::ContentDigest;
 use serde::{Deserialize, Serialize};
 
-use crate::{host, image};
+use crate::{
+    error::{Error, Result},
+    host, image,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Asset {
@@ -39,11 +41,11 @@ struct Manifest {
 }
 
 impl Assets {
-    pub fn load(path: &Path) -> io::Result<Self> {
+    pub fn load(path: &Path) -> Result<Self> {
         let path = fs::canonicalize(path)?;
         let root = path
             .parent()
-            .ok_or_else(|| io::Error::other("guest asset manifest has no directory"))?;
+            .ok_or_else(|| Error::internal("guest asset manifest has no directory"))?;
         let manifest: Manifest = host::read_json(&path)?;
         if manifest.guest_protocol_version != cell_protocol::VERSION
             || manifest.schema_version != cell_protocol::builder::BUNDLE_SCHEMA_VERSION
@@ -52,15 +54,15 @@ impl Assets {
             || manifest.architecture != image::ARCHITECTURE
             || manifest.firecracker_version != image::FIRECRACKER_VERSION
         {
-            return Err(io::Error::other(cell_protocol::image::ImageFailure::new(
+            return Err(Error::from(cell_protocol::image::ImageFailure::new(
                 cell_protocol::image::FailureCategory::GuestIncompatible,
                 "incompatible guest asset bundle; rebuild it with scripts/build_builder.py",
             )));
         }
 
-        let asset = |name: &str| -> io::Result<Asset> {
+        let asset = |name: &str| -> Result<Asset> {
             let mut asset = manifest.artifacts.get(name).cloned().ok_or_else(|| {
-                io::Error::other(format!(
+                Error::internal(format!(
                     "guest asset bundle is missing {name}; rebuild it with scripts/build_builder.py"
                 ))
             })?;
@@ -69,7 +71,7 @@ impl Assets {
                 || !image::valid_content_id(&asset.sha256)
                 || asset.size_bytes > 512 * 1024 * 1024
             {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "invalid guest asset path, size, or identity",
                 ));
             }
@@ -100,7 +102,7 @@ impl Assets {
 }
 
 impl Asset {
-    pub fn install(&self, target: &Path) -> io::Result<()> {
+    pub fn install(&self, target: &Path) -> Result<()> {
         match fs::hard_link(&self.path, target) {
             Ok(()) => Ok(()),
             Err(error) if error.raw_os_error() == Some(rustix::io::Errno::XDEV.raw_os_error()) => {
@@ -110,19 +112,19 @@ impl Asset {
                     ..self.clone()
                 };
                 installed.verify()?;
-                File::open(target)?.sync_all()
+                Ok(File::open(target)?.sync_all()?)
             }
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
     }
 
-    pub fn verify(&self) -> io::Result<()> {
+    pub fn verify(&self) -> Result<()> {
         let mut source = File::open(&self.path)?;
         if !source.metadata()?.is_file()
             || source.metadata()?.len() != self.size_bytes
             || ContentDigest::read(&mut source)?.hex() != self.sha256
         {
-            return Err(io::Error::other(format!(
+            return Err(Error::internal(format!(
                 "guest asset checksum mismatch: {}",
                 self.path.display()
             )));
@@ -138,8 +140,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> io::Result<()>
-    {
+    fn test_management_artifacts_copy_across_filesystems_and_reject_changed_bytes() -> Result<()> {
         let input = tempfile::tempdir()?;
         let output = tempfile::tempdir_in("/dev/shm")?;
         assert_ne!(

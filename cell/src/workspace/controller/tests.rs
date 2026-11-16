@@ -8,6 +8,7 @@ use crate::{
     store::NewInstance,
     testing::Result,
     volume::{Filesystem, VolumeSpec, VolumeState},
+    workspace::{CreateRequest, Quota, STORAGE_TARGET},
 };
 
 pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Instance)> {
@@ -46,7 +47,7 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
                 auto_remove: false,
                 mounts: vec![VolumeMount {
                     volume: volume.id,
-                    target: super::super::STORAGE_TARGET.into(),
+                    target: STORAGE_TARGET.into(),
                     read_only: false,
                 }],
                 egress: Default::default(),
@@ -54,11 +55,11 @@ pub(crate) fn fixture() -> Result<(tempfile::TempDir, ControllerStore, Work, Ins
             },
         ))?
         .instance;
-    let workspace = store.create_workspace(super::super::CreateRequest {
+    let workspace = store.create_workspace(CreateRequest {
         request_id: RequestId::new(),
         name: "shared".into(),
         storage: instance.id.to_string(),
-        quota: super::super::Quota {
+        quota: Quota {
             bytes: 65536,
             inodes: 16,
         },

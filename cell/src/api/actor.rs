@@ -313,9 +313,7 @@ impl Actor {
                     .list_instances()
                     .map_err(Error::from)
                     .and_then(|instances| context.worker.reservations(&instances, None))
-                    .and_then(|applications| {
-                        Ok(images.reconcile(applications + helpers + reserved)?)
-                    }),
+                    .and_then(|applications| images.reconcile(applications + helpers + reserved)),
             );
         }
     }

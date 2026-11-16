@@ -26,6 +26,8 @@ use crate::{
     worker::Worker,
 };
 
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(35);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -94,7 +96,7 @@ impl Handle {
                 }
             })?;
         receive
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(REPLY_TIMEOUT)
             .map_err(|error| match error {
                 mpsc::RecvTimeoutError::Timeout => {
                     Error::timed_out("worker management response timed out")

@@ -9,6 +9,8 @@ pub(crate) mod rules;
 mod source;
 mod suppression;
 mod test_scope;
+#[cfg(test)]
+mod testing;
 
 use std::{
     fs,

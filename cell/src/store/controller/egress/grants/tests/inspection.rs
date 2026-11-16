@@ -11,7 +11,7 @@ use crate::{
         grants::{Allowance, Authorization, OperationFilter},
     },
     host::StateLayout,
-    store::NewInstance,
+    store::{NewInstance, controller::egress::grants::inspection::operation_query},
 };
 
 #[test]
@@ -198,10 +198,9 @@ fn test_operation_pages_are_scoped_filtered_bounded_and_indexed() -> Result {
         OperationFilter::Closed,
         OperationFilter::Uncertain,
     ] {
-        let mut query = store.connection.prepare(&format!(
-            "EXPLAIN QUERY PLAN {}",
-            super::super::inspection::operation_query(filter)
-        ))?;
+        let mut query = store
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", operation_query(filter)))?;
         let plan = query
             .query_map(params![grant.id, ""], |row| row.get::<_, String>(3))?
             .collect::<std::result::Result<Vec<_>, _>>()?

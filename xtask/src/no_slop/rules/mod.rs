@@ -1,6 +1,7 @@
 mod comments;
 mod doc_sentences;
 mod duplicate_context;
+mod duration_literals;
 mod eager_context;
 mod error_display;
 mod error_messages;
@@ -9,13 +10,16 @@ mod error_support;
 mod fallible_constructors;
 mod grouped_imports;
 mod lint_suppressions;
+mod literal_io_errors;
 mod log_and_return;
 mod mods_before_imports;
 mod module_layout;
+mod path_attributes;
 mod readable_spacing;
 mod statement_spacing;
 mod string_errors;
 mod stringified_errors;
+mod super_paths;
 mod test_names;
 mod test_prefix;
 mod tests_module_last;
@@ -197,6 +201,30 @@ pub const RULES: &[Rule] = &[
         fixable: true,
         description: "Separate a multi-line block from the next statement unless that statement returns the final value.",
         check: statement_spacing::check_block_endings,
+    },
+    Rule {
+        id: "no-path-attributes",
+        fixable: false,
+        description: "Load modules from their conventional files instead of `#[path]` attributes.",
+        check: path_attributes::check,
+    },
+    Rule {
+        id: "no-super-super-paths",
+        fixable: false,
+        description: "Name items from `crate::` instead of writing `super::super::`.",
+        check: super_paths::check,
+    },
+    Rule {
+        id: "no-literal-io-errors",
+        fixable: false,
+        description: "Return a typed error instead of `io::Error::other` with a written message.",
+        check: literal_io_errors::check,
+    },
+    Rule {
+        id: "no-inline-duration-literals",
+        fixable: false,
+        description: "Name literal durations as `Duration` constants instead of writing them in function bodies.",
+        check: duration_literals::check,
     },
 ];
 

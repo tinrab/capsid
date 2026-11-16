@@ -6,12 +6,11 @@ pub use runtime::{Connectivity, Status, serve, status};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::super::{
-    Availability, Role, now,
-    registry::{Registry, authorize_proxy},
-};
 use crate::{
-    cluster::PeerDigest,
+    cluster::{
+        Availability, PeerDigest, Role, digest, now, peers,
+        registry::{Registry, authorize_proxy},
+    },
     domain::{AgentTag, NodeId},
     error::{Error, Result},
     host,
@@ -117,13 +116,8 @@ pub(crate) fn execute(
         peer: transport_peer,
     } = request.destination
     {
-        let binding = super::super::peers::authorize(
-            &tx,
-            registry.identity.info.id,
-            transport_peer,
-            peer,
-            now()?,
-        )?;
+        let binding =
+            peers::authorize(&tx, registry.identity.info.id, transport_peer, peer, now()?)?;
         if binding.node != member.node || binding.role != Role::Proxy {
             return Err(Error::conflict(
                 "relay peer destination belongs to another node",
@@ -155,7 +149,7 @@ pub(crate) fn execute(
             |r| r.get(0),
         )
         .optional()?;
-    let sha = super::super::digest(&serde_json::to_vec(&request)?);
+    let sha = digest(&serde_json::to_vec(&request)?);
     match previous {
         Some(previous) => check_successor(&serde_json::from_str(&previous)?, &request, &sha)?,
         None => check_first(&tx, &request)?,

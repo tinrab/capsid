@@ -20,7 +20,7 @@ impl Request for Pull {
     }
 
     fn run(self, Owners { images, pulls, .. }: Owners<'_>) -> Result<PullOperation> {
-        Ok(pulls.start(self.request, images)?)
+        pulls.start(self.request, images)
     }
 }
 
@@ -32,7 +32,7 @@ impl Request for PullStatus {
     type Reply = PullOperation;
 
     fn run(self, owners: Owners<'_>) -> Result<PullOperation> {
-        Ok(owners.pulls.get(self.request_id)?)
+        owners.pulls.get(self.request_id)
     }
 }
 
@@ -54,7 +54,7 @@ impl Request for Prune {
             pruner,
             ..
         } = owners;
-        Ok(pruner.start(self.request, store, images)?)
+        pruner.start(self.request, store, images)
     }
 }
 
@@ -66,7 +66,7 @@ impl Request for PruneStatus {
     type Reply = PruneOperation;
 
     fn run(self, owners: Owners<'_>) -> Result<PruneOperation> {
-        Ok(owners.pruner.get(self.request_id)?)
+        owners.pruner.get(self.request_id)
     }
 }
 
@@ -99,7 +99,7 @@ impl Request for List {
     type Reply = Vec<CatalogEntry>;
 
     fn run(self, owners: Owners<'_>) -> Result<Vec<CatalogEntry>> {
-        Ok(owners.images.list()?)
+        owners.images.list()
     }
 }
 
@@ -111,7 +111,7 @@ impl Request for Get {
     type Reply = ImageInspection;
 
     fn run(self, owners: Owners<'_>) -> Result<ImageInspection> {
-        Ok(owners.images.inspection(&self.name)?)
+        owners.images.inspection(&self.name)
     }
 }
 
@@ -123,6 +123,6 @@ impl Request for GetPreparation {
     type Reply = Preparation;
 
     fn run(self, owners: Owners<'_>) -> Result<Preparation> {
-        Ok(owners.images.get(self.id)?)
+        owners.images.get(self.id)
     }
 }

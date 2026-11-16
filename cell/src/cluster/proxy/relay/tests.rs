@@ -176,11 +176,11 @@ fn test_peer_relay_advertisement_requires_its_own_binding_and_explicit_replaceme
     assert!(fixture.send(&poll).is_err());
     let mut registry = Registry::open(&fixture.root.path().join("cluster"), &fixture.identity)?;
     let member = registry.authenticate_proxy(&fixture.proxy_peer, now()?)?;
-    let proof = cluster::peers::BindRequest::sign(&peer, &member, RequestId::new())?;
+    let proof = peers::BindRequest::sign(&peer, &member, RequestId::new())?;
     registry.bind_peer(&fixture.proxy_peer, Role::Proxy, &proof, now()?)?;
     fixture.send(&poll)?;
     let next = cell_p2p::Identity::create(&fixture.root.path().join("next-peer"))?;
-    let proof = cluster::peers::BindRequest::sign(&next, &member, RequestId::new())?;
+    let proof = peers::BindRequest::sign(&next, &member, RequestId::new())?;
     poll.destination = NodeAddress::Libp2p {
         peer: next.peer_id(),
     };

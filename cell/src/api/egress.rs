@@ -28,6 +28,8 @@ use crate::{
     worker::Worker,
 };
 
+const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(crate) fn local_owner(
     worker: &Worker,
     store: &ControllerStore,
@@ -68,7 +70,7 @@ async fn input<T: serde::de::DeserializeOwned + Send>(
         .map_err(|_| Error::busy("gateway authority capacity exhausted"))?;
     use axum::extract::FromRequest as _;
     let Json(value) = tokio::time::timeout(
-        Duration::from_secs(3),
+        REQUEST_BODY_TIMEOUT,
         Json::<T>::from_request(request, state),
     )
     .await

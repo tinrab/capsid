@@ -31,6 +31,12 @@ use crate::{
     worker::HISTORY_CAPACITY,
 };
 
+const START_REDIRECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+const START_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+
+const REMOTE_LOG_TIMEOUT: Duration = Duration::from_secs(3);
+
 const COPY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) async fn health(State(state): State<ApiState>) -> Json<Health> {
@@ -124,7 +130,7 @@ pub(crate) async fn start(
     Path(mut target): Path<String>,
     Json(request): Json<InstanceRequest>,
 ) -> Result<Json<Operation>, Error> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + START_REDIRECT_TIMEOUT;
     loop {
         let reply = state
             .call(control::Start {
@@ -143,7 +149,7 @@ pub(crate) async fn start(
             ));
         }
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(START_RETRY_INTERVAL).await;
     }
 }
 
@@ -394,7 +400,7 @@ pub(crate) async fn logs(
                 )
                 .await?;
             let result: cell_protocol::GuestResult = host::with_deadline(
-                Duration::from_secs(3),
+                REMOTE_LOG_TIMEOUT,
                 "remote log response",
                 crate::cluster::attachments::result(&mut channel),
             )

@@ -2,6 +2,8 @@ use std::{io, sync::Mutex, time::Duration};
 
 use tokio::time::Instant;
 
+use crate::Error;
+
 pub(crate) const QUANTUM: Duration = Duration::from_millis(20);
 pub(crate) const IO_CHUNK: usize = 16 * 1024;
 
@@ -31,7 +33,7 @@ impl Traffic {
         let mut state = self
             .state
             .lock()
-            .map_err(|_| io::Error::other("bulk byte accounting unavailable"))?;
+            .map_err(|_| io::Error::other(Error::Poisoned("bulk byte accounting")))?;
         let now = Instant::now();
         if now >= state.next {
             state.bytes = self.capacity;
@@ -47,7 +49,7 @@ impl Traffic {
         let mut state = self
             .state
             .lock()
-            .map_err(|_| io::Error::other("bulk byte accounting unavailable"))?;
+            .map_err(|_| io::Error::other(Error::Poisoned("bulk byte accounting")))?;
         state.bytes = state.bytes.saturating_add(bytes as u64).min(self.capacity);
         Ok(())
     }

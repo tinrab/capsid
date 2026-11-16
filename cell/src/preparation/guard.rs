@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     env,
-    fs::{self, OpenOptions},
+    fs::{self, OpenOptions, TryLockError},
     io::{self, Read, Write},
     path::Path,
     process::{Child, Stdio},
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, ProcessIdentity},
+    error::{Error, Result},
     host::{
         self, IgnoreNotFound,
         internal::{Invocation, Task},
@@ -65,18 +66,18 @@ pub(crate) enum Observation {
     },
 }
 
-fn uptime_ms() -> io::Result<u64> {
+fn uptime_ms() -> Result<u64> {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
     let value = i128::from(now.tv_sec) * 1000 + i128::from(now.tv_nsec) / 1_000_000;
-    u64::try_from(value).map_err(io::Error::other)
+    Ok(u64::try_from(value)?)
 }
 
-fn pid(value: u32) -> io::Result<Pid> {
-    Pid::from_raw(i32::try_from(value).map_err(io::Error::other)?)
-        .ok_or_else(|| io::Error::other("invalid preparation child PID"))
+fn pid(value: u32) -> Result<Pid> {
+    Pid::from_raw(i32::try_from(value)?)
+        .ok_or_else(|| Error::internal("invalid preparation child PID"))
 }
 
-fn signal(result: rustix::io::Result<()>) -> io::Result<()> {
+fn signal(result: rustix::io::Result<()>) -> Result<()> {
     match result {
         Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
         Err(error) => Err(error.into()),
@@ -85,7 +86,7 @@ fn signal(result: rustix::io::Result<()>) -> io::Result<()> {
 
 // Starts the worker and waits for it to exit. Returns whether the deadline
 // expired first.
-fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -> io::Result<bool> {
+fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -> Result<bool> {
     record.worker = Some(host::process_identity(child.id())?);
     host::atomic_json(path, record)?;
     if uptime_ms()? >= record.deadline_uptime_ms {
@@ -95,7 +96,7 @@ fn watch(record: &mut Record, path: &Path, child: &mut Child, worker_pid: Pid) -
     child
         .stdin
         .take()
-        .ok_or_else(|| io::Error::other("missing preparation start pipe"))?
+        .ok_or_else(|| Error::internal("missing preparation start pipe"))?
         .write_all(b"G")?;
     loop {
         if uptime_ms()? >= record.deadline_uptime_ms {
@@ -123,10 +124,10 @@ fn failure(category: FailureCategory, reason: &str) -> Outcome {
     }
 }
 
-pub fn supervise(root: &Path, id: PreparationId) -> io::Result<()> {
+pub fn supervise(root: &Path, id: PreparationId) -> Result<()> {
     let deadline_uptime_ms = uptime_ms()?
         .checked_add(PIPELINE_SECONDS * 1000)
-        .ok_or_else(|| io::Error::other("preparation deadline overflow"))?;
+        .ok_or_else(|| Error::internal("preparation deadline overflow"))?;
     let directory = executor::directory(root, id);
     let lock = OpenOptions::new()
         .read(true)
@@ -134,7 +135,10 @@ pub fn supervise(root: &Path, id: PreparationId) -> io::Result<()> {
         .create(true)
         .truncate(false)
         .open(directory.join("supervisor.lock"))?;
-    lock.try_lock().map_err(io::Error::other)?;
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => Error::busy("image preparation is already supervised"),
+        TryLockError::Error(error) => error.into(),
+    })?;
     let config: Config = host::read_json(&directory.join("config.json"))?;
     if config.storage_version != versions::PREPARATION_STORAGE
         || config.id != id
@@ -142,7 +146,7 @@ pub fn supervise(root: &Path, id: PreparationId) -> io::Result<()> {
         || directory.join("status.json").exists()
         || directory.join("guard.json").exists()
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "preparation guard identity is stale or already claimed",
         ));
     }
@@ -184,7 +188,7 @@ pub fn supervise(root: &Path, id: PreparationId) -> io::Result<()> {
             record.outcome = Some(Outcome::Failed {
                 failure: ImageFailure::from_io(&error, FailureCategory::Interrupted),
             });
-            return host::atomic_json(&path, &record);
+            return Ok(host::atomic_json(&path, &record)?);
         }
     };
     let worker_pid = pid(child.id())?;
@@ -200,13 +204,13 @@ pub fn supervise(root: &Path, id: PreparationId) -> io::Result<()> {
         ),
         (Ok(false), false) => Outcome::WorkerFinished { code },
         (Err(error), false) => Outcome::Failed {
-            failure: ImageFailure::from_io(&error, FailureCategory::Interrupted),
+            failure: error.failure(FailureCategory::Interrupted),
         },
     });
-    host::atomic_json(&path, &record)
+    Ok(host::atomic_json(&path, &record)?)
 }
 
-fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
+fn terminate_tree(worker: Pid) -> Result<Option<i32>> {
     signal(rustix::process::kill_process_group(worker, Signal::KILL))?;
     signal(rustix::process::kill_process(worker, Signal::KILL))?;
     let mut worker_code = None;
@@ -220,7 +224,9 @@ fn terminate_tree(worker: Pid) -> io::Result<Option<i32>> {
                 continue;
             };
             for value in data.split_whitespace() {
-                children.insert(value.parse::<u32>().map_err(io::Error::other)?);
+                children.insert(value.parse::<u32>().map_err(|error| {
+                    Error::internal("malformed process child list").with_source(error)
+                })?);
             }
         }
 
@@ -250,12 +256,12 @@ pub(crate) fn authorize_worker(
     root: &Path,
     id: PreparationId,
     owner: &ProcessIdentity,
-) -> io::Result<AttemptId> {
+) -> Result<AttemptId> {
     rustix::process::set_parent_process_death_signal(Some(Signal::KILL))?;
     if rustix::process::getppid().map(|pid| pid.as_raw_pid() as u32) != Some(owner.pid)
         || !host::process_is_live(owner)?
     {
-        return Err(io::Error::other("preparation lifetime guard changed"));
+        return Err(Error::internal("preparation lifetime guard changed"));
     }
 
     host::detach_supervisor_session()?;
@@ -271,7 +277,7 @@ pub(crate) fn authorize_worker(
         || record.outcome.is_some()
         || uptime_ms()? >= record.deadline_uptime_ms
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "preparation worker is not authorized by its lifetime guard",
         ));
     }
@@ -283,28 +289,28 @@ pub(crate) fn observe(
     id: PreparationId,
     attempt: AttemptId,
     boot: &str,
-) -> io::Result<Option<Observation>> {
+) -> Result<Option<Observation>> {
     let directory = executor::directory(root, id);
-    let read = || -> io::Result<Record> { host::read_json(&directory.join("guard.json")) };
-    let validate = |record: &Record| -> io::Result<()> {
+    let read = || -> Result<Record> { Ok(host::read_json(&directory.join("guard.json"))?) };
+    let validate = |record: &Record| -> Result<()> {
         if record.schema_version != versions::PREPARATION_GUARD
             || record.id != id
             || record.attempt != attempt
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "preparation lifetime receipt identity or version mismatch",
             ));
         }
         Ok(())
     };
-    let read_snapshot = || -> io::Result<Option<Snapshot>> {
+    let read_snapshot = || -> Result<Option<Snapshot>> {
         match host::read_json::<Snapshot>(&directory.join("status.json")) {
             Ok(snapshot) if snapshot.id == id && snapshot.attempt == attempt => Ok(Some(snapshot)),
-            Ok(_) => Err(io::Error::other(
+            Ok(_) => Err(Error::internal(
                 "preparation worker snapshot identity mismatch",
             )),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
+            Err(error) => Err(error.into()),
         }
     };
     let Some(mut record) = read().ignore_not_found()? else {
@@ -331,7 +337,7 @@ pub(crate) fn observe(
     // after proving death rather than acting on a potentially stale snapshot.
     let final_record = read()?;
     if final_record.owner != record.owner || final_record.host_boot_id != record.host_boot_id {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "preparation lifetime receipt changed owners",
         ));
     }
@@ -342,7 +348,7 @@ pub(crate) fn observe(
     if let Some(snapshot) = &snapshot
         && (record.worker.as_ref() != Some(&snapshot.supervisor) || snapshot.host_boot_id != boot)
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "preparation guard and worker identities disagree",
         ));
     }
@@ -357,7 +363,7 @@ pub(crate) fn observe(
             // Freeze the writer's final child receipts before terminating them.
             if let Some(latest) = read_snapshot()? {
                 if latest.supervisor != *worker {
-                    return Err(io::Error::other("preparation worker changed"));
+                    return Err(Error::internal("preparation worker changed"));
                 }
 
                 if let FormatterState::Running { process } = &latest.formatter {
@@ -376,21 +382,20 @@ pub(crate) fn observe(
     }))
 }
 
-pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, String)>> {
+pub(crate) fn recovery_blockers(root: &Path) -> Result<Vec<(PreparationId, String)>> {
     let mut blocked = Vec::new();
     let boot = host::boot_id()?;
     for directory in recovery::entries(&root.join("preparations"))? {
         let metadata = fs::symlink_metadata(&directory)?;
         if !metadata.is_dir() {
-            return Err(io::Error::other("preparation path is not a directory"));
+            return Err(Error::internal("preparation path is not a directory"));
         }
 
         let id = directory
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| io::Error::other("invalid preparation directory"))?
-            .parse::<PreparationId>()
-            .map_err(io::Error::other)?;
+            .ok_or_else(|| Error::internal("invalid preparation directory"))?
+            .parse::<PreparationId>()?;
         let path = directory.join("guard.json");
         if !path.try_exists()? {
             blocked.push((id, "preparation has no lifetime receipt".to_owned()));
@@ -400,7 +405,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
         recovery::regular(&path)?;
         let mut record: Record = host::read_json(&path)?;
         if record.schema_version != versions::PREPARATION_GUARD || record.id != id {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "preparation receipt identity or version mismatch",
             ));
         }
@@ -421,7 +426,7 @@ pub(crate) fn recovery_blockers(root: &Path) -> io::Result<Vec<(PreparationId, S
             || final_record.owner != record.owner
             || final_record.host_boot_id != record.host_boot_id
         {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "preparation receipt changed owners during inspection",
             ));
         }

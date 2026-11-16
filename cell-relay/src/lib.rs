@@ -270,9 +270,10 @@ pub fn relay(tcp: Socket, mut transport: Socket, stop: Arc<AtomicBool>) -> io::R
         activity.fail();
     }
 
-    let returned = worker
-        .join()
-        .map_err(|_| io::Error::other("TCP relay worker panicked"))?;
+    let returned = worker.join().map_err(|_| {
+        // no-slop-allow: no-literal-io-errors -- this I/O-only crate reports a lost relay worker as a transport failure
+        io::Error::other("TCP relay worker panicked")
+    })?;
     result.and(returned)?;
     send(&mut transport, RECEIPT, &activity)?;
     let mut receipt = [0; 4];

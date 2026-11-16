@@ -1,6 +1,6 @@
 use syn::{File, ItemUse, UseTree, spanned::Spanned};
 
-use super::super::{
+use crate::no_slop::{
     context::Context,
     diagnostic::Diagnostic,
     fix,

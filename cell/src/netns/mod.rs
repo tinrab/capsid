@@ -34,6 +34,6 @@ struct Checkpoint<'a> {
 
 impl Checkpoint<'_> {
     fn reach(self, name: &str) -> Result<()> {
-        Ok(fault::point(self.root, name, self.attempt)?)
+        fault::point(self.root, name, self.attempt)
     }
 }

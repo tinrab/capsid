@@ -52,6 +52,12 @@ pub enum Error {
     #[error("peer protocol failure: {0}")]
     Protocol(&'static str),
 
+    #[error("{0} is unavailable after a panic")]
+    Poisoned(&'static str),
+
+    #[error("peer byte accounting failed: {0}")]
+    Accounting(&'static str),
+
     #[error("peer task stopped: {0}")]
     Task(#[from] tokio::task::JoinError),
 

@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    cluster::transport::Route,
+    cluster::{Availability, Certificate, Renewal, digest, require_worker, transport::Route},
     domain::Runtime as InstanceRuntime,
     error::Category,
     host::StateLayout,
@@ -31,7 +31,7 @@ async fn fixture(age: i64) -> Result<(tempfile::TempDir, Service, PathBuf, Inspe
     let mut journal = WorkerJournal::open(&worker.worker_db())?;
     journal.join_cluster(
         info.id,
-        &super::super::digest(info.ca_certificate.as_bytes()),
+        &digest(info.ca_certificate.as_bytes()),
         Role::Worker,
     )?;
     let node = journal.node_id()?;
@@ -94,10 +94,10 @@ async fn test_worker_admission_uses_current_execution_capability() -> Result {
     });
     let mut client = ClientState::open(&worker)?;
     client.tick(report.clone()).await?;
-    super::super::require_worker(root.path(), report.id)?;
+    require_worker(root.path(), report.id)?;
     report.capabilities.remove(&Capability::Execution);
     client.tick(report.clone()).await?;
-    assert!(super::super::require_worker(root.path(), report.id).is_err());
+    assert!(require_worker(root.path(), report.id).is_err());
     service.shutdown().await;
     Ok(())
 }
@@ -129,7 +129,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
 {
     let (root, service, worker, report) = fixture(24 * 3600 - 1800).await?;
     let before = load_membership(&worker)?;
-    let old_key = super::super::digest(before.key.as_bytes());
+    let old_key = digest(before.key.as_bytes());
     let mut client = ClientState::open(&worker)?;
     let first = client.tick(report.clone()).await?;
     let after = load_membership(&worker)?;
@@ -138,11 +138,11 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
         after.certificate.member.certificate_sha256,
         before.certificate.member.certificate_sha256
     );
-    assert_ne!(super::super::digest(after.key.as_bytes()), old_key);
+    assert_ne!(digest(after.key.as_bytes()), old_key);
     assert!(!worker.renewal_pending().exists());
     assert_eq!(
         service.nodes(root.path().to_owned()).await?[0].availability,
-        super::super::Availability::Online
+        Availability::Online
     );
     service.shutdown().await;
     let restarted = Service::default();
@@ -177,7 +177,7 @@ async fn test_real_tls_agent_renews_its_key_reconnects_and_fences_a_previous_inc
     newer.disconnect().await;
     assert_eq!(
         restarted.nodes(root.path().to_owned()).await?[0].availability,
-        super::super::Availability::Offline
+        Availability::Offline
     );
     restarted.shutdown().await;
     Ok(())
@@ -189,7 +189,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
     let (root, service, worker, report) = fixture(0).await?;
     let before = load_membership(&worker)?;
     let key = rcgen::KeyPair::generate()?;
-    let request = super::super::Renewal {
+    let request = Renewal {
         request_id: crate::domain::RequestId::new(),
         csr: pki::csr(&key)?,
     };
@@ -197,7 +197,7 @@ async fn test_agent_resumes_an_accepted_pending_renewal_before_the_regular_renew
         &worker.renewal_pending(),
         &serde_json::json!({"request":request,"key":key.serialize_pem()}),
     )?;
-    let accepted: super::super::Certificate = transport::request(
+    let accepted: Certificate = transport::request(
         &before.cluster,
         Some(before.credentials()),
         Route::WorkerRenew,
@@ -238,14 +238,11 @@ async fn test_expired_worker_credentials_are_fenced_without_reenrollment_or_sess
             .category(),
         Category::PermissionDenied
     );
-    assert_eq!(
-        super::super::digest(&fs::read(worker.membership())?),
-        super::super::digest(&original)
-    );
+    assert_eq!(digest(&fs::read(worker.membership())?), digest(&original));
     assert!(!worker.renewal_pending().exists());
     assert_eq!(
         service.nodes(root.path().to_owned()).await?[0].availability,
-        super::super::Availability::NeverConnected
+        Availability::NeverConnected
     );
     service.shutdown().await;
     Ok(())

@@ -52,7 +52,7 @@ fn image(
     Ok((id, object))
 }
 
-fn catalog(root: &Path) -> io::Result<Images> {
+fn catalog(root: &Path) -> Result<Images> {
     Images::open(
         root.to_owned(),
         None,

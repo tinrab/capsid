@@ -26,6 +26,8 @@ use crate::{
     worker::{WorkerRecord, admission::Reservations},
 };
 
+const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Clone, Default)]
 pub(crate) struct Authority {
     pub secrets: Option<crate::cluster::secret_environment::Source>,
@@ -193,7 +195,7 @@ impl Runtime {
                     let Ok(mut slot) = saved.lock() else { break };
                     *slot = current;
                     drop(slot);
-                    match receiving.recv_timeout(Duration::from_millis(100)) {
+                    match receiving.recv_timeout(COMMAND_POLL_INTERVAL) {
                         Ok(command) => management.dispatch(command, &mut worker, &mut intents),
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}

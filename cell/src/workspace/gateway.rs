@@ -26,6 +26,8 @@ use crate::{
     runtime::RuntimeMode,
 };
 
+const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+
 const MAX_LISTENERS: usize = 128;
 
 #[derive(Clone)]
@@ -241,7 +243,8 @@ fn bind(path: &Path, uid: u32) -> io::Result<UnixListener> {
     if path.try_exists()? {
         let metadata = std::fs::symlink_metadata(path)?;
         if !metadata.file_type().is_socket() || metadata.uid() != uid {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
                 "workspace gateway path is not an owned socket",
             ));
         }
@@ -279,17 +282,23 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
         ));
     }
 
-    let opened = tokio::time::timeout(Duration::from_secs(8), async {
+    let opened = tokio::time::timeout(OPEN_TIMEOUT, async {
         let count = guest.read_u32().await? as usize;
         if count == 0 || count > 4096 {
-            return Err(io::Error::other("invalid workspace source frame"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid workspace source frame",
+            ));
         }
 
         let mut bytes = vec![0; count];
         guest.read_exact(&mut bytes).await?;
         let request: ClientRequest = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
         if request.version != cell_protocol::VERSION {
-            return Err(io::Error::other("unsupported workspace source protocol"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported workspace source protocol",
+            ));
         }
 
         let source = Source {
@@ -302,7 +311,10 @@ async fn forward(context: Context, mut guest: UnixStream) -> io::Result<()> {
             super::storage::execution_endpoint(&context.root, &context.instance)?;
         let _ = socket;
         if process != context.process {
-            return Err(io::Error::other("workspace source VM changed"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "workspace source VM changed",
+            ));
         }
 
         let stream = match &context.endpoint {

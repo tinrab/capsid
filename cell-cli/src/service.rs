@@ -346,13 +346,10 @@ async fn preflight(installed: &Installation) -> Result<()> {
 
     let assets = installed.guest_assets();
     preparation::validate_guest_assets(&assets).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "guest assets at {}: {error}; reinstall a compatible verified Cell archive",
-                assets.display()
-            ),
-        )
+        error.context(format!(
+            "guest assets at {} are invalid; reinstall a compatible verified Cell archive",
+            assets.display()
+        ))
     })?;
     Ok(())
 }

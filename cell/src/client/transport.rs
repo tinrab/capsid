@@ -9,7 +9,9 @@ use rustix::{
     fs::{Dir, Mode, OFlags},
 };
 
-pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Result<()> {
+use crate::error::{Error, Result};
+
+pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> Result<()> {
     let directory = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY | OFlags::NOFOLLOW;
     let root = rustix::fs::open(path, directory, Mode::empty())?;
     let blobs = rustix::fs::openat(&root, "blobs", directory, Mode::empty())?;
@@ -23,10 +25,12 @@ pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Res
         }
 
         if names.len() as u64 >= cell_image::ImageLimits::default().files - 2 {
-            return Err(io::Error::other("OCI layout file count limit exceeded"));
+            return Err(Error::quota("OCI layout file count limit exceeded"));
         }
 
-        let name = std::str::from_utf8(name).map_err(io::Error::other)?;
+        let name = std::str::from_utf8(name).map_err(|error| {
+            Error::invalid("OCI layout blob name is not UTF-8").with_source(error)
+        })?;
         cell_protocol::ContentDigest::from_hex(name)?;
         names.push(name.to_owned());
     }
@@ -50,7 +54,7 @@ pub(crate) fn pack_layout(path: &Path, output: &mut File, limit: u64) -> io::Res
     for name in ["index.json", "oci-layout"] {
         append(&mut archive, &root, name, name, limit)?;
     }
-    archive.finish()
+    Ok(archive.finish()?)
 }
 
 fn append(
@@ -59,7 +63,7 @@ fn append(
     name: &str,
     archive_path: &str,
     limit: u64,
-) -> io::Result<()> {
+) -> Result<()> {
     let fd = rustix::fs::openat(
         directory.as_fd(),
         name,
@@ -69,7 +73,7 @@ fn append(
     let mut file = File::from(fd);
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit {
-        return Err(io::Error::other(
+        return Err(Error::invalid(
             "OCI layout inputs must be bounded regular files",
         ));
     }
@@ -82,7 +86,7 @@ fn append(
     header.set_gid(0);
     header.set_mtime(0);
     header.set_cksum();
-    archive.append_data(&mut header, archive_path, &mut file)
+    Ok(archive.append_data(&mut header, archive_path, &mut file)?)
 }
 
 struct BoundedWriter<'a> {
@@ -93,9 +97,7 @@ struct BoundedWriter<'a> {
 impl Write for BoundedWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         if bytes.len() as u64 > self.remaining {
-            return Err(io::Error::other(
-                "OCI layout archive exceeds transfer byte limit",
-            ));
+            return Err(Error::quota("OCI layout archive exceeds transfer byte limit").into());
         }
 
         let count = self.output.write(bytes)?;
@@ -115,7 +117,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> io::Result<()> {
+    fn test_layout_packaging_is_stable_bounded_and_rejects_source_links() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let root = temporary.path().join("layout");
         fs::create_dir_all(root.join("blobs/sha256"))?;

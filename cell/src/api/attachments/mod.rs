@@ -30,6 +30,8 @@ use crate::{
     supervisor::SupervisorConfig,
 };
 
+const REMOTE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(crate) const UPGRADE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,7 +214,7 @@ impl ApiState {
             .open(target, Operation::Control { request_id, action })
             .await?;
         let result: cell_protocol::GuestResult = host::with_deadline(
-            Duration::from_secs(3),
+            REMOTE_RESPONSE_TIMEOUT,
             "remote command response (its outcome may be uncertain)",
             transport::result(&mut channel),
         )

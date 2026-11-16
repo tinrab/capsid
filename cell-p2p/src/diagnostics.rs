@@ -66,7 +66,7 @@ impl FailureKind {
             | Error::Gossip(_)
             | Error::Message(_) => Self::Protocol,
             Error::Uncertain(_) => Self::Uncertain,
-            Error::Task(_) => Self::Task,
+            Error::Task(_) | Error::Poisoned(_) | Error::Accounting(_) => Self::Task,
         }
     }
 }

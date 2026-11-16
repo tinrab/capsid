@@ -5,7 +5,7 @@ use super::{
     *,
 };
 use crate::{
-    cluster::PeerDigest,
+    cluster::{Identity, PeerDigest, peers},
     domain::{AgentId, RequestId, Runtime},
     error::{Category, Error},
     testing::Result,
@@ -49,7 +49,7 @@ fn test_heartbeat_rejects_unknown_peer_memory_budgets_without_advancing_the_repo
 
 struct Fixture {
     root: tempfile::TempDir,
-    identity: super::super::Identity,
+    identity: Identity,
     peer: PeerDigest,
     node: NodeId,
     tag: AgentTag,
@@ -157,7 +157,7 @@ fn test_worker_peer_destination_requires_its_own_enrolled_binding() -> Result {
             .is_err()
     );
     let member = registry.authenticate(&fixture.peer, fixture.current)?;
-    let proof = super::super::peers::BindRequest::sign(&identity, &member, RequestId::new())?;
+    let proof = peers::BindRequest::sign(&identity, &member, RequestId::new())?;
     registry.bind_peer(&fixture.peer, Role::Worker, &proof, fixture.current)?;
     registry.heartbeat(&fixture.peer, &report, epoch, fixture.current, 100)?;
     report.sequence = NonZeroU64::new(2).ok_or("zero")?;

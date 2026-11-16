@@ -1,6 +1,6 @@
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Read},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -11,14 +11,18 @@ use cell_protocol::{
 use serde::{Deserialize, Serialize};
 
 use super::PreparedRecord;
-use crate::{host, image::PreparedImage};
+use crate::{
+    error::{Error, Result},
+    host,
+    image::PreparedImage,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ConversionKey(ContentDigest);
 
 impl ConversionKey {
-    pub(crate) fn create(manifest: &ContentDigest, assets: &str) -> io::Result<Self> {
+    pub(crate) fn create(manifest: &ContentDigest, assets: &str) -> Result<Self> {
         let recipe = serde_json::json!({
             "manifest":manifest,"assets":assets,"platform":"linux/amd64",
             "preparer":PREPARER,"builder_protocol":BUILDER_VERSION,
@@ -26,9 +30,7 @@ impl ConversionKey {
             "block_size":BLOCK_SIZE,"min_output_mib":MIN_OUTPUT_MIB,"max_output_mib":MAX_OUTPUT_MIB
         });
         Ok(Self(ContentDigest::read(
-            serde_json::to_vec(&recipe)
-                .map_err(io::Error::other)?
-                .as_slice(),
+            serde_json::to_vec(&recipe)?.as_slice(),
         )?))
     }
 
@@ -43,7 +45,7 @@ pub(crate) struct Conversion {
 }
 
 impl Conversion {
-    pub fn claim(root: &Path, key: &ConversionKey) -> io::Result<Self> {
+    pub fn claim(root: &Path, key: &ConversionKey) -> Result<Self> {
         let directory = root.join("conversions").join(key.hex());
         host::private_directory(&directory)?;
         let lock = OpenOptions::new()
@@ -53,11 +55,8 @@ impl Conversion {
             .truncate(false)
             .open(directory.join("owner.lock"))?;
         lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "conversion is owned by another operation",
-            ),
-            TryLockError::Error(error) => error,
+            TryLockError::WouldBlock => Error::busy("conversion is owned by another operation"),
+            TryLockError::Error(error) => error.into(),
         })?;
         Ok(Self {
             directory,
@@ -65,7 +64,7 @@ impl Conversion {
         })
     }
 
-    pub fn load(&self, root: &Path, key: &ConversionKey) -> io::Result<Option<PreparedRecord>> {
+    pub fn load(&self, root: &Path, key: &ConversionKey) -> Result<Option<PreparedRecord>> {
         let Some(record): Option<PreparedRecord> =
             host::read_json_optional(&self.directory.join("ready.json"))?
         else {
@@ -75,22 +74,25 @@ impl Conversion {
             || &ConversionKey::create(&record.manifest, &record.assets)? != key
             || !crate::image::valid_content_id(&record.id)
         {
-            return Err(io::Error::other("cached conversion identity is corrupt"));
+            return Err(Error::internal("cached conversion identity is corrupt"));
         }
 
         let manifest = root.join("images").join(&record.id).join("prepared.json");
         if ContentDigest::read(File::open(&manifest)?.take(64 * 1024 + 1))?.hex() != record.id {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "cached prepared manifest checksum mismatch",
             ));
         }
 
-        PreparedImage::load(&manifest).map_err(io::Error::other)?;
+        PreparedImage::load(&manifest)?;
         Ok(Some(record))
     }
 
-    pub fn publish(&self, record: &PreparedRecord) -> io::Result<()> {
-        host::atomic_json(&self.directory.join("ready.json"), record)
+    pub fn publish(&self, record: &PreparedRecord) -> Result<()> {
+        Ok(host::atomic_json(
+            &self.directory.join("ready.json"),
+            record,
+        )?)
     }
 }
 
@@ -99,8 +101,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> io::Result<()>
-    {
+    fn test_conversion_identity_pins_manifest_assets_and_materialization_recipe() -> Result<()> {
         let a = ContentDigest::read(b"manifest-a".as_slice())?;
         let b = ContentDigest::read(b"manifest-b".as_slice())?;
         assert_eq!(
@@ -119,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> io::Result<()> {
+    fn test_conversion_ownership_is_exclusive_and_released_with_the_guard() -> Result<()> {
         let root = tempfile::tempdir()?;
         let key = ConversionKey::create(&ContentDigest::read(b"manifest".as_slice())?, "assets")?;
         let first = Conversion::claim(root.path(), &key)?;

@@ -118,6 +118,7 @@ pub(crate) fn observe(
 mod tests {
     use super::*;
     use crate::{
+        autoscale::controller::Controller,
         domain::RequestId,
         host::{self, StateLayout},
         versions,
@@ -137,7 +138,7 @@ mod tests {
         )?;
         let workload = store.deploy_workload(RequestId::new(), spec)?;
         let policy = store.get_autoscale(workload.id)?.ok_or("missing policy")?;
-        let runtime = super::super::Controller::new();
+        let runtime = Controller::new();
         let now = host::boot_time()?;
         let directory = root.path().join("publishers").join(workload.id.to_string());
         host::private_directory(&directory)?;
@@ -175,7 +176,7 @@ mod tests {
         assert_eq!(decision.reason, "HTTP activation from zero");
         drop(store);
         let mut store = ControllerStore::open(&root.path().controller_db())?;
-        let restarted = super::super::Controller::new();
+        let restarted = Controller::new();
         for elapsed in [2002, 3002, 4002] {
             snapshot["metrics"]["collected_at"] = serde_json::to_value(now.after(elapsed))?;
             host::atomic_json(&directory.join("status.json"), &snapshot)?;

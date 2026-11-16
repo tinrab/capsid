@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 use super::{Acquisition, AcquisitionState, Lifecycle, Revision, infrastructure};
 use crate::{
@@ -242,7 +242,7 @@ fn select(
                 ));
             }
         },
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if error.is_not_found() => {
             if revision.spec.launch.pull_policy == PullPolicy::Never {
                 return Err(Error::conflict(
                     "image is not cached and pull policy is never; use cell pull or --pull missing",
@@ -255,7 +255,7 @@ fn select(
                 pull_request: source.request_id,
             }
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
     store.observe_revision_source(
         source,
@@ -350,14 +350,14 @@ pub(crate) fn cache_roots(
     store: &ControllerStore,
     images: &Images,
     roots: &mut Roots,
-) -> io::Result<()> {
+) -> Result<()> {
     for source in store.list_revision_sources()? {
         let AcquisitionState::Acquiring { source, .. } = source.state else {
             continue;
         };
         let preparation = match source {
             RunSource::Template { .. } => {
-                return Err(io::Error::other(
+                return Err(Error::internal(
                     "template workload is missing its acceptance-time source pin",
                 ));
             }
@@ -371,8 +371,7 @@ pub(crate) fn cache_roots(
                 let connection = rusqlite::Connection::open_with_flags(
                     path,
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .map_err(io::Error::other)?;
+                )?;
                 pull::get(&connection, pull_request)
                     .ignore_not_found()?
                     .and_then(|pull| pull.preparation)

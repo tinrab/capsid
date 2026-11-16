@@ -102,11 +102,7 @@ impl Update<'_> {
     }
 
     fn blocked(&self, context: &Context<'_>, point: &str) -> Result<bool> {
-        Ok(fault::run_blocked(
-            context.root,
-            point,
-            self.rollout.selection.run_request,
-        )?)
+        fault::run_blocked(context.root, point, self.rollout.selection.run_request)
     }
 
     fn start(&self, context: &mut Context<'_>) -> Result<()> {

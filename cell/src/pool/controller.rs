@@ -4,7 +4,7 @@ use super::{Claim, ClaimState, Deadline, End, Member, MemberState, Pool, State};
 use crate::{
     controller::Context,
     domain::{DesiredState, Instance, ObservedState},
-    error::Result,
+    error::{Error, Result},
     fault, host,
     host::StateLayout,
     runs::RunState,
@@ -16,7 +16,7 @@ use crate::{
 
 pub(crate) const DEADLINE_FILE: &str = "pool-lease.json";
 
-pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
+pub(crate) fn ready(root: &Path, instance: &Instance) -> Result<bool> {
     if instance.desired != DesiredState::Running {
         return Ok(false);
     }
@@ -37,11 +37,11 @@ pub(crate) fn ready(root: &Path, instance: &Instance) -> io::Result<bool> {
             if application_ready || instance.spec.process.readiness.is_none()))
 }
 
-fn arm(root: &Path, claim: &Claim, selection: &super::Selection) -> io::Result<()> {
+fn arm(root: &Path, claim: &Claim, selection: &super::Selection) -> Result<()> {
     let directory = root.attempt(selection.attempt);
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     if config.attempt != selection.attempt || config.instance != selection.instance {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "pool deadline owner does not match supervisor",
         ));
     }
@@ -54,13 +54,13 @@ fn arm(root: &Path, claim: &Claim, selection: &super::Selection) -> io::Result<(
     let path = directory.join(DEADLINE_FILE);
     match host::read_json::<Deadline>(&path) {
         Ok(old) if old == deadline => Ok(()),
-        Ok(_) => Err(io::Error::other(
+        Ok(_) => Err(Error::internal(
             "supervisor already owns another pool lease deadline",
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            host::atomic_json(&path, &deadline)
+            Ok(host::atomic_json(&path, &deadline)?)
         }
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 

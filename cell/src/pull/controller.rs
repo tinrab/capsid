@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    io,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
@@ -17,7 +16,7 @@ use super::{
 use crate::{
     controller::Context,
     domain::{Instance, PendingReason, PreparationId, RequestId},
-    error::{Category, Result},
+    error::{self, Category, Error, Result},
     fault,
     preparation::{Availability, Images, ImportRequest, PreparationState},
     secrets::HostKey,
@@ -33,7 +32,7 @@ pub(crate) enum Event {
 }
 
 struct Work {
-    worker: thread::JoinHandle<io::Result<()>>,
+    worker: thread::JoinHandle<Result<()>>,
     cancel: tokio::sync::oneshot::Sender<()>,
     events: Receiver<Event>,
     pending: Option<Event>,
@@ -47,12 +46,12 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path, options: RegistryOptions) -> io::Result<Self> {
+    pub fn open(root: &Path, options: RegistryOptions) -> Result<Self> {
         let connection = store::open(&root.join("pulls.db"), Database::Pulls)?;
         Ok(Self {
             root: root.to_owned(),
             connection,
-            client: RegistryClient::create(options).map_err(io::Error::other)?,
+            client: RegistryClient::create(options)?,
             work: HashMap::new(),
         })
     }
@@ -82,33 +81,30 @@ impl Controller {
             .map_err(|error| acquisition_failure(&error))
     }
 
-    pub fn get(&self, id: RequestId) -> io::Result<PullOperation> {
+    pub fn get(&self, id: RequestId) -> Result<PullOperation> {
         get(&self.connection, id)
     }
 
-    fn save(&self, operation: &PullOperation) -> io::Result<()> {
-        self.connection
-            .execute(
-                "UPDATE pulls SET record=?1 WHERE request=?2",
-                params![
-                    serde_json::to_string(operation).map_err(io::Error::other)?,
-                    operation.request.request_id.to_string()
-                ],
-            )
-            .map_err(io::Error::other)?;
+    fn save(&self, operation: &PullOperation) -> Result<()> {
+        self.connection.execute(
+            "UPDATE pulls SET record=?1 WHERE request=?2",
+            params![
+                serde_json::to_string(operation)?,
+                operation.request.request_id.to_string()
+            ],
+        )?;
         Ok(())
     }
 
-    pub fn start(&mut self, request: PullRequest, images: &Images) -> io::Result<PullOperation> {
+    pub fn start(&mut self, request: PullRequest, images: &Images) -> Result<PullOperation> {
         match self.get(request.request_id) {
             Ok(old) if old.request == request => return Ok(old),
             Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
+                return Err(Error::conflict(
                     "pull request ID was already used with a different reference",
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error),
         }
 
@@ -119,10 +115,7 @@ impl Controller {
             .count()
             >= MAX_QUEUED
         {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "registry pull queue is full",
-            ));
+            return Err(Error::busy("registry pull queue is full"));
         }
 
         let _guard = ArtifactCache::open(&self.root).try_lock()?;
@@ -133,15 +126,14 @@ impl Controller {
             archive: None,
             preparation: None,
         };
-        let tx = self.connection.transaction().map_err(io::Error::other)?;
+        let tx = self.connection.transaction()?;
         tx.execute(
             "INSERT INTO pulls(request,record) VALUES(?1,?2)",
             params![
                 operation.request.request_id.to_string(),
-                serde_json::to_string(&operation).map_err(io::Error::other)?
+                serde_json::to_string(&operation)?
             ],
-        )
-        .map_err(io::Error::other)?;
+        )?;
         // Acceptance order fences mutable-name publication, including across crashes.
         tx.execute(
             "INSERT INTO registry_names(name,request) VALUES(?1,?2) ON CONFLICT(name)
@@ -150,9 +142,8 @@ impl Controller {
                 operation.request.reference.to_string(),
                 operation.request.request_id.to_string()
             ],
-        )
-        .map_err(io::Error::other)?;
-        tx.commit().map_err(io::Error::other)?;
+        )?;
+        tx.commit()?;
         Ok(operation)
     }
 
@@ -195,7 +186,7 @@ impl Controller {
             reason: failure.reason,
             category: failure.category,
         };
-        Ok(self.save(&job)?)
+        self.save(&job)
     }
 
     fn observe_preparation(
@@ -350,7 +341,7 @@ impl Controller {
                         self.save(&job)?;
                     }
                     Err(error) => {
-                        let failure = ImageFailure::from_io(&error, FailureCategory::Unclassified);
+                        let failure = error.failure(FailureCategory::Unclassified);
                         self.fail(job, failure)?;
                     }
                 }
@@ -378,7 +369,7 @@ impl Controller {
         let prepared = images.import_registry(import_request(&job, archive))?;
         job.preparation = Some(prepared.id);
         job.state = PullState::Preparing;
-        Ok(self.save(&job)?)
+        self.save(&job)
     }
 
     fn launch(
@@ -480,31 +471,27 @@ fn acquire_until_cancelled(
     credentials: Option<Credentials>,
     events: &SyncSender<Event>,
     cancelled: tokio::sync::oneshot::Receiver<()>,
-) -> io::Result<()> {
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         tokio::select! {
             result = acquire(root, client, job, credentials.as_ref(), events) => result,
-            _ = cancelled => Err(io::Error::new(
-                io::ErrorKind::Interrupted,
+            _ = cancelled => Err(Error::internal(
                 "registry acquisition cancelled during controller shutdown",
             )),
         }
     })
 }
 
-fn acquisition_failure(error: &io::Error) -> ImageFailure {
-    match error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<cell_registry::Error>())
-    {
+fn acquisition_failure(error: &Error) -> ImageFailure {
+    match error::find::<cell_registry::Error>(error) {
         Some(cell_registry::Error::Io(inner)) => {
             ImageFailure::from_io(inner, FailureCategory::Unclassified)
         }
         Some(registry) => ImageFailure::new(registry.category(), registry),
-        None => ImageFailure::from_io(error, FailureCategory::Unclassified),
+        None => error.failure(FailureCategory::Unclassified),
     }
 }
 
@@ -523,7 +510,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> io::Result<()> {
+    fn test_shutdown_drops_selection_acknowledgements_before_joining_workers() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut jobs = Controller::open(root.path(), RegistryOptions::default())?;
         let digest = ContentDigest::read(b"plan".as_slice())?;
@@ -541,12 +528,14 @@ mod tests {
         let (cancel, _cancelled) = tokio::sync::oneshot::channel();
         let disconnected = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&disconnected);
-        let worker = thread::spawn(move || -> io::Result<()> {
+        let worker = thread::spawn(move || -> Result<()> {
             let (accepted, acknowledgement) = mpsc::sync_channel(1);
             sender
                 .send(Event::Resolved(selection, accepted))
-                .map_err(io::Error::other)?;
-            started.send(()).map_err(io::Error::other)?;
+                .map_err(|_| Error::internal("pull events closed"))?;
+            started
+                .send(())
+                .map_err(|_| Error::internal("test start signal closed"))?;
             observed.store(
                 matches!(
                     acknowledgement.recv_timeout(Duration::from_secs(1)),
@@ -567,7 +556,7 @@ mod tests {
         );
         ready
             .recv_timeout(Duration::from_secs(2))
-            .map_err(io::Error::other)?;
+            .map_err(|_| Error::timed_out("worker did not start"))?;
         assert_eq!(jobs.reservations(), ACQUISITION_RESERVATION);
         drop(jobs);
         assert!(

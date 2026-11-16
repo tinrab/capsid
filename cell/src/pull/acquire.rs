@@ -12,19 +12,20 @@ use super::{PLAN_LIMIT, PullOperation, SOURCE_LIMIT, Selection, controller::Even
 use crate::{
     client::transport,
     domain::TransferId,
+    error::{Error, Result},
     fault,
     host::IgnoreNotFound,
     storage::{ArtifactCache, ObjectSpec, Writer, WriterKind},
 };
 
-fn object(digest: &str, bytes: u64) -> io::Result<ObjectSpec> {
+fn object(digest: &str, bytes: u64) -> Result<ObjectSpec> {
     Ok(ObjectSpec {
-        digest: digest.parse().map_err(io::Error::other)?,
+        digest: digest.parse()?,
         bytes,
     })
 }
 
-fn source_objects(image: &ResolvedImage) -> io::Result<Vec<ObjectSpec>> {
+fn source_objects(image: &ResolvedImage) -> Result<Vec<ObjectSpec>> {
     let mut objects = image
         .metadata()
         .iter()
@@ -34,8 +35,8 @@ fn source_objects(image: &ResolvedImage) -> io::Result<Vec<ObjectSpec>> {
                 entry.descriptor.size.get(),
             )
         })
-        .collect::<io::Result<Vec<_>>>()?;
-    for layer in image.layers().map_err(io::Error::other)? {
+        .collect::<Result<Vec<_>>>()?;
+    for layer in image.layers()? {
         objects.push(object(layer.digest.as_ref(), layer.size.get())?);
     }
 
@@ -48,14 +49,12 @@ fn cas(root: &Path, object: &ObjectSpec) -> PathBuf {
     root.join("artifacts").join(object.digest.hex())
 }
 
-fn verified(path: &Path, object: &ObjectSpec) -> io::Result<bool> {
+fn verified(path: &Path, object: &ObjectSpec) -> Result<bool> {
     let Some(file) = File::open(path).ignore_not_found()? else {
         return Ok(false);
     };
     if file.metadata()?.len() != object.bytes || ContentDigest::read(file)? != object.digest {
-        return Err(io::Error::other(
-            "cached registry content checksum mismatch",
-        ));
+        return Err(Error::internal("cached registry content checksum mismatch"));
     }
     Ok(true)
 }
@@ -66,11 +65,9 @@ pub(crate) async fn acquire(
     job: &PullOperation,
     credentials: Option<&Credentials>,
     events: &SyncSender<Event>,
-) -> io::Result<()> {
+) -> Result<()> {
     let cache = ArtifactCache::open(root);
-    let mut session = client
-        .session(job.request.reference.clone(), credentials)
-        .map_err(io::Error::other)?;
+    let mut session = client.session(job.request.reference.clone(), credentials)?;
     let (image, selection, writer) = match &job.selection {
         Some(selection) => {
             let (image, writer) = pinned(root, &cache, job, selection)?;
@@ -85,7 +82,7 @@ pub(crate) async fn acquire(
     fault::point(root, "pull_archived", job.request.request_id)?;
     events
         .send(Event::Acquired(archive, vec![writer, publication]))
-        .map_err(io::Error::other)?;
+        .map_err(|_| Error::internal("pull controller stopped receiving events"))?;
     Ok(())
 }
 
@@ -96,27 +93,25 @@ fn pinned(
     cache: &ArtifactCache,
     job: &PullOperation,
     selection: &Selection,
-) -> io::Result<(ResolvedImage, Writer)> {
+) -> Result<(ResolvedImage, Writer)> {
     let mut objects = selection.objects.clone();
     objects.push(selection.plan.clone());
     let writer = cache.reserve(TransferId::new(), objects, None, WriterKind::Preparation)?;
     if selection.plan.bytes > PLAN_LIMIT || !verified(&cas(root, &selection.plan), &selection.plan)?
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "pinned registry resolution is missing or invalid; refusing to resolve its tag again",
         ));
     }
 
     let image: ResolvedImage =
-        serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))
-            .map_err(io::Error::other)?;
+        serde_json::from_reader(File::open(cas(root, &selection.plan))?.take(PLAN_LIMIT + 1))?;
     if image.reference() != &job.request.reference
         || image.root().digest.as_ref() != selection.root.to_string()
         || image.manifest().digest.as_ref() != selection.manifest.to_string()
-        || serde_json::to_vec(&source_objects(&image)?).map_err(io::Error::other)?
-            != serde_json::to_vec(&selection.objects).map_err(io::Error::other)?
+        || serde_json::to_vec(&source_objects(&image)?)? != serde_json::to_vec(&selection.objects)?
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "pinned registry resolution identity mismatch",
         ));
     }
@@ -129,11 +124,11 @@ async fn resolve(
     cache: &ArtifactCache,
     session: &mut RegistrySession,
     events: &SyncSender<Event>,
-) -> io::Result<(ResolvedImage, Selection, Writer)> {
-    let image = session.resolve().await.map_err(io::Error::other)?;
-    let bytes = serde_json::to_vec(&image).map_err(io::Error::other)?;
+) -> Result<(ResolvedImage, Selection, Writer)> {
+    let image = session.resolve().await?;
+    let bytes = serde_json::to_vec(&image)?;
     if bytes.len() as u64 > PLAN_LIMIT {
-        return Err(io::Error::other("registry resolution exceeds 40 MiB"));
+        return Err(Error::internal("registry resolution exceeds 40 MiB"));
     }
 
     let plan = ObjectSpec {
@@ -151,25 +146,16 @@ async fn resolve(
     writer.publish(&plan, &path)?;
     let selection = Selection {
         plan,
-        root: image
-            .root()
-            .digest
-            .to_string()
-            .parse()
-            .map_err(io::Error::other)?,
-        manifest: image
-            .manifest()
-            .digest
-            .to_string()
-            .parse()
-            .map_err(io::Error::other)?,
+        root: image.root().digest.to_string().parse()?,
+        manifest: image.manifest().digest.to_string().parse()?,
         objects,
     };
     let (accepted, ack) = mpsc::sync_channel(1);
     events
         .send(Event::Resolved(selection.clone(), accepted))
-        .map_err(io::Error::other)?;
-    ack.recv().map_err(io::Error::other)?;
+        .map_err(|_| Error::internal("pull controller stopped receiving events"))?;
+    ack.recv()
+        .map_err(|_| Error::internal("pull controller dropped the resolution"))?;
     Ok((image, selection, writer))
 }
 
@@ -178,7 +164,7 @@ async fn fetch(
     session: &mut RegistrySession,
     image: &ResolvedImage,
     writer: &Writer,
-) -> io::Result<()> {
+) -> Result<()> {
     for entry in image.metadata() {
         let object = object(
             entry.descriptor.digest.as_ref(),
@@ -195,16 +181,13 @@ async fn fetch(
         }
     }
 
-    for layer in image.layers().map_err(io::Error::other)? {
+    for layer in image.layers()? {
         let object = object(layer.digest.as_ref(), layer.size.get())?;
         if !verified(&cas(root, &object), &object)? {
             let path = writer
                 .staging()?
                 .join(format!("{}.tmp", object.digest.hex()));
-            session
-                .download(&layer, &path)
-                .await
-                .map_err(io::Error::other)?;
+            session.download(&layer, &path).await?;
             writer.publish(&object, &path)?;
         }
     }
@@ -219,7 +202,7 @@ fn pack(
     image: &ResolvedImage,
     selection: &Selection,
     writer: &Writer,
-) -> io::Result<(ObjectSpec, Writer)> {
+) -> Result<(ObjectSpec, Writer)> {
     let layout = writer.staging()?.join("layout");
     fs::create_dir_all(layout.join("blobs/sha256"))?;
     for object in &selection.objects {
@@ -235,8 +218,7 @@ fn pack(
     )?;
     fs::write(
         layout.join("index.json"),
-        serde_json::to_vec(&serde_json::json!({"schemaVersion":2,"manifests":[image.manifest()]}))
-            .map_err(io::Error::other)?,
+        serde_json::to_vec(&serde_json::json!({"schemaVersion":2,"manifests":[image.manifest()]}))?,
     )?;
     let mut file = tempfile::tempfile_in(writer.staging()?)?;
     transport::pack_layout(&layout, &mut file, SOURCE_LIMIT)?;

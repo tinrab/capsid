@@ -411,10 +411,7 @@ fn body(body: Incoming, complete: Option<Arc<AtomicBool>>) -> Body {
                     {
                         complete.store(true, Ordering::Release);
                     }
-                    return Some((
-                        frame.map_err(|_| io::Error::other("gateway HTTP body interrupted")),
-                        (body, complete),
-                    ));
+                    return Some((frame.map_err(io::Error::other), (body, complete)));
                 }
                 None => {
                     if let Some(complete) = complete {

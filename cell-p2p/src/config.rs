@@ -9,6 +9,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(300);
+
+const MIN_DURATION: Duration = Duration::from_secs(1);
+
+const RESERVATION_LIFETIME: Duration = Duration::from_secs(600);
+
+const CIRCUIT_LIFETIME: Duration = Duration::from_secs(600);
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
 const MAX_PEERS: usize = 128;
 
 const MAX_LISTEN: usize = 8;
@@ -89,7 +99,7 @@ impl Default for Limits {
             frame_bytes: 1024 * 1024,
             stream_bytes: 256 * 1024 * 1024,
             bulk_bytes_per_second: 8 * 1024 * 1024,
-            operation_timeout: Duration::from_secs(300),
+            operation_timeout: OPERATION_TIMEOUT,
             gossip_bytes: 16 * 1024,
             gossip_per_second: 8,
             validations: 8,
@@ -108,7 +118,7 @@ impl Limits {
             && (1..=1024 * 1024).contains(&self.frame_bytes)
             && (1..=MAX_STREAM_BYTES).contains(&self.stream_bytes)
             && (50..=MAX_BYTES_PER_SECOND).contains(&self.bulk_bytes_per_second)
-            && (Duration::from_secs(1)..=MAX_DURATION).contains(&self.operation_timeout)
+            && (MIN_DURATION..=MAX_DURATION).contains(&self.operation_timeout)
             && (1..=64 * 1024).contains(&self.gossip_bytes)
             && (1..=64).contains(&self.gossip_per_second)
             && (1..=32).contains(&self.validations);
@@ -146,12 +156,12 @@ impl Default for RelayLimits {
     fn default() -> Self {
         Self {
             reservations: 16,
-            reservation_lifetime: Duration::from_secs(600),
+            reservation_lifetime: RESERVATION_LIFETIME,
             circuits: 16,
-            circuit_lifetime: Duration::from_secs(600),
+            circuit_lifetime: CIRCUIT_LIFETIME,
             circuit_bytes: 512 * 1024 * 1024,
             bytes_per_second: 64 * 1024 * 1024,
-            idle_timeout: Duration::from_secs(60),
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 }
@@ -164,7 +174,7 @@ impl RelayLimits {
             && (MIN_RELAY_DURATION..=MAX_DURATION).contains(&self.circuit_lifetime)
             && (1024..=MAX_STREAM_BYTES).contains(&self.circuit_bytes)
             && (50..=MAX_BYTES_PER_SECOND).contains(&self.bytes_per_second)
-            && (Duration::from_secs(1)..=MAX_DURATION).contains(&self.idle_timeout);
+            && (MIN_DURATION..=MAX_DURATION).contains(&self.idle_timeout);
         if !valid {
             return Err(Error::Configuration("relay limit outside supported bounds"));
         }

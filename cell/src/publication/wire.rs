@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
     path::Path,
 };
 
@@ -8,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, ProcessIdentity, WorkloadId, restart::BootTime},
+    error::{Error, Result},
     host,
     publication::routing::MAX_ROUTED_ATTEMPTS,
     versions,
@@ -40,20 +40,20 @@ impl Route {
             && previous.is_none_or(|old| self.generation > old.generation || self == old)
     }
 
-    pub fn read(path: &Path) -> io::Result<Self> {
+    pub fn read(path: &Path) -> Result<Self> {
         let route: Self = host::read_json(path)?;
         if route.version != versions::STATE_RECORD {
-            return Err(io::Error::other("unsupported publisher route version"));
+            return Err(Error::internal("unsupported publisher route version"));
         }
         // Shape and membership are checked before this route can acknowledge traffic.
         Ok(route)
     }
 
-    pub fn write(&self, path: &Path) -> io::Result<()> {
+    pub fn write(&self, path: &Path) -> Result<()> {
         if !self.valid() {
-            return Err(io::Error::other("invalid publisher route set"));
+            return Err(Error::internal("invalid publisher route set"));
         }
-        host::atomic_json(path, self)
+        Ok(host::atomic_json(path, self)?)
     }
 }
 
@@ -83,14 +83,14 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn read(path: &Path, id: WorkloadId) -> io::Result<Self> {
+    pub fn read(path: &Path, id: WorkloadId) -> Result<Self> {
         let snapshot: Self = host::read_json(path)?;
         if snapshot.version != versions::STATE_RECORD {
-            return Err(io::Error::other("publisher snapshot version mismatch"));
+            return Err(Error::internal("publisher snapshot version mismatch"));
         }
 
         if snapshot.workload != id {
-            return Err(io::Error::other("publisher snapshot identity mismatch"));
+            return Err(Error::internal("publisher snapshot identity mismatch"));
         }
 
         if !(Route {
@@ -100,7 +100,7 @@ impl Snapshot {
         })
         .valid()
         {
-            return Err(io::Error::other("publisher snapshot target set is invalid"));
+            return Err(Error::internal("publisher snapshot target set is invalid"));
         }
         Ok(snapshot)
     }

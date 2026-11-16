@@ -26,6 +26,8 @@ use crate::{
     runtime::{self, LaunchSpec, RuntimeConfig},
 };
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
 // Request IDs the host uses for its own guest requests.
 pub(crate) mod label {
     pub(crate) const MANAGEMENT_STOP: &str = "management-stop";
@@ -207,7 +209,7 @@ impl Channel {
         id: &str,
         action: GuestAction,
     ) -> Result<GuestResult> {
-        self.request_timeout(attempt, id, action, Duration::from_secs(2))
+        self.request_timeout(attempt, id, action, REQUEST_TIMEOUT)
     }
 
     pub fn request_timeout(

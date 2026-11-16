@@ -138,10 +138,13 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
                 || metadata.uid() != rustix::process::geteuid().as_raw()
                 || metadata.permissions().mode() & 0o077 != 0
             {
-                return Err(io::Error::other(format!(
-                    "{} must be an owned private directory; existing directories are never chmodded implicitly",
-                    path.display()
-                )));
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "{} must be an owned private directory; existing directories are never chmodded implicitly",
+                        path.display()
+                    ),
+                ));
             }
             Ok(())
         }
@@ -154,6 +157,10 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent()
-        .ok_or_else(|| io::Error::other(format!("{} has no parent directory", path.display())))
+    path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no parent directory", path.display()),
+        )
+    })
 }

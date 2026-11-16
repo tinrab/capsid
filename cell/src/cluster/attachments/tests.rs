@@ -2,7 +2,7 @@ use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use super::*;
 use crate::{
-    cluster::testing::reporting,
+    cluster::{BODY_LIMIT, testing::reporting},
     error::{self, Category},
     host::StateLayout,
     store::NewInstance,
@@ -167,7 +167,7 @@ async fn test_workspace_data_capacity_preserves_control_and_bounded_poll_bodies(
             Capability::WorkspaceData,
         ]),
     )?;
-    assert!(bytes.len() <= super::super::BODY_LIMIT);
+    assert!(bytes.len() <= BODY_LIMIT);
     let tickets: Vec<Ticket> = serde_json::from_slice(&bytes)?;
     assert!(tickets.iter().any(|ticket| ticket.operation.is_data()));
     assert_eq!(
@@ -513,7 +513,7 @@ async fn test_global_capacity_and_command_bytes_are_bounded_before_publication()
             Operation::Control {
                 request_id: Uuid::new_v4().to_string(),
                 action: cell_protocol::GuestAction::Exec {
-                    argv: vec!["x".repeat(super::super::BODY_LIMIT)],
+                    argv: vec!["x".repeat(BODY_LIMIT)],
                     overrides: Default::default(),
                 },
             },

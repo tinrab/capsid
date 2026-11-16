@@ -23,6 +23,8 @@ use crate::{
     node,
 };
 
+const RUNTIME_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub(crate) async fn cluster_controllers(
     State(state): State<ApiState>,
 ) -> Result<Json<Status>, Error> {
@@ -51,7 +53,7 @@ pub(crate) async fn cluster_networking(
         cell_p2p::receive_local::<cell_p2p::LocalReply>(&mut socket).await
     };
     let runtime = if info.libp2p.is_some() {
-        match tokio::time::timeout(Duration::from_secs(3), query).await {
+        match tokio::time::timeout(RUNTIME_QUERY_TIMEOUT, query).await {
             Ok(Ok(cell_p2p::LocalReply::Ok { value }))
                 if value["status"]["peer"] == serde_json::json!(info.libp2p)
                     && value["status"]["management"]["domain"]

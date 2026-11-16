@@ -3,7 +3,7 @@ use crate::{
     domain::{InstanceSpec, ObservedState, OperationKind, RequestId},
     host::StateLayout,
     restart::Origin,
-    store::NewInstance,
+    store::{NewInstance, controller::request_in_transaction},
 };
 
 #[test]
@@ -69,7 +69,7 @@ fn test_collection_bounds_history_and_internal_receipts_without_forgetting_opera
             RequestId::internal()
         };
         let tx = store.connection.write()?;
-        let operation = super::super::request_in_transaction(
+        let operation = request_in_transaction(
             &tx,
             id,
             request,

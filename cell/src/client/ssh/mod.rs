@@ -13,7 +13,10 @@ use tokio::{
 };
 
 pub use crate::net::Framed;
-use crate::versions;
+use crate::{
+    error::{Error, Result},
+    versions,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,8 +31,9 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    pub fn validate(&self) -> io::Result<()> {
-        let url = url::Url::parse(&self.destination).map_err(io::Error::other)?;
+    pub fn validate(&self) -> Result<()> {
+        let url = url::Url::parse(&self.destination)
+            .map_err(|error| Error::invalid("invalid SSH endpoint URL").with_source(error))?;
         if url.scheme() != "ssh"
             || url.host_str().is_none()
             || url.password().is_some()
@@ -46,7 +50,7 @@ impl Endpoint {
                 .bytes()
                 .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "SSH endpoint must be ssh://[user@]host[:port], without password, path, query, or fragment",
             ));
         }
@@ -57,18 +61,18 @@ impl Endpoint {
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)))
         {
-            return Err(io::Error::other("invalid SSH host or host alias"));
+            return Err(Error::invalid("invalid SSH host or host alias"));
         }
 
         let socket = self
             .socket
             .to_str()
-            .ok_or_else(|| io::Error::other("remote socket must be UTF-8"))?;
+            .ok_or_else(|| Error::invalid("remote socket must be UTF-8"))?;
         if !self.socket.is_absolute()
             || socket.len() > 100
             || socket.bytes().any(|c| c.is_ascii_control())
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "remote socket must be an absolute path of at most 100 bytes without control characters",
             ));
         }
@@ -77,7 +81,7 @@ impl Endpoint {
             || self.remote_cell.len() > 4096
             || self.remote_cell.bytes().any(|c| c.is_ascii_control())
         {
-            return Err(io::Error::other(
+            return Err(Error::invalid(
                 "remote cell executable must be 'cell' or an absolute path without control characters",
             ));
         }
@@ -105,7 +109,7 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
-    pub(crate) fn create(endpoint: Endpoint) -> io::Result<Self> {
+    pub(crate) fn create(endpoint: Endpoint) -> Result<Self> {
         endpoint.validate()?;
         let directory = tempfile::Builder::new().prefix("cell-ssh-").tempdir()?;
         Ok(Self {
@@ -114,7 +118,7 @@ impl Transport {
         })
     }
 
-    pub(crate) fn connect(&self) -> io::Result<Stream> {
+    pub(crate) fn connect(&self) -> Result<Stream> {
         let mut command = Command::new("ssh");
         if let Some(config) = &self.endpoint.config {
             command.arg("-F").arg(config);
@@ -157,11 +161,11 @@ impl Transport {
         let input = child
             .stdin
             .take()
-            .ok_or_else(|| io::Error::other("SSH stdin unavailable"))?;
+            .ok_or_else(|| Error::internal("SSH stdin unavailable"))?;
         let output = child
             .stdout
             .take()
-            .ok_or_else(|| io::Error::other("SSH stdout unavailable"))?;
+            .ok_or_else(|| Error::internal("SSH stdout unavailable"))?;
         Ok(Stream {
             inner: Framed::new(output, input),
             _child: child,

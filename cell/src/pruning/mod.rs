@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     domain::{AttemptId, PreparationId, RequestId},
-    error::Result,
+    error::{Error, Result},
     fault,
     host::{self, IgnoreNotFound, StateLayout},
     image,
@@ -96,7 +96,7 @@ enum Outcome {
 
 struct Work {
     request: PruneRequest,
-    receiver: Receiver<io::Result<Outcome>>,
+    receiver: Receiver<Result<Outcome>>,
 }
 
 pub(crate) struct Controller {
@@ -106,7 +106,7 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    pub fn open(root: &Path) -> io::Result<Self> {
+    pub fn open(root: &Path) -> Result<Self> {
         let connection = store::open(&root.join("cache/prunes.db"), Database::Prunes)?;
         Ok(Self {
             root: root.to_owned(),
@@ -115,7 +115,7 @@ impl Controller {
         })
     }
 
-    pub fn get(&self, id: RequestId) -> io::Result<PruneOperation> {
+    pub fn get(&self, id: RequestId) -> Result<PruneOperation> {
         let record: Option<String> = self
             .connection
             .query_row(
@@ -123,29 +123,22 @@ impl Controller {
                 [id.to_string()],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(io::Error::other)?;
-        serde_json::from_str(&record.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "cache prune operation not found")
-        })?)
-        .map_err(io::Error::other)
+            .optional()?;
+        let record = record.ok_or_else(|| Error::not_found("cache prune operation not found"))?;
+        Ok(serde_json::from_str(&record)?)
     }
 
-    fn save(&self, operation: &PruneOperation, plan: Option<&Plan>) -> io::Result<()> {
-        self.connection
-            .execute(
-                "INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON
+    fn save(&self, operation: &PruneOperation, plan: Option<&Plan>) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO prunes(request,record,plan) VALUES(?1,?2,?3) ON
             CONFLICT(request) DO UPDATE SET
             record=excluded.record,plan=COALESCE(excluded.plan,prunes.plan)",
-                params![
-                    operation.request.request_id.to_string(),
-                    serde_json::to_string(operation).map_err(io::Error::other)?,
-                    plan.map(serde_json::to_string)
-                        .transpose()
-                        .map_err(io::Error::other)?
-                ],
-            )
-            .map_err(io::Error::other)?;
+            params![
+                operation.request.request_id.to_string(),
+                serde_json::to_string(operation)?,
+                plan.map(serde_json::to_string).transpose()?
+            ],
+        )?;
         Ok(())
     }
 
@@ -154,24 +147,20 @@ impl Controller {
         request: PruneRequest,
         store: &ControllerStore,
         images: &Images,
-    ) -> io::Result<PruneOperation> {
+    ) -> Result<PruneOperation> {
         match self.get(request.request_id) {
             Ok(operation) if operation.request == request => return Ok(operation),
             Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
+                return Err(Error::conflict(
                     "prune request ID was already used with a different policy",
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.is_not_found() => {}
             Err(error) => return Err(error),
         }
 
         if self.work.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "another cache prune is in progress",
-            ));
+            return Err(Error::busy("another cache prune is in progress"));
         }
 
         let guard = ArtifactCache::open(&self.root).try_lock()?;
@@ -204,7 +193,7 @@ impl Controller {
                 return Ok(());
             }
             Err(TryRecvError::Disconnected) => {
-                Err(io::Error::other("cache collection worker stopped"))
+                Err(Error::internal("cache collection worker stopped"))
             }
         };
         if let Err(error) = outcome.and_then(|outcome| self.advance(images, &work.request, outcome))
@@ -216,7 +205,7 @@ impl Controller {
                 },
             };
             self.save(&failed, None)?;
-            return Err(error.into());
+            return Err(error);
         }
         Ok(())
     }
@@ -226,7 +215,7 @@ impl Controller {
         images: &mut Images,
         request: &PruneRequest,
         outcome: Outcome,
-    ) -> io::Result<()> {
+    ) -> Result<()> {
         let mut prepared = match outcome {
             Outcome::Prepared(prepared) => prepared,
             Outcome::Complete(state) => {
@@ -263,25 +252,20 @@ impl Controller {
         Ok(())
     }
 
-    pub fn recover(&mut self, store: &ControllerStore, images: &mut Images) -> io::Result<()> {
+    pub fn recover(&mut self, store: &ControllerStore, images: &mut Images) -> Result<()> {
         let pending: Vec<(String, Option<String>)> = self
             .connection
             .prepare(
                 "SELECT record,plan FROM prunes WHERE
             json_extract(record,'$.state.kind')='running'",
-            )
-            .map_err(io::Error::other)?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(io::Error::other)?
-            .collect::<Result<_, _>>()
-            .map_err(io::Error::other)?;
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         for (record, previous) in pending {
-            let operation: PruneOperation =
-                serde_json::from_str(&record).map_err(io::Error::other)?;
+            let operation: PruneOperation = serde_json::from_str(&record)?;
             let previous: Option<Plan> = previous
                 .map(|plan| serde_json::from_str(&plan))
-                .transpose()
-                .map_err(io::Error::other)?;
+                .transpose()?;
             let guard = ArtifactCache::open(&self.root).lock()?;
             let mut protected = roots(&self.root, store, images, operation.request.all)?;
             if let Some(previous) = &previous {
@@ -337,7 +321,7 @@ impl Controller {
     }
 }
 
-fn roots(root: &Path, store: &ControllerStore, images: &Images, all: bool) -> io::Result<Roots> {
+fn roots(root: &Path, store: &ControllerStore, images: &Images, all: bool) -> Result<Roots> {
     let mut roots = images.cache_roots(all)?;
     for template in store.list_templates()? {
         if template.state != State::Deleted {
@@ -356,8 +340,8 @@ fn roots(root: &Path, store: &ControllerStore, images: &Images, all: bool) -> io
     Ok(roots)
 }
 
-fn entries(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
-    fs::read_dir(path)?.collect()
+fn entries(path: &Path) -> Result<Vec<fs::DirEntry>> {
+    Ok(fs::read_dir(path)?.collect::<io::Result<_>>()?)
 }
 
 fn prepare(
@@ -365,7 +349,7 @@ fn prepare(
     mut guard: CacheLock,
     mut roots: Roots,
     request_id: RequestId,
-) -> io::Result<Prepared> {
+) -> Result<Prepared> {
     fault::point(root, "prune_collecting", request_id)?;
     // Configs also protect uncertain/orphan supervisors absent from normal listings.
     for entry in entries(&root.attempts())? {
@@ -382,7 +366,7 @@ fn prepare(
                 roots.images.insert(config.spec.image);
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
 
@@ -406,7 +390,7 @@ fn prepare(
         let claimed = match lock.try_lock() {
             Ok(()) => true,
             Err(TryLockError::WouldBlock) => false,
-            Err(TryLockError::Error(error)) => return Err(error),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
         };
         let record: Option<PreparedRecord> =
             host::read_json_optional(&entry.path().join("ready.json"))?;
@@ -417,7 +401,7 @@ fn prepare(
                     .as_ref()
                     .is_none_or(|value| value.hex() != key)
             {
-                return Err(io::Error::other("cached conversion identity is corrupt"));
+                return Err(Error::internal("cached conversion identity is corrupt"));
             }
             if !claimed {
                 roots.images.insert(record.id.clone());
@@ -440,7 +424,7 @@ fn prepare(
     guard.protect(&mut roots)?;
     for id in &roots.images {
         if !image::valid_content_id(id) {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "cache reference has an invalid prepared image ID",
             ));
         }
@@ -452,11 +436,11 @@ fn prepare(
             Err(error) if error.kind() == io::ErrorKind::NotFound && !required.contains(id) => {
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         let mut bytes = Vec::new();
         file.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
-        let (objects, _) = image::manifest_requirements(id, &bytes).map_err(io::Error::other)?;
+        let (objects, _) = image::manifest_requirements(id, &bytes)?;
         roots.objects.extend(
             objects
                 .into_iter()
@@ -464,7 +448,7 @@ fn prepare(
         );
     }
 
-    let candidates = |parent: &str, protected: &HashSet<String>| -> io::Result<Vec<String>> {
+    let candidates = |parent: &str, protected: &HashSet<String>| -> Result<Vec<String>> {
         Ok(entries(&root.join(parent))?
             .into_iter()
             .filter_map(|entry| {
@@ -499,11 +483,12 @@ fn prepare(
     })
 }
 
-fn remove_file(path: &Path) -> io::Result<()> {
-    fs::remove_file(path).ignore_not_found().map(drop)
+fn remove_file(path: &Path) -> Result<()> {
+    fs::remove_file(path).ignore_not_found()?;
+    Ok(())
 }
 
-fn delete(root: &Path, prepared: Prepared) -> io::Result<PruneState> {
+fn delete(root: &Path, prepared: Prepared) -> Result<PruneState> {
     for key in &prepared.plan.conversions {
         let directory = root.join("conversions").join(key);
         remove_file(&directory.join("ready.json"))?;

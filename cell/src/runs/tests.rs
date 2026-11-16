@@ -8,7 +8,7 @@ use crate::{
     worker::admission::Reservations,
 };
 
-fn prepared_metadata(root: &Path, image: &str) -> io::Result<()> {
+fn prepared_metadata(root: &Path, image: &str) -> std::io::Result<()> {
     let directory = root.join("images").join(image);
     std::fs::create_dir_all(&directory)?;
     std::fs::write(

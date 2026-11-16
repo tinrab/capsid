@@ -483,7 +483,6 @@ impl Worker {
         }
 
         if let Err(error) = fault::admit(&self.root, instance.attempt)
-            .map_err(Error::from)
             .and_then(|()| self.validate(&instance.spec))
             .and_then(|()| self.admit(instance, all))
         {

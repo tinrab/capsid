@@ -28,6 +28,7 @@ use super::{
 };
 use crate::{
     domain::{AttemptId, PreparationId, ProcessIdentity, Runtime, TransferId},
+    error::{Category, Error, Result},
     fault, host,
     host::systemd,
     image::{self, Content},
@@ -137,7 +138,7 @@ pub(crate) fn runtime_dir(root: &Path, config: &Config) -> PathBuf {
     }
 }
 
-pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io::Result<()> {
+pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> Result<()> {
     let authorized_attempt = super::guard::authorize_worker(root, id, &owner)?;
     let directory = directory(root, id);
     let config: Config = host::read_json(&directory.join("config.json"))?;
@@ -147,7 +148,7 @@ pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io::Re
         || config.host_boot_id != host::boot_id()?
         || directory.join("status.json").exists()
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "preparation identity is stale or already claimed",
         ));
     }
@@ -190,7 +191,7 @@ pub fn prepare(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io::Re
             (conversion, publication)
         }
         Err(error) => {
-            let failure = ImageFailure::from_io(&error, FailureCategory::ConversionFailed);
+            let failure = error.failure(FailureCategory::ConversionFailed);
             snapshot.state = ExecutionState::Failed {
                 reason: failure.reason,
                 category: failure.category,
@@ -216,17 +217,17 @@ fn execute(
     directory: &Path,
     config: &Config,
     snapshot: &mut Snapshot,
-) -> io::Result<Completed> {
+) -> Result<Completed> {
     let vm = runtime_dir(root, config);
     stage_vm(root, directory, config, snapshot, &vm)?;
     let (status, selection) = run_builder(root, directory, config, snapshot, &vm)?;
     let result = builder_report(directory, config, &status)?;
     let selected = selection
-        .ok_or_else(|| io::Error::other("builder committed without a source resolution"))?;
+        .ok_or_else(|| Error::internal("builder committed without a source resolution"))?;
     if selected.resolution.manifest != result.resolution.manifest
         || selected.resolution.defaults != result.resolution.defaults
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "builder result differs from the pinned source resolution",
         ));
     }
@@ -252,7 +253,7 @@ fn execute(
             selected.key,
             selected.conversion,
         ),
-        _ => Err(io::Error::other(
+        _ => Err(Error::internal(
             "builder did not follow its materialization decision",
         )),
     }
@@ -264,7 +265,7 @@ fn stage_vm(
     config: &Config,
     snapshot: &mut Snapshot,
     vm: &Path,
-) -> io::Result<()> {
+) -> Result<()> {
     host::private_directory(vm)?;
     Channel::in_directory(vm).check()?;
     for (asset, name) in [
@@ -280,7 +281,7 @@ fn stage_vm(
     host::private_directory(&input)?;
     let source = root.join("artifacts").join(config.request.archive.hex());
     if ContentDigest::read(File::open(&source)?)? != config.request.archive {
-        return Err(io::Error::other(ImageFailure::new(
+        return Err(Error::from(ImageFailure::new(
             FailureCategory::InvalidInput,
             "source archive checksum mismatch",
         )));
@@ -347,12 +348,9 @@ fn vmm_config(config: &Config, vm: &Path) -> VmConfig {
     .drive(Drive::writable("output", path("application.ext4")))
 }
 
-fn builder_command(root: &Path, config: &Config, vm: &Path) -> io::Result<Command> {
+fn builder_command(root: &Path, config: &Config, vm: &Path) -> Result<Command> {
     let firecracker = config.paths.firecracker.as_ref().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this worker is not configured for the firecracker runtime",
-        )
+        Error::unsupported("this worker is not configured for the firecracker runtime")
     })?;
     let mut command = match config.mode {
         RuntimeMode::DiagnosticUnjailed => {
@@ -397,18 +395,18 @@ fn run_builder(
     config: &Config,
     snapshot: &mut Snapshot,
     vm: &Path,
-) -> io::Result<(ExitStatus, Option<Selection>)> {
+) -> Result<(ExitStatus, Option<Selection>)> {
     let mut child = match builder_command(root, config, vm)?.spawn() {
         Ok(child) => child,
         Err(error) => {
             snapshot.runtime = ProcessState::Exited { code: None };
-            return Err(error);
+            return Err(error.into());
         }
     };
     let mut capture = None;
     let mut selection = None;
     let deadline = Instant::now() + PREPARATION_TIMEOUT;
-    let execution = (|| -> io::Result<()> {
+    let execution = (|| -> Result<()> {
         snapshot.runtime = ProcessState::Running {
             process: host::process_identity(child.id())?,
         };
@@ -419,11 +417,11 @@ fn run_builder(
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| io::Error::other("missing builder stdout"))?;
+            .ok_or_else(|| Error::internal("missing builder stdout"))?;
         let stderr = child
             .stderr
             .take()
-            .ok_or_else(|| io::Error::other("missing builder stderr"))?;
+            .ok_or_else(|| Error::internal("missing builder stderr"))?;
         capture = Some(supervisor::capture(
             stdout,
             stderr,
@@ -443,11 +441,11 @@ fn run_builder(
     if let Some(capture) = capture {
         capture
             .join()
-            .map_err(|_| io::Error::other("builder serial collector failed"))??;
+            .map_err(|_| Error::internal("builder serial collector failed"))??;
     }
 
     if let Some(failure) = reported_failure(directory, config) {
-        return Err(io::Error::other(failure));
+        return Err(failure.into());
     }
 
     execution?;
@@ -469,9 +467,9 @@ fn reported_failure(directory: &Path, config: &Config) -> Option<ImageFailure> {
         .map(|report| report.failure)
 }
 
-fn builder_report(directory: &Path, config: &Config, status: &ExitStatus) -> io::Result<Report> {
+fn builder_report(directory: &Path, config: &Config, status: &ExitStatus) -> Result<Report> {
     if !status.success() {
-        return Err(io::Error::other(format!("builder VMM exited: {status}")));
+        return Err(Error::internal(format!("builder VMM exited: {status}")));
     }
 
     let serial = host::read_json::<RetainedLog>(&directory.join("serial.json"))?;
@@ -481,7 +479,7 @@ fn builder_report(directory: &Path, config: &Config, status: &ExitStatus) -> io:
             .lines()
             .any(|line| line.trim() == console::BUILDER_COMMITTED)
     {
-        return Err(io::Error::other(ImageFailure::new(
+        return Err(Error::from(ImageFailure::new(
             FailureCategory::Unclassified,
             "builder did not commit its output",
         )));
@@ -492,14 +490,14 @@ fn builder_report(directory: &Path, config: &Config, status: &ExitStatus) -> io:
         .filter_map(|line| line.strip_prefix(console::BUILDER_RESULT))
         .collect::<Vec<_>>();
     let [message] = messages.as_slice() else {
-        return Err(io::Error::other("builder result is missing or ambiguous"));
+        return Err(Error::internal("builder result is missing or ambiguous"));
     };
-    let result: Report = serde_json::from_str(message).map_err(io::Error::other)?;
+    let result: Report = serde_json::from_str(message)?;
     if result.resolution.version != VERSION
         || result.resolution.attempt != config.attempt.to_string()
         || result.preparer != PREPARER
     {
-        return Err(io::Error::other("builder result has a different identity"));
+        return Err(Error::internal("builder result has a different identity"));
     }
     Ok(result)
 }
@@ -512,7 +510,7 @@ fn publish_output(
     resolution: Resolution,
     key: ConversionKey,
     conversion: Conversion,
-) -> io::Result<Completed> {
+) -> Result<Completed> {
     let application = OpenOptions::new()
         .write(true)
         .open(vm.join("application.ext4"))?;
@@ -520,13 +518,13 @@ fn publish_output(
         || !output_bytes.is_multiple_of(BLOCK_SIZE)
         || output_bytes > application.metadata()?.len()
     {
-        return Err(io::Error::other("builder returned an invalid output size"));
+        return Err(Error::internal("builder returned an invalid output size"));
     }
 
     // Only shrink after the VMM has exited and its committed result is validated.
     application.set_len(output_bytes)?;
     application.sync_all()?;
-    let process = image::process_defaults(&resolution.defaults).map_err(io::Error::other)?;
+    let process = image::process_defaults(&resolution.defaults)?;
     config.assets.kernel.verify()?;
     config.assets.runtime.verify()?;
     let kernel = &config.assets.kernel;
@@ -547,11 +545,9 @@ fn publish_output(
         resolution.defaults.argv(),
         resolution.defaults.environment.clone(),
         process,
-    )
-    .map_err(io::Error::other)?;
+    )?;
     let id = image::content_id(&manifest);
-    let (objects, metadata) =
-        image::manifest_requirements(&id, &manifest).map_err(io::Error::other)?;
+    let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
     let publication = ArtifactCache::open(root).reserve(
         TransferId::new(),
         objects.clone(),
@@ -562,7 +558,7 @@ fn publish_output(
         publication.publish(object, &source.path)?;
     }
 
-    image::import_manifest(root, &id, &manifest, &publication).map_err(io::Error::other)?;
+    image::import_manifest(root, &id, &manifest, &publication)?;
     let image = PreparedRecord {
         id,
         manifest: resolution.manifest,
@@ -585,12 +581,12 @@ fn prepare_container(
     directory: &Path,
     config: &Config,
     snapshot: &mut Snapshot,
-) -> io::Result<Completed> {
+) -> Result<Completed> {
     let limits = ImageLimits::default();
     let archive = root.join("artifacts").join(config.request.archive.hex());
     let size_bytes = fs::metadata(&archive)?.len();
     if size_bytes > limits.source_bytes {
-        return Err(io::Error::other(ImageFailure::new(
+        return Err(Error::from(ImageFailure::new(
             FailureCategory::ResourceLimit,
             "source archive exceeds the source byte limit",
         )));
@@ -601,7 +597,7 @@ fn prepare_container(
         .and_then(|()| VerifiedImage::load(&layout, config.request.reference.as_deref(), &limits));
     fs::remove_dir_all(&layout)?;
     let resolved =
-        resolved.map_err(|error| io::Error::other(ImageFailure::new(error.category(), error)))?;
+        resolved.map_err(|error| Error::from(ImageFailure::new(error.category(), error)))?;
     snapshot.state = ExecutionState::Preparing {
         stage: "publishing".to_owned(),
     };
@@ -612,11 +608,9 @@ fn prepare_container(
             sha256: config.request.archive.hex().to_owned(),
             size_bytes,
         },
-    )
-    .map_err(io::Error::other)?;
+    )?;
     let id = image::content_id(&manifest);
-    let (objects, metadata) =
-        image::manifest_requirements(&id, &manifest).map_err(io::Error::other)?;
+    let (objects, metadata) = image::manifest_requirements(&id, &manifest)?;
     let publication = ArtifactCache::open(root).reserve(
         TransferId::new(),
         objects.clone(),
@@ -627,7 +621,7 @@ fn prepare_container(
         publication.publish(object, &archive)?;
     }
 
-    image::import_manifest(root, &id, &manifest, &publication).map_err(io::Error::other)?;
+    image::import_manifest(root, &id, &manifest, &publication)?;
     Ok(Completed {
         image: PreparedRecord {
             id,
@@ -649,7 +643,7 @@ fn negotiate(
     snapshot: &mut Snapshot,
     child: &mut Child,
     deadline: Instant,
-) -> io::Result<Option<Selection>> {
+) -> Result<Option<Selection>> {
     let channel = Channel::in_directory(&runtime_dir(root, config));
     let mut stream = loop {
         if child.try_wait()?.is_some() {
@@ -657,10 +651,7 @@ fn negotiate(
         }
 
         if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "builder resolution deadline expired",
-            ));
+            return Err(Error::timed_out("builder resolution deadline expired"));
         }
         match channel.connect(
             ports::BUILDER,
@@ -679,7 +670,7 @@ fn negotiate(
             {
                 thread::sleep(POLL_INTERVAL)
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     };
     // Resolving a source can take longer than connecting did; the
@@ -687,12 +678,12 @@ fn negotiate(
     stream.set_deadline(deadline);
     let resolution: Resolution = read_frame(&mut stream)?;
     if resolution.version != VERSION || resolution.attempt != config.attempt.to_string() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "builder resolution has the wrong version or attempt",
         ));
     }
 
-    image::process_defaults(&resolution.defaults).map_err(io::Error::other)?;
+    image::process_defaults(&resolution.defaults)?;
     let key = ConversionKey::create(&resolution.manifest, &config.assets.fingerprint())?;
     snapshot.resolution = Some(ResolvedSource {
         manifest: resolution.manifest.clone(),
@@ -708,7 +699,7 @@ fn negotiate(
         match Conversion::claim(root, &key) {
             Ok(conversion) => break conversion,
             Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock
+                if error.category() == Category::Busy
                     && Instant::now() < deadline
                     && child.try_wait()?.is_none() =>
             {
@@ -722,7 +713,7 @@ fn negotiate(
         .as_ref()
         .is_some_and(|image| image.defaults != resolution.defaults)
     {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "cached conversion has different process defaults",
         ));
     }
@@ -756,16 +747,16 @@ fn negotiate(
     }))
 }
 
-fn wait(child: &mut Child, deadline: Instant, what: &str) -> io::Result<()> {
+fn wait(child: &mut Child, deadline: Instant, what: &str) -> Result<()> {
     host::poll_until(
         deadline.saturating_duration_since(Instant::now()),
         POLL_INTERVAL,
         || Ok::<_, io::Error>(child.try_wait()?.map(drop)),
     )?
-    .ok_or_else(|| host::timed_out(what))
+    .ok_or_else(|| Error::timed_out(format!("{what} timed out")))
 }
 
-fn allocate(path: &Path, mib: u64) -> io::Result<File> {
+fn allocate(path: &Path, mib: u64) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -814,7 +805,7 @@ fn format_disk(
     path: &Path,
     mib: u64,
     source: Option<&Path>,
-) -> io::Result<()> {
+) -> Result<()> {
     allocate(path, mib)?;
     let mut command = Command::new("mkfs.ext4");
     command.args([
@@ -840,7 +831,7 @@ fn format_disk(
         Err(error) => {
             snapshot.formatter = FormatterState::Exited { code: None };
             host::atomic_json(&directory.join("status.json"), snapshot)?;
-            return Err(error);
+            return Err(error.into());
         }
     };
     let execution = (|| {
@@ -848,7 +839,7 @@ fn format_disk(
         let process = match host::process_identity(child.id()) {
             Ok(process) => process,
             Err(_) if child.try_wait()?.is_some() => return Ok(()),
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         };
         snapshot.formatter = FormatterState::Running { process };
         host::atomic_json(&directory.join("status.json"), snapshot)?;
@@ -871,11 +862,11 @@ fn format_disk(
     fault::point(root, "builder_formatter_reaped", config.attempt)?;
     execution?;
     if !status.success() {
-        return Err(io::Error::other(
+        return Err(Error::internal(
             "builder scratch filesystem formatting failed",
         ));
     }
-    File::open(path)?.sync_all()
+    Ok(File::open(path)?.sync_all()?)
 }
 
 #[cfg(test)]

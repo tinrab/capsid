@@ -46,6 +46,9 @@ pub enum Error {
 
     #[error("a database store needs at least one database")]
     NoDatabases,
+
+    #[error("raft peer returned a mismatched response")]
+    MismatchedResponse,
 }
 
 impl From<ConfigError> for Error {

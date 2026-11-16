@@ -6,7 +6,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::super::{context::Context, diagnostic::Diagnostic, fix};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic, fix};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Group {

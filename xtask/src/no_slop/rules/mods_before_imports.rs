@@ -1,6 +1,6 @@
 use syn::{File, Item, ItemMod, Meta, visit::Visit};
 
-use super::super::{context::Context, diagnostic::Diagnostic};
+use crate::no_slop::{context::Context, diagnostic::Diagnostic};
 
 pub fn check(file: &File, context: &Context<'_>) -> Vec<Diagnostic> {
     struct Check<'a> {

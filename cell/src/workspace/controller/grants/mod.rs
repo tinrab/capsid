@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -13,7 +12,7 @@ use super::{Broker, CAPACITY, RESPONSE_TIMEOUT, RETRY_DELAY, Route, exchange, se
 use crate::{
     controller::Context,
     domain::{AttemptId, DesiredState, Instance, InstanceId, ObservedState, WorkspaceAttachmentId},
-    error::Result,
+    error::{Error, Result},
     fault,
     store::{ControllerStore, GrantReport},
     workspace::{Attachment, DetachMode, Grant, Intent, MountState},
@@ -40,7 +39,7 @@ struct Work {
 
 struct Pending {
     work: Work,
-    result: oneshot::Receiver<io::Result<StorageResult>>,
+    result: oneshot::Receiver<Result<StorageResult>>,
     task: JoinHandle<()>,
 }
 
@@ -131,7 +130,7 @@ impl Controller {
             let result = job
                 .result
                 .try_recv()
-                .map_err(io::Error::other)
+                .map_err(|error| Error::internal("workspace storage task ended").with_source(error))
                 .and_then(|result| result);
             job.task.abort();
             let result = result.and_then(|result| apply(context.store, &job.work, result));
@@ -272,8 +271,7 @@ impl Controller {
             let result = tokio::time::timeout(RESPONSE_TIMEOUT, run(&selected, broker, &directory))
                 .await
                 .map_err(|_| {
-                    io::Error::new(
-                        io::ErrorKind::TimedOut,
+                    Error::timed_out(
                         "workspace grant response timed out; authority remains reserved",
                     )
                 })
@@ -358,7 +356,7 @@ fn observe_terminations(context: &mut Context<'_>) -> Result<()> {
     Ok(())
 }
 
-async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> io::Result<StorageResult> {
+async fn run(work: &Work, broker: Arc<Broker>, root: &Path) -> Result<StorageResult> {
     let result = perform(work, broker).await?;
     let name = match work.action {
         Action::Grant => Some("workspace_grant_reply"),
@@ -381,7 +379,7 @@ impl Drop for Controller {
     }
 }
 
-async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<StorageResult> {
+async fn perform(work: &Work, broker: Arc<Broker>) -> Result<StorageResult> {
     let grant = spec(&work.attachment, work.issued_storage_attempt);
     let action = match work.action {
         Action::Grant => StorageAction::Grant { grant },
@@ -393,17 +391,16 @@ async fn perform(work: &Work, broker: Arc<Broker>) -> io::Result<StorageResult> 
         .map(|response| response.result)
 }
 
-fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io::Result<()> {
+fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> Result<()> {
     let grant = match result {
         StorageResult::Grant { grant }
             if grant.spec == spec(&work.attachment, work.issued_storage_attempt) =>
         {
             grant
         }
-        StorageResult::Error { message } => return Err(io::Error::other(message)),
+        StorageResult::Error { message } => return Err(Error::internal(message)),
         _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
+            return Err(Error::denied(
                 "storage grant receipt changed immutable authority",
             ));
         }
@@ -430,7 +427,7 @@ fn apply(store: &mut ControllerStore, work: &Work, result: StorageResult) -> io:
         }
         StorageGrantState::Active if matches!(work.action, Action::Inspect) => {}
         _ => {
-            return Err(io::Error::other(
+            return Err(Error::internal(
                 "storage has not confirmed grant revocation",
             ));
         }

@@ -5,14 +5,13 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::super::{
-    Certificate, Endpoint, Identity, Role, digest,
-    ingress::{self, Configuration},
-    now, present, private_read,
-    registry::{Registry, controllers},
-};
 use crate::{
-    cluster::PeerDigest,
+    cluster::{
+        Certificate, Endpoint, Identity, PeerDigest, Role, digest,
+        ingress::{self, Configuration},
+        now, present, private_read, registry,
+        registry::{Registry, controllers},
+    },
     domain::{AgentTag, AttemptId, ClusterId, NodeId, PublishedPort, WorkloadId},
     error::{Error, Result},
     host::IgnoreNotFound,
@@ -194,7 +193,7 @@ pub(crate) fn execute(
     request: Poll,
 ) -> Result<Vec<u8>> {
     let tx = registry.connection.write()?;
-    let member = super::super::registry::authorize_proxy(&tx, peer, now()?)?;
+    let member = registry::authorize_proxy(&tx, peer, now()?)?;
     let relay: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM proxy_relays WHERE node=?1)",
         [member.node.to_string()],

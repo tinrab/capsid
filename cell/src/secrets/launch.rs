@@ -13,6 +13,8 @@ use crate::{
     versions,
 };
 
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub struct LaunchEnvironment {
     values: BTreeMap<String, String>,
 }
@@ -167,7 +169,7 @@ pub(crate) fn send_launch_environment(
     attempt: AttemptId,
     environment: &LaunchEnvironment,
 ) -> Result<()> {
-    writer.set_write_timeout(Some(Duration::from_secs(2)))?;
+    writer.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
     cell_protocol::write_frame(
         writer,
         &Outgoing {
@@ -187,7 +189,7 @@ pub(crate) fn receive_launch_environment(
     spec: &InstanceSpec,
 ) -> Result<LaunchEnvironment> {
     use std::io::Read;
-    reader.set_read_timeout(Some(Duration::from_secs(2)))?;
+    reader.set_read_timeout(Some(TRANSFER_TIMEOUT))?;
     let incoming: Incoming = cell_protocol::read_frame(reader)
         .map_err(|_| Error::invalid("invalid private secret handoff"))?;
     let mut extra = [0];
