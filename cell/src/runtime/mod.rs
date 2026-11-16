@@ -4,10 +4,11 @@ pub mod firecracker;
 
 use std::{
     fmt,
+    path::{Path, PathBuf},
     process::{Child, ExitStatus},
 };
 
-use cell_protocol::boot::{BootConfig, Network, Platform, Purpose};
+use cell_protocol::boot::{self, BootConfig, Network, Platform};
 pub use channel::Channel;
 pub(crate) use channel::{CopyOpening, DeadlineStream, attached, label};
 pub use docker::Docker;
@@ -15,10 +16,78 @@ pub use firecracker::Firecracker;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    domain::EgressPolicy,
+    domain::{AttemptId, EgressPolicy, InstanceId, InstanceSpec},
     error::{Error, Result},
-    supervisor::{self, SupervisorConfig},
+    preparation::assets::Asset,
+    private_network,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    Jailed,
+
+    DiagnosticUnjailed,
+}
+
+impl RuntimeMode {
+    pub fn selected(diagnostic_unjailed: bool) -> Self {
+        if diagnostic_unjailed {
+            Self::DiagnosticUnjailed
+        } else {
+            Self::Jailed
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Purpose {
+    #[default]
+    Application,
+
+    Files {
+        expires_ms: u64,
+
+        runtime: Option<ManagementRuntime>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ManagementRuntime {
+    pub kernel: Asset,
+    pub runtime: Asset,
+}
+
+// What a runtime reads to prepare and start one attempt.
+pub struct LaunchSpec<'a> {
+    pub(crate) instance: InstanceId,
+
+    pub(crate) attempt: AttemptId,
+
+    pub(crate) mode: RuntimeMode,
+
+    pub(crate) spec: &'a InstanceSpec,
+
+    pub(crate) runtime: &'a RuntimeConfig,
+
+    pub(crate) purpose: &'a Purpose,
+
+    pub(crate) private_context: Option<&'a private_network::Context>,
+
+    pub(crate) fresh_template: bool,
+
+    pub(crate) require_existing_disk: bool,
+
+    pub(crate) restoring: bool,
+}
+
+pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+    match launch.runtime {
+        RuntimeConfig::Firecracker(_) => firecracker::directory(state, launch),
+        RuntimeConfig::Docker(_) => docker::channel_directory(state, launch.instance),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -112,17 +181,17 @@ impl fmt::Display for Exit {
     }
 }
 
-pub(crate) fn boot_config(config: &SupervisorConfig, platform: Platform) -> Result<BootConfig> {
+pub(crate) fn boot_config(launch: &LaunchSpec<'_>, platform: Platform) -> Result<BootConfig> {
     let boot = BootConfig {
-        attempt: config.attempt.to_string(),
+        attempt: launch.attempt.to_string(),
         platform,
-        purpose: match config.purpose {
-            supervisor::Purpose::Application => Purpose::Application,
-            supervisor::Purpose::Files { .. } => Purpose::Files,
+        purpose: match launch.purpose {
+            Purpose::Application => boot::Purpose::Application,
+            Purpose::Files { .. } => boot::Purpose::Files,
         },
-        fresh_template: config.template.is_some() && !config.require_existing_disk,
-        network: guest_network(config.spec.egress, config.private_context.is_some()),
-        tcp_ports: config
+        fresh_template: launch.fresh_template,
+        network: guest_network(launch.spec.egress, launch.private_context.is_some()),
+        tcp_ports: launch
             .spec
             .tcp_ports()?
             .into_iter()

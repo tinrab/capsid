@@ -22,9 +22,9 @@ use crate::{
     host::StateLayout,
     image::PreparedImage,
     node::Capability,
-    runtime::{Channel, Firecracker},
+    runtime::{Channel, Firecracker, RuntimeMode},
     store::{ControllerStore, NewInstance, StoreError},
-    supervisor::{ProcessState, RuntimeMode, Snapshot, SupervisorConfig},
+    supervisor::{ProcessState, Snapshot, SupervisorConfig},
     versions,
     worker::{CleanupState, DriverPaths, Runtime, WorkerConfig},
 };
@@ -318,7 +318,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     owned.record(&worker_root, parent.attempt)?;
     let app_config: SupervisorConfig =
         host::read_json(&worker_root.attempt(parent.attempt).supervisor())?;
-    let app_socket = Channel::of(&worker_root, &app_config);
+    let app_socket = Channel::of(&worker_root, &app_config.launch());
     // A spawned shell is running before it necessarily writes its first file.
     let request_id = RequestId::new().to_string();
     let mut first=app_socket.request(parent.attempt,&request_id,cell_protocol::GuestAction::Exec {
@@ -459,7 +459,7 @@ fn test_actual_worker_helper_transfer_recovery_cancellation_and_collection() -> 
     owned.record(&worker_root, restarted.attempt)?;
     let config: SupervisorConfig =
         host::read_json(&worker_root.attempt(restarted.attempt).supervisor())?;
-    let socket = Channel::of(&worker_root, &config);
+    let socket = Channel::of(&worker_root, &config.launch());
     let mut result = socket.request(
         restarted.attempt,
         "verify",

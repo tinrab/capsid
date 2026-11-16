@@ -23,8 +23,7 @@ use crate::{
     domain::AttemptId,
     error::{Error, Result},
     host, net,
-    runtime::{RuntimeConfig, docker},
-    supervisor::{SupervisorConfig, runtime_dir},
+    runtime::{self, LaunchSpec, RuntimeConfig},
 };
 
 // Request IDs the host uses for its own guest requests.
@@ -67,12 +66,11 @@ pub enum Channel {
 }
 
 impl Channel {
-    pub fn of(state: &Path, config: &SupervisorConfig) -> Self {
-        match &config.runtime {
-            RuntimeConfig::Firecracker(_) => Self::in_directory(&runtime_dir(state, config)),
-            RuntimeConfig::Docker(_) => Self::Unix {
-                directory: docker::channel_directory(state, config.instance),
-            },
+    pub fn of(state: &Path, launch: &LaunchSpec<'_>) -> Self {
+        let directory = runtime::directory(state, launch);
+        match launch.runtime {
+            RuntimeConfig::Firecracker(_) => Self::in_directory(&directory),
+            RuntimeConfig::Docker(_) => Self::Unix { directory },
         }
     }
 

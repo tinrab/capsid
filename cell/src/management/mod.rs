@@ -23,15 +23,13 @@ use crate::{
     fault, host,
     host::{StateLayout, systemd},
     management::remote::{Desired, Intent, MAX_JOBS, MEMORY_MIB},
-    runtime::Channel,
-    supervisor::{
-        self, ProcessState, Purpose, RuntimeMode, Snapshot, StopIntent, SupervisorConfig,
-    },
+    runtime::{Channel, ManagementRuntime, Purpose, RuntimeMode},
+    supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{DriverPaths, Worker, admission::Reservations},
 };
 
-fn staging_bytes(runtime: Option<&supervisor::ManagementRuntime>) -> u64 {
+fn staging_bytes(runtime: Option<&ManagementRuntime>) -> u64 {
     cell_files::MAX_BYTES
         + runtime.map_or(0, |runtime| {
             runtime.kernel.size_bytes + runtime.runtime.size_bytes
@@ -68,7 +66,7 @@ struct Boot {
     id: AttemptId,
     request: RequestId,
     expires_ms: u64,
-    runtime: Option<supervisor::ManagementRuntime>,
+    runtime: Option<ManagementRuntime>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,7 +115,7 @@ pub(crate) struct Controller {
     root: PathBuf,
     mode: RuntimeMode,
     paths: DriverPaths,
-    assets: Option<supervisor::ManagementRuntime>,
+    assets: Option<ManagementRuntime>,
     jobs: HashMap<AttemptId, Job>,
     launches: HashMap<AttemptId, Instant>,
 }
@@ -127,7 +125,7 @@ impl Controller {
         root: &Path,
         mode: RuntimeMode,
         paths: DriverPaths,
-        assets: Option<supervisor::ManagementRuntime>,
+        assets: Option<ManagementRuntime>,
         disposal: Disposal,
     ) -> Result<Self> {
         let directory = root.join("management");
@@ -270,7 +268,7 @@ impl Controller {
         &mut self,
         instance: &Instance,
         intent: &Intent,
-        runtime: Option<supervisor::ManagementRuntime>,
+        runtime: Option<ManagementRuntime>,
         worker: &mut Worker,
         all: &[Instance],
     ) -> Result<AttemptId> {
@@ -424,7 +422,7 @@ impl Controller {
                 .is_some_and(|snapshot| matches!(snapshot.observed, ObservedState::Running { .. }))
         {
             return Ok(State::Ready {
-                channel: Channel::of(&self.root, &job.config),
+                channel: Channel::of(&self.root, &job.config.launch()),
                 attempt: id,
             });
         }

@@ -13,8 +13,7 @@ use cell::{
     netns::NetworkOptions,
     preparation::BuilderConcurrency,
     pull,
-    runtime::Docker,
-    supervisor::RuntimeMode,
+    runtime::{Docker, RuntimeMode},
     worker::DriverPaths,
 };
 use clap::Args;

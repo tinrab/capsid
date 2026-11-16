@@ -22,7 +22,7 @@ use crate::{
     cluster::sessions::Session,
     domain::{AttemptId, DesiredState, Instance, NodeId, ProcessIdentity},
     host,
-    supervisor::RuntimeMode,
+    runtime::RuntimeMode,
 };
 
 #[derive(Clone)]

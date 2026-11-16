@@ -167,7 +167,7 @@ fn select_command(
 
     let channel =
         match host::read_json::<SupervisorConfig>(&root.attempt(instance.attempt).supervisor()) {
-            Ok(config) => Some(Channel::of(root, &config)),
+            Ok(config) => Some(Channel::of(root, &config.launch())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };

@@ -11,7 +11,7 @@ use cell::{
     client::{Client, route},
     error::{Error, Result},
     preparation,
-    supervisor::RuntimeMode,
+    runtime::RuntimeMode,
     versions,
 };
 use clap::Args;

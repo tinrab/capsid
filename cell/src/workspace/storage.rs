@@ -64,7 +64,7 @@ pub(crate) fn execution_endpoint(
     let ProcessState::Running { process } = snapshot.runtime else {
         return Err(io::Error::other("workspace endpoint VM is not running"));
     };
-    Ok((Channel::of(root, &config), process))
+    Ok((Channel::of(root, &config.launch()), process))
 }
 
 pub(crate) fn exchange(channel: &Channel, request: &StorageRequest) -> io::Result<StorageResponse> {

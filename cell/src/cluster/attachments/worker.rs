@@ -254,7 +254,7 @@ pub(crate) fn prepare(root: &Path, session: Session, ticket: &Ticket) -> Result<
     }
 
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
-    let socket = Channel::of(root, &config);
+    let socket = Channel::of(root, &config.launch());
     match &ticket.operation {
         Operation::WorkspaceClient { request_id, action } => {
             let (channel, _) = storage::execution_endpoint(root, &instance)?;

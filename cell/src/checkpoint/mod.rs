@@ -20,7 +20,8 @@ use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, Operation, RequestId},
     error::{Error, Result},
     image::PreparedImage,
-    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
+    runtime::{Purpose, RuntimeMode},
+    supervisor::SupervisorConfig,
     versions,
 };
 

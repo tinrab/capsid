@@ -41,8 +41,9 @@ use crate::{
     },
     pruning::Roots,
     pull,
+    runtime::{ManagementRuntime, RuntimeMode},
     store::{self, Database},
-    supervisor::{self, ProcessState, RuntimeMode},
+    supervisor::{self, ProcessState},
     versions,
     worker::{CleanupState, DriverPaths, admission::Reservations},
 };
@@ -195,13 +196,11 @@ pub struct Images {
 }
 
 impl Images {
-    pub(crate) fn management_runtime(&self) -> Option<supervisor::ManagementRuntime> {
-        self.assets
-            .as_ref()
-            .map(|assets| supervisor::ManagementRuntime {
-                kernel: assets.kernel.clone(),
-                runtime: assets.runtime.clone(),
-            })
+    pub(crate) fn management_runtime(&self) -> Option<ManagementRuntime> {
+        self.assets.as_ref().map(|assets| ManagementRuntime {
+            kernel: assets.kernel.clone(),
+            runtime: assets.runtime.clone(),
+        })
     }
 
     pub fn open(

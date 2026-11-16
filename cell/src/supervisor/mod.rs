@@ -2,12 +2,7 @@ mod boot;
 mod monitor;
 mod startup;
 
-use std::{
-    env,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process,
-};
+use std::{env, ffi::OsString, process};
 
 pub use boot::supervise_attempt;
 pub(crate) use monitor::capture;
@@ -21,8 +16,7 @@ use crate::{
     },
     egress::gateway,
     netns::NetworkOptions,
-    preparation::assets::Asset,
-    runtime::{RuntimeConfig, docker, firecracker},
+    runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,43 +25,6 @@ pub enum DiskClaimState {
     Unclaimed,
 
     Claimed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuntimeMode {
-    Jailed,
-
-    DiagnosticUnjailed,
-}
-
-impl RuntimeMode {
-    pub fn selected(diagnostic_unjailed: bool) -> Self {
-        if diagnostic_unjailed {
-            Self::DiagnosticUnjailed
-        } else {
-            Self::Jailed
-        }
-    }
-}
-
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Purpose {
-    #[default]
-    Application,
-
-    Files {
-        expires_ms: u64,
-
-        runtime: Option<ManagementRuntime>,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ManagementRuntime {
-    pub kernel: Asset,
-    pub runtime: Asset,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +68,21 @@ pub struct SupervisorConfig {
 }
 
 impl SupervisorConfig {
+    pub fn launch(&self) -> LaunchSpec<'_> {
+        LaunchSpec {
+            instance: self.instance,
+            attempt: self.attempt,
+            mode: self.mode,
+            spec: &self.spec,
+            runtime: &self.runtime,
+            purpose: &self.purpose,
+            private_context: self.private_context.as_ref(),
+            fresh_template: self.template.is_some() && !self.require_existing_disk,
+            require_existing_disk: self.require_existing_disk,
+            restoring: self.restore.is_some(),
+        }
+    }
+
     pub(crate) fn host_ports(&self) -> &[PublishedPort] {
         // A publisher workload owns the host listeners of its instances.
         if self.publisher.is_none() {
@@ -181,13 +153,6 @@ pub struct StopIntent {
     pub requested_ms: u64,
 
     pub grace_ms: u64,
-}
-
-pub fn runtime_dir(state: &Path, config: &SupervisorConfig) -> PathBuf {
-    match &config.runtime {
-        RuntimeConfig::Firecracker(_) => firecracker::directory(state, config),
-        RuntimeConfig::Docker(_) => docker::channel_directory(state, config.instance),
-    }
 }
 
 #[cfg(test)]

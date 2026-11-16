@@ -11,8 +11,8 @@ use crate::{
     },
     error::Category,
     host::StateLayout,
+    runtime::RuntimeMode,
     store::{NewInstance, Placement},
-    supervisor::RuntimeMode,
     worker::{Worker, WorkerConfig},
 };
 

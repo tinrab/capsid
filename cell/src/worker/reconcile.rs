@@ -16,7 +16,8 @@ use crate::{
     host::{AttemptDir, StateLayout, systemd},
     logs::{LogStream, RetainedLog},
     netns,
-    supervisor::{ProcessState, RuntimeMode, Snapshot, StopIntent, SupervisorConfig},
+    runtime::RuntimeMode,
+    supervisor::{ProcessState, Snapshot, StopIntent, SupervisorConfig},
     versions,
     worker::{CleanupState, IntentStore, WorkerRecord},
 };

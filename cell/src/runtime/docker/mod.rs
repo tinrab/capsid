@@ -34,8 +34,7 @@ use crate::{
     error::{Error, Result},
     host::{self, IgnoreNotFound},
     image::ContainerImage,
-    runtime::{self, Exit},
-    supervisor::SupervisorConfig,
+    runtime::{self, Exit, LaunchSpec},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -129,11 +128,11 @@ impl Engine {
     pub(crate) fn prepare(
         &self,
         state: &Path,
-        config: &SupervisorConfig,
+        launch: &LaunchSpec<'_>,
         docker: &Docker,
         image: &ContainerImage,
     ) -> Result<()> {
-        let channel = channel_directory(state, config.instance);
+        let channel = channel_directory(state, launch.instance);
         host::private_directory(&channel)?;
         for entry in fs::read_dir(&channel)? {
             let entry = entry?;
@@ -144,15 +143,15 @@ impl Engine {
 
         host::atomic_json(
             &channel.join(BOOT_FILE),
-            &runtime::boot_config(config, Platform::Container)?,
+            &runtime::boot_config(launch, Platform::Container)?,
         )?;
         let reference = image_reference(&image.manifest);
-        let name = container_name(config.instance);
+        let name = container_name(launch.instance);
         let archive = image.archive.clone();
         let manifest = image.manifest.clone();
-        let mut body = spec(state, config, docker, &reference, &channel)?;
-        let require_existing = config.require_existing_disk;
-        let gpus = usize::from(config.spec.resources.gpus);
+        let mut body = spec(state, launch, docker, &reference, &channel)?;
+        let require_existing = launch.require_existing_disk;
+        let gpus = usize::from(launch.spec.resources.gpus);
         let available = docker.gpus.clone();
         let lock = state.join("docker-gpus.lock");
         let owner = format!("{ROOT_LABEL}={}", state.to_string_lossy());
@@ -222,7 +221,7 @@ impl Engine {
 
 pub(crate) fn spec(
     state: &Path,
-    config: &SupervisorConfig,
+    launch: &LaunchSpec<'_>,
     docker: &Docker,
     image: &str,
     channel: &Path,
@@ -234,10 +233,10 @@ pub(crate) fn spec(
         read_only: Some(read_only),
         ..Default::default()
     };
-    let resources = &config.spec.resources;
+    let resources = &launch.spec.resources;
     let memory = i64::from(resources.memory_mib) * 1024 * 1024;
     let unsupported = |message| Error::unsupported(message);
-    let runtime = match (config.spec.isolation, resources.gpus) {
+    let runtime = match (launch.spec.isolation, resources.gpus) {
         (Isolation::Standard, _) => None,
         (Isolation::Gvisor, 0) => Some(
             docker
@@ -260,7 +259,7 @@ pub(crate) fn spec(
         working_dir: Some("/".to_owned()),
         env: Some(Vec::new()),
         labels: Some(HashMap::from([
-            (INSTANCE_LABEL.to_owned(), config.instance.to_string()),
+            (INSTANCE_LABEL.to_owned(), launch.instance.to_string()),
             (ROOT_LABEL.to_owned(), state.to_string_lossy().into_owned()),
         ])),
         host_config: Some(HostConfig {
@@ -275,7 +274,7 @@ pub(crate) fn spec(
                     },
                 ]
                 .into_iter()
-                .chain(config.spec.mounts.iter().map(|mount| Mount {
+                .chain(launch.spec.mounts.iter().map(|mount| Mount {
                     target: Some(mount.target.clone()),
                     source: Some(volume_name(mount.volume)),
                     typ: Some(MountType::VOLUME),
@@ -304,8 +303,8 @@ pub(crate) fn spec(
 }
 
 impl Engine {
-    pub(crate) fn start(&self, config: &SupervisorConfig) -> Result<Container> {
-        let name = container_name(config.instance);
+    pub(crate) fn start(&self, instance: InstanceId) -> Result<Container> {
+        let name = container_name(instance);
         let pid = self.call(move |client| async move {
             client.start_container(&name, None).await?;
             let state = inspect(&client, &name)
@@ -315,7 +314,7 @@ impl Engine {
         })?;
         Ok(Container {
             engine: self.clone(),
-            name: container_name(config.instance),
+            name: container_name(instance),
             pid,
         })
     }

@@ -16,7 +16,6 @@ use rustix::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checkpoint,
     disk::DiskClaims,
     domain::{DiskStagingId, EgressPolicy},
     error::{Error, Result},
@@ -26,9 +25,7 @@ use crate::{
         systemd,
     },
     image::PreparedImage,
-    runtime,
-    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
-    template::files,
+    runtime::{self, LaunchSpec, Purpose, RuntimeMode},
     volume,
 };
 
@@ -70,46 +67,44 @@ fn executable(name: &str, bundled: Option<&Path>) -> Result<PathBuf> {
     )))
 }
 
-pub(crate) fn directory(state: &Path, config: &SupervisorConfig) -> PathBuf {
-    match config.mode {
+pub(crate) fn directory(state: &Path, launch: &LaunchSpec<'_>) -> PathBuf {
+    match launch.mode {
         RuntimeMode::Jailed => state
             .join("jails/firecracker")
-            .join(config.attempt.to_string())
+            .join(launch.attempt.to_string())
             .join("root"),
-        RuntimeMode::DiagnosticUnjailed => state.attempt(config.attempt).join("vm"),
+        RuntimeMode::DiagnosticUnjailed => state.attempt(launch.attempt).join("vm"),
     }
 }
 
-pub(crate) fn prepare(
-    state: &Path,
-    config: &SupervisorConfig,
-    claims: &mut DiskClaims,
-) -> Result<()> {
-    let root = directory(state, config);
+// Creates the VM root with its boot files and returns it.
+pub(crate) fn stage(state: &Path, launch: &LaunchSpec<'_>) -> Result<PathBuf> {
+    let root = directory(state, launch);
     host::private_directory(&root)?;
-    validate_private_attachment(config)?;
-    link_boot_files(state, config, &root)?;
-    let private = state.join("instances").join(config.instance.to_string());
-    host::private_directory(&private)?;
-    if config.restore.is_some() {
-        checkpoint::restore::prepare(state, config, &root)?;
-    }
-
-    let disk = private.join("private.ext4");
-    ensure_private_disk(state, config, claims, &private, &disk)?;
-    if !root.join("private.ext4").exists() {
-        fs::hard_link(&disk, root.join("private.ext4"))?;
-    }
-
-    vm_config(state, config, &root)?.write(&root.join("config.json"))
+    validate_private_attachment(launch)?;
+    link_boot_files(state, launch, &root)?;
+    Ok(root)
 }
 
-fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
-    match (&config.spec.private_network, &config.private_context) {
+// Links the private disk into the VM root and writes the VMM configuration.
+pub(crate) fn configure(
+    state: &Path,
+    launch: &LaunchSpec<'_>,
+    root: &Path,
+    disk: &Path,
+) -> Result<()> {
+    if !root.join("private.ext4").exists() {
+        fs::hard_link(disk, root.join("private.ext4"))?;
+    }
+    vm_config(state, launch, root)?.write(&root.join("config.json"))
+}
+
+fn validate_private_attachment(launch: &LaunchSpec<'_>) -> Result<()> {
+    match (&launch.spec.private_network, launch.private_context) {
         (None, None) => Ok(()),
         (Some(attachment), Some(context))
-            if context.instance == config.instance
-                && context.attempt == config.attempt
+            if context.instance == launch.instance
+                && context.attempt == launch.attempt
                 && &context.attachment == attachment =>
         {
             context.network.validate_attachment(attachment)
@@ -120,15 +115,15 @@ fn validate_private_attachment(config: &SupervisorConfig) -> Result<()> {
     }
 }
 
-fn link_boot_files(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<()> {
+fn link_boot_files(state: &Path, launch: &LaunchSpec<'_>, root: &Path) -> Result<()> {
     let image = PreparedImage::load(
         &state
             .join("images")
-            .join(&config.spec.image)
+            .join(&launch.spec.image)
             .join("prepared.json"),
     )?;
     // A file-management boot runs its own kernel and runtime instead of the image's.
-    let management = match &config.purpose {
+    let management = match launch.purpose {
         Purpose::Files {
             runtime: Some(runtime),
             ..
@@ -167,45 +162,14 @@ fn link_boot_files(state: &Path, config: &SupervisorConfig, root: &Path) -> Resu
     Ok(())
 }
 
-fn ensure_private_disk(
+pub(crate) fn format_private_disk(
     state: &Path,
-    config: &SupervisorConfig,
+    launch: &LaunchSpec<'_>,
     claims: &mut DiskClaims,
     private: &Path,
     disk: &Path,
 ) -> Result<()> {
-    if disk.try_exists()? {
-        return Ok(());
-    }
-
-    if config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }) {
-        return Err(Error::not_found(
-            "retained instance writable disk is missing; refusing to create an empty replacement",
-        ));
-    }
-
-    if let Some(template) = config.template {
-        files::instantiate(state, template, &config.spec, disk)?;
-        if config.mode == RuntimeMode::Jailed {
-            host::chown_nobody(disk)?;
-            File::open(disk)?.sync_all()?;
-        }
-        if disk.exists() {
-            return Ok(());
-        }
-    }
-
-    format_private_disk(state, config, claims, private, disk)
-}
-
-fn format_private_disk(
-    state: &Path,
-    config: &SupervisorConfig,
-    claims: &mut DiskClaims,
-    private: &Path,
-    disk: &Path,
-) -> Result<()> {
-    let size = u64::from(config.spec.resources.writable_mib) * 1024 * 1024;
+    let size = u64::from(launch.spec.resources.writable_mib) * 1024 * 1024;
     let staging_id = DiskStagingId::new();
     let staging = private.join(format!("private-{staging_id}.ext4.tmp"));
     let file = OpenOptions::new()
@@ -220,8 +184,8 @@ fn format_private_disk(
     let mut command = Invocation::new(
         state,
         Task::FormatPrivateDisk {
-            instance: config.instance,
-            attempt: config.attempt,
+            instance: launch.instance,
+            attempt: launch.attempt,
             staging: staging_id,
             owner,
         },
@@ -235,7 +199,7 @@ fn format_private_disk(
         ));
     }
 
-    if config.mode == RuntimeMode::Jailed {
+    if launch.mode == RuntimeMode::Jailed {
         host::chown_nobody(&staging)?;
     }
 
@@ -245,9 +209,9 @@ fn format_private_disk(
     Ok(())
 }
 
-fn vm_config(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<VmConfig> {
+fn vm_config(state: &Path, launch: &LaunchSpec<'_>, root: &Path) -> Result<VmConfig> {
     let path = |name: &str| {
-        if config.mode == RuntimeMode::Jailed {
+        if launch.mode == RuntimeMode::Jailed {
             format!("/{name}")
         } else {
             // Relative device paths let snapshots open the matching files in a
@@ -255,8 +219,8 @@ fn vm_config(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<VmC
             name.to_owned()
         }
     };
-    let boot = runtime::boot_config(config, Platform::Vm)?.kernel_argument()?;
-    let resources = &config.spec.resources;
+    let boot = runtime::boot_config(launch, Platform::Vm)?.kernel_argument()?;
+    let resources = &launch.spec.resources;
     let mut vm = VmConfig::create(
         path("vmlinux"),
         &boot,
@@ -267,11 +231,11 @@ fn vm_config(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<VmC
     .drive(Drive::root("runtime", path("runtime.ext4")))
     .drive(Drive::read_only("application", path("application.ext4")))
     .drive(Drive::writable("private", path("private.ext4")));
-    if config.spec.egress != EgressPolicy::None || config.private_context.is_some() {
+    if launch.spec.egress != EgressPolicy::None || launch.private_context.is_some() {
         vm = vm.with_network();
     }
 
-    for (index, mount) in config.spec.mounts.iter().enumerate() {
+    for (index, mount) in launch.spec.mounts.iter().enumerate() {
         let name = format!("volume-{index}.ext4");
         let backing = volume::directory(state, mount.volume).join("data.ext4");
         if !fs::symlink_metadata(&backing)?.is_file() {
@@ -287,15 +251,15 @@ fn vm_config(state: &Path, config: &SupervisorConfig, root: &Path) -> Result<VmC
 
 pub(crate) fn command(
     state: &Path,
-    config: &SupervisorConfig,
+    launch: &LaunchSpec<'_>,
     firecracker: &Firecracker,
     root: &Path,
 ) -> Command {
-    match config.mode {
+    match launch.mode {
         RuntimeMode::DiagnosticUnjailed => {
             let mut command = Command::new(&firecracker.firecracker);
             command.args(["--api-sock"]).arg(root.join("api.sock"));
-            if config.restore.is_none() {
+            if !launch.restoring {
                 command.arg("--config-file").arg(root.join("config.json"));
             }
 
@@ -306,7 +270,7 @@ pub(crate) fn command(
             let mut command = Command::new(&firecracker.jailer);
             command
                 .arg("--id")
-                .arg(config.attempt.to_string())
+                .arg(launch.attempt.to_string())
                 .arg("--exec-file")
                 .arg(&firecracker.firecracker)
                 .arg("--uid")
@@ -314,11 +278,11 @@ pub(crate) fn command(
                 .arg("--gid")
                 .arg(host::NOBODY.to_string())
                 .args(["--cgroup-version", "2", "--parent-cgroup"])
-                .arg(systemd::slice_cgroup(config.attempt))
+                .arg(systemd::slice_cgroup(launch.attempt))
                 .arg("--chroot-base-dir")
                 .arg(state.join("jails"))
                 .args(["--", "--api-sock", "/api.sock"]);
-            if config.restore.is_none() {
+            if !launch.restoring {
                 command.args(["--config-file", "/config.json"]);
             }
             command
@@ -326,14 +290,14 @@ pub(crate) fn command(
     }
 }
 
-pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> Result<()> {
+pub(crate) fn flush(state: &Path, launch: &LaunchSpec<'_>) -> Result<()> {
     // Flush the owned backing file after the VMM has ceased writing. This
     // also makes a completed receipt durable when a new management boot
     // retrieves it without publishing another file.
     let backing = File::from(rustix::fs::open(
         state
             .join("instances")
-            .join(config.instance.to_string())
+            .join(launch.instance.to_string())
             .join("private.ext4"),
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,
         rustix::fs::Mode::empty(),
@@ -345,7 +309,7 @@ pub(crate) fn flush(state: &Path, config: &SupervisorConfig) -> Result<()> {
     }
 
     backing.sync_all()?;
-    for mount in &config.spec.mounts {
+    for mount in &launch.spec.mounts {
         let file = File::from(rustix::fs::open(
             volume::directory(state, mount.volume).join("data.ext4"),
             rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC | rustix::fs::OFlags::NOFOLLOW,

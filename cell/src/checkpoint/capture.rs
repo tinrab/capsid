@@ -20,11 +20,11 @@ use crate::{
     host,
     image::PreparedImage,
     runtime::{
-        Channel,
+        Channel, RuntimeMode,
         firecracker::{self, VmState},
         label,
     },
-    supervisor::{RuntimeMode, SupervisorConfig},
+    supervisor::SupervisorConfig,
     versions,
 };
 

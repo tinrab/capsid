@@ -30,7 +30,7 @@ use crate::{
     error::{Error, Result},
     host,
     ledger::MAX_ENTRY_BYTES,
-    supervisor::RuntimeMode,
+    runtime::RuntimeMode,
     workspace::storage,
 };
 

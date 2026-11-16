@@ -13,6 +13,7 @@ use crate::{
     domain::{InstanceSpec, RunSpec, Runtime, validate_process_input, validate_secret_bindings},
     error::{Category, Error, Result},
     host,
+    runtime::ManagementRuntime,
 };
 
 pub const FIRECRACKER_VERSION: &str = "1.17.0";
@@ -175,10 +176,7 @@ pub struct PreparedImage {
 }
 
 impl PreparedImage {
-    pub(crate) fn with_management_runtime(
-        &self,
-        runtime: &crate::supervisor::ManagementRuntime,
-    ) -> Self {
+    pub(crate) fn with_management_runtime(&self, runtime: &ManagementRuntime) -> Self {
         let artifact = |asset: &crate::preparation::assets::Asset| VerifiedArtifact {
             path: asset.path.clone(),
             sha256: asset.sha256.clone(),
@@ -369,7 +367,7 @@ fn cache_object(artifact: Artifact) -> Result<crate::storage::ObjectSpec, ImageE
 pub(crate) fn management_runtime(
     root: &Path,
     bytes: &[u8],
-) -> Result<crate::supervisor::ManagementRuntime, ImageError> {
+) -> Result<ManagementRuntime, ImageError> {
     let manifest = parse_manifest(bytes)?;
     let root = fs::canonicalize(root).map_err(|source| ImageError::Io {
         path: root.to_owned(),
@@ -403,7 +401,7 @@ pub(crate) fn management_runtime(
             size_bytes: object.bytes,
         })
     };
-    Ok(crate::supervisor::ManagementRuntime {
+    Ok(ManagementRuntime {
         kernel: asset(manifest.kernel)?,
         runtime: asset(manifest.runtime)?,
     })

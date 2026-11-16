@@ -61,7 +61,7 @@ impl Backend {
         }
 
         admits(&running)?;
-        let mut guest = Channel::of(root, &running.config).connect(
+        let mut guest = Channel::of(root, &running.config.launch()).connect(
             cell_protocol::ports::FORWARDING,
             forwarding::CONNECT_TIMEOUT,
         )?;

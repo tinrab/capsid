@@ -23,9 +23,9 @@ use crate::{
     },
     image, netns,
     private_network::{GatewayKind, Network},
-    runtime::Channel,
+    runtime::{Channel, Purpose, RuntimeMode},
     secrets::{self, LaunchEnvironment},
-    supervisor::{self, RuntimeMode, SupervisorConfig},
+    supervisor::{self, SupervisorConfig},
     volume,
     worker::IntentStore,
 };
@@ -223,7 +223,7 @@ impl Worker {
             private_context,
             publisher: instance.publisher,
             require_existing_disk: instance.previous_attempt.is_some(),
-            purpose: supervisor::Purpose::Application,
+            purpose: Purpose::Application,
             network: self.network.clone(),
             instance: instance.id,
             attempt: instance.attempt,
@@ -231,7 +231,7 @@ impl Worker {
             mode: self.mode,
             runtime: self.paths.runtime(instance.spec.runtime)?,
         };
-        Channel::of(&self.root, &config).check()?;
+        Channel::of(&self.root, &config.launch()).check()?;
         host::atomic_json(&directory.supervisor(), &config)?;
         let mut intent = File::options()
             .write(true)

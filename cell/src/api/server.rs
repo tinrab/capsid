@@ -36,10 +36,10 @@ use crate::{
     preparation::Images,
     private_network::GatewayKind,
     pruning, pull, recovery,
+    runtime::RuntimeMode,
     secrets::HostKey,
     storage::ArtifactCache,
     store::{ControllerStore, Leadership},
-    supervisor::RuntimeMode,
     template, versions,
     worker::{DriverPaths, PrivateGateway, Worker, WorkerConfig},
 };

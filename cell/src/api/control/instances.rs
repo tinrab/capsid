@@ -370,7 +370,7 @@ fn tcp_attach(
     let config: SupervisorConfig = host::read_json(&directory.supervisor())?;
     Ok(tcp::Selection::Local {
         endpoint: GuestEndpoint {
-            channel: Channel::of(root, &config),
+            channel: Channel::of(root, &config.launch()),
             attempt: instance.attempt,
         },
     })
@@ -730,7 +730,7 @@ fn local_copy_target(
     let config: SupervisorConfig = host::read_json(&root.attempt(instance.attempt).supervisor())?;
     Ok(CopyTarget::Running {
         endpoint: GuestEndpoint {
-            channel: Channel::of(root, &config),
+            channel: Channel::of(root, &config.launch()),
             attempt: instance.attempt,
         },
     })

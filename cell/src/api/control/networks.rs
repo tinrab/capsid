@@ -31,7 +31,7 @@ impl Request for Connect {
             service,
             attempt: target.attempt,
             port: request.port,
-            channel: Channel::of(root, &config),
+            channel: Channel::of(root, &config.launch()),
         })
     }
 }

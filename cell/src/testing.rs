@@ -8,8 +8,7 @@ use std::{
 
 use crate::{
     domain::{InstanceSpec, Resources, Runtime},
-    runtime::Firecracker,
-    supervisor::RuntimeMode,
+    runtime::{Firecracker, RuntimeMode},
     worker::{DriverPaths, Worker, WorkerConfig},
 };
 

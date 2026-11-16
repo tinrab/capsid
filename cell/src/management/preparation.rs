@@ -4,8 +4,8 @@ use crate::{
     domain::TransferId,
     error::{Error, Result},
     image,
+    runtime::ManagementRuntime,
     storage::{ArtifactCache, ManifestSpec, WriterKind},
-    supervisor::ManagementRuntime,
 };
 
 pub(crate) struct Prepared {

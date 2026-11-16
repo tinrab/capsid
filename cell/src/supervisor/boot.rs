@@ -11,9 +11,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DiskClaimState, ProcessState, Purpose, RuntimeMode, Snapshot, SupervisorConfig,
+    DiskClaimState, ProcessState, Snapshot, SupervisorConfig,
     monitor::{self, Monitor},
-    runtime_dir, startup,
+    startup,
 };
 use crate::{
     checkpoint,
@@ -28,8 +28,11 @@ use crate::{
     netns::{NetworkLease, NetworkPlan, Uplink},
     publication::TcpPorts,
     reason,
-    runtime::{Channel, Process, RuntimeConfig, docker::Engine, firecracker},
+    runtime::{
+        self, Channel, Process, Purpose, RuntimeConfig, RuntimeMode, docker::Engine, firecracker,
+    },
     secrets::{self, LaunchEnvironment},
+    template::files,
     versions,
 };
 
@@ -251,7 +254,7 @@ impl Attempt<'_> {
         });
         startup::record(self.directory, self.id(), startup::Boundary::FilesReady)?;
         self.status.write()?;
-        let root = runtime_dir(self.state, self.config);
+        let root = runtime::directory(self.state, &self.config.launch());
         let mut network = match self.start_network() {
             Ok(network) => network,
             Err(error) => {
@@ -298,19 +301,67 @@ impl Attempt<'_> {
     fn prepare(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
         match &self.config.runtime {
             RuntimeConfig::Firecracker(_) => match disk {
-                Some(disk) => firecracker::prepare(self.state, self.config, disk),
+                Some(disk) => self.prepare_vm(disk),
                 None => Err(Error::internal("firecracker attempts claim their disks")),
             },
             RuntimeConfig::Docker(settings) => {
                 let image = image::container_image(self.state, &self.config.spec.image)?;
                 Engine::connect(&settings.socket)?.prepare(
                     self.state,
-                    self.config,
+                    &self.config.launch(),
                     settings,
                     &image,
                 )
             }
         }
+    }
+
+    fn prepare_vm(&self, claims: &mut DiskClaims) -> Result<()> {
+        let launch = self.config.launch();
+        let root = firecracker::stage(self.state, &launch)?;
+        let private = self
+            .state
+            .join("instances")
+            .join(self.config.instance.to_string());
+        host::private_directory(&private)?;
+        if self.config.restore.is_some() {
+            checkpoint::restore::prepare(self.state, self.config, &root)?;
+        }
+
+        let disk = private.join("private.ext4");
+        self.ensure_private_disk(claims, &private, &disk)?;
+        firecracker::configure(self.state, &launch, &root, &disk)
+    }
+
+    fn ensure_private_disk(
+        &self,
+        claims: &mut DiskClaims,
+        private: &Path,
+        disk: &Path,
+    ) -> Result<()> {
+        if disk.try_exists()? {
+            return Ok(());
+        }
+
+        let config = self.config;
+        if config.require_existing_disk || matches!(config.purpose, Purpose::Files { .. }) {
+            return Err(Error::not_found(
+                "retained instance writable disk is missing; refusing to create an empty replacement",
+            ));
+        }
+
+        if let Some(template) = config.template {
+            files::instantiate(self.state, template, &config.spec, disk)?;
+            if config.mode == RuntimeMode::Jailed {
+                host::chown_nobody(disk)?;
+                File::open(disk)?.sync_all()?;
+            }
+            if disk.exists() {
+                return Ok(());
+            }
+        }
+
+        firecracker::format_private_disk(self.state, &config.launch(), claims, private, disk)
     }
 
     fn preparation_failed(&mut self, disk: Option<&DiskClaims>, error: &Error) -> Result<()> {
@@ -345,8 +396,9 @@ impl Attempt<'_> {
             options: config.network.clone(),
             uplink: Uplink::create(public_egress, config.restricted_context.clone()),
             private: config.private_context.clone(),
-            proxy_socket: container
-                .then(|| Channel::of(self.state, config).listener(cell_protocol::ports::EGRESS)),
+            proxy_socket: container.then(|| {
+                Channel::of(self.state, &config.launch()).listener(cell_protocol::ports::EGRESS)
+            }),
         };
         NetworkLease::start(self.state, self.id(), tap_uid, plan).map(Some)
     }
@@ -358,7 +410,7 @@ impl Attempt<'_> {
                     return Err(Error::internal("firecracker attempts claim their disks"));
                 };
                 let child = disk.spawn(
-                    firecracker::command(self.state, self.config, settings, root)
+                    firecracker::command(self.state, &self.config.launch(), settings, root)
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped()),
@@ -366,7 +418,7 @@ impl Attempt<'_> {
                 Ok(Process::Child(child))
             }
             RuntimeConfig::Docker(settings) => Ok(Process::Container(
-                Engine::connect(&settings.socket)?.start(self.config)?,
+                Engine::connect(&settings.socket)?.start(self.config.instance)?,
             )),
         }
     }
@@ -397,7 +449,7 @@ impl Attempt<'_> {
 
         launched
             .publications
-            .start(Channel::of(self.state, self.config), self.id())?;
+            .start(Channel::of(self.state, &self.config.launch()), self.id())?;
         if let Purpose::Files { expires_ms, .. } = self.config.purpose {
             return monitor::supervise_files(self, &mut launched.process, expires_ms);
         }
@@ -458,7 +510,7 @@ impl Attempt<'_> {
 
     fn release_disks(&self, disk: Option<&mut DiskClaims>) -> Result<()> {
         if let RuntimeConfig::Firecracker(_) = &self.config.runtime {
-            firecracker::flush(self.state, self.config)?;
+            firecracker::flush(self.state, &self.config.launch())?;
         }
         disk.map_or(Ok(()), DiskClaims::release)
     }

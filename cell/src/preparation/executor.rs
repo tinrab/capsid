@@ -33,11 +33,11 @@ use crate::{
     image::{self, Content},
     logs::RetainedLog,
     runtime::{
-        Channel,
+        Channel, RuntimeMode,
         firecracker::{Drive, VmConfig},
     },
     storage::{ArtifactCache, Writer, WriterKind},
-    supervisor::{self, ProcessState, RuntimeMode},
+    supervisor::{self, ProcessState},
     versions,
     worker::DriverPaths,
 };

@@ -34,9 +34,9 @@ use crate::{
         internal::{Invocation, Task},
     },
     reason,
-    runtime::Channel,
+    runtime::{Channel, Purpose},
     store::ControllerStore,
-    supervisor::{self, SupervisorConfig},
+    supervisor::SupervisorConfig,
     versions,
     workload::{
         HttpInspection, Lifecycle, Placement, Publication, PublicationTarget, Revision, State,
@@ -507,7 +507,7 @@ fn endpoint(
     if backend.publisher != Some(id)
         || backend.instance != target.instance
         || backend.attempt != target.attempt
-        || !matches!(backend.purpose, supervisor::Purpose::Application)
+        || !matches!(backend.purpose, Purpose::Application)
         || config.ports.iter().any(|binding| {
             !backend.spec.published_ports.iter().any(|port| {
                 port.bind_address == binding.bind_address && port.host_port == binding.host_port
@@ -521,7 +521,7 @@ fn endpoint(
     }
     // Verify the immutable launch and current attempt even while the controller is down.
     Ok(Endpoint {
-        upstream: Upstream::Local(Channel::of(root, &backend)),
+        upstream: Upstream::Local(Channel::of(root, &backend.launch())),
         attempt: target.attempt,
         ports: backend.spec.published_ports,
     })

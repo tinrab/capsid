@@ -68,9 +68,8 @@ use crate::{
     management::{self, Disposal},
     netns::NetworkOptions,
     preparation::BuilderConcurrency,
-    runtime::Channel,
+    runtime::{Channel, RuntimeMode},
     storage::ArtifactCache,
-    supervisor::RuntimeMode,
 };
 
 #[derive(Debug, Serialize, Deserialize)]

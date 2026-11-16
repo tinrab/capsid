@@ -20,12 +20,11 @@ use std::{
     time::Instant,
 };
 
+use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
 pub use intent::IntentStore;
 pub use record::{CleanupState, WorkerRecord};
 pub(crate) use retention::{COLLECTION_BATCH, HISTORY_CAPACITY, admit_metadata};
 pub(crate) use runtime::{Authority, ManagementHandle, Runtime};
-
-use admission::{Reservations, SUPERVISOR_MEMORY_MIB, UploadBudget};
 
 use crate::{
     cluster,
@@ -38,10 +37,9 @@ use crate::{
     netns::{self, Budget, NetworkOptions, protection},
     node::{Capability, Capacity, Inspection, Scheduling},
     private_network::{GatewayKind, Network},
-    runtime::{Docker, Firecracker, RuntimeConfig, docker::Engine},
+    runtime::{Docker, Firecracker, RuntimeConfig, RuntimeMode, docker::Engine},
     secrets::{HostKey, LaunchEnvironment},
     store::{ControllerStore, WorkerJournal},
-    supervisor::RuntimeMode,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

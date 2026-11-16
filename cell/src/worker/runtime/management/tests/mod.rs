@@ -6,8 +6,8 @@ use crate::{
     domain::{ClusterId, DesiredState, InstanceSpec, ObservedState, OperationKind, RequestId},
     execution::Delivery,
     host::StateLayout,
+    runtime::RuntimeMode,
     store::{ControllerStore, NewInstance},
-    supervisor::RuntimeMode,
     testing::Result,
     worker::{CleanupState, DriverPaths, Runtime, WorkerConfig, WorkerRecord},
 };

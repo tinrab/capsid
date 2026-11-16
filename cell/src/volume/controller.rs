@@ -19,9 +19,8 @@ use crate::{
     fault, host,
     host::internal::{Invocation, Task},
     reason,
-    runtime::{Docker, docker::Engine},
+    runtime::{Docker, RuntimeMode, docker::Engine},
     store::{ControllerStore, WorkerJournal},
-    supervisor::RuntimeMode,
     worker::admission::Reservations,
 };
 

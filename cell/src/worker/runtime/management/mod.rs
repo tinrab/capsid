@@ -20,9 +20,8 @@ use crate::{
         remote::{self as protocol, Desired, Intent, Observation, State},
     },
     reason,
-    runtime::Channel,
+    runtime::{Channel, ManagementRuntime},
     store::WorkerJournal,
-    supervisor::ManagementRuntime,
     worker::Worker,
 };
 

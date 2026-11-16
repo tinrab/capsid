@@ -16,7 +16,7 @@ use crate::{
     domain::{AttemptId, ProcessIdentity, VolumeId},
     error::{Error, Result},
     fault, host, reason,
-    supervisor::RuntimeMode,
+    runtime::RuntimeMode,
 };
 
 // A provisioning worker and its formatter can coexist. Bound both processes

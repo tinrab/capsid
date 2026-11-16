@@ -51,7 +51,7 @@ pub(crate) fn supervise_files(
         + Duration::from_millis(expires_ms.saturating_sub(host::unix_millis()?))
             .min(MAX_MANAGEMENT_LIFETIME);
     let config = attempt.config;
-    let channel = Channel::of(attempt.state, config);
+    let channel = Channel::of(attempt.state, &config.launch());
     let mut ready = false;
     let mut stopping = None;
     loop {
@@ -174,7 +174,7 @@ impl<'a, 'b> Monitor<'a, 'b> {
         launch_environment: Option<LaunchEnvironment>,
     ) -> Result<Self> {
         let config = attempt.config;
-        let channel = Channel::of(attempt.state, config);
+        let channel = Channel::of(attempt.state, &config.launch());
         let persisted_snapshot = attempt.status.snapshot.clone();
         Ok(Self {
             attempt,

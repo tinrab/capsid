@@ -21,7 +21,8 @@ use crate::{
     },
     error::{Error, Result},
     host::{self, ServiceTask},
-    net, supervisor,
+    net,
+    runtime::Purpose,
 };
 
 const MAX_CONNECTIONS: usize = 16;
@@ -159,7 +160,7 @@ fn guest(root: &Path, grant: &Grant) -> Result<UnixStream> {
                 .iter()
                 .any(|port| port.guest_port == grant.port)
             || running.config.publisher != Some(grant.workload)
-            || !matches!(running.config.purpose, supervisor::Purpose::Application)
+            || !matches!(running.config.purpose, Purpose::Application)
         {
             return Err(Error::denied(
                 "ingress grant differs from accepted execution ownership",

@@ -14,8 +14,8 @@ use super::{Manifest, TIMEOUT, capture, directory, open_file, validate};
 use crate::{
     error::{Error, Result},
     host::{self, IgnoreNotFound},
-    runtime::firecracker::{self, VmState},
-    supervisor::{RuntimeMode, SupervisorConfig},
+    runtime::{self, RuntimeMode, firecracker, firecracker::VmState},
+    supervisor::SupervisorConfig,
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -23,7 +23,7 @@ const API_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BIND_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) fn release_inputs(root: &Path, config: &SupervisorConfig) -> Result<()> {
-    let vm = crate::supervisor::runtime_dir(root, config);
+    let vm = runtime::directory(root, &config.launch());
     let mut files = vec!["checkpoint-stage/memory", "checkpoint-stage/machine"];
     if config.restore.is_some() {
         files.extend([

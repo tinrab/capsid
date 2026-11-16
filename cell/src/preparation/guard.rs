@@ -24,7 +24,8 @@ use crate::{
         internal::{Invocation, Task},
     },
     recovery,
-    supervisor::{ProcessState, RuntimeMode},
+    runtime::RuntimeMode,
+    supervisor::ProcessState,
     versions,
 };
 

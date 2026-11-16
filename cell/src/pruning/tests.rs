@@ -10,10 +10,9 @@ use crate::{
     domain::{InstanceSpec, ObservedState, Runtime, TransferId},
     error::Category,
     host::StateLayout,
-    runtime::{Firecracker, RuntimeConfig},
+    runtime::{Firecracker, Purpose, RuntimeConfig, RuntimeMode},
     storage::{ObjectSpec, WriterKind},
     store::NewInstance,
-    supervisor::{self, RuntimeMode},
 };
 
 fn setup() -> io::Result<(tempfile::TempDir, ArtifactCache)> {
@@ -159,7 +158,7 @@ fn test_retained_stopped_instance_and_orphan_supervisor_protect_artifacts()
             private_context: None,
             publisher: None,
             require_existing_disk: false,
-            purpose: supervisor::Purpose::Application,
+            purpose: Purpose::Application,
             network: Default::default(),
             instance: created.instance.id,
             attempt,

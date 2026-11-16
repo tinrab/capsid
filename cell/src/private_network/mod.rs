@@ -13,7 +13,7 @@ use crate::{
     },
     error::{Error, Result},
     host::StateLayout,
-    runtime::Channel,
+    runtime::{Channel, Purpose},
 };
 
 pub const MAX_SERVICES: usize = 64;
@@ -200,7 +200,7 @@ pub(crate) fn verify_source(
         || config.instance != instance.id
         || config.attempt != instance.attempt
         || config.spec != instance.spec
-        || !matches!(config.purpose, supervisor::Purpose::Application)
+        || !matches!(config.purpose, Purpose::Application)
         || status.attempt != request.attempt
         || status.host_boot_id != host::boot_id()?
         || !host::process_is_live(&status.supervisor)?

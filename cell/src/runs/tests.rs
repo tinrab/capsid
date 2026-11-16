@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     domain::{InstanceSpec, ObservedState, OperationKind},
     host::StateLayout,
-    supervisor::RuntimeMode,
+    runtime::RuntimeMode,
     template::{CreateRequest, Manifest, State},
     versions,
     worker::admission::Reservations,

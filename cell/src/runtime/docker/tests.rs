@@ -6,50 +6,53 @@ use super::{Docker, INSTANCE_LABEL, ROOT_LABEL, driver_version, spec};
 use crate::{
     domain::{AttemptId, InstanceId, InstanceSpec, Isolation, Resources, Runtime},
     error::Category,
-    runtime::RuntimeConfig,
-    supervisor::{Purpose, RuntimeMode, SupervisorConfig},
+    runtime::{LaunchSpec, Purpose, RuntimeConfig, RuntimeMode},
 };
 
-fn config(docker: &Docker) -> SupervisorConfig {
-    SupervisorConfig {
-        restricted_context: None,
-        template: None,
-        restore: None,
-        startup_workspaces: Vec::new(),
-        private_context: None,
-        publisher: None,
-        require_existing_disk: false,
-        purpose: Purpose::Application,
-        network: Default::default(),
+fn instance_spec() -> InstanceSpec {
+    InstanceSpec {
+        isolation: Default::default(),
+        runtime: Runtime::Docker,
+        workspaces: Vec::new(),
+        private_network: None,
+        secret_environment: Default::default(),
+        ledgers: Default::default(),
+        children: None,
+        restart: Default::default(),
+        auto_remove: false,
+        mounts: Vec::new(),
+        egress: Default::default(),
+        published_ports: Vec::new(),
+        name: "web".to_owned(),
+        image: "unused".to_owned(),
+        argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
+        environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
+        process: Default::default(),
+        resources: Resources {
+            vcpus: 2,
+            memory_mib: 256,
+            writable_mib: 64,
+            gpus: 0,
+        },
+    }
+}
+
+fn launch<'a>(
+    spec: &'a InstanceSpec,
+    runtime: &'a RuntimeConfig,
+    purpose: &'a Purpose,
+) -> LaunchSpec<'a> {
+    LaunchSpec {
         instance: InstanceId::new(),
         attempt: AttemptId::new(),
-        spec: InstanceSpec {
-            isolation: Default::default(),
-            runtime: Runtime::Docker,
-            workspaces: Vec::new(),
-            private_network: None,
-            secret_environment: Default::default(),
-            ledgers: Default::default(),
-            children: None,
-            restart: Default::default(),
-            auto_remove: false,
-            mounts: Vec::new(),
-            egress: Default::default(),
-            published_ports: Vec::new(),
-            name: "web".to_owned(),
-            image: "unused".to_owned(),
-            argv: vec!["/bin/server".to_owned(), "/host/secret".to_owned()],
-            environment: [("HOST_PATH".to_owned(), "/etc/shadow".to_owned())].into(),
-            process: Default::default(),
-            resources: Resources {
-                vcpus: 2,
-                memory_mib: 256,
-                writable_mib: 64,
-                gpus: 0,
-            },
-        },
         mode: RuntimeMode::DiagnosticUnjailed,
-        runtime: RuntimeConfig::Docker(docker.clone()),
+        spec,
+        runtime,
+        purpose,
+        private_context: None,
+        fresh_template: false,
+        require_existing_disk: false,
+        restoring: false,
     }
 }
 
@@ -64,7 +67,10 @@ fn test_containers_run_the_agent_without_a_network_and_with_only_host_selected_m
         gvisor_gpu: None,
         gpus: Vec::new(),
     };
-    let config = config(&docker);
+    let instance = instance_spec();
+    let runtime = RuntimeConfig::Docker(docker.clone());
+    let purpose = Purpose::Application;
+    let config = launch(&instance, &runtime, &purpose);
     let body = spec(
         Path::new("/state"),
         &config,
@@ -133,9 +139,12 @@ fn test_gvisor_instances_use_the_probed_runtime_and_are_refused_without_one()
         gvisor_gpu: None,
         gpus: Vec::new(),
     };
-    let mut config = config(&docker);
-    config.spec.isolation = Isolation::Gvisor;
-    let create = |docker: &Docker, config: &SupervisorConfig| {
+    let mut instance = instance_spec();
+    instance.isolation = Isolation::Gvisor;
+    let runtime = RuntimeConfig::Docker(docker.clone());
+    let purpose = Purpose::Application;
+    let config = launch(&instance, &runtime, &purpose);
+    let create = |docker: &Docker, config: &LaunchSpec<'_>| {
         spec(
             Path::new("/state"),
             config,

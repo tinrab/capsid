@@ -4,7 +4,8 @@ use super::{DISK_HEADROOM, STORAGE_BUDGET, open_file};
 use crate::{
     error::{Category, Error, Result},
     host::{self, IgnoreNotFound, StateLayout},
-    supervisor::{self, SupervisorConfig},
+    runtime,
+    supervisor::SupervisorConfig,
 };
 
 pub(crate) fn reserve(root: &Path, additional: u64) -> Result<()> {
@@ -58,7 +59,7 @@ pub(crate) fn used(root: &Path) -> Result<u64> {
             else {
                 continue;
             };
-            let vm = supervisor::runtime_dir(root, &config);
+            let vm = runtime::directory(root, &config.launch());
             for name in [
                 "checkpoint-stage/memory",
                 "checkpoint-stage/machine",

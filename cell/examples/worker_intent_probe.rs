@@ -104,7 +104,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if config.attempt != request.attempt {
                 return Err("guest attempt mismatch".into());
             }
-            serde_json::to_value(Channel::of(&root, &config).request(
+            serde_json::to_value(Channel::of(&root, &config.launch()).request(
                 request.attempt,
                 &request.request,
                 request.action,
