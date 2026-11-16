@@ -458,9 +458,9 @@ impl NetworkLease {
             before_vmm: true,
             closed: false,
         };
-        network.checkpoint("network_reserved")?;
+        network.fault_point("network_reserved")?;
         unshare(CloneFlags::CLONE_NEWNET).map_err(io::Error::from)?;
-        network.checkpoint("network_namespace")?;
+        network.fault_point("network_namespace")?;
         network.configure(tap_uid)?;
         protection::refresh(&network)?;
         Ok(network)
@@ -478,13 +478,15 @@ impl NetworkLease {
         ]
     }
 
-    fn checkpoint(&self, name: &str) -> io::Result<()> {
-        let root = self
-            .directory
+    fn state_root(&self) -> io::Result<&Path> {
+        self.directory
             .parent()
             .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("invalid network attempt directory"))?;
-        fault::checkpoint(root, name, self.lease.attempt)
+            .ok_or_else(|| io::Error::other("invalid network attempt directory"))
+    }
+
+    fn fault_point(&self, name: &str) -> io::Result<()> {
+        fault::point(self.state_root()?, name, self.lease.attempt)
     }
 
     fn node(&self, args: &[&str], input: Option<&str>) -> io::Result<Vec<u8>> {
@@ -505,13 +507,13 @@ impl NetworkLease {
                 ],
                 None,
             )?;
-            self.checkpoint("network_link_private")?;
+            self.fault_point("network_link_private")?;
             command(
                 &[],
                 &["ip", "link", "set", &interface, "alias", &owner],
                 None,
             )?;
-            self.checkpoint("network_link_tagged")?;
+            self.fault_point("network_link_tagged")?;
             command(
                 &[],
                 &[
@@ -528,7 +530,7 @@ impl NetworkLease {
                 ],
                 None,
             )?;
-            self.checkpoint("network_link_created")?;
+            self.fault_point("network_link_created")?;
             self.node(
                 &[
                     "ip",
@@ -622,7 +624,7 @@ impl NetworkLease {
                 iifname \"{interface}\" oifname \"{uplink}\" ip saddr {} masquerade; }}
         }}", self.lease.table(), self.lease.peer_ip(), self.lease.peer_ip());
             self.node(&["nft", "-f", "-"], Some(&node_policy))?;
-            self.checkpoint("network_node_policy")?;
+            self.fault_point("network_node_policy")?;
             self.node(&["ip", "link", "set", &interface, "up"], None)?;
             for args in [
                 vec![
@@ -723,7 +725,7 @@ impl NetworkLease {
             policy
         };
         command(&[], &["nft", "-f", "-"], Some(&policy))?;
-        self.checkpoint("network_instance_policy")?;
+        self.fault_point("network_instance_policy")?;
         command(&[], &["ip", "link", "set", "guest0", "up"], None)?;
         let mut dns = self
             .helper(|attempt| Task::NetworkDns { attempt })?
@@ -750,7 +752,7 @@ impl NetworkLease {
         self.dns = Some(dns);
         self.await_listener("172.30.0.1:53", HELPER_STARTUP_TIMEOUT, "DNS startup")?;
 
-        self.checkpoint("network_dns_ready")?;
+        self.fault_point("network_dns_ready")?;
         if self.lease.private_context.is_some() {
             let mut child = self
                 .helper(|attempt| Task::NetworkGateway { attempt })?
@@ -778,7 +780,7 @@ impl NetworkLease {
                 "private gateway startup",
             )?;
 
-            self.checkpoint("network_gateway_ready")?;
+            self.fault_point("network_gateway_ready")?;
         }
 
         if self.lease.proxied() {
@@ -817,16 +819,14 @@ impl NetworkLease {
             PROXY_STARTUP_TIMEOUT,
             "restricted proxy startup",
         )?;
-        self.checkpoint("network_proxy_ready")
+        self.fault_point("network_proxy_ready")
     }
 
     fn helper(&self, task: impl FnOnce(AttemptId) -> Task) -> io::Result<Command> {
-        let root = self
-            .directory
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("invalid attempt path"))?;
-        Ok(Invocation::new(root, task(self.lease.attempt)).command(std::env::current_exe()?))
+        Ok(
+            Invocation::new(self.state_root()?, task(self.lease.attempt))
+                .command(std::env::current_exe()?),
+        )
     }
 
     fn await_listener(&mut self, address: &str, timeout: Duration, what: &str) -> io::Result<()> {
@@ -929,7 +929,7 @@ impl NetworkLease {
         }
 
         self.finish_log()?;
-        self.checkpoint("network_dns_stopped")?;
+        self.fault_point("network_dns_stopped")?;
         // Keep namespace teardown from deleting the veth between the node-side
         // ownership lookup and explicit deletion after setns.
         let _private_namespace = File::open("/proc/thread-self/ns/net")?;
@@ -1052,7 +1052,7 @@ fn cleanup_lease(lease: &Lease, checkpoint_directory: Option<&Path>) -> io::Resu
                 .parent()
                 .and_then(Path::parent)
                 .ok_or_else(|| io::Error::other("invalid network attempt directory"))?;
-            fault::checkpoint(root, name, lease.attempt)?;
+            fault::point(root, name, lease.attempt)?;
         }
         Ok(())
     };

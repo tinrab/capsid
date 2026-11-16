@@ -262,7 +262,7 @@ impl Worker {
             .write_all(b"Supervisor must durably claim this attempt before creating its VMM.\n")?;
         intent.sync_all()?;
         host::sync_directory(&directory)?;
-        fault::checkpoint(&self.root, "worker_launch_intent", instance.attempt)?;
+        fault::point(&self.root, "worker_launch_intent", instance.attempt)?;
         self.spawn_supervisor(instance, environment.as_ref())
     }
 

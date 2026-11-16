@@ -364,7 +364,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
             return host::atomic_json(&status_path, &snapshot);
         }
     };
-    fault::checkpoint(state, "supervisor_preparation", attempt)?;
+    fault::point(state, "supervisor_preparation", attempt)?;
     startup::record(&directory, attempt, startup::Boundary::Preparation)?;
     let prepared = match &config.runtime {
         RuntimeConfig::Firecracker(_) => match &mut disk {
@@ -464,7 +464,7 @@ pub fn run(state: &Path, attempt: AttemptId) -> io::Result<()> {
     // may collect NotStarted resources after their supervisor dies.
     snapshot.runtime = ProcessState::Starting;
     host::atomic_json(&status_path, &snapshot)?;
-    fault::checkpoint(state, "supervisor_vmm_starting", attempt)?;
+    fault::point(state, "supervisor_vmm_starting", attempt)?;
     let started = match &config.runtime {
         RuntimeConfig::Firecracker(firecracker) => match &mut disk {
             Some(disk) => disk

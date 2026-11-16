@@ -62,7 +62,7 @@ impl Worker {
     ) -> io::Result<()> {
         self.collect_attempt_files(attempt)?;
         store.prune_attempt(attempt).map_err(io::Error::other)?;
-        fault::checkpoint(&self.root, "history_committed", attempt.id)?;
+        fault::point(&self.root, "history_committed", attempt.id)?;
         self.journal
             .forget_removed(attempt.id)
             .map_err(io::Error::other)
@@ -120,7 +120,7 @@ impl Worker {
             Err(error) => return Err(error),
         }
 
-        fault::checkpoint(&self.root, "history_collecting", attempt.id)?;
+        fault::point(&self.root, "history_collecting", attempt.id)?;
         disk::collect_attempt(&self.root, attempt.id)?;
         for parent in [self.root.attempts(), self.root.join("jails/firecracker")] {
             let path = parent.join(attempt.id.to_string());
@@ -138,7 +138,7 @@ impl Worker {
 
         record.cleanup = CleanupState::ResourcesRemoved;
         self.journal.save(&record).map_err(io::Error::other)?;
-        fault::checkpoint(&self.root, "history_files_removed", attempt.id)?;
+        fault::point(&self.root, "history_files_removed", attempt.id)?;
         Ok(record)
     }
 }

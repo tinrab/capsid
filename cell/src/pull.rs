@@ -503,7 +503,7 @@ impl PullJobs {
                         })
                                 })
                                 .and_then(|()| {
-                                    fault::checkpoint(&root, "pull_worker_finishing", id)
+                                    fault::point(&root, "pull_worker_finishing", id)
                                 });
                             if let Err(error) = &result {
                                 let _ = sender.send(Event::Failed(acquisition_failure(error)));
@@ -748,7 +748,7 @@ async fn acquire(
         ack.recv().map_err(io::Error::other)?;
         (image, selection, writer)
     };
-    fault::checkpoint(root, "pull_resolved", job.request.request_id)?;
+    fault::point(root, "pull_resolved", job.request.request_id)?;
     for entry in image.metadata() {
         let object = object(
             entry.descriptor.digest.as_ref(),
@@ -779,7 +779,7 @@ async fn acquire(
         }
     }
 
-    fault::checkpoint(root, "pull_transferred", job.request.request_id)?;
+    fault::point(root, "pull_transferred", job.request.request_id)?;
     // The transport archive is an internal derivative, not a new public format.
     // Only opaque metadata/blobs are packaged; layers are unpacked in the builder.
     let layout = writer.staging()?.join("layout");
@@ -822,7 +822,7 @@ async fn acquire(
     io::copy(&mut file, &mut output)?;
     output.sync_all()?;
     publication.publish(&archive, &path)?;
-    fault::checkpoint(root, "pull_archived", job.request.request_id)?;
+    fault::point(root, "pull_archived", job.request.request_id)?;
     events
         .send(Event::Acquired(archive, vec![writer, publication]))
         .map_err(io::Error::other)?;

@@ -266,7 +266,7 @@ impl Jobs {
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
                         Err(error) => return Err(error),
                     };
-                    fault::checkpoint(&self.root, "volume_removing", volume.attempt)?;
+                    fault::point(&self.root, "volume_removing", volume.attempt)?;
                     if path.try_exists()? {
                         fs::remove_dir_all(&path)?;
                     }
@@ -469,7 +469,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
             let capacity = config.spec.size_mib * 1024 * 1024;
             rustix::fs::fallocate(&file, rustix::fs::FallocateFlags::empty(), 0, capacity)?;
             file.sync_all()?;
-            fault::checkpoint(root, "volume_allocated", config.attempt)?;
+            fault::point(root, "volume_allocated", config.attempt)?;
             let mut command = Command::new("mkfs.ext4");
             let quota = match config.spec.filesystem {
                 Filesystem::Ext4 => "",
@@ -551,7 +551,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
                     bytes: capacity,
                 },
             )?;
-            fault::checkpoint(root, "volume_prepared", config.attempt)?;
+            fault::point(root, "volume_prepared", config.attempt)?;
         }
 
         let publication: Publication = host::read_json(&proof)?;
@@ -571,7 +571,7 @@ pub fn run_worker(root: &Path, id: VolumeId) -> io::Result<()> {
         File::open(&data)?.sync_all()?;
         claims.release()?;
         host::atomic_json(&path.join("ready.json"), &publication)?;
-        fault::checkpoint(root, "volume_published", config.attempt)?;
+        fault::point(root, "volume_published", config.attempt)?;
         Ok(())
     })();
     if let Err(error) = &result {

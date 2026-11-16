@@ -221,21 +221,21 @@ pub(crate) fn supervise(
                 readiness: None,
             };
             host::atomic_json(&status_path, snapshot)?;
-            fault::checkpoint(
+            fault::point(
                 state_root(directory)?,
                 "session_before_capture",
                 config.attempt,
             )?;
             match checkpoint::capture(state_root(directory)?, config, root, &intent) {
                 Ok(_) => {
-                    fault::checkpoint(
+                    fault::point(
                         state_root(directory)?,
                         "session_after_publish",
                         config.attempt,
                     )?;
                     child.kill()?;
                     child.wait()?;
-                    fault::checkpoint(
+                    fault::point(
                         state_root(directory)?,
                         "session_after_vmm_exit",
                         config.attempt,

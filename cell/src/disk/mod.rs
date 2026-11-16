@@ -601,7 +601,7 @@ impl DiskClaims {
             phase: GroupPhase::Reserved,
         };
         host::atomic_json(&path, &record)?;
-        fault::checkpoint(root, "disk_group_reserved", attempt)?;
+        fault::point(root, "disk_group_reserved", attempt)?;
         let mut claims = Self {
             leases,
             path,

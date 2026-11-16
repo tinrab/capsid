@@ -180,7 +180,7 @@ impl Worker {
             }
 
             let _disk = DiskLease::begin_removal(&self.root, Disk::Instance(instance.id))?;
-            fault::checkpoint(&self.root, "worker_deleting", instance.attempt)?;
+            fault::point(&self.root, "worker_deleting", instance.attempt)?;
             for attempt in store.attempts(instance.id)? {
                 if attempt.id != instance.attempt {
                     let previous = self.journal.get(attempt.id).map_err(io::Error::other)?;
@@ -221,7 +221,7 @@ impl Worker {
                 }
             }
 
-            fault::checkpoint(&self.root, "worker_deleted_attempt", instance.attempt)?;
+            fault::point(&self.root, "worker_deleted_attempt", instance.attempt)?;
             if instance.spec.runtime == Runtime::Docker {
                 docker::remove(&self.paths.docker()?.socket, instance.id)?;
             }
@@ -261,7 +261,7 @@ impl Worker {
 
                 let owned_service = self.service_owns(instance, snapshot)?;
                 if owned_service && self.live(&Some(snapshot.clone()))? {
-                    fault::checkpoint(&self.root, "worker_adopting", instance.attempt)?;
+                    fault::point(&self.root, "worker_adopting", instance.attempt)?;
                 }
 
                 let mut observed = snapshot.observed.clone();
@@ -339,13 +339,9 @@ impl Worker {
                 };
                 let application = read("application-log.json")?;
                 let serial = read("serial-log.json")?;
-                fault::checkpoint(&self.root, "worker_auto_remove", instance.attempt)?;
+                fault::point(&self.root, "worker_auto_remove", instance.attempt)?;
                 if store.complete(instance.id, instance.attempt, &application, &serial)? {
-                    fault::checkpoint(
-                        &self.root,
-                        "worker_auto_remove_committed",
-                        instance.attempt,
-                    )?;
+                    fault::point(&self.root, "worker_auto_remove_committed", instance.attempt)?;
                 }
                 return Ok(());
             }
@@ -443,7 +439,7 @@ impl Worker {
         }
 
         self.reserve_attempt(instance)?;
-        fault::checkpoint(&self.root, "worker_reserved", instance.attempt)?;
+        fault::point(&self.root, "worker_reserved", instance.attempt)?;
         if let Err(error) = self.prepare_and_launch(instance, store) {
             if error.kind() == io::ErrorKind::WouldBlock
                 && !Category::retained(&error).is_some_and(Category::is_terminal_startup_rejection)

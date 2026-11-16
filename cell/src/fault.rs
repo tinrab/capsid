@@ -1,197 +1,26 @@
-use std::{fmt::Display, io, path::Path};
-#[cfg(feature = "fault-injection")]
-use std::{process, thread, time::Duration};
-
-use crate::domain::{AttemptId, RequestId, TransferId, WorkloadId};
-#[cfg(feature = "fault-injection")]
-use crate::{
-    error::{BoundaryError, Category},
-    host::{self, IgnoreNotFound},
+use std::{
+    fmt::Display,
+    io,
+    path::{Path, PathBuf},
+    process, thread,
+    time::Duration,
 };
 
-pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    if hold_reply(root, name, binding).await? {
-        return Err(io::Error::new(
-            io::ErrorKind::ConnectionReset,
-            "injected lost response after owner side effect",
-        ));
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, binding);
-    Ok(())
-}
+use serde_json::{Value, json};
 
 #[cfg(feature = "fault-injection")]
-pub(crate) async fn delay_reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
-    hold_reply(root, name, binding).await?;
-    Ok(())
-}
+use crate::error::{BoundaryError, Category};
+use crate::{
+    domain::{AttemptId, RequestId, TransferId, WorkloadId},
+    host,
+};
+
+const ENABLED: bool = cfg!(feature = "fault-injection");
+const HOLD_INTERVAL: Duration = Duration::from_millis(10);
+const FAST_RESTART_DELAY_MS: u64 = 10;
 
 #[cfg(feature = "fault-injection")]
-async fn hold_reply(root: &Path, name: &str, binding: &str) -> io::Result<bool> {
-    for selector in [name.to_owned(), format!("{name}-{binding}")] {
-        let flag = root.join("faults").join(selector);
-        if !tokio::fs::try_exists(&flag).await? {
-            continue;
-        }
-
-        let reached = flag.with_extension("reached");
-        if !tokio::fs::try_exists(&reached).await? {
-            let record = serde_json::json!({
-                "binding":binding,
-                "process":host::process_identity(process::id())?,
-                "host_boot_id":host::boot_id()?,
-            });
-            tokio::task::spawn_blocking(move || host::atomic_json(&reached, &record))
-                .await
-                .map_err(io::Error::other)??;
-        }
-
-        if tokio::fs::try_exists(flag.with_extension("hold")).await? {
-            while tokio::fs::try_exists(&flag).await? {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
-    #[cfg(feature = "fault-injection")]
-    if root.join("faults/restart_fast_backoff").exists() {
-        return 10;
-    }
-
-    let _ = root;
-    normal_ms
-}
-
-#[cfg(feature = "fault-injection")]
-pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io::Result<()> {
-    use tokio::io::AsyncReadExt as _;
-    let flag = root.join("faults/egress_launch_rejected");
-    let Some(file) = tokio::fs::File::open(&flag).await.ignore_not_found()? else {
-        return Ok(());
-    };
-    let mut selection = Vec::new();
-    file.take(32).read_to_end(&mut selection).await?;
-    let code = match selection.as_slice() {
-        b"permission_denied\n" => Category::PermissionDenied,
-        b"quota_exceeded\n" => Category::QuotaExceeded,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid rejection fault selection",
-            ));
-        }
-    };
-    let reached = flag.with_extension("reached");
-    tokio::task::spawn_blocking(move || {
-        host::atomic_json(&reached, &serde_json::json!({"attempt":attempt}))
-    })
-    .await
-    .map_err(io::Error::other)??;
-    Err(BoundaryError::new(
-        code,
-        "REJECTION_CANARY: raw controller diagnostic must not be persisted",
-    )
-    .into_io())
-}
-
-pub(crate) fn admit(root: &Path, attempt: AttemptId) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    for (name, kind, reason) in [
-        (
-            "worker_admission_failed",
-            io::ErrorKind::Other,
-            "injected admission failure before any allocation",
-        ),
-        (
-            "worker_admission_busy",
-            io::ErrorKind::WouldBlock,
-            "injected admission capacity pressure",
-        ),
-    ] {
-        let flag = root.join("faults").join(name);
-        if flag.exists() {
-            host::atomic_json(
-                &flag.with_extension("reached"),
-                &serde_json::json!({"attempt":attempt}),
-            )?;
-            return Err(io::Error::new(kind, reason));
-        }
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, attempt);
-    Ok(())
-}
-
-pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    {
-        let flag = root.join("faults/restart_capacity_busy");
-        if flag.exists() {
-            host::atomic_json(
-                &flag.with_extension("reached"),
-                &serde_json::json!({"attempt":attempt}),
-            )?;
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "injected restart capacity pressure",
-            ));
-        }
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, attempt);
-    Ok(())
-}
-
-pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    {
-        let flag = root.join("faults/service_capacity_busy");
-        if flag.exists() {
-            host::atomic_json(
-                &flag.with_extension("reached"),
-                &serde_json::json!({"request_id":request}),
-            )?;
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "injected service capacity pressure",
-            ));
-        }
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, request);
-    Ok(())
-}
-
-pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Result<bool> {
-    #[cfg(feature = "fault-injection")]
-    for name in [name.to_owned(), format!("{name}-{request}")] {
-        let flag = root.join("faults").join(name);
-        if flag.exists() {
-            let reached = flag.with_extension("reached");
-            if !reached.exists() {
-                host::atomic_json(
-                    &reached,
-                    &serde_json::json!({"request_id":request,"process":host::process_identity(process::id())?,"host_boot_id":host::boot_id()?}),
-                )?;
-            }
-            return Ok(true);
-        }
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, request);
-    Ok(false)
-}
+const MAX_SELECTION_BYTES: u64 = 32;
 
 pub(crate) trait Subject: Display {
     const KEY: &'static str;
@@ -213,30 +42,198 @@ impl Subject for WorkloadId {
     const KEY: &'static str = "workload";
 }
 
-pub(crate) fn checkpoint<S: Subject>(root: &Path, name: &str, subject: S) -> io::Result<()> {
-    #[cfg(feature = "fault-injection")]
-    {
-        let record = serde_json::json!({ S::KEY: subject.to_string() });
-        wait(root, name, record.clone())?;
-        wait(root, &format!("{name}-{subject}"), record)?;
-    }
-
-    #[cfg(not(feature = "fault-injection"))]
-    let _ = (root, name, subject, S::KEY);
-    Ok(())
+struct Fault {
+    flag: PathBuf,
 }
 
-#[cfg(feature = "fault-injection")]
-fn wait(root: &Path, name: &str, mut record: serde_json::Value) -> io::Result<()> {
-    let flag = root.join("faults").join(name);
-    if flag.exists() {
+impl Fault {
+    fn armed(root: &Path, name: &str) -> io::Result<Option<Self>> {
+        if !ENABLED {
+            return Ok(None);
+        }
+
+        let flag = root.join("faults").join(name);
+        Ok(flag.try_exists()?.then_some(Self { flag }))
+    }
+
+    fn selected(root: &Path, name: &str, subject: &impl Display) -> io::Result<Option<Self>> {
+        if let Some(fault) = Self::armed(root, name)? {
+            return Ok(Some(fault));
+        }
+
+        Self::armed(root, &format!("{name}-{subject}"))
+    }
+
+    fn reached(&self) -> PathBuf {
+        self.flag.with_extension("reached")
+    }
+
+    fn reach(&self, mut record: Value) -> io::Result<()> {
         record["process"] = serde_json::to_value(host::process_identity(process::id())?)
             .map_err(io::Error::other)?;
         record["host_boot_id"] = host::boot_id()?.into();
-        host::atomic_json(&flag.with_extension("reached"), &record)?;
-        while flag.exists() {
-            thread::sleep(Duration::from_millis(10));
+        host::atomic_json(&self.reached(), &record)
+    }
+
+    fn reach_once(&self, record: Value) -> io::Result<()> {
+        if self.reached().try_exists()? {
+            return Ok(());
+        }
+
+        self.reach(record)
+    }
+
+    fn hold(&self) -> io::Result<()> {
+        while self.flag.try_exists()? {
+            thread::sleep(HOLD_INTERVAL);
+        }
+        Ok(())
+    }
+
+    fn holds_reply(&self) -> io::Result<bool> {
+        self.flag.with_extension("hold").try_exists()
+    }
+}
+
+fn record<S: Subject>(subject: &S) -> Value {
+    json!({ S::KEY: subject.to_string() })
+}
+
+fn inject(
+    root: &Path,
+    name: &str,
+    record: Value,
+    kind: io::ErrorKind,
+    reason: &'static str,
+) -> io::Result<()> {
+    if let Some(fault) = Fault::armed(root, name)? {
+        fault.reach(record)?;
+        return Err(io::Error::new(kind, reason));
+    }
+    Ok(())
+}
+
+pub(crate) fn point<S: Subject>(root: &Path, name: &str, subject: S) -> io::Result<()> {
+    for selector in [name.to_owned(), format!("{name}-{subject}")] {
+        if let Some(fault) = Fault::armed(root, &selector)? {
+            fault.reach(record(&subject))?;
+            fault.hold()?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn run_blocked(root: &Path, name: &str, request: RequestId) -> io::Result<bool> {
+    let Some(fault) = Fault::selected(root, name, &request)? else {
+        return Ok(false);
+    };
+    fault.reach_once(record(&request))?;
+    Ok(true)
+}
+
+pub(crate) fn admit(root: &Path, attempt: AttemptId) -> io::Result<()> {
+    inject(
+        root,
+        "worker_admission_failed",
+        record(&attempt),
+        io::ErrorKind::Other,
+        "injected admission failure before any allocation",
+    )?;
+    inject(
+        root,
+        "worker_admission_busy",
+        record(&attempt),
+        io::ErrorKind::WouldBlock,
+        "injected admission capacity pressure",
+    )
+}
+
+pub(crate) fn restart_capacity(root: &Path, attempt: AttemptId) -> io::Result<()> {
+    inject(
+        root,
+        "restart_capacity_busy",
+        record(&attempt),
+        io::ErrorKind::WouldBlock,
+        "injected restart capacity pressure",
+    )
+}
+
+pub(crate) fn service_capacity(root: &Path, request: RequestId) -> io::Result<()> {
+    inject(
+        root,
+        "service_capacity_busy",
+        record(&request),
+        io::ErrorKind::WouldBlock,
+        "injected service capacity pressure",
+    )
+}
+
+pub(crate) fn restart_delay(root: &Path, normal_ms: u64) -> u64 {
+    if matches!(Fault::armed(root, "restart_fast_backoff"), Ok(Some(_))) {
+        FAST_RESTART_DELAY_MS
+    } else {
+        normal_ms
+    }
+}
+
+pub(crate) async fn reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
+    if !ENABLED || !hold_reply(root, name, binding).await? {
+        return Ok(());
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::ConnectionReset,
+        "injected lost response after owner side effect",
+    ))
+}
+
+#[cfg(feature = "fault-injection")]
+pub(crate) async fn delay_reply(root: &Path, name: &str, binding: &str) -> io::Result<()> {
+    hold_reply(root, name, binding).await.map(drop)
+}
+
+async fn hold_reply(root: &Path, name: &str, binding: &str) -> io::Result<bool> {
+    let (root, name, binding) = (root.to_owned(), name.to_owned(), binding.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let Some(fault) = Fault::selected(&root, &name, &binding)? else {
+            return Ok(false);
+        };
+        fault.reach_once(json!({ "binding": binding }))?;
+        if fault.holds_reply()? {
+            fault.hold()?;
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(feature = "fault-injection")]
+pub(crate) async fn reject_egress_launch(root: &Path, attempt: AttemptId) -> io::Result<()> {
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Some(fault) = Fault::armed(&root, "egress_launch_rejected")? else {
+            return Ok(());
+        };
+        let selection =
+            cell_protocol::read_bounded(std::fs::File::open(&fault.flag)?, MAX_SELECTION_BYTES)?;
+        let code = match selection.as_slice() {
+            b"permission_denied\n" => Category::PermissionDenied,
+            b"quota_exceeded\n" => Category::QuotaExceeded,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid rejection fault selection",
+                ));
+            }
+        };
+        fault.reach(record(&attempt))?;
+        Err(BoundaryError::new(
+            code,
+            "REJECTION_CANARY: raw controller diagnostic must not be persisted",
+        )
+        .into_io())
+    })
+    .await
+    .map_err(io::Error::other)?
 }

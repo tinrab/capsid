@@ -222,7 +222,7 @@ pub(crate) fn capture(root: &Path, record: &Record) -> io::Result<Manifest> {
         };
         host::atomic_json(&published, &manifest)?;
         host::sync_directory(root.join("templates"))?;
-        fault::checkpoint(root, "template_published", record.source_attempt)?;
+        fault::point(root, "template_published", record.source_attempt)?;
         Ok(manifest)
     })();
     // No native child can outlive this copy. Release only after all input handles close.

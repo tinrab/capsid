@@ -230,10 +230,10 @@ impl Pruner {
                     let request_id = request.request_id;
                     let (sender, receiver) = mpsc::channel();
                     thread::spawn(move || {
-                        let result = fault::checkpoint(&root, "prune_planned", request_id)
+                        let result = fault::point(&root, "prune_planned", request_id)
                             .and_then(|()| delete(&root, prepared))
                             .and_then(|state| {
-                                fault::checkpoint(&root, "prune_deleted", request_id)?;
+                                fault::point(&root, "prune_deleted", request_id)?;
                                 Ok(Outcome::Complete(state))
                             });
                         let _ = sender.send(result);
@@ -377,7 +377,7 @@ fn prepare(
     mut roots: Roots,
     request_id: RequestId,
 ) -> io::Result<Prepared> {
-    fault::checkpoint(root, "prune_collecting", request_id)?;
+    fault::point(root, "prune_collecting", request_id)?;
     // Configs also protect uncertain/orphan supervisors absent from normal listings.
     for entry in entries(&root.attempts())? {
         if entry

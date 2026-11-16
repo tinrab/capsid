@@ -606,7 +606,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
 
     crate::ports::validate(&config.ports)?;
     host::detach_supervisor_session()?;
-    fault::checkpoint(&root, "publisher_claimed", id)?;
+    fault::point(&root, "publisher_claimed", id)?;
     let mut snapshot = Snapshot {
         http: None,
         metrics: None,
@@ -735,7 +735,7 @@ pub fn run(root: &Path, id: WorkloadId) -> io::Result<()> {
         thread::sleep(Duration::from_millis(25));
     }
 
-    fault::checkpoint(&root, "publisher_stopping", id)?;
+    fault::point(&root, "publisher_stopping", id)?;
     drop(publications);
     snapshot.http = None;
     snapshot.bound = false;

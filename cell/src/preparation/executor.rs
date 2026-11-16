@@ -161,7 +161,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
         resolution: None,
     };
     host::atomic_json(&directory.join("status.json"), &snapshot)?;
-    fault::checkpoint(root, "builder_preparation", config.attempt)?;
+    fault::point(root, "builder_preparation", config.attempt)?;
     let result = match config.request.runtime {
         Runtime::Firecracker => execute(root, &directory, &config, &mut snapshot),
         Runtime::Docker => prepare_container(root, &directory, &config, &mut snapshot),
@@ -203,7 +203,7 @@ pub fn run_worker(root: &Path, id: PreparationId, owner: ProcessIdentity) -> io:
     }
 
     drop(conversion);
-    fault::checkpoint(root, "builder_ready", config.attempt)?;
+    fault::point(root, "builder_ready", config.attempt)?;
     Ok(())
 }
 
@@ -449,7 +449,7 @@ fn execute(
         stage: "publishing".to_owned(),
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    fault::checkpoint(root, "builder_publication", config.attempt)?;
+    fault::point(root, "builder_publication", config.attempt)?;
     let output_bytes = match (result.outcome, selected.cached) {
         (Outcome::Reused, Some(image)) => {
             return Ok(Completed {
@@ -524,7 +524,7 @@ fn execute(
         conversion: Some(selected.key),
     };
     selected.conversion.publish(&image)?;
-    fault::checkpoint(root, "builder_cached", config.attempt)?;
+    fault::point(root, "builder_cached", config.attempt)?;
     Ok(Completed {
         image,
         cache_hit: false,
@@ -656,7 +656,7 @@ fn negotiate(
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
     // The selected digest is durable before the first materialization side effect.
-    fault::checkpoint(root, "builder_resolved", config.attempt)?;
+    fault::point(root, "builder_resolved", config.attempt)?;
     let conversion = loop {
         match Conversion::claim(root, &key) {
             Ok(conversion) => break conversion,
@@ -786,7 +786,7 @@ fn format_disk(
     };
     snapshot.formatter = FormatterState::Starting;
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    fault::checkpoint(root, "builder_formatter_authorized", config.attempt)?;
+    fault::point(root, "builder_formatter_authorized", config.attempt)?;
     let deadline = Instant::now() + FORMAT_TIMEOUT;
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -797,7 +797,7 @@ fn format_disk(
         }
     };
     let execution = (|| {
-        fault::checkpoint(root, "builder_formatter_spawned", config.attempt)?;
+        fault::point(root, "builder_formatter_spawned", config.attempt)?;
         let process = match host::process_identity(child.id()) {
             Ok(process) => process,
             Err(_) if child.try_wait()?.is_some() => return Ok(()),
@@ -805,7 +805,7 @@ fn format_disk(
         };
         snapshot.formatter = FormatterState::Running { process };
         host::atomic_json(&directory.join("status.json"), snapshot)?;
-        fault::checkpoint(root, "builder_formatter_recorded", config.attempt)?;
+        fault::point(root, "builder_formatter_recorded", config.attempt)?;
         wait(
             &mut child,
             deadline,
@@ -821,7 +821,7 @@ fn format_disk(
         code: status.code(),
     };
     host::atomic_json(&directory.join("status.json"), snapshot)?;
-    fault::checkpoint(root, "builder_formatter_reaped", config.attempt)?;
+    fault::point(root, "builder_formatter_reaped", config.attempt)?;
     execution?;
     if !status.success() {
         return Err(io::Error::other(
