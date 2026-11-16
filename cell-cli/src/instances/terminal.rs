@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use cell::error::{Error, Result};
 use cell_protocol::{
     ExitOutcome, MAX_FRAME_BYTES,
     session::{CHUNK, Event, Input, Size},
@@ -93,19 +94,19 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    pub(crate) fn size(&self) -> io::Result<Option<Size>> {
-        self.console.as_ref().map(Console::size).transpose()
+    pub(crate) fn size(&self) -> Result<Option<Size>> {
+        Ok(self.console.as_ref().map(Console::size).transpose()?)
     }
 
     #[expect(
         unsafe_code,
         reason = "AsyncFd owns a stable descriptor until deregistration, with no raw descriptor replacement"
     )]
-    pub(crate) fn prepare(interactive: bool, tty: bool) -> io::Result<Self> {
+    pub(crate) fn prepare(interactive: bool, tty: bool) -> Result<Self> {
         let stdin = io::stdin();
         let console = if tty {
             if !termios::isatty(&stdin) || !termios::isatty(io::stdout()) {
-                return Err(io::Error::other(
+                return Err(Error::invalid(
                     "-t requires a terminal on stdin and stdout; use -i for pipes",
                 ));
             }
@@ -156,14 +157,16 @@ impl Terminal {
                     reopened.rdev(),
                     reopened.file_type(),
                 ) {
-                    return Err(io::Error::other(
+                    return Err(Error::conflict(
                         "streaming stdin identity changed while opening it",
                     ));
                 }
+
                 // SAFETY: File owns its fd until AsyncFd deregisters it.
-                Some(Source::Pollable(
-                    unsafe { AsyncFd::register(isolated) }.map_err(io::Error::other)?,
-                ))
+                let pollable = unsafe { AsyncFd::register(isolated) }.map_err(|error| {
+                    Error::internal("cannot poll stdin for streaming exec").with_source(error)
+                })?;
+                Some(Source::Pollable(pollable))
             }
         } else {
             None
@@ -175,7 +178,7 @@ impl Terminal {
         mut self,
         stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
         mut offset: u64,
-    ) -> io::Result<ExitOutcome> {
+    ) -> Result<ExitOutcome> {
         let mut resize = signal(SignalKind::window_change())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut terminate = signal(SignalKind::terminate())?;
@@ -229,11 +232,11 @@ impl Terminal {
             }
             tokio::select! {
                 event = incoming.recv() => {
-                    let event = event.ok_or_else(|| io::Error::other("output reader stopped"))?;
+                    let event = event.ok_or_else(|| Error::internal("output reader stopped"))?;
                     let event = event.map_err(|error| io::Error::new(error.kind(), format!("exec connection lost at output offset {offset}: {error}; retry the original request ID to reattach, command was not rerun")))?;
                     match event {
                         Event::Data { offset: start, stderr, bytes } if start == offset && bytes.len() <= CHUNK => {
-                            offset = offset.checked_add(bytes.len() as u64).ok_or_else(|| io::Error::other("output offset overflow"))?;
+                            offset = offset.checked_add(bytes.len() as u64).ok_or_else(|| Error::internal("output offset overflow"))?;
                             if stderr { io::stderr().write_all(&bytes)?; io::stderr().flush()?; }
                             else { output::stdout().write_all(&bytes)?; output::stdout().flush()?; }
                         }
@@ -242,8 +245,8 @@ impl Terminal {
                             offset = first;
                         }
                         Event::Exit { outcome } => return Ok(outcome),
-                        Event::Error { message } => return Err(io::Error::other(message)),
-                        _ => return Err(io::Error::other("invalid streaming output or byte offset")),
+                        Event::Error { message } => return Err(Error::internal(message)),
+                        _ => return Err(Error::internal("invalid streaming output or byte offset")),
                     }
                 }
                 failure = failures.recv(), if writable => {
@@ -264,7 +267,7 @@ impl Terminal {
                     if count == 0 {
                         self.input = None;
                         if self.console.is_none() { pending = Some(Input::Eof); }
-                        else { return Err(io::Error::other("local terminal closed; guest command remains running")); }
+                        else { return Err(Error::conflict("local terminal closed; guest command remains running")); }
                     } else { pending = Some(Input::Data { bytes: buffer[..count].to_vec() }); }
                 }
                 _ = resize.recv(), if writable && self.console.is_some() => {
@@ -273,7 +276,7 @@ impl Terminal {
                 _ = interrupt.recv() => { if writable { signals.insert(2); } },
                 _ = terminate.recv() => { if writable { signals.insert(15); } },
                 _ = quit.recv() => { if writable { signals.insert(3); } },
-                _ = hangup.recv() => return Err(io::Error::other("local terminal hung up; guest command remains running")),
+                _ = hangup.recv() => return Err(Error::conflict("local terminal hung up; guest command remains running")),
             }
         }
     }
@@ -286,26 +289,30 @@ async fn read_input(input: &mut Option<Source>, bytes: &mut [u8]) -> io::Result<
     }
 }
 
-async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
+async fn send(writer: &mut (impl AsyncWrite + Unpin), value: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(value)?;
     if bytes.len() > MAX_FRAME_BYTES {
-        return Err(io::Error::other("input frame too large"));
+        return Err(Error::invalid("input frame too large"));
     }
 
     writer
         .write_all(&(bytes.len() as u32).to_be_bytes())
         .await?;
     writer.write_all(&bytes).await?;
-    writer.flush().await
+    writer.flush().await?;
+    Ok(())
 }
 
 async fn receive(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Event> {
     let size = reader.read_u32().await? as usize;
     if size == 0 || size > MAX_FRAME_BYTES {
-        return Err(io::Error::other("invalid output frame size"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid output frame size",
+        ));
     }
 
     let mut bytes = vec![0; size];
     reader.read_exact(&mut bytes).await?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    Ok(serde_json::from_slice(&bytes)?)
 }
